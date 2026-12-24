@@ -54,11 +54,10 @@ pub struct Processed {
     /// ([`OPTIMIZING_TIER_MAX_BODY_BYTES`](crate::OPTIMIZING_TIER_MAX_BODY_BYTES)) that the
     /// transform's rules allow none to be: the fork transform's breaches, and every body that
     /// instrumentation pushes over the cutoff. Instrumentation keeps the bodies it reads in their
-    /// order and adds its own functions (the wait wrappers and the start wrapper) after them, so
-    /// each body it read keeps the verdict it had: a body already over the cutoff, such as a
-    /// non-fork module's input body, stays allowed. The transform's exemption for functions with
-    /// too many values to outline is not carried: such a body that instrumentation pushes over
-    /// the cutoff counts as a breach.
+    /// order, between its helpers and its wrappers, so each body it read keeps the verdict it had:
+    /// a body already over the cutoff, such as a non-fork module's input body, stays allowed. The
+    /// transform's exemption for functions with too many values to outline is not carried: such a
+    /// body that instrumentation pushes over the cutoff counts as a breach.
     pub cutoff_breaches: u32,
     /// Input functions with a body the transform sized ([`Transformed::targets`]) over its
     /// limit in the output: one the transform could not cut under it, such as a body whose code
@@ -94,7 +93,8 @@ pub fn process(bytes: &[u8], options: &ProcessOptions) -> Result<Processed, Proc
             .map(|finalize| finalize as &interrupt::FinalizeMap<'_>),
     )
     .map_err(ProcessError::Interrupt)?;
-    let over_target = over_target(&transformed, &instrumented.bytes);
+    let helpers = instrumented.stats.helpers;
+    let over_target = over_target(&transformed, &instrumented.bytes, helpers);
     let mut interrupt = instrumented.stats;
     interrupt.input_bytes = bytes.len();
     Ok(Processed {
@@ -120,7 +120,7 @@ impl Processed {
     ) -> Processed {
         let before = body_sizes(before);
         let after = body_sizes(&bytes);
-        let pushed_over = after
+        let pushed_over = after[interrupt.helpers as usize..]
             .iter()
             .enumerate()
             .filter(|&(position, &size)| {
@@ -148,9 +148,10 @@ pub fn fork_transform(bytes: &[u8], options: &ProcessOptions) -> Result<Transfor
         .map_err(ProcessError::Fork)
 }
 
-/// The input functions with a body the transform sized over its limit in `instrumented`.
-fn over_target(transformed: &Transformed, instrumented: &[u8]) -> u32 {
-    let after = body_sizes(instrumented);
+/// The input functions with a body the transform sized over its limit in `instrumented`, which has
+/// `helpers` bodies before the transform's.
+fn over_target(transformed: &Transformed, instrumented: &[u8], helpers: u32) -> u32 {
+    let after = &body_sizes(instrumented)[helpers as usize..];
     let functions: BTreeSet<u32> = transformed
         .targets
         .iter()

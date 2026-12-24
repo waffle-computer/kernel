@@ -25,7 +25,7 @@ export {
   WORD_BYTES,
   WORKER_BASE,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
-export { beganIn, begin } from "../../kernel/core-ts/combined/kernel/memory.ts"
+export { beganIn, begin, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   DIRECT_PAGES,
@@ -40,9 +40,11 @@ export {
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ModeFlag,
   ONE_TURN,
   PAGE_WAITS,
   PageField,
+  STEP_PAGES,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
@@ -51,9 +53,10 @@ export {
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
-export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
+export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"

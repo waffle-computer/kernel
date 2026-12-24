@@ -9,7 +9,7 @@ import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import { tell } from "../../own/callbacks.ts"
-import { KernelError } from "../../own/process.ts"
+import { KernelError } from "../../own/kernel-error.ts"
 import type { PageStore } from "../../own/store.ts"
 import type { Supplies } from "../../own/supplies.ts"
 import type { Machine } from "../page.ts"
@@ -73,7 +73,7 @@ export class Payload {
   }
   /** Loads nothing any more, and tells a load that goes on to stop. */
   readonly stop = (): void => this.closing.abort(uninstalled())
-  /** The same, and settles when that load has ended. */
+  /** The same, and settles when that load has ended. It ends soon, also when the app never answers. */
   async close(): Promise<void> {
     this.stop()
     await this.loading?.catch(() => {})
