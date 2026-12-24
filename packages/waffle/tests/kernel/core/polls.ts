@@ -369,6 +369,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("without a mask", program.ppoll(undefined, toRead(0), toWrite(1)), 0)
     f.equal("the answers", program.heard, "1 in, 2 out")
     f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
   },
   "none, many and too many questions"(f) {
     const h = new Hand(false)

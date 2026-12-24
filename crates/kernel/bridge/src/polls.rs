@@ -1,6 +1,7 @@
 //! `poll_oneoff` and `ppoll`. The questions of a program go onto the stage one by one, and the kernel puts its answers beside them.
 //! Clocks are not its business: this part knows when they are due, and that is when the call stops waiting.
 use crate::program::Span;
+use crate::signals::{Masked, has_come};
 use crate::sleeps::moment_of;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
@@ -38,18 +39,17 @@ const COST: u32 = 16;
 
 #[unsafe(export_name = "wasi_snapshot_preview1.poll_oneoff")]
 pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Done {
-    match Poll::of(asked, told, count, out).and_then(Poll::make) {
+    match Poll::of(asked, told, count, out).and_then(|poll| poll.make(0)) {
         Some(made) => finish(Call::Poll, count * COST, errno_of(made)),
         None => elsewhere(Call::Poll, 0, 0, || {
             slow::poll_oneoff(asked, told, count, out)
         }),
     }
 }
-/// With another signal mask while it waits. The import that was there before does that.
+/// With another signal mask while it waits, unless `mask` is 0.
 #[unsafe(export_name = "runtime_proc.ppoll")]
 pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> Done {
-    let poll = Poll::of(asked, told, count, out).filter(|_| mask == 0);
-    match poll.and_then(Poll::make) {
+    match Poll::of(asked, told, count, out).and_then(|poll| poll.make(mask)) {
         Some(made) => finish(Call::Poll, count * COST, or_negative(made)),
         None => elsewhere(Call::Poll, 0, 0, || {
             slow::ppoll(asked, told, count, out, mask)
@@ -92,7 +92,8 @@ impl Poll {
     /// The computer's clock may be set while the call waits, so it asks anew when a time on that clock is due, each time that
     /// something wakes it.
     #[inline(always)]
-    fn make(self) -> Here<u32> {
+    fn make(self, mask: u32) -> Here<u32> {
+        let _masked = Masked::at(mask)?;
         let mut tries = Tries::new(Handled::Ends).saying(step::LATE);
         let mut began = None;
         let told = loop {
@@ -117,10 +118,15 @@ impl Poll {
             let now = host::now();
             let since = *began.get_or_insert(now);
             let first = self.first_due(since);
-            if first <= now {
+            if first > now {
+                tries = tries.until(first);
+                continue;
+            }
+            if mask == 0 || !has_come() {
                 break self.tell(since, now);
             }
-            tries = tries.until(first);
+            // A signal that only this mask lets in ends the call also when it has no time. The wait sees it.
+            tries = tries.until_after_a_look(first);
         };
         self.out.put_word::<0>(told);
         Some(Ok(0))

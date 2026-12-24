@@ -88,6 +88,13 @@ impl Tries {
         self.until = until;
         self
     }
+    /// The same, but the next try doesn't know when that is over already. So the call comes to a wait, which sees a signal that has
+    /// come.
+    #[inline(always)]
+    pub fn until_after_a_look(mut self, until: f64) -> Tries {
+        self.until = until;
+        self
+    }
     /// It waits for a child of the program, so its Worker begins nothing else before that ends.
     #[inline(always)]
     pub fn for_child(mut self) -> Tries {

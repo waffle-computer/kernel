@@ -1,6 +1,7 @@
 //! `epoll_create1`, `epoll_ctl` and `epoll_pwait`.
 use crate::events::make;
 use crate::program::Span;
+use crate::signals::Masked;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, host, once_free, or_negative};
@@ -84,13 +85,7 @@ pub extern "C" fn epoll_pwait(
     mask: u32,
     count: u32,
 ) -> Done {
-    // The import that was there before waits with another signal mask.
-    let waited = if mask == 0 {
-        wait(epoll, events, most, timeout, count)
-    } else {
-        None
-    };
-    match waited {
+    match wait(epoll, events, most, timeout, mask, count) {
         Some(waited) => finish(Call::EpollWait, 0, or_negative(waited)),
         None => elsewhere(Call::EpollWait, 0, 0, || {
             slow::epoll_pwait(epoll, events, most, timeout, mask, count)
@@ -98,9 +93,10 @@ pub extern "C" fn epoll_pwait(
     }
 }
 #[inline(always)]
-fn wait(epoll: i32, events: u32, most: i32, timeout: i64, count: u32) -> Here<u32> {
+fn wait(epoll: i32, events: u32, most: i32, timeout: i64, mask: u32, count: u32) -> Here<u32> {
     const NS_PER_MS: f64 = 1e6;
     turns(0);
+    let _masked = Masked::at(mask)?;
     if most <= 0 {
         return None;
     }

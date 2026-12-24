@@ -12,7 +12,7 @@ import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Cases, onWaits, runCases } from "./findings.ts"
+import { type Case, type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { inTime, toRead } from "./polling.ts"
 import { BUFFER, Program } from "./program.ts"
 import { childOf } from "./relatives.ts"
@@ -58,10 +58,24 @@ interface Kind {
   readonly late: string
   /** It looks for signals also when it doesn't wait. On Linux only `ppoll` does. */
   readonly alwaysLooks: boolean
+  /** The name by which the core in Rust counts it. */
+  readonly counted: string
 }
 const WAITS: Readonly<Record<string, Kind>> = {
-  ppoll: { make: polls, ready: "1 in", late: "2 time", alwaysLooks: true },
-  epoll_pwait: { make: epolls, ready: "0 in", late: "", alwaysLooks: false },
+  ppoll: {
+    make: polls,
+    ready: "1 in",
+    late: "2 time",
+    alwaysLooks: true,
+    counted: "poll_oneoff",
+  },
+  epoll_pwait: {
+    make: epolls,
+    ready: "0 in",
+    late: "",
+    alwaysLooks: false,
+    counted: "epoll_pwait",
+  },
 }
 
 const maskOf = ({ h }: Waiter): number => h.world.kernel.proc(h.task.slot, P.Blocked)
@@ -87,7 +101,11 @@ function holdsOne(waiter: Waiter): () => number {
   return handled
 }
 
-function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
+function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
+  const isRight = (f: Findings, { h }: Waiter): void => {
+    f.isWhole(h)
+    isInRust(f, h, counted)
+  }
   return {
     "a handler ends it, and the own mask is back"(f) {
       const waiter = make()
@@ -101,7 +119,7 @@ function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
       f.equal("handlers that ran", handled(), 1)
       f.equal("the mask in the handler", inHandler, 1 << Signal.TERM)
       f.equal("the mask after it", maskOf(waiter), own)
-      f.isWhole(waiter.h)
+      isRight(f, waiter)
     },
     "a signal that was held back ends it at once"(f) {
       const waiter = make()
@@ -110,7 +128,7 @@ function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
       f.equal("the wait", waiter.wait(0n, LONG_MS), -Errno.INTR)
       f.equal("handlers that ran", handled(), 1)
       f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
-      f.isWhole(waiter.h)
+      isRight(f, waiter)
     },
     "such a signal and a wait for no time"(f) {
       const waiter = make()
@@ -121,7 +139,7 @@ function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
       send(waiter)
       f.equal("a longer wait", waiter.wait(0n, LONG_MS), -Errno.INTR)
       f.equal("handlers that ran by then", handled(), alwaysLooks ? 2 : 1)
-      f.isWhole(waiter.h)
+      isRight(f, waiter)
     },
     "what is ready comes before the signal"(f) {
       const waiter = make()
@@ -132,7 +150,7 @@ function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
       f.equal("what it found", waiter.found(), ready)
       f.equal("handlers that ran", handled(), 0)
       f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
-      f.isWhole(waiter.h)
+      isRight(f, waiter)
     },
     "one that holds the signal back finds nothing"(f) {
       const waiter = make()
@@ -141,7 +159,7 @@ function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
       f.equal("what it found", waiter.found(), late)
       f.equal("handlers that ran", handled(), 0)
       f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
-      f.isWhole(waiter.h)
+      isRight(f, waiter)
     },
     // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
     "a signal that has come is handled before one that holds it back"(f) {
@@ -181,7 +199,7 @@ function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
       f.equal("the wait", waiter.wait(undefined, 0), 0)
       f.equal("what it found", waiter.found(), late)
       f.equal("handlers that ran", handled(), 0)
-      f.isWhole(waiter.h)
+      isRight(f, waiter)
     },
   }
 }

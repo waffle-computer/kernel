@@ -109,18 +109,51 @@ fn change(how: i32, set: u32, old: u32) -> Option<()> {
     Some(())
 }
 
-/// Makes a call that waits while its thread has another mask. When that one would hold back a signal that has come already, its
-/// handler runs before, and the import that was there before sees to that.
+/// Makes a call that waits while its thread has another mask, see [`Masked::with`].
 #[inline(always)]
 pub fn with_mask<T>(mask: Option<u32>, wait: impl FnOnce() -> Here<T>) -> Here<T> {
-    if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
-        return None;
+    let _masked = Masked::with(mask)?;
+    wait()
+}
+/// Its thread has another mask until this goes. A call with much in it keeps one of these and needs no closure, which would lie on
+/// a stack in memory.
+pub struct Masked {
+    has_mask: bool,
+}
+impl Masked {
+    /// Without a mask the thread waits with its own one. Nothing when the mask would hold back a signal that has come already: its
+    /// handler runs before the call, and the import that was there before sees to that.
+    #[inline(always)]
+    fn with(mask: Option<u32>) -> Option<Masked> {
+        if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
+            return None;
+        }
+        // Neither of the two has an errno.
+        let _ =
+            once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
+        Some(Masked { has_mask: true })
     }
-    // Neither of the two has an errno.
-    let _ = once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
-    let waited = wait();
-    let _ = once_free(|| kernel::end_suspend(caller()));
-    waited
+    /// The same with the mask at this address of the program. At 0 there is none, and this does nothing.
+    #[inline(always)]
+    pub fn at(address: u32) -> Option<Masked> {
+        if address == 0 {
+            return Some(Masked { has_mask: false });
+        }
+        Masked::with(Some(mask_at(address)?))
+    }
+}
+impl Drop for Masked {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.has_mask {
+            let _ = once_free(|| kernel::end_suspend(caller()));
+        }
+    }
+}
+/// Whether a handler is due.
+#[inline(always)]
+pub fn has_come() -> bool {
+    kernel::holds_back(caller(), u32::MAX)
 }
 /// Without `bytes` the program has no mask, and waits with its own one.
 #[unsafe(export_name = "runtime_proc.sigsuspend")]
