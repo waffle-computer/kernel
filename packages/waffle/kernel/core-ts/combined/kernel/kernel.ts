@@ -251,8 +251,10 @@ export class Kernel {
   onLeaderEnd: ((slot: number) => void) | undefined
   /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. */
   core: HostCalls | undefined
-  /** Gives the leader of a session this terminal, or says why not. The lock is held. */
-  giveTerminal: ((slot: number, terminal: number) => number) | undefined
+  /** Why a session that begins can't have this terminal, or 0. The lock is held. */
+  refusesTerminal: ((terminal: number) => number) | undefined
+  /** Gives it to the leader of the session. */
+  giveTerminal: ((slot: number, terminal: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */

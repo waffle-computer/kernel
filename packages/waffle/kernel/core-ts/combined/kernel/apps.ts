@@ -77,6 +77,9 @@ function start(kernel: Kernel, page: number, request: Uint8Array): number {
   const app = freeApp(kernel)
   const slot = kernel.freeSlot(true)
   if (app === NONE || slot === NONE || kernel.isAtLimit) return -Errno.AGAIN
+  const terminal = head[Start.Terminal]!
+  const refused = terminal === NONE ? 0 : (kernel.refusesTerminal?.(terminal) ?? -Errno.NOTTY)
+  if (refused !== 0) return refused
   const bytes = request.length - START_BYTES
   const block = kernel.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1, true)
   if (block === NONE) return -Errno.NOMEM
@@ -85,12 +88,7 @@ function start(kernel: Kernel, page: number, request: Uint8Array): number {
   const pid = kernel.claim(slot, page, 0, ProcState.Running)
   furnish(kernel, page, slot, head)
   open(kernel, app, page, slot, pid)
-  const terminal = head[Start.Terminal]!
-  const refused = terminal === NONE ? 0 : (kernel.giveTerminal?.(slot, terminal) ?? -Errno.NOTTY)
-  if (refused !== 0) {
-    kernel.undoAll()
-    return refused
-  }
+  if (terminal !== NONE) kernel.giveTerminal?.(slot, terminal)
   kernel.commands.born(NONE, slot)
   kernel.setJob(slot, { kind: Job.Begin, module: NONE, block, value: 0, bytes, arena: 0, from: 0 })
   kernel.place(slot)
