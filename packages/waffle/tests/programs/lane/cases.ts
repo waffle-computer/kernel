@@ -33,5 +33,11 @@ const cases: readonly Case[] = [
     script: "mkdir deep; first make deep/fifo; first read deep/fifo; rm -r deep",
     out: OPENED,
   },
+  {
+    name: "an alarm while the program computes",
+    script: "alarm-computes",
+    out: lines("with a handler: rang 1", "in the next program: rang 1"),
+    status: 142,
+  },
 ]
 export default cases
