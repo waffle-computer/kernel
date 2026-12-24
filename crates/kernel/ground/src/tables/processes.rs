@@ -16,8 +16,8 @@ use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 const WORD: u32 = 4;
 
 row! {
-    /// A process, or a thread of one.
-    Process at proc, proc::WORDS, aligned 16 {
+    /// A process, or a thread of one. It fills whole cache lines, because its neighbours belong to other Workers.
+    Process at proc, proc::WORDS, aligned 64 {
         state: Word<ProcessState> = STATE;
         pid: Word<Pid> = PID;
         parent: Word<OrMinusOne<Slot>> = PARENT;

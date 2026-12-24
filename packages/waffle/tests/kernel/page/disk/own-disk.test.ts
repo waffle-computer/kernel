@@ -134,6 +134,22 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   expect(getEventListeners(signal, "abort")).toHaveLength(0)
 })
 
+test("once the volume is open, the start doesn't wait for the end of its Worker any more", async () => {
+  const worker = new QuietWorker()
+  let over: AbortSignal | undefined
+  const whenGone = (signal: AbortSignal): Promise<void> => {
+    over = signal
+    return new Promise(() => {})
+  }
+  const starting = startQuiet(worker, { whenGone })
+  worker.say({ here: true })
+  while (!over) await Bun.sleep(1)
+  expect(over.aborted).toBe(false)
+  worker.say({ ready: 1, lostSince: undefined })
+  await starting
+  expect(over.aborted).toBe(true)
+})
+
 test("a disk that hangs at the end is given up, and what it did not save is said", async () => {
   const w = words()
   const disk = await mountedDisk()

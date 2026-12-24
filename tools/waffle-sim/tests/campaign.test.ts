@@ -143,6 +143,19 @@ test("a campaign fails when a process ends badly after its last report", async (
   expect(report.problems).toEqual(["share 1 of 1: the process ended with 3 after its last report"])
 })
 
+test("whoever stops a campaign also stops its processes", async () => {
+  const main = join(import.meta.dir, "suites", "idle.ts")
+  const command = Bun.spawn([process.execPath, main, "--seed", "1"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  })
+  // The process of the seed writes to the same pipe, which ends only when nobody has it any more.
+  const output = command.stdout.getReader()
+  expect(new TextDecoder().decode((await output.read()).value)).toBe("begun\n")
+  command.kill("SIGTERM")
+  expect((await output.read()).done).toBe(true)
+  expect(await command.exited).toBe(1)
+})
+
 test("a repeat confirms nothing when its traces differ or its process ends badly", async () => {
   const seeds = [1n, 2n]
   const main = join(import.meta.dir, "suites", "bad-exit.ts")

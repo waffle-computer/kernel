@@ -225,8 +225,12 @@ export enum P {
   /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
   AlarmAt = 70,
   AlarmEvery = 72,
-  /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
-  Fds = 80,
+  /**
+   * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
+   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `AlarmEvery` and
+   * this is room for more fields.
+   */
+  Fds = 96,
   WORDS = Fds + MAX_FDS,
 }
 /** The number of a process's first thread. */

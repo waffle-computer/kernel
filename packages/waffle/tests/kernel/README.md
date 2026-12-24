@@ -132,7 +132,7 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 to 8 minutes there, WebKit and Bun in the other and take 5.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox have a job each, WebKit and Bun share a third.
 - **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
 - **When something of the core changes:** `contract` and `compare` in Bun, and the unit tests with real programs on the Rust core.
 - **Never on `today`.** Linux says what is right.
@@ -147,6 +147,17 @@ It isn't in this repository any more. `runner/today.ts` names the last commit th
 ## A new suite
 
 A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads.ts` is a short one. A page of the new kernel does what `KernelPage` offers, and `call` reaches every operation of the test page.
+
+## What one call costs
+
+The suite `costs` times the calls that programs make most, in both versions of the core, and prints nanoseconds. `core/two-builds.ts` does the same in Bun for two builds of the core in Rust. A new call is a line in `core/costs.ts`.
+
+```sh
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # TypeScript beside Rust
+bun tests/kernel/core/two-builds.ts /tmp/before /tmp/after                  # two folders of `build-kernel.ts`
+```
+
+A Wasm program makes the calls, as in a system. Don't time a call from JavaScript: turning its arguments into those of a program can take longer than the call. In a page the program is on a stack that the browser can put aside, and from there the way to JavaScript is longer, above all in Firefox.
 
 ## How fast it is
 
