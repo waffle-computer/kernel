@@ -152,6 +152,8 @@ export class LaneHost extends Host {
    * because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
+  /** When the next alarm rings or the next timer is due, or earlier. */
+  private nextClock = Infinity
   private readonly spins: number
   /**
    * The answer of the call that was just made, when it has to wait. Between the lane and a call there may be a function in
@@ -272,7 +274,7 @@ export class LaneHost extends Host {
       this.answer(runner)
     }
     const now = performance.now()
-    this.lookAtClocks(now)
+    if (this.nextClock <= now) this.lookAtClocks(now)
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
@@ -288,8 +290,15 @@ export class LaneHost extends Host {
   }
   /** What comes with time wakes nobody. An alarm rings when somebody asks whether its process is gone. */
   private lookAtClocks(now: number): void {
-    for (const p of this.tasks.values()) if (p.alarm <= now) this.calls.gone(p)
-    for (const runner of this.runners) if (runner.readyAt <= now) this.tellNews(runner)
+    this.nextClock = Infinity
+    for (const p of this.tasks.values()) {
+      if (p.alarm <= now) this.calls.gone(p)
+      this.nextClock = Math.min(this.nextClock, p.alarm)
+    }
+    for (const runner of this.runners) {
+      if (runner.readyAt <= now) this.tellNews(runner)
+      this.nextClock = Math.min(this.nextClock, runner.readyAt)
+    }
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
@@ -315,9 +324,8 @@ export class LaneHost extends Host {
         ? LOADING_NAP_MS
         : Infinity
     const now = performance.now()
+    limit = Math.min(limit, this.nextClock - now)
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - now)
-    for (const { alarm } of this.tasks.values()) limit = Math.min(limit, alarm - now)
-    for (const { readyAt } of this.runners) limit = Math.min(limit, readyAt - now)
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, Flag.Up)
@@ -408,6 +416,7 @@ export class LaneHost extends Host {
     const now = served.call(...args) as number
     const late = this.takeLate()
     runner.readyAt = Math.min(runner.readyAt, ofShared(this.kernel.soonest))
+    this.nextClock = Math.min(this.nextClock, runner.readyAt, runner.task!.alarm)
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
     late
@@ -543,6 +552,7 @@ export class LaneHost extends Host {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
       const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
+      this.nextClock = Math.min(this.nextClock, p.alarm)
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ

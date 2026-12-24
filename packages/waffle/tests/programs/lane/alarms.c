@@ -19,10 +19,12 @@ static double now_ms(void) {
 static void compute(int until) {
   for (double end = now_ms() + TOO_LONG; handled < until && now_ms() < end;) {}
 }
-/* What nobody handles ends the program. */
+/* What nobody handles ends the program. An alarm stays when the process goes on with another program. */
 static int nobody_handles(const char *what) {
+  if (!strcmp(what, "is another one")) return poll(NULL, 0, TOO_LONG) + 4;
   signal(SIGALRM, SIG_DFL);
   ring_in(SOON, 0);
+  if (!strcmp(what, "goes on")) return execlp(self, self, "alone", "is another one", NULL) + 6;
   if (!strcmp(what, "waits")) poll(NULL, 0, TOO_LONG);
   else compute(1);
   return 3;
@@ -49,5 +51,6 @@ int main(int count_, char **arguments) {
   ring_in(0, 0);
   ended(start("alone", "waits"));
   ended(start("alone", "computes"));
+  ended(start("alone", "goes on"));
   return 0;
 }
