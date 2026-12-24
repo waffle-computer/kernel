@@ -3,7 +3,8 @@ use crate::calls::{Caller, begin, is_called, is_stored};
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::pipes::{End, can_close, close_end};
 use crate::signals::{
-    comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
+    comes_first, leave_groups, pass_on, release, rows_in_use, send, status_of, threads_of,
+    wake_threads,
 };
 use abi::layout::{
     ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
@@ -154,6 +155,7 @@ fn leave(me: Locked, slot: Slot, status: Status) {
     }
     stop_waiting(me, row);
     me.set(row.active(), false);
+    pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
     if slot == home {
         leave_first(me, row, status);
     } else {
