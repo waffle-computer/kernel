@@ -121,7 +121,7 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     const before = await t.said(first)
     await first.call("hidden", true)
     await t.until(other, "leading")
-    await t.sh(other, "echo from the other tab >other")
+    await t.sh(other, "echo from the other tab >other; sync")
     // Both visible now, as in a split view: the first one shows what the other has, and waits.
     await first.call("hidden", false)
     const through = await t.sh(first, "cat other")
@@ -256,11 +256,11 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await cdp.send("Page.setWebLifecycleState", { state: "frozen" })
     const page = await t.visit(CLEAR)
     const fresh = await t.open(volume)
-    await t.sh(fresh, "echo new >/work/new")
+    await t.sh(fresh, "echo new >/work/new; sync")
     await cdp.send("Page.setWebLifecycleState", { state: "active" })
     await first.call("hidden", false)
     await t.until(first, "cleared")
-    await t.sh(fresh, "echo more >/work/more")
+    await t.sh(fresh, "echo more >/work/more; sync")
     await fresh.page.reload()
     await t.ready(fresh.page)
     await t.inTime("open again", fresh.call("open", volume))
@@ -287,7 +287,7 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     const [{ story }, { story: other }] = [await t.state(first), await t.state(second)]
     const fresh = await t.open(volume)
     const empty = await t.sh(fresh, "ls /work")
-    await t.sh(fresh, "echo new >/work/new")
+    await t.sh(fresh, "echo new >/work/new; sync")
     const freshMs = Date.now() - from
     await first.page.close()
     await second.page.close()
