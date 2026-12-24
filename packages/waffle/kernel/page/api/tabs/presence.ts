@@ -308,16 +308,15 @@ export class Presence implements WorkspacePresence {
     else this.hasEnded(turn)
   }
   private park(turn: Turn): void {
-    turn.isAway = true
-    if (!turn.lease) return
-    turn.endLease(PARKED)
-    if (this.turn === turn) this.isParked()
+    const hadLease = turn.lease !== undefined
+    turn.park(PARKED)
+    if (hadLease && this.turn === turn) this.isParked()
   }
   private isParked(): void {
     this.update({ role: Role.Parked, leaderId: this.around.id })
   }
   private comeBack(turn: Turn): void {
-    turn.isAway = false
+    turn.comeBack()
     if (this.current.role === Role.Parked) this.lead(turn)
   }
   /** When another tab went on with the volume, that one leads. Otherwise this page can't have it any more. */
