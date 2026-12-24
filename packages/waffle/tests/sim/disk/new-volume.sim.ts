@@ -7,10 +7,10 @@ import {
   newVolumeWithoutRecord,
   recordWithoutFlush,
 } from "./cases.ts"
-import { OrderCheck } from "./checks.ts"
+import { DiskCheck, OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
-import { onlyRecordTooYoung, youngVolumeRefused } from "./mutants.ts"
+import { cutNameRefused, onlyRecordTooYoung, youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "./seed-tests.ts"
@@ -33,17 +33,23 @@ const withoutTree = (subject: Subject) =>
 /** In the first flush with a commit, the contents come before the root record. */
 const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const
 
-// When one of the next two is not reached any more, it is repaired. Then take it out of `known.ts`.
 test(
-  "a new volume whose first root record was cut does not open, which is known",
+  "a new volume whose first root record was cut in its first word opens",
   async () => {
-    const report = await runInput(await prepareSubject(diskSuite), firstRecordCut)
-    expect(report.violation).toBeUndefined()
-    expect(report.coverage.sometimes[Known.FIRST_RECORD_CUT]).toBeGreaterThan(0)
+    expect(
+      (await runInput(await prepareSubject(diskSuite), firstRecordCut)).violation,
+    ).toBeUndefined()
+    const suite = { ...diskSuite, mutants: [cutNameRefused] }
+    const { violation } = await runInput(
+      await prepareSubject(suite, cutNameRefused.name),
+      firstRecordCut,
+    )
+    expect(violation?.property).toBe(DiskCheck.OPENS)
   },
   HANG_MS,
 )
 
+// When this is not reached any more, it is repaired. Then take it out of `known.ts`.
 test(
   "a new volume that has only a piece of a root record left does not open, which is known",
   async () => {

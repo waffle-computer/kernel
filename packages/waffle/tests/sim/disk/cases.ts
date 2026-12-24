@@ -32,10 +32,14 @@ const HIDDEN: Partial<Turn> = { end: End.HIDE }
 /** A tab that comes back flushes once and saves nothing new. After these, nothing that an older commit gave up is held back. */
 const comesBackOften: readonly Turn[] = Array.from({ length: APART + 1 }, () => turn([], HIDDEN))
 
-/** Every life flushes once before its first commit, so that is number 0 and the first commit is number 1. */
+/** Every life flushes once before its first commit, so that is number 0. In a new volume the first commit is number 1. */
 const PROOF = 0
 const killedAtFlush = (nth: number): Partial<Turn> => ({
   stop: { call: IoCall.FLUSH, nth, mounting: false },
+})
+/** Every later owner first waits for some flushes more, and for how many depends on the volume's age. So only its commits count here. */
+const killedAtCommit = (nth: number): Partial<Turn> => ({
+  stop: { call: IoCall.FLUSH, nth, mounting: false, inCommits: true },
 })
 const powerCut = (survivors: Survivors = NOTHING_SURVIVES): Partial<Turn> => ({
   end: End.POWER,
@@ -184,15 +188,13 @@ const withoutContents = (writes: number): Partial<Turn> => ({
 })
 /** The other way round, for the first commit of an owner. */
 const onlyChunkLost: Partial<Turn> = {
-  ...killedAtFlush(1),
+  ...killedAtCommit(0),
   ...powerCut(survive(Survival.EXCEPT, 0)),
 }
 /** An owner proves the last commit with four writes, then come its first contents, and then its mark. */
 const endsAtItsMark: Partial<Turn> = { stop: { call: IoCall.WRITE, nth: 5, mounting: false } }
 const leavesOut = turn([other, sync, unlinkOther, same], withoutContents(2))
 const comesAgain = turn([same], onlyChunkLost)
-/** The same for an owner that finds a commit to leave out. It flushes as often as flushes can be missing before its first commit. */
-const comesAgainAndProves = turn([same], { ...onlyChunkLost, ...killedAtFlush(APART + 1) })
 
 /** What a link says is in the log, so these make it long. */
 function links(count: number): readonly Op[] {
@@ -344,7 +346,7 @@ export const cases = {
   "commit-behind-adopted-commit": scenario(
     FIREFOX,
     turn([write, sync, write], killedAtFlush(2)),
-    turn([mkdir], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 2)) }),
+    turn([mkdir], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 2)) }),
   ),
   /** The flush fails, and the system forgets the bytes. The next mount shows them, and has nothing to save. */
   "sync-after-failed-flush": scenario(
@@ -363,7 +365,7 @@ export const cases = {
     FIREFOX,
     turn([write, sync].concat(settle), NEW_TREES),
     turn([mkdir, sync, rest, chmod, sync], { ...NEW_TREES, faults: [flushFails(3)] }),
-    turn([large], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 2)) }),
+    turn([large], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 2)) }),
   ),
   /** The record of a new tree arrives, but its write reports an error. */
   "root-write-fails-late": scenario(
@@ -375,20 +377,20 @@ export const cases = {
     }),
   ),
   /** A rejected commit stays in the log. The next one is lost, but wrote the same bytes to the same block. */
-  "rejected-commit-comes-back": scenario(FIREFOX, leavesOut, comesAgainAndProves),
+  "rejected-commit-comes-back": scenario(FIREFOX, leavesOut, comesAgain),
   /** The same with a commit of two chunks, one at the end of a segment and one in the next. */
   "rejected-long-commit-comes-back": scenario(
     FIREFOX,
     turn(longLog),
     turn([other, sync, ...links(LINKS_IN_REST), unlinkOther, same], withoutContents(4)),
-    comesAgainAndProves,
+    comesAgain,
   ),
   /** The machine stops when the rejected commit is wiped, but that is not flushed. */
   "wipe-is-lost": scenario(
     FIREFOX,
     leavesOut,
     turn([], { ...killedAtFlush(PROOF), ...powerCut() }),
-    comesAgainAndProves,
+    comesAgain,
   ),
   /** The tab goes there. The next mount finds nothing to reject. */
   "wipe-is-not-flushed": scenario(FIREFOX, leavesOut, turn([], killedAtFlush(PROOF)), comesAgain),
@@ -494,7 +496,7 @@ export const cases = {
     turn([write, sync, mkdir, sync, rest, chmod, sync], ONE_NEW_TREE),
     turn([large, sync], {
       ...cannotRead(1),
-      ...killedAtFlush(1),
+      ...killedAtCommit(0),
       ...powerCut(survive(Survival.ONLY, 1)),
     }),
     turn([read]),
@@ -597,7 +599,7 @@ export const cases = {
   "last-commit-names-a-free-block": scenario(
     CHROMIUM,
     turn([other, sync, unlinkOther, sync], refusedOnce),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([read]),
   ),
   /**
@@ -615,7 +617,7 @@ export const cases = {
   "refused-commit-leaves-one-file": scenario(
     CHROMIUM,
     turn([write, other, sync, unlinkOther, sync], refusedOnce),
-    turn([large], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([large], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([read]),
   ),
   /** The group gives a block up because its file got shorter. */
@@ -625,35 +627,35 @@ export const cases = {
       [threeBlocks, sync, op(OpKind.TRUNCATE, { path: "/b", length: BLOCK }), sync],
       refusedOnce,
     ),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([op(OpKind.READ, { path: "/b" })]),
   ),
   /** The group gives a block up because the same page got new contents. */
   "refused-commit-is-written-over": packed(
     CHROMIUM,
     turn([other, sync, meanwhile(other), sync], refusedOnce),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([op(OpKind.READ, { path: "/b" })]),
   ),
   /** The first file is deleted and another one written while the disk refuses the commit. One group has both. */
   "refused-commit-meets-another-file": packed(
     CHROMIUM,
     turn([other, sync, meanwhile(unlinkOther), meanwhile(write), sync], refusedOnce),
-    turn([large], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([large], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([read]),
   ),
   /** The same with one file, which is cut and written over. */
   "refused-commit-is-cut-and-written-over": packed(
     CHROMIUM,
     turn([threeBlocks, sync, meanwhile(cutOther), meanwhile(other), sync], refusedOnce),
-    turn([twoBlocks], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([twoBlocks], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([op(OpKind.READ, { path: "/b" })]),
   ),
   /** The file is deleted, but a program still has it open. So the group leaves its block in use, and the next owner frees it. */
   "refused-commit-has-an-open-file": packed(
     CHROMIUM,
     turn([other, keepOther, sync, unlinkOther, sync], refusedOnce),
-    turn([write], { ...killedAtFlush(1), ...powerCut(survive(Survival.EXCEPT, 0)) }),
+    turn([write], { ...killedAtCommit(0), ...powerCut(survive(Survival.EXCEPT, 0)) }),
     turn([write, sync, chmod, sync]),
     turn([read]),
   ),

@@ -16,6 +16,14 @@ export const youngVolumeRefused = {
   replace:
     "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
 }
+/** The browser stopped after two bytes of the very first record. */
+export const cutNameRefused: SuiteMutant = {
+  name: "piece-of-the-name-is-refused",
+  file: ROOT,
+  find: "  return isCut && record.subarray(1).every((word) => word === 0)\n",
+  replace: "  return isCut && false\n",
+  caughtBy: DiskCheck.OPENS,
+}
 /**
  * A new volume whose first tab ended before its first flush does not open then, after a power cut takes the last four. The
  * first flush of the next mount can be the first one that has the only record. About one of 1,900 seeds shows that.
@@ -48,7 +56,7 @@ export const FREED_BLOCK_USED: SuiteMutant = {
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
-export const GAP_NOT_TOLD: SuiteMutant = {
+const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: diskFile("segment-log.ts"),
   find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
