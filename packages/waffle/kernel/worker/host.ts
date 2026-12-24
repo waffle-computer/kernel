@@ -110,6 +110,11 @@ export const resumeJob = ({ companions }: Program): Job =>
 const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
 
+/** What a file turned out to be, and that compiled unless it was already. */
+interface Made {
+  readonly is: Program
+  readonly compiled: Compiled | undefined
+}
 /** A program that is read from the file which its process has open for that. */
 export interface ProgramFile {
   readonly handle: number
@@ -141,7 +146,7 @@ export abstract class Host implements Lifecycle {
   readonly core: RustCore | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
-  /** Those of the system image, by number. */
+  /** Those of the system image and those that the page vouches for, by number. */
   protected readonly programs = new Map<number, Program>()
   /** Those in files that users made, by the file and its version. The newest is last. */
   private readonly others = new Map<string, Program>()
@@ -219,17 +224,22 @@ export abstract class Host implements Lifecycle {
   }
   programOf(id: number): Program {
     let program = this.programs.get(id)
-    if (!program) this.programs.set(id, (program = new Program(this.image.entries[id]!.name, id)))
+    if (!program) this.programs.set(id, (program = new Program(this.image.nameOf(id), id)))
     return program
   }
   private programIn(key: string): Program {
     const known = this.others.get(key)
-    if (known) return known.same ?? known
+    if (known) return known.same ?? this.reviewed(known)
     const program = new Program(key, NONE)
     this.others.set(key, program)
     const [oldest] = this.others
     if (oldest && this.others.size > MOST_OTHERS && isSettled(oldest[1]))
       this.others.delete(oldest[0])
+    return program
+  }
+  /** A stranger that was refused may be one of those by now that the page vouches for. A saved workspace can have a copy of a program that the page installs later. */
+  private reviewed(program: Program): Program {
+    if (program.failure && this.image.vouched.count > program.vouched) program.failure = 0
     return program
   }
   /** What to compile for a file with these bytes. A copy of a program of the image is that program, which needs no check. */
@@ -328,10 +338,36 @@ export abstract class Host implements Lifecycle {
     const source = bytes.slice()
     void this.workOn(
       program,
-      (signal) => this.options.compile(program.id, source, this.options.checked, signal),
-      (compiled) => this.compiled(program, compiled),
+      (signal) => this.identify(program, source, signal),
+      ({ is, compiled }) => {
+        if (is !== program) program.same = is
+        if (compiled) this.compiled(is, compiled)
+      },
       (error) => this.refuse(program, error),
-    ).then(() => this.prepareFork(program))
+    ).then(() => this.prepareFork(program.same ?? program))
+  }
+  /** Finds out what a file is, and compiles it. `source` is this Worker's own copy, so what is compiled is what was compared. */
+  private async identify(
+    program: Program,
+    source: Uint8Array<ArrayBuffer>,
+    signal: AbortSignal,
+  ): Promise<Made> {
+    const is = await this.numbered(program, source)
+    if (is.module) return { is, compiled: undefined }
+    const compiled = await this.options.compile(is.id, source, this.options.checked, signal)
+    // The image has the bytes of its own programs, and other files may have changed when the first fork comes.
+    const isKept = compiled.fork !== undefined && is.id >= this.image.entries.length
+    return { is, compiled: isKept ? { ...compiled, source: shared(source) } : compiled }
+  }
+  /** What a file is, when the image has these bytes or the page vouches for them. */
+  private async numbered(program: Program, source: Uint8Array): Promise<Program> {
+    if (program.id !== NONE) return program
+    const { image } = this
+    const index = image.indexOf(source)
+    // Before the look, so that one that comes meanwhile counts as new.
+    program.vouched = image.vouched.count
+    const number = index === NONE ? await image.vouched.numberOf(source) : index
+    return number === NONE ? program : this.programOf(number)
   }
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
@@ -516,7 +552,7 @@ export abstract class Host implements Lifecycle {
 
   spawnThread(p: Task, argument: number): number {
     const { image } = p
-    // Other Workers know a program by its number in the system image.
+    // Other Workers know a program by its number.
     if (!image || image.number === NONE || image.program.id === NONE || !this.alone(image))
       return -EAGAIN
     p.threaded = true
@@ -757,9 +793,9 @@ export abstract class Host implements Lifecycle {
       (error) => this.noCompanion(program, error),
     )
   }
-  /** Only programs of the system image can fork. */
-  protected sourceOf({ id }: Program): Uint8Array<ArrayBuffer> {
-    return this.image.bytesOf(id).slice()
+  /** Only a program with a number can fork. */
+  protected sourceOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
+    return (source ?? this.image.bytesOf(id)).slice()
   }
   protected madeCompanion(program: Program, companion: WebAssembly.Module, file: number): void {
     if (!isMadeFor(program.module!, companion))
@@ -767,7 +803,7 @@ export abstract class Host implements Lifecycle {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
     this.canFork(program, program.companions.concat(companion))
-    const { id, module, first, again, shared, long, fork, outside, companions } = program
+    const { id, module, first, again, shared, long, fork, outside, companions, source } = program
     if (id === NONE) return
     this.options.share?.({
       id,
@@ -779,6 +815,7 @@ export abstract class Host implements Lifecycle {
       fork,
       outside,
       companions,
+      source,
     })
   }
   protected noCompanion(program: Program, error: unknown): void {
@@ -788,6 +825,7 @@ export abstract class Host implements Lifecycle {
   private canFork(program: Program, companions: readonly WebAssembly.Module[]): void {
     if (companions.length <= program.companions.length) return
     program.companions = companions
+    if (program.isWhole) program.source = undefined
     if (!program.isWhole) program.copies = new Set(companions.flatMap(copiesIn))
     if (program.id === NONE) return
     this.kernel.addModule(program.id, Job.Resume)
@@ -1052,7 +1090,7 @@ export abstract class Host implements Lifecycle {
     return (
       this.kernel.bell !== undefined &&
       id !== NONE &&
-      (this.options.lanes ?? []).includes(this.image.entries[id]!.name)
+      (this.options.lanes ?? []).includes(this.image.nameOf(id))
     )
   }
   private dirOf(p: Task, path: string): number {
@@ -1369,7 +1407,9 @@ export abstract class Host implements Lifecycle {
   }
   /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
   protected startCompiled(p: Task, program: Program): Image | undefined {
-    if (!program.module) this.failureOf(program)
+    const { same } = program
+    if (same) p.next = same
+    if (!(same ?? program).module) this.failureOf(program)
     if (!this.calls.gone(p)) return this.launch(p)
     p.next = undefined
     this.conclude(p, LEAVE)
@@ -1495,7 +1535,7 @@ export abstract class Host implements Lifecycle {
 
   /** Whether an image stands captured in a fork. */
   protected captured(image: Image): boolean {
-    // Only a program that can fork is asked, and none that a user made can.
+    // Only a program that can fork is asked, and none can that nobody vouches for.
     return (
       image.program.fork !== undefined &&
       image.place.seat.proc.over === undefined &&
@@ -1514,6 +1554,12 @@ export abstract class Host implements Lifecycle {
   }
 }
 
+/** One copy for all Workers. */
+function shared(bytes: Uint8Array): Uint8Array {
+  const all = new Uint8Array(new SharedArrayBuffer(bytes.length))
+  all.set(bytes)
+  return all
+}
 /** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
 function reasonOf(error: unknown): number {
   const { CompileError, LinkError } = WebAssembly

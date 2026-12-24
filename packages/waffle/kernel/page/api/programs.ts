@@ -19,7 +19,7 @@ import type {
 } from "../types/commands.ts"
 import { snapshotCommand } from "./command-options.ts"
 import { NotBuiltYet, refuse } from "./not-built.ts"
-import type { Page } from "./page.ts"
+import type { Page, Started } from "./page.ts"
 import type { OpenStreams, Outputs, Streams } from "./streams.ts"
 
 export type ProgramsApi = Pick<Runtime, "run" | "spawn">
@@ -101,9 +101,14 @@ class Command implements RunningCommand {
     this.stopping.abort()
   }
 
+  /** The programs of the page's options have their files then. */
+  private async ready(): Promise<Started> {
+    await this.page.installed
+    return this.page.started
+  }
   private async go(): Promise<CommandResult> {
     const { signal } = this.stopping
-    const started = await unless(signal, this.page.started)
+    const started = await unless(signal, this.ready())
     if (!started) return this.answer(null, nothingSaid())
     let streams: Streams
     try {

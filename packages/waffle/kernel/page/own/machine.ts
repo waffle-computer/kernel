@@ -7,16 +7,17 @@ import type { StartMachine } from "../api/page.ts"
 const SAVED = "opfs"
 const NAME = "waffle"
 
-export const startMachine: StartMachine = async ({ filesystem = {} }, onError) => {
+export const startMachine: StartMachine = async ({ filesystem = {} }, onError, supplier) => {
   const { storage, name = NAME } = filesystem
   const volume = storage === SAVED ? name : undefined
-  const system = await System.boot({ volume, onNeedsReload: onError })
+  const system = await System.boot({ volume, onNeedsReload: onError, supplier })
   const { kernel, files } = system
   return {
     kernel,
     files,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
+    bring: (...file) => system.pending.bringContents(...file),
     stop: () => system.stop(),
   }
 }
