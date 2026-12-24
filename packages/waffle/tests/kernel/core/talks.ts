@@ -8,6 +8,7 @@ import {
   Message,
   OptionLevel,
   SocketOption,
+  TIME_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
@@ -146,6 +147,27 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the client", told(client), "0,0,0")
     f.isWhole(h)
     isInRust(f, h, "getsockopt", "setsockopt", "connect")
+  },
+  "a time limit that is no time changes nothing"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { program } = talker
+    const [one] = talker.pair()
+    talker.limit(one, SocketOption.RCVTIMEO, 7000)
+    const sets = (seconds: bigint, micros: bigint, bytes = TIME_BYTES): number | undefined => {
+      program.view.setBigInt64(VALUE, seconds, true)
+      program.view.setBigInt64(VALUE + 8, micros, true)
+      const option = [OptionLevel.SOCKET, SocketOption.RCVTIMEO] as const
+      return talker.net("setsockopt", one, ...option, VALUE, bytes)
+    }
+    f.equal("a million microseconds", sets(0n, 1_000_000n), Errno.INVAL)
+    f.equal("less than none", sets(0n, -1n), Errno.INVAL)
+    f.equal("a second less than none", sets(-1n, 0n), Errno.INVAL)
+    f.equal("half of a time", sets(1n, 0n, TIME_BYTES / 2), Errno.INVAL)
+    f.equal("the limit", talker.option(one, SocketOption.RCVTIMEO), 7)
+    f.equal("the most microseconds", sets(1n, 999_999n), 0)
+    f.equal("the new limit", talker.option(one, SocketOption.RCVTIMEO), 2)
+    f.isWhole(h)
   },
   "connect waits for room at a listener that is full"(f) {
     const [h, client, server] = two(f)
@@ -445,6 +467,23 @@ const cases: Readonly<Record<string, Case>> = {
       const there = program.bytes.subarray(BUFFER + bytes, BUFFER + 2 * bytes)
       f.equal("how many are right", there.filter((it) => it === ONE).length, bytes)
     }
+    f.isWhole(h)
+  },
+  "a datagram without room is dropped whole"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [to, from] = [1, 2].map(() => talker.socket(Domain.INET4, SocketType.DGRAM)) as [
+      number,
+      number,
+    ]
+    talker.bind(to, inet(PORT))
+    const MUCH = 5 * STAGE_BYTES
+    f.equal("send", talker.sendTo(from, inet(PORT), ONE, MUCH), 0)
+    f.equal("send without room", talker.sendTo(from, inet(PORT), TWO, MUCH), 0)
+    f.equal("send of a little", talker.sendTo(from, inet(PORT), TWO), 0)
+    talker.receives(to, ONE, MUCH)
+    talker.receives(to, TWO, LITTLE)
+    f.equal("one more", talker.receive(to, LITTLE, Message.DONTWAIT), Errno.AGAIN)
     f.isWhole(h)
   },
   "a datagram for a port that nobody has comes back as an error"(f) {

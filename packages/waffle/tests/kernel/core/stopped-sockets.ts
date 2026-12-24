@@ -336,3 +336,5 @@ export const SOCKETS_KEEP_FIRST: readonly string[] = [
   "read of a socket in a thread that has to wait",
   "look into a socket in a thread that has to wait",
 ]
+/** TypeScript refuses these, so there they change nothing. */
+export const SOCKETS_ONLY_IN_RUST: readonly string[] = ["connect to nobody"]

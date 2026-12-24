@@ -123,7 +123,7 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => close(p, 0),
   },
-  "close the end of a pipe": { notInRust: true, prepare: (p) => pipe(p), call: (p) => close(p, 1) },
+  "close the end of a pipe": { prepare: (p) => pipe(p), call: (p) => close(p, 1) },
   "close what is not open": { call: (p) => close(p, NOBODY_HAS) },
   "read a file": { prepare: (p) => open(p, "/etc/passwd"), call: (p) => p.read(0, 5000) },
   "read a file into several pieces": {

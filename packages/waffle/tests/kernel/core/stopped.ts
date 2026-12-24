@@ -44,7 +44,12 @@ import {
 import { toRead, toWrite } from "./polling.ts"
 import { joinApp, pipe, poll, read, wait, waits, write } from "./programs.ts"
 import { eventsOf } from "./eventful.ts"
-import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets.ts"
+import {
+  SOCKET_ENDS,
+  SOCKET_STOPS,
+  SOCKETS_KEEP_FIRST,
+  SOCKETS_ONLY_IN_RUST,
+} from "./stopped-sockets.ts"
 import { Timing } from "./timers.ts"
 import { Watching } from "./watching.ts"
 
@@ -728,8 +733,9 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && KEEPS_FIRST.includes(name))
+    const quiet = stop.quiet ?? (!isInRust && SOCKETS_ONLY_IN_RUST.includes(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several }, durable, (world) =>
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, (world) =>
         eventsOf(world).epolls.audit(),
       )
       said.push(
