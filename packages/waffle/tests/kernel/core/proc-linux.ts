@@ -103,6 +103,19 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
     f.isWhole(look.h)
   },
+  "nobody can wait for a process or a group that no number names"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const ask = (kind: number, id: number): number | undefined =>
+      look.program.waitid(kind, id, WaitOption.EXITED | WaitOption.NOHANG)
+    for (const kind of [-1, 3, 4, 1000]) f.equal(`kind ${kind}`, ask(kind, child.pid), -Errno.INVAL)
+    for (const id of [0, -1, -child.pid])
+      f.equal(`process ${id}`, ask(WaitId.PID, id), -Errno.INVAL)
+    f.equal("group -1", ask(WaitId.PGID, -1), -Errno.INVAL)
+    f.equal("the own group", ask(WaitId.PGID, 0), 0)
+    f.equal("any, whatever the number says", ask(WaitId.ALL, -1), 0)
+    f.isWhole(look.h)
+  },
   "each thread has a name of its own and began when it was made"(f) {
     const look = new Look(f)
     const { h } = look

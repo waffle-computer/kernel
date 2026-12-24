@@ -496,7 +496,9 @@ fn wait_for(
     id: Pid,
     wait: Wait,
 ) -> Result<Option<Child>, Stop> {
-    let which = match which.ok_or(Refusal::NotHere)? {
+    let which = match which.ok_or(Errno::EINVAL)? {
+        WaitFor::Pid if id.0 <= 0 => return Err(Errno::EINVAL.into()),
+        WaitFor::Group if id.0 < 0 => return Err(Errno::EINVAL.into()),
         WaitFor::Pid => Which::Is(id),
         WaitFor::Group if id == Pid(0) => Which::OfGroup(me.process.group().get()),
         WaitFor::Group => Which::OfGroup(id),
