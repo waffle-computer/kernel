@@ -194,8 +194,8 @@ export const mutants: readonly DiskDefect[] = [
   {
     name: "tree-before-the-mark",
     file: DISK,
-    find: "      !this.isOurs ||\n      this.mustStartOver ||\n",
-    replace: "      this.mustStartOver ||\n",
+    find: "if (!isDue || !this.isOurs || ",
+    replace: "if (!isDue || ",
     caughtBy: DiskCheck.OPENS,
     foundIn: "visitor-writes-over-a-new-tree",
   },

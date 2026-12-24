@@ -11,6 +11,7 @@ import { Ending } from "../kernel/page/own/ending.ts"
 import { Notices } from "../kernel/page/own/notices.ts"
 import { PageProcess } from "../kernel/page/own/process.ts"
 import { PageStore } from "../kernel/page/own/store.ts"
+import { Supplies } from "../kernel/page/own/supplies.ts"
 import { Errno, VfsErrnoError } from "../vfs/errno.ts"
 import { memoryMachine } from "./memory-machine.ts"
 
@@ -59,7 +60,9 @@ interface Live extends Calls {
 }
 function liveOf(started: Started): Live {
   const ending = new Ending()
-  const page: Page = { options: {}, ending, started: Promise.resolve(started) }
+  const begun = Promise.resolve(started)
+  const supplies = new Supplies()
+  const page: Page = { options: {}, ending, started: begun, supplies, installed: begun }
   const { sync } = filesOf(page)
   const { root, reconcile } = rootedOf(page)
   const kill = (): Promise<void> => started.process.endPrograms()
