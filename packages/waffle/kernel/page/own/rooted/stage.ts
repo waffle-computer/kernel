@@ -56,9 +56,6 @@ export class Stage implements Candidate {
     await this.file.read(bytes, 0n)
     return bytes
   }
-  async size(): Promise<number> {
-    return (await this.file.stat()).size
-  }
   finish(): void {
     if (this.phase !== Phase.OPEN) throw wrong(this.phase)
     this.phase = Phase.WHOLE

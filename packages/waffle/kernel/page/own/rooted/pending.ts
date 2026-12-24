@@ -91,7 +91,6 @@ export async function fillPending(
   if (isDurable && !saving.keeps(folder.volume)) throw failure(StoreErrno.NOTSUP, HERE)
   const { handle, stat } = await new Search(parts, folder, file).find()
   await steps.using(handle, HERE, async () => {
-    if ((await stage.size()) !== stat.size) throw wrongContents()
     const bytes = await stage.contents()
     if (!isSameSource(await sourceOf(bytes), stat.source)) throw wrongContents()
     must(-Math.abs(await parts.bring(stat.row, stat.source, NEVER, { bytes })), HERE)

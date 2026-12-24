@@ -66,6 +66,9 @@ for (const { what, disk, isMounted } of PLACES)
       for (const wrong of [TEXT.slice(1), TEXT.toUpperCase(), ""])
         expect(await errnoOf(fill(root, file, wrong))).toBe(Errno.EIO)
       expect(await root.stat("tool")).toEqual(file)
+      // Whoever created this one was wrong about its size.
+      await root.createPending("longer", { ...(await optionsFor(TEXT)), size: 1n })
+      expect(await errnoOf(fill(root, await root.stat("longer"), TEXT))).toBe(Errno.EIO)
 
       const stage = await stageOf(root, TEXT)
       const other = { ino: file.ino, version: { ...file.version, content: "other" } }

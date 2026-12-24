@@ -1141,24 +1141,11 @@ if the guest later closes or renumbers the `/` preopen.
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
-- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
-  every name its pathname goes by. When `path_open` (with `O_PATH` too), `path_filestat_get`,
-  `runtime_fs.path_probe`, `runtime_fs.path_access`, `runtime_fs.path_statfs`, `exec`, `exec_access`
-  or a spawn finds a name missing, it asks the loader for these, in this order, until the lookup
-  finds something. Only then does it report the file missing or create it.
-  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
-     that is `/lib/libz.so`.
-  2. The name the last final link gives, with links to directories left as they are written:
-     `/lib/libz.so.1`.
-  3. The place without any link: `/usr/lib/libz.so.1`.
-  4. The pathname after each link followed, in that order: the link's target in place of the link,
-     then the names that were left. Here that adds `/usr/lib/libz.so`.
-
-  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
-  fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
-  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
-  and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
-  run for a name outside it.
+- A name that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is asked for where
+  the lookup has come to. Any lookup that misses a name in a lazy directory waits for the loader and
+  then looks again. Only then does it report the file missing or create it. Links have been
+  followed by then, so the loader hears of the place that they lead to, one name after another.
+  [Files awaiting content](vfs.md#files-awaiting-content) says which paths it is asked for.
 
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and

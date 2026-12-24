@@ -87,7 +87,7 @@ test("programs share one download, whatever name they use, and it stops with the
 })
 
 test("who waits goes on when somebody else has filled the file", async () => {
-  const { filesystem, program, root } = await withTool()
+  const { filesystem, program, root, lookNoMore } = await withTool()
   const signals: AbortSignal[] = []
   filesystem.servePending(async (_, signal) => {
     signals.push(signal)
@@ -95,6 +95,8 @@ test("who waits goes on when somebody else has filled the file", async () => {
   })
   const reading = program("cat", "/tool")
   await soon(() => signals.length === 1)
+  // It hears of that at once.
+  lookNoMore()
   await fill(root, await root.stat("tool"), TEXT)
   expect(await reading).toBe(TEXT)
   expect(signals.map(({ aborted }) => aborted)).toEqual([false])

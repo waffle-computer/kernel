@@ -39,6 +39,8 @@ export interface Reader extends Pick<Made, "pending"> {
   readonly files: Files
   /** What the program prints, or the name of its errno. A signal kills it. */
   readonly program: (what: What, path: string, signal?: AbortSignal) => Promise<string>
+  /** From then on the page no longer looks after downloads now and then. */
+  readonly lookNoMore: () => void
   /** How often programs have asked the page for something. */
   readonly questions: () => number
 }
@@ -74,7 +76,8 @@ export async function start(): Promise<Reader> {
   const { runtime, pending } = all
   // As the system does now and then.
   const looking = setInterval(() => pending.look(), 5)
-  runtime.onDispose(() => clearInterval(looking))
+  const lookNoMore = (): void => clearInterval(looking)
+  runtime.onDispose(lookNoMore)
   const program: Reader["program"] = async (what, path, signal) => {
     const command = runtime.spawn(PROGRAM, [what, path])
     signal?.addEventListener("abort", () => void command.kill())
@@ -84,7 +87,7 @@ export async function start(): Promise<Reader> {
   }
   const { filesystem } = runtime
   const open = (): number => all.files.orphansOf(PAGE_OWNER).length
-  const reader = { runtime, filesystem, pending, open, files: await own.promise, program, questions: () => asked.length }
+  const reader = { runtime, filesystem, pending, open, lookNoMore, files: await own.promise, program, questions: () => asked.length }
   made.push(reader)
   await filesystem.ready()
   return reader
