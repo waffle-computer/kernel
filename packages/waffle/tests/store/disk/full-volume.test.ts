@@ -10,7 +10,7 @@ import {
   type SharedStore,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
+import { NotWritten, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 
@@ -156,3 +156,95 @@ test.each([1, 17, 510, 525, 570].flatMap((seed) => [16, 100].map((most) => [seed
   },
   HANG_MS,
 )
+
+const MIB = 8
+/** The space of a file that has as much as it gets. */
+function wholeSpace(file: MemoryFile): Space {
+  const space = new Space(file)
+  expect(space.ensure(MIB * SEGMENT_BLOCKS)).toBe(Errno.NOSPC)
+  expect(space.segments).toBe(MIB)
+  return space
+}
+/** A log in two segments, two empty ones, and every second block free in all others. */
+function inPieces(space: Space): Space {
+  const others = space.segments - 4
+  for (let block = 1; block < others * SEGMENT_BLOCKS; block += 2)
+    if (!space.isUsed(block)) space.mark(block, 1)
+  space.takeSegment()
+  space.takeSegment()
+  expect(space.empty).toBe(2)
+  return space
+}
+
+test("contents leave a log the segment that it will need next", () => {
+  const space = wholeSpace(limited(MIB))
+  space.takeSegment()
+  const fill = (): void => {
+    for (;;) space.take(SEGMENT_BLOCKS)
+  }
+  expect(fill).toThrow(NotWritten)
+  expect(space.empty).toBe(3)
+})
+
+test("a tree takes single blocks before one of the last empty segments, also when nobody knows yet that the file can't grow", () => {
+  const file = limited(MIB)
+  file.truncate(MIB * SEGMENT)
+  const space = inPieces(new Space(file))
+  for (let i = 0; i < 100; i++) expect(space.takeForTree(16).count).toBe(1)
+  expect(space.empty).toBe(2)
+})
+
+test("a file that can't grow is not asked again for every block, and used as before once it can", () => {
+  const file = limited(MIB)
+  const space = inPieces(wholeSpace(file))
+  let asked = 0
+  file.truncate = (size) => {
+    asked++
+    MemoryFile.prototype.truncate.call(file, size)
+  }
+  for (let i = 0; i < 100; i++) expect(space.take(16).count).toBe(1)
+  expect(asked).toBe(0)
+  file.limit = 2 * MIB * SEGMENT
+  expect(space.ensure(3 * SEGMENT_BLOCKS)).toBe(0)
+  for (let i = 0; i < 40; i++) expect(space.take(16).count).toBe(16)
+})
+
+test("on a full volume a new tree is written only when that gives something back", () => {
+  const { store, disk } = mounted(limited(MIB), SIZES)
+  const big = open(store, "/big")
+  const page = new Uint8Array(PAGE).fill(1)
+  for (let i = 0; store.write(big, page, i * PAGE) === PAGE && store.sync() === 0;) i++
+  expect(disk.isRefusing).toBe(true)
+  const { checkpoints } = disk
+  for (let i = 0; i < 2 * SEGMENT_BLOCKS; i++) {
+    expect(store.chmod(ROOT_INO, "/big", i % 2 === 0 ? 0o600 : 0o644)).toBe(0)
+    expect(store.sync()).toBe(0)
+    while (disk.step());
+  }
+  // The log grows by a block each time.
+  expect(disk.checkpoints - checkpoints).toBeLessThanOrEqual(3)
+})
+
+test("while a volume takes more, all pages in memory and a tree in which everything is new still fit", () => {
+  const sizes: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 256 }
+  const { store, disk } = mounted(limited(MIB), sizes)
+  const names = Array.from({ length: 3900 }, (_, i) => `/a-name-of-some-length-${i}`)
+  for (const name of names) store.close(open(store, name))
+  expect(store.sync()).toBe(0)
+  disk.checkpointAt = 1
+  while (disk.step());
+  const { space, index } = disk.volume
+  expect(index.tree.nodes).toBeGreaterThan(150)
+  const h = open(store, "/big")
+  const page = new Uint8Array(PAGE).fill(1)
+  for (let i = 0; store.write(h, page, i * PAGE) === PAGE && !disk.isRefusing; i++) {
+    expect(store.sync()).toBe(0)
+    if (!disk.isRefusing) expect(space.free).toBeGreaterThan(sizes.pages + index.tree.nodes)
+    while (disk.step());
+  }
+  for (const name of names) expect(store.chmod(ROOT_INO, name, 0o600)).toBe(0)
+  expect(store.sync()).toBe(0)
+  while (disk.step());
+  expect(space.empty).toBeGreaterThanOrEqual(2)
+  expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+})
