@@ -2,7 +2,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
-import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
+import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
+import {
+  createRuntime,
+  runtimeAvailability,
+  startWith,
+} from "../../../../../kernel/page/api/start.ts"
+import { bytes, declareSharedMemoryPlatform } from "../../../../../memory/platform.ts"
+import { SharedMemoryAdmissionError } from "../../../../../memory/reservations.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
@@ -134,4 +141,57 @@ test("a runtime tells its time zone and its machine id at once", () => {
   const machineId = "0123456789abcdef0123456789abcdef"
   const { runtime } = startLater({ timezone: "Asia/Tokyo", filesystem: { machineId } })
   expect(runtime.filesystem).toMatchObject({ timezone: "Asia/Tokyo", machineId })
+})
+
+test("the memory that the page may have is what it says", () => {
+  const sharedMemory = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(1000),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
+  const { life } = startLater({ sharedMemory })
+  expect(() => life.memory.add(1001)).toThrow(SharedMemoryAdmissionError)
+})
+test("wrong words about it throw, and nothing has begun", () => {
+  const stages: string[] = []
+  let listening = 0
+  const view: PageView = {
+    isHidden: () => false,
+    isStoppedWhenHidden: () => false,
+    listen: () => {
+      listening++
+      return () => void listening--
+    },
+  }
+  const { signal } = new AbortController()
+  const wrong: Record<string, unknown> = {
+    filesystem: { storage: "opfs" },
+    workspaceOwnership: { signal },
+    onStartupStage: (stage: string) => stages.push(stage),
+    sharedMemory: {},
+  }
+  expect(() => createRuntime(wrong, () => Promise.resolve(machineOf()), view)).toThrow(/memory/i)
+  expect(listening).toBe(0)
+  expect(getEventListeners(signal, "abort")).toHaveLength(0)
+  expect(stages).toEqual([])
+  expect(runtimeAvailability().state).toBe("free")
+})
+test("a runtime ends while its page still loads what starts the Workers, and that starts nothing then", async () => {
+  const loading = Promise.withResolvers<Awaited<ReturnType<Parameters<typeof startWith>[0]>>>()
+  const runtime = createRuntime(
+    {},
+    startWith(() => loading.promise),
+  )
+  const waiting = reasonOf(runtime.filesystem.ready())
+  await runtime.dispose()
+  expect(String(await waiting)).toBe("Error: Runtime is disposed")
+  let starts = 0
+  loading.resolve({
+    startMachine: async () => {
+      starts++
+      return machineOf()
+    },
+  })
+  await Bun.sleep(1)
+  expect(starts).toBe(0)
 })

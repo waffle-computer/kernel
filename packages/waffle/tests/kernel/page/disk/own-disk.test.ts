@@ -23,6 +23,8 @@ import {
 import { mountedDisk, QuietWorker, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
+/** Longer than the page needs to begin its wait. */
+const QUIET_MS = 20
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => undefined,
@@ -134,12 +136,47 @@ test("a disk that fails at the end is not waited for", async () => {
   worker.say({ trouble: { code: "IO_ERROR", message: "device" } })
   expect(await closing).toBe(false)
 })
-test("a page that had given its volume away ends without it", async () => {
+test.each([0, Errno.NOSPC])(
+  "a page that had given its volume away ends without it, and knows whether that was saved: %p",
+  async (errno) => {
+    const w = words()
+    const disk = await mountedDisk()
+    letGo(w)
+    Atomics.store(w, Head.SYNC_ERRNO, errno)
+    setFileState(w, FileState.CLOSED)
+    expect(await disk.close(w, NEVER)).toBe(errno === 0)
+  },
+)
+/** The page has asked for its volume again, and then its runtime ends. */
+async function endWhileComingBack(from: FileState, limitMs = NEVER) {
   const w = words()
-  const disk = await mountedDisk()
-  setFileState(w, FileState.CLOSED)
-  expect(await disk.close(w, NEVER)).toBe(true)
-  expect(Atomics.load(w, Head.DISK_HOLD)).not.toBe(DiskHold.LET_GO)
+  const worker = new QuietWorker()
+  const disk = await mountedDisk(worker)
+  setFileState(w, from)
+  const closing = disk.close(w, limitMs)
+  await Bun.sleep(QUIET_MS)
+  return { w, worker, closing }
+}
+test.each([FileState.CLOSED, FileState.CLOSING])(
+  "a volume that is on its way back is waited for, and then saved. It was %p",
+  async (from) => {
+    const { w, closing } = await endWhileComingBack(from)
+    expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.KEEP)
+    setFileState(w, FileState.OPEN)
+    while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
+    setFileState(w, FileState.CLOSED)
+    expect(await closing).toBe(true)
+  },
+)
+test("a volume that somebody else has changed doesn't come back, and what the page had given away was saved", async () => {
+  const { w, worker, closing } = await endWhileComingBack(FileState.CLOSED)
+  setFileState(w, FileState.CHANGED)
+  worker.say({ trouble: { code: "OWNER_LOST", message: "somebody else wrote to it" } })
+  expect(await closing).toBe(true)
+})
+test("nobody waits for good for a volume that is on its way back", async () => {
+  const { closing } = await endWhileComingBack(FileState.CLOSED, 1)
+  expect(await closing).toBe(true)
 })
 test("a Worker tells that the disk moves only while the page waits for it, and not for each piece", () => {
   const w = words()

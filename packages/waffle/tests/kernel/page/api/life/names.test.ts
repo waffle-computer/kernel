@@ -4,9 +4,8 @@ import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
-import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import { type Files, newStat, ROOT_INO, StoreErrno as Errno, Volumes } from "../../../core.ts"
-import { machineOf } from "./machine.ts"
+import { machineOf, storeOf } from "./machine.ts"
 
 const ID = "0123456789abcdef0123456789abcdef"
 const OTHER_ID = "fedcba9876543210fedcba9876543210"
@@ -37,7 +36,7 @@ function statOf(files: Files, path: string) {
 
 test("the machine's name is written once, and again only when it is another one", async () => {
   const { files } = machineOf()
-  const store = new PageStore(files)
+  const store = storeOf(files)
   await nameMachine(store, ID)
   expect(textOf(await store.read(MACHINE_ID))).toBe(`${ID}\n`)
   const { stat } = statOf(files, MACHINE_ID)
@@ -50,7 +49,7 @@ test("the machine's name is written once, and again only when it is another one"
 test("a machine's name that is a directory is an error, not a second name", async () => {
   const { files } = machineOf()
   files.makeDirs(MACHINE_ID)
-  const failing = nameMachine(new PageStore(files), ID).then(
+  const failing = nameMachine(storeOf(files), ID).then(
     () => "named",
     () => "refused",
   )
@@ -72,7 +71,7 @@ test("the page's zone is a link, and nothing is loaded before somebody reads a z
   const source = stat.source.slice()
   const bytes = await zones.contents(source)
   expect(files.fillContents(stat.row, source, bytes)).toBe(0)
-  expect(await new PageStore(files).read(LOCALTIME)).toEqual(new Uint8Array(wanted))
+  expect(await storeOf(files).read(LOCALTIME)).toEqual(new Uint8Array(wanted))
   expect(read).toEqual([TOKYO])
 })
 test("a name that is no zone stays without a file, and so does one elsewhere", async () => {
@@ -100,7 +99,7 @@ test("zones and a link that somebody has put into the volume are kept", async ()
   await zonesIn(files)
   expect(linkOf(files)).toBe(own)
   expect(namesIn(files, ZONES)).toEqual(["Mine"])
-  expect(textOf(await new PageStore(files).read(LOCALTIME))).toBe("mine")
+  expect(textOf(await storeOf(files).read(LOCALTIME))).toBe("mine")
 })
 test("a page in another zone changes the link that a page has made", async () => {
   const { files } = machineOf()

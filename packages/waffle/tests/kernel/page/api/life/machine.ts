@@ -2,6 +2,8 @@
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
+import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
+import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import { Files, Kernel, kernelLayout, newMemory, PAGE_OWNER, SharedStore } from "../../../core.ts"
 
 const SIZES = { pages: 512, processes: 64 }
@@ -21,7 +23,9 @@ export function machineOf(stop: () => Promise<boolean> = () => Promise.resolve(t
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
-    prepare: () => Promise.resolve(),
     stop,
   }
 }
+/** The page's calls about these files, in a runtime that doesn't end. */
+export const storeOf = (files: Files): PageStore =>
+  new PageStore(files, new LastCalls(files.w, new AbortController().signal, 0))

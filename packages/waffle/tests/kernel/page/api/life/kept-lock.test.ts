@@ -1,6 +1,9 @@
 /** A Worker stands still while it has the kernel's lock, and the runtime ends. */
 import { expect, test } from "bun:test"
+import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { Head, Kernel, LOCK_WAITERS } from "../../../core.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { makeRuntime } from "../fake-worker.ts"
 
 /** Nobody else in these tests has this number. */
@@ -10,6 +13,7 @@ const PROGRAM = "/bin/sleep"
 const LAST_TRY_MS = 100
 const LOOK_MS = 200
 const NO_STREAMS = { stdin: "closed", stdout: "closed", stderr: "closed" } as const
+const KEPT = "somebody keeps the lock"
 const ENDED = "Error: Runtime was disposed while running a command"
 
 /** The lock of a runtime, which somebody can keep for good. */
@@ -28,19 +32,27 @@ class KeptLock {
     return (Atomics.load(this.words, Head.LOCK) & LOCK_WAITERS) !== 0
   }
 }
-async function runtimeWithLock() {
+/** `atOnce` keeps it before the page has made its first call. */
+async function startWithLock(options: RuntimeOptions, atOnce = false) {
   const { promise, resolve } = Promise.withResolvers<KeptLock>()
   const programs = { [PROGRAM]: ({ sleep }: { sleep(): Promise<never> }) => sleep() }
-  const made = makeRuntime(programs, {}, async (memory, at) => {
+  const made = makeRuntime(programs, options, async (memory, at) => {
     const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    resolve(new KeptLock(new Kernel(memory, at, HOLDER), words))
+    const lock = new KeptLock(new Kernel(memory, at, HOLDER), words)
+    if (atOnce) lock.keep()
+    resolve(lock)
   })
-  await made.runtime.filesystem.ready()
   return { ...made, lock: await promise }
+}
+async function runtimeWithLock(options: RuntimeOptions = {}) {
+  const made = await startWithLock(options)
+  await made.runtime.filesystem.ready()
+  return made
 }
 async function endsInVain({ runtime, lock }: Awaited<ReturnType<typeof runtimeWithLock>>) {
   expect(await lock.isAskedFor()).toBe(true)
-  await expect(runtime.dispose()).rejects.toThrow("somebody keeps the lock")
+  // Not `rejects`: that holds up the whole run when the end never comes.
+  expect(await runtime.dispose().catch(String)).toContain(KEPT)
   await Bun.sleep(LAST_TRY_MS)
   expect(await lock.isAskedFor()).toBe(false)
 }
@@ -62,10 +74,43 @@ test("nor does a command that was to get its pipes", async () => {
   await endsInVain(made)
   expect(await end).toBe(ENDED)
 })
-test("nor does one that was to open its program", async () => {
+test("nor does one that was to start without any", async () => {
   const made = await runtimeWithLock()
   made.lock.keep()
   const end = made.runtime.run(PROGRAM, [], NO_STREAMS).catch(String)
   await endsInVain(made)
   expect(await end).toBe(ENDED)
+})
+
+/** So long a call about a file waits for the lock at the end. */
+const IMPATIENT: RuntimeOptions = { filesystem: { shutdownTimeoutMs: 100 } }
+const errnoOf = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
+
+test("a hook that needs a file is told that it can't have it, and the page is free again", async () => {
+  const { runtime, lock } = await runtimeWithLock(IMPATIENT)
+  const seen: unknown[] = []
+  for (const name of ["x", "y"])
+    runtime.onDispose(async () => {
+      seen.push(await runtime.filesystem.writeFile(`/tmp/${name}`, name).catch(errnoOf))
+    })
+  lock.keep()
+  expect(await runtime.dispose().catch(String)).toContain(KEPT)
+  expect(seen).toEqual([Errno.ECANCELED, Errno.ECANCELED])
+  expect(runtimeAvailability().state).toBe("free")
+})
+test("a call about a file that was open already is answered too, and asks no more for the lock", async () => {
+  const made = await runtimeWithLock(IMPATIENT)
+  made.lock.keep()
+  const reading = made.runtime.filesystem.readText("/tmp/x").catch(errnoOf)
+  await endsInVain(made)
+  expect(await reading).toBe(Errno.ECANCELED)
+})
+test("a start that waits for the lock ends with its runtime, and asks no more for it", async () => {
+  const { runtime, lock } = await startWithLock(IMPATIENT, true)
+  const starting = runtime.filesystem.ready().catch(String)
+  expect(await lock.isAskedFor()).toBe(true)
+  await runtime.dispose()
+  expect(await starting).toBe("Error: Runtime is disposed")
+  await Bun.sleep(LAST_TRY_MS)
+  expect(await lock.isAskedFor()).toBe(false)
 })

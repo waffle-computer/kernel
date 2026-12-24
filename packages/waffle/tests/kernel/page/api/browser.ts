@@ -2,10 +2,11 @@
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { commandCases } from "./commands/cases.ts"
 import { lifeCases } from "./life/cases.ts"
+import { endCases } from "./life/end-cases.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
-  life: lifeCases,
+  life: lifeCases.concat(endCases),
 }
 const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
