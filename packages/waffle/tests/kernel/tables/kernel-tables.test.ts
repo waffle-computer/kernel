@@ -29,7 +29,8 @@ test("every changed number changes the version of the tables", () => {
   const [name, value] = Object.entries(first.values).find(
     (entry): entry is [string, number] => typeof entry[1] === "number",
   )!
-  const changed = { ...first, values: { ...first.values, [name]: value + 1 } }
+  // So far that no other name has that word.
+  const changed = { ...first, values: { ...first.values, [name]: value + 1_000 } }
   expect(versionOf([changed as Numbers].concat(rest))).not.toBe(versionOf(NUMBERS))
 })
 test("fields of a row become bytes, and names become Rust's", () => {
