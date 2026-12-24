@@ -172,7 +172,7 @@ class Files extends Scene {
       program.list([BUFFER, dice.rarely(3) ? 1 + dice.below(8) : 1 + dice.below(400)])
       const errno = program.read(this.fd)
       this.equal(`${what}: errno`, errno, size < 0 ? -size : 0)
-      count = errno === 0 ? program.moved : 0
+      count = errno === 0 ? (program.moved ?? 0) : 0
       words[G.Idle] = words[G.Idle]! + 5000
       for (const row of this.rows()) {
         kernel.setProc(row, P.Cpu, (kernel.proc(row, P.Cpu) + 100_000) & 0x3fff_ffff)
