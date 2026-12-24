@@ -1,6 +1,5 @@
 /** `filesystem.root()`: open files, links, locks, and files that are replaced in one step. */
 import type { RuntimeFilesystem } from "../types/files.ts"
-import { notBuiltLater } from "./not-built.ts"
 import type { Page } from "./page.ts"
 import type { Rooted } from "./rooted/start.ts"
 
@@ -23,6 +22,6 @@ export function rootedOf({ ending, started }: Page): RootedApi {
   }
   return {
     root: async (path, options) => (await running()).root(path, options),
-    reconcile: notBuiltLater("filesystem.reconcile"),
+    reconcile: async (volume, operation) => (await running()).reconcile(volume, operation),
   }
 }

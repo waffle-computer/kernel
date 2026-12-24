@@ -98,6 +98,10 @@ export class Folder {
   get volume(): number {
     return this.start.volume
   }
+  /** The number of its directory. */
+  get ino(): number {
+    return this.start.ino
+  }
   async close(): Promise<void> {
     if (this.state === "closed") return
     this.state = "closed"

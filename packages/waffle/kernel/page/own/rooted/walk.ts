@@ -14,8 +14,15 @@ import { ROOT } from "../files/rights.ts"
 const Most = { LINKS: 40, LINK_TEXT: 16 * 1024 } as const
 const HERE = "."
 const UP = ".."
-/** The mode of a directory that not only its owner can change. */
-const WRITABLE_BY_OTHERS = 0o022
+/** Bits of a directory's mode. */
+const Mode = {
+  /** Not only its owner can change it. */
+  WRITABLE_BY_OTHERS: 0o022,
+  /** Whoever has both can change its names. The owner's bits come first, then the group's. */
+  CHANGE: 0o3,
+  OWNER_SHIFT: 6,
+  GROUP_SHIFT: 3,
+} as const
 
 export const Links = {
   /** One that begins with a slash begins at the folder. */
@@ -186,8 +193,24 @@ export class Walk {
     const parent = newStat()
     const errno = files.stat(this.directory, HERE, false, parent)
     if (errno < 0) return errno
-    return parent.uid !== ROOT || (parent.mode & WRITABLE_BY_OTHERS) !== 0 ? USER : ROOT
+    return parent.uid !== ROOT || (parent.mode & Mode.WRITABLE_BY_OTHERS) !== 0 ? USER : ROOT
   }
+  /** For a change that root makes in the end: 0 when `user` could make it too, or an errno. */
+  mayChangeNames(): number {
+    const { files, user } = this
+    if (user === ROOT) return 0
+    const parent = newStat()
+    const errno = files.stat(this.directory, HERE, false, parent)
+    if (errno < 0) return errno
+    const { CHANGE } = Mode
+    return ((parent.mode >> shiftFor(user, parent)) & CHANGE) === CHANGE ? 0 : -StoreErrno.ACCES
+  }
+}
+
+/** Where in a mode the bits for somebody begin. Users have a group of their own with the same number. */
+function shiftFor(user: number, { uid, gid }: StoreStat): number {
+  if (user === uid) return Mode.OWNER_SHIFT
+  return user === gid ? Mode.GROUP_SHIFT : 0
 }
 
 const stepsOf = (path: string): string[] => path.split("/").filter(Boolean).reverse()

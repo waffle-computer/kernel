@@ -36,6 +36,7 @@ export class Session {
   async end(): Promise<void> {
     this.isOver = true
     await this.steps.end()
-    await Promise.allSettled(Array.from(this.open, (what) => this.close(what)))
+    // The youngest first, because it may need one that was there before it.
+    for (const what of Array.from(this.open).reverse()) await this.close(what).catch(() => {})
   }
 }

@@ -1,0 +1,219 @@
+/**
+ * Where new files wait for their names, and what is remembered of those that have got them. Every volume has one such
+ * directory at its root, because a file can only be moved inside its volume. Only root can look into it.
+ *
+ * A file is whole before it gets its name, and it gets that in one change. Just before, a record says what will be. It is a
+ * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
+ * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
+ */
+import {
+  FIRST_VOLUME,
+  type Files,
+  FileType,
+  MountField,
+  mountRow,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+  StoreErrno,
+  type StoreStat,
+} from "../../../core.ts"
+import type { EntryVersion } from "../../types/rooted.ts"
+import { ROOT } from "../files/rights.ts"
+import { must, type Steps } from "../files/steps.ts"
+
+const NAME = ".waffle-replace"
+const Kind = { FILE: "s", RECORD: "r" } as const
+/** Says that there have been more records than are here. */
+const FORGOTTEN = "forgotten"
+/** The oldest record goes when there is another one. */
+const MOST_RECORDS = 256
+const Mode = { OWN: 0o700, OTHERS: 0o077, CREATED: 0o777, REST: 0o7000 } as const
+const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
+/** Nobody hears of a file that has no name yet. */
+const NEW_FILE =
+  OpenFlag.READ |
+  OpenFlag.WRITE |
+  OpenFlag.CREAT |
+  OpenFlag.EXCL |
+  OpenFlag.NOFOLLOW |
+  OpenFlag.QUIET
+
+/** What a request did, or is about to do. */
+export interface Receipt {
+  /** Counts the records. */
+  readonly order: number
+  /** Stands for all that was asked. */
+  readonly request: string
+  /** Its name in here, as long as it waits. */
+  readonly file: string
+  readonly version: EntryVersion
+}
+/** The name of an entry can have any character, so it comes last. */
+const textOf = ({ order, request, file, version }: Receipt): string =>
+  [order, request, file, version.file, version.content, version.metadata, version.entry].join("\n")
+function receiptOf(text: string): Receipt | undefined {
+  const [order, request, file, identity, content, metadata, ...entry] = text.split("\n")
+  if (!request || !file || !identity || !content || !metadata) return undefined
+  const version = { file: identity, content, metadata, entry: entry.join("\n") }
+  return { order: Number(order), request, file, version }
+}
+
+const isOwn = ({ type, uid, mode }: StoreStat): boolean =>
+  type === FileType.DIR && uid === ROOT && (mode & Mode.OTHERS) === 0
+const anyName = (): string => crypto.randomUUID()
+
+/** The directory at the root of a volume. */
+const rootOf = (files: Files, volume: number): number =>
+  volume === FIRST_VOLUME ? ROOT_INO : files.w[mountRow(volume) + MountField.ROOT]!
+
+/** Opens the directory, which it makes when there is none. Nothing when the name belongs to somebody else. */
+async function openAt(steps: Steps, root: number, name: string): Promise<number | undefined> {
+  const { files } = steps
+  const found = newStat()
+  let isMissing = false
+  const look = (): number => {
+    files.actFor(ROOT, ROOT)
+    const errno = files.stat(root, name, false, found)
+    isMissing = errno === -StoreErrno.NOENT
+    if (isMissing) return ROOT
+    return errno < 0 || isOwn(found) ? errno : -StoreErrno.EXIST
+  }
+  const change = (): number =>
+    isMissing ? files.mkdir(root, name, Mode.OWN) : files.open(root, name, DIRECTORY, 0)
+  const handle = await steps.inOneHold(look, change)
+  if (handle === -StoreErrno.EXIST) return undefined
+  return must(handle, name) || openAt(steps, root, name)
+}
+
+export class Area {
+  private readonly records = new Map<string, Receipt>()
+  private last = 0
+  /** Whether there may have been a record that is not here. */
+  hasForgotten = false
+
+  private constructor(
+    private readonly steps: Steps,
+    private readonly handle: number,
+    /** The row of the directory. It stays, whatever happens to the name, as long as this is open. */
+    readonly row: number,
+  ) {}
+
+  static async open(steps: Steps, volume: number): Promise<Area> {
+    const root = rootOf(steps.files, volume)
+    // Programs may change the root of some volumes, such as `/tmp`. None of those is there after the page.
+    const handle =
+      (await openAt(steps, root, NAME)) ?? (await openAt(steps, root, `${NAME}-${anyName()}`))
+    const area = new Area(
+      steps,
+      must(handle ?? -StoreErrno.EXIST, NAME),
+      steps.files.inoOf(handle!),
+    )
+    try {
+      await area.load()
+    } catch (error) {
+      await area.close()
+      throw error
+    }
+    return area
+  }
+  async close(): Promise<void> {
+    await this.steps.step(NAME, () => this.steps.files.close(this.handle))
+  }
+  /** Whether it still has a name. */
+  async isThere(): Promise<boolean> {
+    return (await this.steps.statOpen(this.handle, NAME)).nlink > 0
+  }
+
+  /** Finds what was done before, and takes away what was begun. */
+  private async load(): Promise<void> {
+    const names = await this.names()
+    const waiting = new Set(names.filter((name) => name.startsWith(Kind.FILE)))
+    const done: [string, Receipt][] = []
+    for (const name of names.filter((each) => each.startsWith(Kind.RECORD))) {
+      const receipt = await this.read(name)
+      if (receipt && !waiting.has(receipt.file)) done.push([name.slice(1), receipt])
+      // Before its file: a record without one would say that all went well.
+      else await this.remove(name)
+    }
+    for (const name of waiting) await this.remove(name)
+    done.sort(([, one], [, other]) => one.order - other.order)
+    for (const [id, receipt] of done) this.records.set(id, receipt)
+    this.last = done.at(-1)?.[1].order ?? 0
+    this.hasForgotten = names.includes(FORGOTTEN)
+  }
+  private async names(): Promise<string[]> {
+    const { files } = this.steps
+    let names: string[] = []
+    await this.steps.step(NAME, () => {
+      names = []
+      return files.readdir(this.handle, 0, (name) => names.push(name) > 0)
+    })
+    return names
+  }
+  private async read(name: string): Promise<Receipt | undefined> {
+    let text = ""
+    await this.steps.step(name, () => {
+      const target = this.steps.files.readlink(this.row, name)
+      if (typeof target === "number") return target
+      text = target
+      return 0
+    })
+    return receiptOf(text)
+  }
+
+  // New files
+
+  async createFile(mode: number): Promise<{ readonly name: string; readonly handle: number }> {
+    const { row, steps } = this
+    const { files } = steps
+    const name = Kind.FILE + anyName()
+    const handle = await steps.step(name, () =>
+      files.open(row, name, NEW_FILE, mode & Mode.CREATED),
+    )
+    if ((mode & Mode.REST) !== 0) await steps.step(name, () => files.chmodOpen(handle, mode))
+    return { name, handle }
+  }
+  async createLink(target: string): Promise<string> {
+    const name = Kind.FILE + anyName()
+    await this.steps.step(target, () => this.steps.files.symlink(target, this.row, name))
+    return name
+  }
+  /** Nothing happens when it is not here any more. */
+  async remove(name: string): Promise<void> {
+    const errno = await this.steps.attempt(() => this.steps.files.unlink(this.row, name))
+    if (errno !== -StoreErrno.NOENT) must(errno, name)
+  }
+
+  // Records, by what stands for their operation
+
+  get(id: string): Receipt | undefined {
+    return this.records.get(id)
+  }
+  /** One for which there is room. It counts once it is written and its file has moved. */
+  async newReceipt(request: string, file: string): Promise<Omit<Receipt, "version">> {
+    if (this.records.size >= MOST_RECORDS) await this.forgetOldest()
+    return { order: ++this.last, request, file }
+  }
+  private async forgetOldest(): Promise<void> {
+    const { files } = this.steps
+    const [oldest] = this.records.keys()
+    if (!this.hasForgotten)
+      await this.steps.step(FORGOTTEN, () => files.symlink(FORGOTTEN, this.row, FORGOTTEN))
+    this.hasForgotten = true
+    this.records.delete(oldest!)
+    await this.remove(Kind.RECORD + oldest!)
+  }
+  /** Inside a hold of the lock, as root. */
+  write(id: string, receipt: Receipt): number {
+    return this.steps.files.symlink(textOf(receipt), this.row, Kind.RECORD + id)
+  }
+  /** Nothing has come of it. */
+  async takeBack(id: string): Promise<void> {
+    await this.remove(Kind.RECORD + id)
+  }
+  /** Its file has the name. */
+  keep(id: string, receipt: Receipt): void {
+    this.records.set(id, receipt)
+  }
+}

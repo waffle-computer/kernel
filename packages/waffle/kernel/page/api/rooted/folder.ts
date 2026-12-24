@@ -1,7 +1,7 @@
 /** `RootedFilesystem`, as the page hands it out. */
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import type { Folder } from "../../own/rooted/folder.ts"
-import { OpenedFile, type OpenedParts, openIn } from "../../own/rooted/opened.ts"
+import { OpenedFile, openIn } from "../../own/rooted/opened.ts"
 import { Listing, Revision } from "../../own/rooted/reading.ts"
 import { Removal } from "../../own/rooted/removal.ts"
 import type { Session } from "../../own/rooted/session.ts"
@@ -18,11 +18,11 @@ import {
   versionOf,
 } from "./input.ts"
 import { openFileOf, readerOf } from "./open-file.ts"
+import { type PublishingParts, publishingOf, reconciled } from "./publishing.ts"
 import { kindOf, pathStat, syncResult } from "./views.ts"
 
 /** What the folders of one runtime share. */
-export interface Shared extends OpenedParts {
-  readonly session: Session
+export interface Shared extends PublishingParts {
   /** Whose folder is whose. */
   readonly folders: WeakMap<RootedFilesystem, Folder>
 }
@@ -156,11 +156,9 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
       call(async () => readerOf(session, await Revision.open(shared, folder, pathOf(path)))),
     createPending: notBuiltLater("RootedFilesystem.createPending"),
     fillPending: notBuiltLater("RootedFilesystem.fillPending"),
-    stageFile: notBuiltLater("RootedFilesystem.stageFile"),
-    replaceFile: notBuiltLater("RootedFilesystem.replaceFile"),
     replaceContent: notBuiltLater("RootedFilesystem.replaceContent"),
-    replaceSymlink: notBuiltLater("RootedFilesystem.replaceSymlink"),
-    reconcile: notBuiltLater("RootedFilesystem.reconcile"),
+    ...publishingOf(shared, folder),
+    reconcile: (operation) => call(() => reconciled(shared, volume, operation)),
   }
   folders.set(rooted, folder)
   return rooted

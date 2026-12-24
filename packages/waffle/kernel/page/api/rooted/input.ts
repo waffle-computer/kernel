@@ -10,13 +10,14 @@ import type { BytePath, EntryVersion, OpenOptions, RootOptions } from "../../typ
 const Default = {
   DIRECTORY_MODE: 0o777,
   FILE_MODE: 0o666,
+  STAGE_MODE: 0o644,
   PAGE_ENTRIES: 128,
   READ_BYTES: 1024 * 1024,
 } as const
 const Most = { MODE: 0o7777, PAGE_ENTRIES: 256, READ_BYTES: 64 * 1024 * 1024 } as const
 const NUL = "\0"
 
-const wrong = (why: string, errno: ErrnoCode = Errno.EINVAL): VfsErrnoError =>
+export const wrong = (why: string, errno: ErrnoCode = Errno.EINVAL): VfsErrnoError =>
   new VfsErrnoError(errno, why)
 
 /** The path as the store has it, one character for each byte. */
@@ -26,8 +27,12 @@ export function pathOf(path: BytePath): string {
   if (name.includes(NUL)) throw wrong("Pathname contains a zero byte")
   return name
 }
+/** Others can change what is in shared memory while a call runs. */
+export function mustBeOwn(bytes: Uint8Array): void {
+  if (!(bytes.buffer instanceof ArrayBuffer)) throw wrong("Bytes in shared memory can change")
+}
 function textOf(bytes: Uint8Array): string {
-  if (!(bytes.buffer instanceof ArrayBuffer)) throw wrong("A path in shared memory can change")
+  mustBeOwn(bytes)
   return Array.from(bytes, (byte) => String.fromCharCode(byte)).join("")
 }
 export const bytesOf = (name: string): Uint8Array<ArrayBuffer> =>
@@ -37,6 +42,8 @@ export function modeOf(mode: number): number {
   if (Number.isInteger(mode) && mode >= 0 && mode <= Most.MODE) return mode
   throw wrong(`A mode must be between 0 and 0o7777, not ${mode}`)
 }
+/** Of a file that gets its name when it is whole. It is as the caller says, bit for bit. */
+export const stageMode = (mode: number = Default.STAGE_MODE): number => modeOf(mode)
 export const directoryMode = (mode: number = Default.DIRECTORY_MODE): number => modeOf(mode)
 
 export function linksOf({ symlinks, absoluteSymlinks }: RootOptions): Links {
