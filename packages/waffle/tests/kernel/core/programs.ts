@@ -214,8 +214,8 @@ export const resize = (h: Hand, fd: number, size: number): number =>
   made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
 export const truncate = (h: Hand, path: string, size: number): number =>
   made(h, FS, "path_truncate", AT_CWD, ...text(h, 0, path), BigInt(size))
-export const readlink = (h: Hand, path: string): number =>
-  made(h, WASI, "path_readlink", AT_CWD, ...text(h, 0, path), BUFFER, BUFFER_BYTES, OUT)
+export const readlink = (h: Hand, path: string, from: number = AT_CWD): number =>
+  made(h, WASI, "path_readlink", from, ...text(h, 0, path), BUFFER, BUFFER_BYTES, OUT)
 export const save = (h: Hand, fd: number): number => made(h, WASI, "fd_sync", fd)
 export const saveAll = (h: Hand): number => made(h, FS, "sync")
 /** Lists what is behind `cookie`. */

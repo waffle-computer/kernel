@@ -273,8 +273,10 @@ const readdir: Make = (now) => {
   const room = Math.min(now.dice.of(LENGTHS), GUEST_PAGES * PAGE - BUFFER)
   return call(now, "readdir", [now.fd, BUFFER, room, now.dice.of([0, 0, 1, 2, 5, 30]), OUT])
 }
+/** Of an empty path Rust says that it leads nowhere, as Linux does, unless a link is open there. */
 const readlink: Make = (now) => {
   const { dice, directory, path } = now
+  if (path === "") return stat(now)
   const args = [directory, PATH, path.length, BUFFER, dice.of([5, 100, PAGE]), OUT]
   return call(now, "readlink", args, path, putText(path))
 }

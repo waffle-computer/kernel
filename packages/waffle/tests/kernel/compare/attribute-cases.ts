@@ -471,7 +471,6 @@ export const ATTRIBUTE_CASES: Cases = {
   "read nothing of a link": { call: (p) => readlink(p, "/l1", 0) },
   "read a file as a link": { call: (p) => readlink(p, "/open/a") },
   "read no link": { call: (p) => readlink(p, "/open/none") },
-  "read a link without a name": { notInRust: true, call: (p) => readlink(p, "") },
   // ---- Saving ----
   "save a file": { prepare: (p) => file(p, 100), call: (p) => p.call("fd_sync", 0) },
   "save the bytes of a file": {

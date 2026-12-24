@@ -15,7 +15,7 @@ use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, Signal, SignalSet};
 use ground::word::{OrZero, Word};
 
-const AT_CWD: i32 = -2;
+pub const AT_CWD: i32 = -2;
 const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.

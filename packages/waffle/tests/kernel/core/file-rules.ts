@@ -12,6 +12,7 @@ import { coreFile } from "./files.ts"
 import { type Cases, runCases } from "./findings.ts"
 import {
   access,
+  bytesOf,
   chmod,
   fchmod,
   fill,
@@ -22,6 +23,7 @@ import {
   moved,
   placeless,
   read,
+  readlink,
   rename,
   resize,
   rmdir,
@@ -256,6 +258,23 @@ const cases: Cases = {
       const changes = differences(tables, tablesOf(h.world), true)
       f.equal(`what is different after ${what}`, changes.join(), "")
     }
+    f.isWhole(h)
+  },
+  "a link that is open can be read by its descriptor"(f) {
+    const h = new Hand(false)
+    symlink(h, "/open/none", "/open/way")
+    const fd = h.open("/open/way", { flags: Open.PATH, nofollow: true })
+    const text = (): string => new TextDecoder().decode(bytesOf(h))
+    f.equal("the link", readlink(h, "", fd), 0)
+    f.equal("its text", text(), "/open/none")
+    unlink(h, "/open/way")
+    f.equal("without a name", readlink(h, "", fd), 0)
+    f.equal("its text then", text(), "/open/none")
+    const { BADF, INVAL, NOENT } = Errno
+    f.equal("a file", readlink(h, "", h.open("/open/a")), NOENT)
+    f.equal("where the program is", readlink(h, ""), NOENT)
+    f.equal("nothing open", readlink(h, "", NOTHING_OPEN), BADF)
+    f.equal("a file by its name", readlink(h, "/open/a"), INVAL)
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

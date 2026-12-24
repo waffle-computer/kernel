@@ -1,6 +1,6 @@
 //! What a directory has in it, and what a link says. Both go over the stage.
 use crate::attributes::inode_behind;
-use crate::calls::{Caller, Given, begin, with_paths};
+use crate::calls::{AT_CWD, Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
 use crate::path::{Miss, above, lay_out_link, size_of_link};
 use crate::stat::Head64;
@@ -237,7 +237,7 @@ impl Small for TextBytes {
         self.0
     }
 }
-/// `readlink`. The text is on the stage then.
+/// `readlink`. The text is on the stage then. With an empty path `directory` is the link.
 #[unsafe(no_mangle)]
 pub extern "C" fn readlink(
     caller: u32,
@@ -249,14 +249,14 @@ pub extern "C" fn readlink(
     c: v128,
     d: v128,
 ) -> Answer {
-    // An empty path means a link that is open itself, which is in `/proc`.
-    if bytes == 0 {
-        return Refusal::NotHere.into();
-    }
     let given = Given::new(directory, false, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
-            let link = find(locked.quiet(), given.by(me)?)?;
+            let link = if bytes == 0 {
+                link_at(me, directory)?
+            } else {
+                find(locked.quiet(), given.by(me)?)?
+            };
             if !link.row().mode().get().is(FileType::Link) {
                 return Err(Errno::EINVAL.into());
             }
@@ -268,4 +268,22 @@ pub extern "C" fn readlink(
             Ok(TextBytes(bytes))
         })
     })
+}
+/// The link that `O_PATH` opened itself. An empty path means that one. Linux finds nothing there when it is no link.
+#[inline(always)]
+fn link_at(me: Caller, fd: i32) -> Result<InodeId, Refusal> {
+    if fd == AT_CWD {
+        return Err(Errno::ENOENT.into());
+    }
+    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+    match Behind::of(file.kind().get()) {
+        Behind::Store => {}
+        Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ENOENT.into()),
+        Behind::Elsewhere => return Err(Refusal::NotHere),
+    }
+    let inode = inode_behind(file)?;
+    if !inode.row().mode().get().is(FileType::Link) {
+        return Err(Errno::ENOENT.into());
+    }
+    Ok(inode)
 }
