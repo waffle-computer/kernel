@@ -7,6 +7,7 @@ import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
 import {
   type BlockingImport,
+  clearSeat,
   type Placement,
   promisedWaits,
   type Seat,
@@ -94,6 +95,7 @@ class Runner {
   /** Who waits for the program's signal handlers, the innermost last. */
   readonly handling: ((flags: number) => void)[] = []
   task: Task | undefined
+  seat: Seat<Task> | undefined
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
   served: readonly (Served | undefined)[] = []
@@ -154,23 +156,12 @@ export class LaneHost extends Host {
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
     const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
-    /** The rest of a call that has answered `BLOCK`. */
-    async function repeated(
-      seat: Seat<Task>,
-      call: () => number,
-      seldom: SeldomWaits,
-    ): Promise<number> {
-      for (;;) {
-        const over = await again(seat, seldom)
-        const result = over === BLOCK ? call() : over
-        if (result !== BLOCK) return result
-      }
-    }
+    /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
       (...args) => {
         const first = call(...args)
-        return first === BLOCK ? repeated(seat, () => call(...args) as number, seldom) : first
+        return first === BLOCK ? again(seat, seldom) : first
       }
     const noting =
       (call: LaneImport): LaneImport =>
@@ -357,17 +348,30 @@ export class LaneHost extends Host {
     const served = runner.served[index]
     if (!served) return this.leave(runner, new Error(`call ${index}`))
     try {
-      const args = argumentsOf(served.shape, words, wide)
-      const now = served.call(...args) as number
-      const result = this.takeLate() ?? now
-      if (this.options.traceLanes) this.trace(runner, served.name, args, result)
-      if (typeof result === "number") return this.reply(runner, Reply.Done, result)
-      result
-        .then((value) => this.reply(runner, Reply.Done, value))
-        .catch((error: unknown) => this.leave(runner, error))
+      this.serve(runner, served, argumentsOf(served.shape, words, wide))
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  /**
+   * Makes a call, with whatever is in front of it. One that seldom waits is made again as a whole after its wait, because
+   * an `open` may only then come to its second half, and that waits too.
+   */
+  private serve(runner: Runner, served: Served, args: readonly (number | bigint)[]): void {
+    const now = served.call(...args) as number
+    const late = this.takeLate()
+    if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
+    if (!late) return this.done(runner, now)
+    late
+      .then((result) =>
+        result === BLOCK ? this.serve(runner, served, args) : this.done(runner, result),
+      )
+      .catch((error: unknown) => this.leave(runner, error))
+  }
+  /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
+  private done(runner: Runner, result: number): void {
+    clearSeat(runner.seat!)
+    this.reply(runner, Reply.Done, result)
   }
   /** The answer that the call which has just returned will have later. */
   private takeLate(): Promise<number> | undefined {
@@ -518,6 +522,7 @@ export class LaneHost extends Host {
     p.hears = true
     seat.dispatch = () => this.dispatch(runner, p)
     runner.task = p
+    runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
       const shape = SHAPES.get(`${module}.${name}`)
       return (
