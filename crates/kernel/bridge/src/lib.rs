@@ -14,6 +14,7 @@
 mod attributes;
 mod children;
 mod descriptors;
+mod folder;
 #[cfg(feature = "shared")]
 mod futexes;
 mod groups;

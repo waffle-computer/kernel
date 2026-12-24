@@ -105,6 +105,8 @@ const IMPORTS = {
   threadKill: [PROC, "thread_kill", "ii"],
   waitAt: [PROC, "__waffle_wait32", "iiIi"],
   stat: [FS, "path_filestat_ext", "iiiiii"],
+  chdir: [FS, "chdir", "ii"],
+  fchdir: [FS, "fchdir", "i"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
   mkdir: [FS, "path_create_directory_mode", "iiii"],

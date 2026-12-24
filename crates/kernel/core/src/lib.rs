@@ -17,6 +17,7 @@ mod entries;
 mod exec;
 mod files;
 mod first;
+mod folder;
 mod futexes;
 mod groups;
 mod handlers;

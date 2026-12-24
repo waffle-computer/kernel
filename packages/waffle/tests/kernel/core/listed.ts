@@ -108,6 +108,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   set_flags: ["write a file at the end from now on", "a pipe that never waits from now on"],
   renumber: ["move a file to the number of another"],
   umask: ["another umask"],
+  chdir: ["chdir", "chdir out of a directory where a child works too"],
+  fchdir: ["fchdir"],
   retire: ["the last call of a thread"],
   enter_wait: ["wait for a word"],
   waited: ["wait for a word until it is late"],

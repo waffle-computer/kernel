@@ -42,6 +42,8 @@ const WANTED = [
   [WASI, "fd_fdstat_set_flags"],
   [WASI, "fd_renumber"],
   ["runtime_fs", "umask"],
+  ["runtime_fs", "chdir"],
+  ["runtime_fs", "fchdir"],
   [PROC, "fd_cloexec"],
   [WASI, "path_create_directory"],
   [WASI, "path_filestat_set_times"],
@@ -288,6 +290,8 @@ export const stat = (h: Hand, path: string): number =>
   made(h, FS, "path_filestat_ext", AT_CWD, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
+export const chdir = (h: Hand, path: string): number => made(h, FS, "chdir", ...text(h, 0, path))
+export const fchdir = (h: Hand, fd: number): number => made(h, FS, "fchdir", fd)
 export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
   made(h, FS, "path_filestat_set_mode", AT_CWD, ...text(h, 0, path), flags, mode)
 export const fchmod = (h: Hand, fd: number, mode: number): number =>

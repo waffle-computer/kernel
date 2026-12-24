@@ -3,8 +3,8 @@ import { Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { F, FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
-import { AT_CWD, LONG, type World } from "../world.ts"
+import { F, FOLLOW, P, STAT_BYTES } from "../core.ts"
+import { AT_CWD, LONG } from "../world.ts"
 import {
   BUFFER,
   type Dice,
@@ -166,21 +166,6 @@ function call(
     },
   }
 }
-/** Calls that are TypeScript in both systems, on the same tables. As an import does, it lets go of the files of a thread. */
-function through(
-  { slot }: Now,
-  text: string,
-  act: (calls: World["calls"], task: Task) => number,
-): Step {
-  return {
-    text,
-    run: (at) => {
-      const { worker, task } = at.runners.get(slot)!
-      return worker.calls.letGo(task, act(worker.calls, task))
-    },
-  }
-}
-
 /** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
@@ -357,7 +342,8 @@ const withTwoPaths =
     return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
   }
 const chdir: Make = (now) =>
-  through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))
+  call(now, "chdir", [PATH, now.path.length], now.path, putText(now.path))
+const fchdir: Make = (now) => call(now, "fchdir", [now.fd])
 const MODES = [0o777, 0o666, 0o644, 0o600, 0o400, 0o1777, 0] as const
 const chmod: Make = (now) => {
   const { dice, path } = now
@@ -409,6 +395,7 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [2, mkdir],
   [1, withPath("rmdir")],
   [1, chdir],
+  [1, fchdir],
   [1, chmod],
   [1, fchmod],
   [1, fork],

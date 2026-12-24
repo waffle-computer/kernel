@@ -24,6 +24,9 @@ global_asm!(
     ".functype mkdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module mkdir, kernel",
     ".import_name mkdir, mkdir",
+    ".functype chdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module chdir, kernel",
+    ".import_name chdir, chdir",
     ".functype remove (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module remove, kernel",
     ".import_name remove, remove",
@@ -285,6 +288,8 @@ with_path! {
     access;
     /// The number means nothing.
     readlink;
+    /// Neither number means anything.
+    chdir;
 }
 #[inline(always)]
 pub fn truncate_at(directory: i32, size: i64, path: Path) -> Answer {

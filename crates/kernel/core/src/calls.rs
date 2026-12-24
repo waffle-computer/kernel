@@ -85,7 +85,7 @@ impl Caller {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
     #[inline(always)]
-    fn directory(self, directory: i32) -> Option<FileId> {
+    pub fn directory(self, directory: i32) -> Option<FileId> {
         if directory == AT_CWD {
             return self.process.cwd().get();
         }
@@ -94,7 +94,7 @@ impl Caller {
 }
 /// The directory of the store that is open there.
 #[inline(always)]
-fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
+pub fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
     let open = file.row();
     if !is_stored(open.kind().get()) {
         return Err(Errno::ENOTDIR.into());

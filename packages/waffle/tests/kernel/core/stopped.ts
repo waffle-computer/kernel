@@ -61,8 +61,10 @@ import {
 } from "../world.ts"
 import {
   access,
+  chdir,
   chmod,
   closeAtExec,
+  fchdir,
   fchmod,
   closesAtExec,
   fill,
@@ -906,6 +908,15 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.prepareExec(h.task.slot),
     several: true,
   },
+  chdir: { call: (h) => chdir(h, "/homel") },
+  "chdir out of a directory where a child works too": {
+    prepare: (h) => {
+      chdir(h, "/home")
+      child(h)
+    },
+    call: (h) => chdir(h, "u"),
+  },
+  fchdir: { prepare: (h) => void h.open("/home/u"), call: (h) => fchdir(h, 0) },
   "another umask": { call: (h) => umask(h, 0o077) },
   "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
   "wait for a word until it is late": { call: (h) => waitAt(h, WORD, 0n), several: true },

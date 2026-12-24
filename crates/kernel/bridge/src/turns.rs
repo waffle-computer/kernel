@@ -198,6 +198,8 @@ pub enum Call {
     SetFlags = 57,
     Renumber = 58,
     Umask = 59,
+    GoTo = 60,
+    GoToOpen = 61,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.
