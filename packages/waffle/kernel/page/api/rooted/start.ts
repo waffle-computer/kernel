@@ -4,7 +4,9 @@ import { Folder } from "../../own/rooted/folder.ts"
 import { FileLocks } from "../../own/rooted/locks.ts"
 import { Replacing } from "../../own/rooted/replacing.ts"
 import { Session } from "../../own/rooted/session.ts"
+import type { Stage } from "../../own/rooted/stage.ts"
 import type { RuntimeFilesystem } from "../../types/files.ts"
+import type { FileStage, RootedFilesystem } from "../../types/rooted.ts"
 import { notBuilt } from "../not-built.ts"
 import type { Started } from "../page.ts"
 import { rootedFilesystem, type Shared } from "./folder.ts"
@@ -26,8 +28,10 @@ export function startRooted({ files, image, kernel, notices }: Started): Rooted 
   }
   const { steps, saving } = session
   const replacing = new Replacing(session)
-  const maps = { folders: new WeakMap(), stages: new WeakMap() }
-  const shared: Shared = { session, locks, steps, saving, imageBytes, replacing, ...maps }
+  const folders = new WeakMap<RootedFilesystem, Folder>()
+  const stages = new WeakMap<FileStage, Stage>()
+  const parts = { session, locks, steps, saving, imageBytes, replacing }
+  const shared: Shared = { ...parts, folders, stages }
   return {
     root: (path, options = {}) =>
       session.call(async () => {
