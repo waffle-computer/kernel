@@ -89,10 +89,12 @@ export enum Head {
   LOSS = 331, LOSS_SINCE = 332,
   /** 1 once this mount has flushed a mark of its own. Until then a sync asks the disk Worker, also when nothing has changed. */
   MARKED = 334,
+  /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
+  DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
-  MOUNTS = 336,
+  MOUNTS = 352,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
-  LOADS = 464,
+  LOADS = 480,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
