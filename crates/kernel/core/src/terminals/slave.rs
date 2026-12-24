@@ -301,18 +301,13 @@ pub fn wait_to_print(locked: Locked, terminal: TerminalId) -> &'static WaitList 
 /// begins anew, and others may print meanwhile.
 #[inline(always)]
 pub fn end_call(locked: Locked, thread: Slot) {
-    let row = thread.row();
-    if row.at_terminal().is(AtTerminal::Nothing) {
-        return;
+    if !thread.row().at_terminal().is(AtTerminal::Nothing) {
+        thread_left(locked, thread);
     }
-    thread_left(locked, thread);
-    forget(locked, row);
 }
-/// The thread doesn't go on with its `write`: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew.
+/// The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends a `write` too.
 pub fn thread_left(locked: Locked, thread: Slot) {
-    if let AtTerminal::Reads(_) = thread.row().at_terminal().get() {
-        forget(locked, thread.row());
-    }
+    forget(locked, thread.row());
     for terminal in TerminalId::first(TerminalId::MOST).map(TerminalId::row) {
         if terminal.writer().is(Some(thread)) {
             pass_on(locked, terminal);

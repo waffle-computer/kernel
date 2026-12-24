@@ -55,6 +55,16 @@ fn can_signal(locked: Locked, file: FileId, is_more: bool) -> Result<(), Refusal
     Ok(())
 }
 
+/// The open file of a call. An exception may have ended an earlier one of the thread, and nobody has said so. That one's turn to print
+/// ends here at the latest.
+#[inline(always)]
+fn begun_on(locked: Locked, me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
+    if !step.goes_on() {
+        end_call(locked, me.slot);
+    }
+    opened(me, fd, step)
+}
+
 /// Up to `bytes` onto the stage. A function of its own, so that the `read` of other files stays small.
 #[inline(never)]
 pub fn read(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
@@ -76,7 +86,7 @@ fn read_side(
         None
     };
     lock::with(outside, me.worker, |locked| {
-        let file = opened(me, fd, step)?;
+        let file = begun_on(locked, me, fd, step)?;
         let side = side_of(file)?;
         if !file.row().flags().get().may_read() {
             return Err(Refusal::NotHere.into());
@@ -93,7 +103,7 @@ fn read_side(
 pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = opened(me, fd, step)?;
+        let file = begun_on(locked, me, fd, step)?;
         let side = side_of(file)?;
         if !file.row().flags().get().may_write() {
             return Err(Refusal::NotHere.into());

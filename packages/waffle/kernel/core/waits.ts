@@ -27,6 +27,12 @@ const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
   const { kernel } = calls
   const letGo = (): void => kernel.releaseFiles(seat.proc.slot)
+  /** What a call keeps for its next step: an open file, and on a terminal its turn to print. */
+  function endCall(): void {
+    const { slot } = seat.proc
+    const keepsNothing = kernel.proc(slot, P.Uses) === 0 && kernel.proc(slot, P.TtyCall) === 0
+    if (!keepsNothing && !kernel.core?.letGo(slot)) letGo()
+  }
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
   // exception between the two the next wait is over at once, and its call only looks once more.
@@ -35,14 +41,16 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux. And
     // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
     putAside() {
-      const { slot } = seat.proc
-      const keepsNothing = kernel.proc(slot, P.Uses) === 0 && kernel.proc(slot, P.TtyCall) === 0
-      if (!keepsNothing && !kernel.core?.letGo(slot)) letGo()
+      endCall()
       const was = isAsked
       isAsked = false
       return () => void (isAsked = was)
     },
-    forget: () => void (isAsked = false),
+    // An exception may have ended a call between two steps.
+    forget() {
+      isAsked = false
+      endCall()
+    },
   })
   const ask = ((seen: number, until: number, isForChild: number): number => {
     isAsked = !isAsked
