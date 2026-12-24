@@ -447,7 +447,12 @@ export class SuspendHost extends Host {
       bytes = file.readAll(p.slot)
     }
     this.kernel.closeProgram(p.slot)
-    while (typeof bytes !== "number" && !program.module && !program.failure && !this.calls.gone(p)) {
+    while (
+      typeof bytes !== "number" &&
+      !program.module &&
+      !program.failure &&
+      !this.calls.gone(p)
+    ) {
       this.load(program, bytes)
       this.waitFor(p, program)
       await this.pause(p)

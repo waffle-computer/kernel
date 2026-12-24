@@ -2,11 +2,9 @@
  * The one open file from which a program starts. Its name is followed once. Whatever is asked afterwards is asked of the
  * file that was opened, because by then the name, or a link on the way to it, may lead to another one.
  */
-import type { ExecRequest } from "../abi/calls.ts"
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import { type Files, newStat, type StoreStat as Stat, Time } from "../core.ts"
 import { nsAt } from "../../store/time.ts"
-import type { Program } from "./program.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
 const READ_BYTES = 1 << 18
@@ -89,20 +87,4 @@ function roomFor(length: number): Uint8Array<ArrayBuffer> | undefined {
     if (error instanceof RangeError) return undefined
     throw error
   }
-}
-
-/** What a call that starts a program has found out. When it has to wait it is made again, and goes on from here. */
-export interface Starting {
-  /** What the program has asked for. If a signal handler leaves the call, the next one has another request. */
-  readonly asked: ExecRequest
-  /** The name that it has been asked for by. */
-  readonly name: string
-  /** What to start. A script puts its interpreter here. */
-  request: ExecRequest
-  /** How many scripts were on the way. */
-  scripts: number
-  /** Not for a program that is known without a look into its file. */
-  file: ProgramFile | undefined
-  /** What the file is, once that is certain. */
-  program: Program | undefined
 }

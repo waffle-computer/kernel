@@ -48,8 +48,7 @@ const own = (name: string, count: number): Import => ({
 })
 const [I32_LOAD, I32_LT_S] = [0x28, 0x48]
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
-const words = (...all: readonly number[]): Uint8Array =>
-  new Uint8Array(new Uint32Array(all).buffer)
+const words = (...all: readonly number[]): Uint8Array => new Uint8Array(new Uint32Array(all).buffer)
 
 /** Ends with this status. Two of them differ in their first and in their last bytes. */
 const ending = (status: number, padding = LARGE): Uint8Array<ArrayBuffer> =>
@@ -64,56 +63,61 @@ enum At {
   STRINGS = 32,
   STATUS = 48,
   NAME = 64,
+  SEARCH = 96,
 }
 const EXEC_BYTES = 12
-const SPAWN_BYTES = 28
-const starting = (name: string, imports: readonly Import[], func: Func): Uint8Array<ArrayBuffer> =>
+const SPAWN_BYTES = 36
+const starting = (
+  name: string,
+  imports: readonly Import[],
+  func: Func,
+  search?: string,
+): Uint8Array<ArrayBuffer> =>
   build({
     imports: [EXIT].concat(imports),
     functions: [{ ...func, export: "_start" }],
     data: [
-      { at: At.RECORD, bytes: words(At.NAME, At.STRINGS, At.STRINGS + 8) },
+      {
+        at: At.RECORD,
+        bytes: words(At.NAME, At.STRINGS, At.STRINGS + 8, search === undefined ? 0 : At.SEARCH),
+      },
       { at: At.STRINGS, bytes: words(At.NAME) },
       { at: At.NAME, bytes: bytesOf(`${name}\0`) },
+      { at: At.SEARCH, bytes: bytesOf(`${search ?? ""}\0`) },
     ],
   })
 /** The errno on top of the stack, with a minus sign, becomes the status. */
-const failing = [Op.LOCAL_SET, 0].concat(
-  constant(0),
-  Op.LOCAL_GET,
-  0,
-  Op.I32_SUB,
-  call(0),
-)
+const failing = [Op.LOCAL_SET, 0].concat(constant(0), Op.LOCAL_GET, 0, Op.I32_SUB, call(0))
 /** Goes on as another program, or ends with the errno. */
 const execs = (name: string): Uint8Array<ArrayBuffer> =>
   starting(name, [own("exec", 2)], {
     locals: [I32],
     code: constant(At.RECORD).concat(constant(EXEC_BYTES), call(1), failing),
   })
-/** Ends as its child does, or with the errno when there is none. */
-const spawns = (name: string): Uint8Array<ArrayBuffer> =>
-  starting(name, [own("spawn", 2), own("waitid", 4)], {
-    locals: [I32],
-    code: constant(At.RECORD).concat(
-      constant(SPAWN_BYTES),
-      call(1),
-      [Op.LOCAL_TEE, 0],
-      constant(0),
-      [I32_LT_S, Op.IF, VOID, Op.LOCAL_GET, 0],
-      failing,
-      Op.END,
-      constant(0),
-      constant(0),
-      constant(WaitOption.EXITED),
-      constant(At.STATUS - 8),
-      call(2),
-      DROP,
-      constant(At.STATUS),
-      [I32_LOAD, 2, 0],
-      call(0),
-    ),
-  })
+const SPAWNING: Func = {
+  locals: [I32],
+  code: constant(At.RECORD).concat(
+    constant(SPAWN_BYTES),
+    call(1),
+    [Op.LOCAL_TEE, 0],
+    constant(0),
+    [I32_LT_S, Op.IF, VOID, Op.LOCAL_GET, 0],
+    failing,
+    Op.END,
+    constant(0),
+    constant(0),
+    constant(WaitOption.EXITED),
+    constant(At.STATUS - 8),
+    call(2),
+    DROP,
+    constant(At.STATUS),
+    [I32_LOAD, 2, 0],
+    call(0),
+  ),
+}
+/** Ends as its child does, or with the errno when there is none. With `search` it looks for the name in those folders. */
+const spawns = (name: string, search?: string): Uint8Array<ArrayBuffer> =>
+  starting(name, [own("spawn", 2), own("waitid", 4)], SPAWNING, search)
 const [SYSTEM, LOOKED_AT, OTHER] = [100, 101, 102]
 const [ONE, TWO] = [ending(LOOKED_AT), ending(OTHER)]
 
@@ -191,12 +195,12 @@ class ApartHost extends SuspendHost {
   }
 }
 
-const NAMES = ["one", "two", "new", "private", "script", "other-script"].concat(
-  ["l", "to-two", "to-private", "to-system"],
-)
-/** The files of one start, in a folder of their own. `l` is a link to `one`. */
+const FILES = ["one", "two", "new", "private", "script", "other-script"]
+const LINKS = ["l", "to-two", "to-private", "to-system", "first/l", "none/l"]
+/** The files of one start, in a folder of their own. `l` is a link to `one`, and `first/l` one to `two`. */
 async function put(files: Files, dir: string): Promise<void> {
-  await files.patient(() => files.makeDirs(`${dir}/x`))
+  await files.patient(() => files.makeDirs(`${dir}/first`))
+  await files.patient(() => files.makeDirs(`${dir}/none`))
   const programs = [
     ["one", ONE, RUNNABLE],
     ["two", TWO, RUNNABLE],
@@ -210,6 +214,7 @@ async function put(files: Files, dir: string): Promise<void> {
     ["to-two", "two"],
     ["to-private", "private"],
     ["to-system", "/usr/bin/system"],
+    ["first/l", "../two"],
   ] as const
   for (const [name, bytes, mode] of programs) await files.put(`${dir}/${name}`, bytes, mode)
   for (const [name, target] of links)
@@ -217,7 +222,7 @@ async function put(files: Files, dir: string): Promise<void> {
 }
 /** Whatever is left of them. */
 async function clear(files: Files, dir: string): Promise<void> {
-  for (const name of NAMES) await files.patient(() => files.unlink(ROOT_INO, `${dir}/${name}`))
+  for (const name of FILES.concat(LINKS)) await files.patient(() => files.unlink(ROOT_INO, `${dir}/${name}`))
 }
 interface Change {
   readonly name: string
@@ -304,6 +309,18 @@ const SCRIPT_CHANGES: readonly Change[] = [
     after: LOOKED_AT,
   },
 ]
+const FIRST_CHANGE: Change = {
+  name: "the one in the first folder is removed",
+  does: (files, dir) => files.unlink(ROOT_INO, `${dir}/first/l`),
+  ends: [LOOKED_AT],
+  after: LOOKED_AT,
+}
+const NONE_CHANGE: Change = {
+  name: "the first folder gets one too",
+  does: moves("new", "none/l"),
+  ends: [OTHER, LOOKED_AT],
+  after: LOOKED_AT,
+}
 /** How many files are open, by programs or by the Worker itself. */
 function openFiles({ kernel: { memory, at } }: SuspendHost): number {
   const all = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -375,8 +392,8 @@ async function world({ isApart = false, ...options }: Options = {}): Promise<Wor
   }
   // The programs that start others are compiled then, and take no steps for that.
   await put(files, "/work/before")
-  for (const [name] of STARTERS)
-    expect(await run("/work/before", `/work/${name}`, NOTHING, 0)).toBe(LOOKED_AT)
+  for (const [name, , end] of STARTERS)
+    expect(await run("/work/before", `/work/${name}`, NOTHING, 0)).toBe(end)
   const opened = openFiles(host)
   const isClean = (): void => {
     const wrong = auditFiles(host.kernel, files).concat(host.kernel.audit(), page.kernel.audit())
@@ -386,17 +403,25 @@ async function world({ isApart = false, ...options }: Options = {}): Promise<Wor
   return { ...page, other, run, isClean }
 }
 
+/** Programs that start another one, and how that ends. */
 const STARTERS = [
-  ["execs", execs("l")],
-  ["spawns", spawns("l")],
-  ["execs-script", execs("script")],
-  ["spawns-script", spawns("script")],
+  ["execs", execs("l"), LOOKED_AT],
+  ["spawns", spawns("l"), LOOKED_AT],
+  ["execs-script", execs("script"), LOOKED_AT],
+  ["spawns-script", spawns("script"), LOOKED_AT],
+  ["spawns-first", spawns("l", "first:"), OTHER],
+  ["spawns-second", spawns("l", "none:"), LOOKED_AT],
 ] as const
 const COMMAND = ["a command of the page", "l"] as const
 const EXECS = ["a program that execs", "/work/execs"] as const
 const SPAWNS = ["a program that spawns", "/work/spawns"] as const
 const SCRIPT = ["a script", "script"] as const
 const EXECS_SCRIPT = ["a program that execs a script", "/work/execs-script"] as const
+const SPAWNS_FIRST = ["a program that spawns from the first folder", "/work/spawns-first"] as const
+const SPAWNS_SECOND = [
+  "a program that spawns from the second folder",
+  "/work/spawns-second",
+] as const
 const SPAWNS_SCRIPT = ["a program that spawns a script", "/work/spawns-script"] as const
 type Start = readonly [start: string, path: string]
 type Row = [start: string, change: string, path: string, does: Change]
@@ -431,7 +456,10 @@ test.each(rowsOf([COMMAND, EXECS, SCRIPT, EXECS_SCRIPT], CHANGES))(
   },
   HANG_MS,
 )
-test.each(rowsOf([SCRIPT, EXECS_SCRIPT, SPAWNS_SCRIPT], SCRIPT_CHANGES))(
+const MOVES = rowsOf([SCRIPT, EXECS_SCRIPT, SPAWNS_SCRIPT], SCRIPT_CHANGES).concat(
+  rowsOf([SPAWNS_SECOND], [NONE_CHANGE]),
+)
+test.each(MOVES)(
   "%s, and at any step %s",
   async (...[, , path, change]) => {
     expect(await everyStep({}, path, change)).toEqual(new Set(change.ends))
@@ -439,7 +467,10 @@ test.each(rowsOf([SCRIPT, EXECS_SCRIPT, SPAWNS_SCRIPT], SCRIPT_CHANGES))(
   HANG_MS,
 )
 // The parent has the program compiled before there is a child, which then looks again. So nothing is left to read after its last look.
-test.each(rowsOf([SPAWNS, SPAWNS_SCRIPT], CHANGES))(
+const LAST_LOOKS = rowsOf([SPAWNS, SPAWNS_SECOND, SPAWNS_SCRIPT], CHANGES).concat(
+  rowsOf([SPAWNS_FIRST], [FIRST_CHANGE]),
+)
+test.each(LAST_LOOKS)(
   "%s, and at any step %s",
   async (...[, , path, change]) => {
     expect(await everyStep({}, path, change)).toEqual(new Set([change.ends[0]]))
@@ -459,7 +490,7 @@ test.each(rowsOf([EXECS, SPAWNS], CHANGES))(
   HANG_MS,
 )
 // Its answers come after a turn of the event loop, and the programs wait for them. So there are more steps, and not always the same.
-test.each(rowsOf([EXECS, SPAWNS_SCRIPT], CHANGES))(
+test.each(rowsOf([EXECS, SPAWNS_SECOND, SPAWNS_SCRIPT], CHANGES))(
   "%s from a disk that forgets, and at any step %s",
   async (...[, , path, change]) => {
     const seen = await everyStep({ disk: true }, path, change)

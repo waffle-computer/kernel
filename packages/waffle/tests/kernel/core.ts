@@ -29,6 +29,7 @@ export {
   LAST_FILE,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  PAGE_WAITS,
   PageField,
   type Sizes as StoreSizes,
   fileAt,
@@ -45,3 +46,6 @@ export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/ev
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
+export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"

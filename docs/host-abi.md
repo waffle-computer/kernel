@@ -1629,7 +1629,7 @@ it is separate from guest WaitResult kind 2. These are the nine produced errors:
 | ENOMEM  |        12 |               48 | Allocation failure during loading or host/Worker setup                                                                                                                                                                                                  |
 | EAGAIN  |        11 |                6 | Process/setup resource capacity exhausted after reservation                                                                                                                                                                                             |
 | EIO     |         5 |               29 | Other loader or host setup failure                                                                                                                                                                                                                      |
-| ETXTBSY |        26 |               74 | Somebody wrote to the program's file while it was read |
+| ETXTBSY |        26 |               74 | Somebody wrote to the program's file while it was read                                                                                                                                                                                                  |
 
 A start opens the file that the program's name leads to, once. Permissions, the interpreter line and
 the program itself all come from that open file, so what somebody does to a link or a name

@@ -167,6 +167,50 @@ static void added_late(void) {
   wait_for("added with another epoll between");
 }
 
+/* An epoll watches the first of many files. New masks of the others change nothing for it, and it changes none of them. */
+enum { FILES = 8 };
+static int files[FILES];
+static int wait_for_first(void) {
+  struct epoll_event event;
+  tell(done[1], 'r');
+  return epoll_wait(events, &event, 1, -1);
+}
+static int see_their_own(void) {
+  static const int signals[] = {SIGUSR1, SIGUSR2};
+  int right = 0;
+  for (int at = 1; at < FILES; at++) {
+    struct signalfd_siginfo info;
+    const int signal = signals[at % 2], other = signals[(at + 1) % 2];
+    file = files[at];
+    send_to(getpid(), other);
+    int is_right = !sees();
+    send_to(getpid(), signal);
+    is_right &= sees() && read(file, &info, sizeof info) == sizeof info && (int)info.ssi_signo == signal && !sees();
+    const sigset_t left = set_of(other);
+    sigtimedwait(&left, NULL, &(struct timespec){0});
+    right += is_right;
+  }
+  return right;
+}
+static void neighbours(void) {
+  const sigset_t masks[2] = {set_of(SIGUSR1), set_of(SIGUSR2)}, none = set_of(SIGHUP);
+  struct epoll_event event = {.events = EPOLLIN};
+  alarm(PATIENCE_MS / 1000);
+  for (int at = 0; at < FILES; at++) files[at] = new_file(&none);
+  events = sure(epoll_create1(0), "epoll_create1");
+  sure(epoll_ctl(events, EPOLL_CTL_ADD, files[0], &event), "epoll_ctl");
+  for (int at = 1; at < FILES; at++) sure(signalfd(files[at], &masks[at % 2], 0), "signalfd");
+  printf("the others see their own signals: %d of %d\n", see_their_own(), FILES - 1);
+  send_to(getpid(), SIGUSR1);
+  work = wait_for_first;
+  tell(go[1], 'g');
+  hear(done[0]);
+  rest(AT_REST_MS);
+  sure(signalfd(files[0], &masks[0], 0), "signalfd");
+  hear(done[0]);
+  printf("a new mask of the first wakes whoever waits: %d\n", result);
+}
+
 /* A wait of the second thread that fails gives back the mask of that thread, not the one of the first. */
 static int fail_there(void) {
   const sigset_t own = both_of(SIGUSR2, SIGUSR1), other = set_of(SIGHUP);
@@ -219,7 +263,7 @@ static void let_in(void) {
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"who-sees", who_sees}, {"new-masks", new_masks}, {"once", once}, {"added-late", added_late}, {"own-mask", own_mask},
-      {"let-in", let_in}, {"mask-wakes", mask_wakes},
+      {"let-in", let_in}, {"mask-wakes", mask_wakes}, {"neighbours", neighbours},
   };
   begin();
   const sigset_t mask = both_of(SIGUSR1, SIGUSR2);
