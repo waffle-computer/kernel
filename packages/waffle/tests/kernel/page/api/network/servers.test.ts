@@ -166,15 +166,17 @@ test("the end of the runtime ends the list and every way at once, and says so", 
 })
 
 test("a listener has the address and the family that it was bound to, and one without a port isn't there", async () => {
-  const { worker, program } = await world()
+  const { network, worker, program } = await world()
   const { sockets } = addedTo(worker)
   const { slot } = program()
+  const files = new Map<number, number>()
   const listen = (port: number, bind: Partial<ReturnType<typeof newAddress>>): void => {
     const { domain = Domain.INET4 } = bind
     const fd = sockets.open(slot, domain, SocketType.STREAM, true, true)
     const file = worker.file(slot, fd)
     expect(sockets.bind(file, { ...newAddress(), port, ...bind })).toBe(0)
     expect(sockets.listen(file, 1)).toBe(0)
+    files.set(port, file)
   }
   listen(1, {})
   listen(2, { isAny: true })
@@ -190,4 +192,12 @@ test("a listener has the address and the family that it was bound to, and one wi
     [3, "IPv6", "::1"],
     [4, "IPv6", "::"],
   ])
+  const all = network.getListenerSnapshot()
+  expect(all.length).toBe(4)
+  // The page reaches each of them, whatever its family.
+  for (const { route } of all) {
+    network.resolveListener(route)!.connect(sink)
+    const file = files.get(route.port)!
+    await until(() => sockets.accept(slot, file, false, true, true) >= 0)
+  }
 })
