@@ -37,11 +37,14 @@ fn start_listening(me: Locked, row: &Socket, backlog: i32) -> Result<(), Errno> 
     if !is_unix && row.port().is(0) {
         me.set(row.port(), free_port(me, SocketType::Stream));
     }
+    let was_full = row.queued().get() >= row.backlog().get();
     // One more than the program says, as on Linux. There a number below zero is a large one too.
     me.set(row.backlog(), (backlog as u32).min(SocketId::MOST) + 1);
     if !is_new {
-        // There may be room now for one that waits.
-        wake_waiters(me, row.wait());
+        // There may be room now for one that waits. Otherwise only those are on the list who accept.
+        if was_full {
+            wake_waiters(me, row.wait());
+        }
         return Ok(());
     }
     let number = Network::number().get().wrapping_add(1);

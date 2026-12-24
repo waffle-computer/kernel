@@ -87,7 +87,11 @@ function isOfOtherKind(call: Call): boolean {
 
 const receives: Differs = (call) =>
   isStream(call) && domainOf(call) === Domain.UNIX && isAlone(call)
-const sendsTo: Differs = (call) => isOfOtherFamily(call, 4) || isLongForIpv4(call)
+/** TypeScript looks at the port of an address first, and then at its family. */
+const isForLocal = ({ args, memory }: Call): boolean =>
+  new Uint8Array(memory.buffer)[args[4]!] === (Domain.UNIX as number)
+const sendsTo: Differs = (call) =>
+  isOfOtherFamily(call, 4) || isForLocal(call) || isLongForIpv4(call)
 const DIFFERS: Readonly<Record<string, Differs>> = {
   bind: (call) => isOfOtherFamily(call, 1) || (isStream(call) && isHeldByConnection(call)),
   listen(call) {
