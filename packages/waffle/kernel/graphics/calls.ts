@@ -110,7 +110,7 @@ function find({ seat: { proc }, calls: { kernel } }: Caller, id: number): Connec
 }
 
 export function append(caller: Caller, id: number, ptr: number, length: number): number {
-  const { seat, guest, calls } = caller
+  const { seat, guest } = caller
   const { proc } = seat
   if (!guest.holds(ptr, length)) return -EINVAL
   const connection = find(caller, id)

@@ -1,5 +1,0 @@
-import { serviceAccess } from "./fixtures/gpu/service-access.js"
-import { expect, test } from "bun:test"
-import { CompletionOwner } from "../browser/gpu/completions.ts"
-import { PayloadDirectory } from "../browser/gpu/payload.ts"
-import { gpuPayloadLayout as layout } from "../browser/display/generated/graphics-layout.ts"

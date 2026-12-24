@@ -2,7 +2,7 @@
 import { type BlockingImport, Restart, type Seat } from "../abi/placement.ts"
 import { EBADF, EIO, ENODEV, type Guest } from "../abi/wire.ts"
 import type { AddedImport, CombinedCalls, Kernel, Task } from "../core.ts"
-import { LANES } from "../lane/runners.ts"
+import { LANES } from "../lane-number.ts"
 import type * as Calls from "./calls.ts"
 
 type GpuCalls = typeof Calls
