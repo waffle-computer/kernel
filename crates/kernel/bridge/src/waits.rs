@@ -30,6 +30,8 @@ pub enum Handled {
     Restarts,
     /// It ends with `EINTR`.
     Ends,
+    /// It goes on. Linux doesn't interrupt a wait for the disk at all, but here the handler doesn't wait for it.
+    GoesOn,
 }
 /// What a try came to.
 pub enum Tried {
@@ -127,7 +129,7 @@ impl Tries {
         self.left = self.left & !left::CALLED | called;
         match reply.result() {
             Ok(value) => Tried::Done(value),
-            Err(StopOf::NotYet(seen)) => self.wait(seen),
+            Err(StopOf::NotYet(seen)) => self.wait(seen, self.handled),
             Err(StopOf::FromDisk(seen)) => self.wait_for_disk(seen),
             Err(StopOf::Refused(RefusalOf::Busy)) => {
                 host::wait_for_lock();
@@ -138,10 +140,10 @@ impl Tries {
         }
     }
     #[inline(always)]
-    fn wait(&mut self, seen: Seen) -> Tried {
+    fn wait(&mut self, seen: Seen, handled: Handled) -> Tried {
         self.how |= step::AGAIN;
         self.left |= left::FILE;
-        match host::wait(seen, self.until, self.is_for_child, self.handled) {
+        match host::wait(seen, self.until, self.is_for_child, handled) {
             Ok(()) => Tried::Again,
             Err(failure) => Tried::Failed(failure),
         }
@@ -155,7 +157,7 @@ impl Tries {
         }
         self.loads += 1;
         self.left |= left::QUESTION;
-        self.wait(seen)
+        self.wait(seen, Handled::GoesOn)
     }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
     #[inline(always)]

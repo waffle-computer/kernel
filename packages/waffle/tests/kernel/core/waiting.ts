@@ -9,7 +9,7 @@ import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
-import { coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
@@ -249,6 +249,53 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the other one", contentOf(FILES.other), half(NEW) + half(NEW))
     f.isWhole(h)
   },
+  // Linux doesn't interrupt such a wait, so no program expects a part of a file, or `EINTR`.
+  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on"(f) {
+    const PAGE = 4096
+    const PAGES = 4
+    const read = (program: Program, fd: number): number | undefined => program.read(fd)
+    const write = (program: Program, fd: number): number | undefined => program.write(fd)
+    // TypeScript makes the long writes.
+    for (const [name, call, cold] of [
+      ["read", read, 0],
+      ["read", read, PAGES - 1],
+      ["write", write, 0],
+    ] as const) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const fd = h.open("/open/cold", { flags: Open.CREAT, write: true })
+      program.fill(OLD)
+      program.list([BUFFER, PAGES * PAGE])
+      f.equal("the file", program.write(fd), 0)
+      const file = new ColdFile(h, "/open/cold", cold)
+      const handled = handles(h, program, RAN)
+      let waits = 0
+      program.onPark = () => {
+        f.isTrue(`${name}: nobody has asked for page ${cold}`, file.isAsked)
+        if (++waits === 1) send(h)
+        else file.answer()
+      }
+      // It begins in the middle of the first page, so a write needs what that one has.
+      const count = (cold === 0 ? 1 : PAGES) * PAGE - 2 * LITTLE
+      f.equal("seek", program.seekTo(fd, LITTLE), 0)
+      program.fill(NEW)
+      program.list([BUFFER, LITTLE], [BUFFER, count - LITTLE])
+      const what = `${name} that waits for page ${cold}`
+      f.equal(what, call(program, fd), 0)
+      f.equal(`${what}, its count`, program.moved, count)
+      f.equal(`${what}, its waits`, waits, 2)
+      f.equal(`${what}, handlers that ran`, handled(), 1)
+      const byte = name === "read" ? OLD : NEW
+      const other = program.bytes.subarray(BUFFER, BUFFER + count - LITTLE)
+      f.isTrue(
+        `${what}, its bytes`,
+        other.every((one) => one === byte),
+      )
+      f.equal("a file that the thread still keeps", kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, `fd_${name}`)
+    }
+  },
   "a sleep is over with its time"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -355,4 +402,7 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(cases, () => false)
+/** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
+const NOT_IN_TYPESCRIPT =
+  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on"
+await runCases(cases, (name) => chosen === Core.TYPESCRIPT && name === NOT_IN_TYPESCRIPT)

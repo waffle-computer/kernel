@@ -74,6 +74,7 @@ const never = (): never => {
 const NO_WAITS: Waits = {
   wait: never,
   wait_once: never,
+  wait_on: never,
   called: never,
   now: never,
   origin: never,

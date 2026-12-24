@@ -47,7 +47,7 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
   return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
 }
 
-/** A file whose first page only the disk has. The test is the disk, and answers the first process. */
+/** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {
   private readonly w: Int32Array
   private readonly page: number
@@ -56,10 +56,11 @@ export class ColdFile {
   constructor(
     private readonly h: Hand,
     path: string,
+    private readonly index = 0,
   ) {
     const { words, at } = h.world
     this.w = words.subarray(at.base)
-    this.page = at.inode + h.look(path).ino * InodeField.WORDS + InodeField.DIRECT
+    this.page = at.inode + h.look(path).ino * InodeField.WORDS + InodeField.DIRECT + index
     this.question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
     this.kept = this.w[this.page]!
     this.w[this.page] = COLD_MAP
@@ -69,7 +70,7 @@ export class ColdFile {
     return this.w[this.question + LoadField.STATE]!
   }
   get isAsked(): boolean {
-    return this.state === LoadState.ASKED && this.w[this.question + LoadField.FIRST] === 0
+    return this.state === LoadState.ASKED && this.w[this.question + LoadField.FIRST] === this.index
   }
   /** The disk brings the page, and wakes whoever is on the list by then. */
   answer(): void {
