@@ -351,12 +351,27 @@ class DiskLoop {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) break
       this.listenForChange()
-      this.rest(wake, Infinity)
+      if (this.hasDoubts) await this.restInReach(wake)
+      else this.rest(wake, Infinity)
     }
     await this.takeFileBack()
     Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
     // What the disk did not take before is tried at once, not only when the next try would be due.
     if (w[Head.SYNC_ERRNO] !== NO_ERROR) await this.commit()
+  }
+  /**
+   * Sleep without the file, but so that the browser reaches this Worker. Firefox finishes a clear of the site's data only when each
+   * Worker that has used the site's folder has answered it, with or without an open file, and asks a moment after the sign.
+   */
+  private async restInReach(wake: number): Promise<void> {
+    this.tellUnsaved()
+    await this.wokenOrLate(wake)
+  }
+  /** There was a sign of a clear that nobody has looked into yet, or not often enough. */
+  private get hasDoubts(): boolean {
+    return (
+      Atomics.load(this.job.w, Head.FILE_DOUBTS) !== this.doubts || this.askAgainAt !== Infinity
+    )
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {
