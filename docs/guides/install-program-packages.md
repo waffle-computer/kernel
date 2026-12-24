@@ -37,7 +37,7 @@ export const myTools = defineProgramPackage({
 });
 ```
 
-`path` is the canonical absolute path. Each entry in `aliases` shares the same single download and compiled module. For `wasm` or `source` bytes, Waffle checks the supplied `prepared` receipt or instruments unprepared bytes at load time.
+`path` is the canonical absolute path. Each entry in `aliases` shares the same single download. With a `prepared` receipt they share one compiled module too; without one, each name is prepared and compiled when it first starts. For `wasm` or `source` bytes, Waffle checks the supplied `prepared` receipt or instruments unprepared bytes at load time.
 
 A package that needs to stage extra files (such as Python's standard library) passes an async `source` loader and an optional `dispose` cleanup hook:
 
@@ -83,7 +83,7 @@ console.log(installation.executables);
 
 For prepared executable files outside the catalog, supply trusted receipts
 with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
-`prepared` field applies only to that registration. See [prepared programs](../host-abi.md#prepared-programs).
+`prepared` field vouches for those bytes, so a copy of its file runs as well. See [prepared programs](../host-abi.md#prepared-programs).
 
 ## Failures and rollback
 
