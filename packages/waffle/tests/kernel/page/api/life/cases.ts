@@ -36,10 +36,10 @@ const programWorker = (): Worker => new Worker("/worker.js", { type: "module" })
 const LOOP = ["-c", "while :; do :; done"]
 /** As many programs as can run at a time. None of them ever ends or rests. */
 const FULL_HOUSE = 8
-/** More programs than Workers, where there is only one. */
-const CROWD = 4
 /** Programs that wait for this file end once it is there. */
 const GO = "/tmp/go"
+/** Shorter than a program waits for a Worker of its own. */
+const MORE_MS = 50
 
 export const lifeCases: readonly PageCase[] = [
   {
@@ -313,7 +313,7 @@ export const lifeCases: readonly PageCase[] = [
   },
   {
     name: "without memory for another Worker, programs share the one that there is",
-    right: ["RangeError", CROWD, "0 1 2 3", {}],
+    right: ["RangeError", "all at once", "all ended", {}],
     async got(place) {
       await place.runtime.dispose()
       const failures = new Set<string>()
@@ -329,21 +329,23 @@ export const lifeCases: readonly PageCase[] = [
       }
       const left = await leftBy(() =>
         withRuntime(options, async (runtime) => {
-          const running = async (): Promise<number> =>
-            (await runtime.filesystem.readText(TICKS))?.length ?? 0
-          // None of them ends before the page has seen all of them run at once, in the only Worker, and has heard why.
           const script = `echo >>${TICKS}; until test -e ${GO}; do :; done; echo $0`
-          const all = Array.from({ length: CROWD }, (_, at) =>
-            runtime.run(DASH, ["-c", script, String(at)], { env: ENV }),
-          )
-          const isShared = async (): Promise<boolean> =>
-            failures.size > 0 && (await running()) === CROWD
-          // Only a hang takes that long.
-          await until(isShared, 3 * SETTLE_MS)
-          said.push(Array.from(failures).join(" "), await running())
+          const all: ReturnType<Runtime["run"]>[] = []
+          // The page asks for a Worker when it finds somebody in the queue. One that looks late needs some more programs.
+          const oneMore = async (): Promise<boolean> => {
+            all.push(runtime.run(DASH, ["-c", script, String(all.length)], { env: ENV }))
+            await sleep(MORE_MS)
+            return failures.size > 0
+          }
+          await runtime.filesystem.ready()
+          await until(oneMore)
+          said.push(Array.from(failures).join(" "))
+          const areRunning = async (): Promise<boolean> =>
+            (await runtime.filesystem.readText(TICKS))?.length === all.length
+          said.push((await until(areRunning)) ? "all at once" : "not all at once")
           await runtime.filesystem.writeFile(GO, encoder.encode(""))
           const texts = (await Promise.all(all)).map(({ stdout }) => textOf(stdout.bytes).trim())
-          said.push(texts.join(" "))
+          said.push(texts.every((text, at) => text === String(at)) ? "all ended" : texts.join(" "))
         }),
       )
       return said.concat(left)

@@ -323,6 +323,8 @@ export class SuspendHost extends Host {
     if (this.active > 0) return
     this.kernel.setIdle(true)
     this.listener.lookSoon()
+    // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
+    if (!p) this.askJobs()
     this.idleSince = performance.now()
     this.restLater(this.slots.restMs)
     if (this.tidying) return
