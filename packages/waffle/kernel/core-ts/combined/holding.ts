@@ -15,8 +15,8 @@ export function holding(placement: Placement<Task>, seat: Seat<Task>, calls: Com
     blocking(seat, spec) {
       // The kernel calls the program with this one inside, also before there is a process. It uses no files.
       if (spec.fromHost) return placement.blocking(seat, spec)
-      // A socket answers something else for `restart` while a time limit runs, so it is asked every time.
-      const held: BlockingImport = { ...spec, call: over(spec.call), interrupted: over(spec.interrupted), get restart() { return spec.restart } }
+      // All else stays with `spec`. What it answers for `restart` can depend on the process, and there may be none yet, so nothing is read here.
+      const held: BlockingImport = Object.create(spec, { call: { value: over(spec.call) }, interrupted: { value: over(spec.interrupted) } })
       return placement.blocking(seat, held)
     },
     plain(seat, call, signature, waits) {

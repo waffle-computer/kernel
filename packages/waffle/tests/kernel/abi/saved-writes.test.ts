@@ -12,6 +12,8 @@ import { AT_CWD, makeWorld, type World } from "../world.ts"
 const WASI = "wasi_snapshot_preview1"
 const WRITE = "fd_write"
 const PWRITE = "fd_pwrite"
+/** Only a program with threads has it. */
+const SPAWN = { module: "wasi", name: "thread-spawn" }
 const NEW_MODE = 0o644
 const [IOVS, FROM, OUT] = [64, 1024, 128]
 const LENGTH = 100
@@ -23,7 +25,7 @@ class Scene {
   readonly world: World = makeWorld(true)
   readonly write: BlockingImport
   readonly pwrite: BlockingImport
-  constructor() {
+  constructor(hasThreads: boolean) {
     const { seat, guest, calls, files } = this.world
     const made = new Map<WebAssembly.ImportValue | undefined, BlockingImport>()
     const placement: Placement<Task> = {
@@ -38,7 +40,12 @@ class Scene {
     }
     files.actFor(0, 0)
     const wanted = [WRITE, PWRITE].map((name) => ({ module: WASI, name }))
+    if (hasThreads) wanted.push(SPAWN)
+    // They are made while the program is loaded, before it has a process.
+    const { proc } = seat
+    seat.proc = undefined as unknown as Task
     const imports = makeGuestImports(wanted, seat, guest, calls, placement)[WASI]!
+    seat.proc = proc
     this.write = made.get(imports[WRITE])!
     this.pwrite = made.get(imports[PWRITE])!
     guest.view.setUint32(IOVS, FROM, true)
@@ -70,29 +77,36 @@ class Scene {
 const call = ({ call }: BlockingImport, fd: number, count = 1): number =>
   call(fd, IOVS, count, OUT, 0)
 const [NAME, PLAIN] = ["/open/saved", "/open/plain"]
+function both(name: string, work: (make: () => Scene) => void): void {
+  test(name, () => work(() => new Scene(false)))
+  test(`${name}, in a program with threads`, () => work(() => new Scene(true)))
+}
 
-test("a write to a file with O_SYNC is over once the disk has all of it, and is made only once", () => {
-  for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC]) {
-    const scene = new Scene()
-    const { write } = scene
-    const plain = scene.open(PLAIN, 0)
-    expect(call(write, plain)).toBe(0)
-    const fd = scene.open(NAME, flag)
-    for (let i = 1; i < 4; i++) {
-      scene.begin()
-      expect(call(write, fd)).toBe(BLOCK)
-      expect(call(write, fd)).toBe(BLOCK)
-      expect(scene.told()).toBe(UNTOLD)
-      scene.answer()
-      expect(call(write, fd)).toBe(0)
-      expect(scene.told()).toBe(LENGTH)
-      expect(scene.end(fd)).toBe(i * LENGTH)
+both(
+  "a write to a file with O_SYNC is over once the disk has all of it, and is made only once",
+  (make) => {
+    for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC]) {
+      const scene = make()
+      const { write } = scene
+      const plain = scene.open(PLAIN, 0)
+      expect(call(write, plain)).toBe(0)
+      const fd = scene.open(NAME, flag)
+      for (let i = 1; i < 4; i++) {
+        scene.begin()
+        expect(call(write, fd)).toBe(BLOCK)
+        expect(call(write, fd)).toBe(BLOCK)
+        expect(scene.told()).toBe(UNTOLD)
+        scene.answer()
+        expect(call(write, fd)).toBe(0)
+        expect(scene.told()).toBe(LENGTH)
+        expect(scene.end(fd)).toBe(i * LENGTH)
+      }
     }
-  }
-})
+  },
+)
 
-test("fd_pwrite waits like fd_write, and one that writes nothing does not wait", () => {
-  const scene = new Scene()
+both("fd_pwrite waits like fd_write, and one that writes nothing does not wait", (make) => {
+  const scene = make()
   const { pwrite, write } = scene
   const fd = scene.open(NAME, FdFlag.SYNC)
   const at = 7
@@ -114,46 +128,52 @@ test("fd_pwrite waits like fd_write, and one that writes nothing does not wait",
   nothing(once)
 })
 
-test("the program hears why its bytes could not be saved, and the next write is a new one", () => {
-  const scene = new Scene()
-  const { write } = scene
-  const fd = scene.open(NAME, FdFlag.SYNC)
-  for (const errno of [StoreErrno.IO, StoreErrno.NOSPC]) {
-    scene.begin()
+both(
+  "the program hears why its bytes could not be saved, and the next write is a new one",
+  (make) => {
+    const scene = make()
+    const { write } = scene
+    const fd = scene.open(NAME, FdFlag.SYNC)
+    for (const errno of [StoreErrno.IO, StoreErrno.NOSPC]) {
+      scene.begin()
+      expect(call(write, fd)).toBe(BLOCK)
+      scene.answer(errno)
+      expect(call(write, fd)).toBe(errno)
+      expect(scene.told()).toBe(UNTOLD)
+    }
     expect(call(write, fd)).toBe(BLOCK)
-    scene.answer(errno)
-    expect(call(write, fd)).toBe(errno)
-    expect(scene.told()).toBe(UNTOLD)
-  }
-  expect(call(write, fd)).toBe(BLOCK)
-  scene.answer()
-  expect(call(write, fd)).toBe(0)
-  // As on Linux, the file has what could not be saved.
-  expect(scene.end(fd)).toBe(3 * LENGTH)
-})
-
-test("what another thread does to the pieces while the disk is asked makes no difference", () => {
-  const scene = new Scene()
-  const { view } = scene.world.guest
-  const calls = {
-    [WRITE]: (fd: number) => call(scene.write, fd, 2),
-    [PWRITE]: (fd: number) => scene.pwrite.call(fd, IOVS, 2, 0, OUT),
-  }
-  for (const [name, once] of Object.entries(calls)) {
-    const fd = scene.open(`/open/${name}`, FdFlag.SYNC)
-    // The second piece is not in the memory yet, so only the first one is written.
-    view.setUint32(IOVS + 8, view.byteLength, true)
-    view.setUint32(IOVS + 12, LENGTH, true)
-    expect(once(fd)).toBe(BLOCK)
-    view.setUint32(IOVS + 8, FROM, true)
     scene.answer()
-    expect(once(fd)).toBe(0)
-    expect(scene.told()).toBe(LENGTH)
-  }
-})
+    expect(call(write, fd)).toBe(0)
+    // As on Linux, the file has what could not be saved.
+    expect(scene.end(fd)).toBe(3 * LENGTH)
+  },
+)
 
-test("no signal ends a write that waits for the disk, but one that waits for a pipe", () => {
-  const scene = new Scene()
+both(
+  "what another thread does to the pieces while the disk is asked makes no difference",
+  (make) => {
+    const scene = make()
+    const { view } = scene.world.guest
+    const calls = {
+      [WRITE]: (fd: number) => call(scene.write, fd, 2),
+      [PWRITE]: (fd: number) => scene.pwrite.call(fd, IOVS, 2, 0, OUT),
+    }
+    for (const [name, once] of Object.entries(calls)) {
+      const fd = scene.open(`/open/${name}`, FdFlag.SYNC)
+      // The second piece is not in the memory yet, so only the first one is written.
+      view.setUint32(IOVS + 8, view.byteLength, true)
+      view.setUint32(IOVS + 12, LENGTH, true)
+      expect(once(fd)).toBe(BLOCK)
+      view.setUint32(IOVS + 8, FROM, true)
+      scene.answer()
+      expect(once(fd)).toBe(0)
+      expect(scene.told()).toBe(LENGTH)
+    }
+  },
+)
+
+both("no signal ends a write that waits for the disk, but one that waits for a pipe", (make) => {
+  const scene = make()
   const { write } = scene
   const { calls, seat } = scene.world
   const fd = scene.open(NAME, FdFlag.SYNC)
@@ -169,8 +189,8 @@ test("no signal ends a write that waits for the disk, but one that waits for a p
   expect(write.interrupted(into, IOVS, 1, OUT, 0)).toBe(EINTR)
 })
 
-test("a write waits on for its own bytes after a handler has written something else", () => {
-  const scene = new Scene()
+both("a write waits on for its own bytes after a handler has written something else", (make) => {
+  const scene = make()
   const { write } = scene
   const { notes } = scene.world.seat
   const [fd, plain] = [scene.open(NAME, FdFlag.SYNC), scene.open(PLAIN, 0)]
@@ -188,8 +208,8 @@ test("a write waits on for its own bytes after a handler has written something e
   expect(scene.end(fd)).toBe(LENGTH)
 })
 
-test("a write that was cut off leaves nothing to the next call", () => {
-  const scene = new Scene()
+both("a write that was cut off leaves nothing to the next call", (make) => {
+  const scene = make()
   const { write } = scene
   const { calls, seat } = scene.world
   expect(call(write, scene.open(NAME, FdFlag.SYNC))).toBe(BLOCK)

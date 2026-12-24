@@ -46,8 +46,11 @@ async function pages(run: TestRun): Promise<void> {
   const chosen = run.choose(shareOf(run, here))
   if (chosen.length === 0) return
   const tabs = await Tabs.open(run)
-  for (const { name, work, volume, known } of chosen)
-    await run.test(name, () => tabs.run(() => work(tabs, volume)), { limitMs: LIMIT_MS, known })
+  for (const { name, work, volume, known, knownIn = tabs.engine } of chosen)
+    await run.test(name, () => tabs.run(() => work(tabs, volume)), {
+      limitMs: LIMIT_MS,
+      known: knownIn === tabs.engine ? known : undefined,
+    })
 }
 const suite: Suite = {
   about:

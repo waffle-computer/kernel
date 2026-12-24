@@ -532,13 +532,11 @@ const starts: readonly Case[] = [
     name: "a spawn that doesn't wait opens a named pipe only for reading when nobody has it",
     script: "actions nobody-reads",
     out: lines("a writer that doesn't wait: ENXIO", "a reader that doesn't wait: ok"),
-    fails: { new: "a spawn opens such a pipe for writing although nobody reads" },
   },
   {
     name: "a spawn closes a file that it opened with O_CLOEXEC when the program starts",
     script: "actions marks",
     out: lines("marked 3: EBADF, 9: ok", "files that a spawn opens: ok"),
-    fails: { new: "the spawn forgets the mark" },
   },
   ...["", " signals"].map((more): Case => ({
     name: `a spawn waits for the other side of a named pipe${more && ", also when signals come"}`,

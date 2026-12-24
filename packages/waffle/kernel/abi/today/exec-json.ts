@@ -177,6 +177,9 @@ function readSpawnJson(
     fileActions: bound.concat(fileActions.map(actionOf)),
     signalMask: signalMask === undefined ? undefined : BigInt.asUintN(64, BigInt(signalMask)),
     signalDefault: BigInt.asUintN(64, BigInt(signalDefault)),
+    // That libc refuses both.
+    beginsSession: false,
+    group: undefined,
   }
 }
 /** Exactly the descriptors of `fds`. All are copied out of the way first, because they may trade places. */

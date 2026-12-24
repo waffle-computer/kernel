@@ -135,7 +135,8 @@ export class Outside {
   /** After a failure the next gateway begins again. */
   private readonly startNames: () => Promise<KnownNames>
   private readonly lookout: Lookout
-  private isLookingAgain = false
+  /** It waits for the lock. */
+  private isAsking = false
   /** Its row may belong to another process from then on, so it leaves the tables alone. */
   private isStopped = false
   private constructor(
@@ -213,19 +214,23 @@ export class Outside {
   private goOn(): void {
     for (const go of this.woken.splice(0)) go()
   }
-  private lookAgain(): void {
-    if (this.isLookingAgain) return
-    this.isLookingAgain = true
-    setTimeout(() => {
-      this.isLookingAgain = false
-      this.look()
-    }, 0)
-  }
-  /** Hands out what has happened. It never waits: with the lock taken, it comes again. */
+  /** It never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
+    if (this.handOut() || this.isAsking) return
+    this.isAsking = true
+    void this.kernel.mutex.again(() => {
+      // Before the work, which may throw.
+      this.isAsking = false
+      if (this.handOut()) return true
+      this.isAsking = true
+      return undefined
+    })
+  }
+  /** Hands out what has happened. False when somebody else has the lock. */
+  private handOut(): boolean {
     this.goOn()
-    if (this.isStopped) return
-    if (!this.kernel.mutex.tryTake()) return this.lookAgain()
+    if (this.isStopped) return true
+    if (!this.kernel.mutex.tryTake()) return false
     const told: number[] = []
     const count = this.epolls.wait(
       this.slot,
@@ -238,6 +243,7 @@ export class Outside {
     for (const fd of told) this.open.get(fd)?.tell()
     if (count > 0) this.lookout.sooner()
     if (count === MOST_NEWS) queueMicrotask(() => this.look())
+    return true
   }
 
   // Connections

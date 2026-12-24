@@ -58,8 +58,8 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
 let runtime: Runtime | undefined
 /** The runtime's own store. The page's calls cannot set the mode of a file yet. */
 let store: Files | undefined
-const start: StartMachine = async (options, onError) => {
-  const machine = await startMachine(options, onError)
+const start: StartMachine = async (...given) => {
+  const machine = await startMachine(...given)
   store = machine.files
   return machine
 }
