@@ -155,7 +155,7 @@ export const endCases: readonly PageCase[] = [
       const failures: unknown[] = []
       const left = await leftBy(async () => {
         for (let ms = 0; ms < 60; ms += 3) {
-          const runtime = createRuntime()
+          const runtime = createRuntime(ms % 2 === 0 ? {} : patient("end-early"))
           runtime.filesystem.ready().catch(() => {})
           await sleep(ms)
           const failure = await codeOf(runtime.dispose())

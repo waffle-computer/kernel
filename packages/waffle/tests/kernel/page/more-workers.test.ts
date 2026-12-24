@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { HOME, Kernel } from "../core.ts"
-import { PlayedLocks, PlayedWorker } from "./played-browser.ts"
+import { PlayedLocks, PlayedWorker } from "./played.ts"
 
 let fetches: Mock<typeof fetch>
 beforeEach(() => {

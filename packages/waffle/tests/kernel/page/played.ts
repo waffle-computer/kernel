@@ -1,4 +1,5 @@
-/** What a start asks of a browser, without one. */
+/** What a page has of its browser, for a system that runs without one. */
+import { spyOn } from "bun:test"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 
 /** Whoever asks waits for all who have asked before. */
@@ -37,4 +38,12 @@ export class PlayedWorker {
   terminate(): void {
     this.isEnded = true
   }
+}
+
+/** The site has no programs. Answers how to end that. */
+export function playNoPrograms(): () => void {
+  const fetches = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(async () => Response.json({ programs: [] }), { preconnect: () => {} }),
+  )
+  return () => fetches.mockRestore()
 }

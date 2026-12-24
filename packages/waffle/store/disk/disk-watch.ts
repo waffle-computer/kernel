@@ -45,14 +45,20 @@ const SIGN = "volume-sign"
  * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
  * next commit, and Firefox does not finish the clear before that. Ends with the signal.
  */
-export function watchSite(w: Int32Array, signal: AbortSignal): Promise<void> {
+export function watchSite(
+  w: Int32Array,
+  signal: AbortSignal,
+  databases: Pick<IDBFactory, "open"> = indexedDB,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const opening = indexedDB.open(SIGN)
+    const opening = databases.open(SIGN)
     opening.onerror = () => reject(opening.error ?? new Error("no database"))
     opening.onsuccess = () => {
       const database = opening.result
       database.onclose = () => doubtFile(w)
-      signal.addEventListener("abort", () => database.close())
+      // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
+      if (signal.aborted) database.close()
+      else signal.addEventListener("abort", () => database.close())
       resolve()
     }
   })

@@ -7,7 +7,7 @@ import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import { PlayedLocks, PlayedWorker } from "./played-browser.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 /** Those that the page has started for programs. */
 const workers: PlayedWorker[] = []
@@ -21,11 +21,8 @@ useGlobalWorkerRestore(afterEach)
 let restore = (): void => {}
 beforeEach(() => {
   workers.length = 0
-  const fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(async () => Response.json({ programs: [] }), { preconnect: () => {} }),
-  )
+  restore = playNoPrograms()
   swapGlobalWorker(StartedWorker)
-  restore = () => fetches.mockRestore()
 })
 afterEach(() => restore())
 
