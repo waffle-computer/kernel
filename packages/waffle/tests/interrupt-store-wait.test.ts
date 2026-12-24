@@ -160,6 +160,8 @@ test("a failed lookup prepares the program at once", async () => {
   expect(timer.pending).toBe(0)
   expect(measures("store-error")).toHaveLength(1)
   expect(lookups()).toEqual(["miss"])
+  // Otherwise the next test could take the end of this write for that of its own.
+  await until(() => measures("store-put").length === 1)
 })
 
 test("small programs skip the store, and larger ones wait in proportion to their size", async () => {
