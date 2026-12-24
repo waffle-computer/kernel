@@ -10,6 +10,7 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Flag, TIMER_BYTES, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -64,6 +65,8 @@ const GUEST_PAGES = 4
 const [IOVS, OUT, TIME, PATH, QUESTIONS, ANSWERS, BUFFER] = [
   0, 256, 384, 512, 1024, 2048, 4096,
 ] as const
+/** What the calls of `epoll`, `timerfd` and the signals get, and what the last ones say. */
+const [EVENT, SETTING, SET, TAKEN, INFO] = [400, 416, 448, 456, 464] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -79,13 +82,32 @@ const IMPORTS = {
   mask: [PROC, "signal_mask", "iii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
   poll: [WASI, "poll_oneoff", "iiii"],
+  eventfd: [PROC, "eventfd", "ii"],
+  timer: [PROC, "timerfd_create", "ii"],
+  set: [PROC, "timerfd_settime", "iiii"],
+  signalfd: [PROC, "signalfd", "iii"],
+  take: [PROC, "sigtimedwait", "iiii"],
+  epoll: [PROC, "epoll_create1", "i"],
+  watch: [PROC, "epoll_ctl", "iiii"],
+  news: [PROC, "epoll_pwait", "iiiIii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
+  "close",
+  "open",
+  "pipe",
+  "dup",
+  "eventfd",
+  "timer",
+  "set",
+  "signalfd",
+  "epoll",
+  "watch",
+])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -433,7 +455,7 @@ const SIGNALS = [
   3,
 ] as const
 const LENGTHS = [
-  0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
+  0, 1, 5, 8, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
 const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
 /** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
@@ -471,7 +493,7 @@ interface Habits {
   readonly hasThreads: boolean
   /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
   readonly hasHandlers: boolean
-  /** Epolls watch the pipes. With them more is for TypeScript, such as the end of a process that has one. */
+  /** They also have events, timers, signals and epolls. */
   readonly watches: boolean
 }
 const habitsOf = (seed: number): Habits => ({
@@ -517,34 +539,75 @@ function questionsFrom(dice: Dice, anyFd: () => number): readonly Asked[] {
     asked.splice(dice.below(asked.length + 1), 0, inTime(Clock.MONOTONIC, seconds * 1000))
   return asked
 }
-/** An epoll in the hands of the TypeScript core. What it tells becomes one number. A thread's descriptors are in its process's row. */
-function watchStep(dice: Dice, fd: number, through: Through): Step {
+/** The set of a program, which has signal 1 at bit 0. */
+const someSignals = (dice: Dice): bigint =>
+  (1n << BigInt(dice.of(SIGNALS) - 1)) | (1n << BigInt(dice.of(SIGNALS) - 1))
+/** On the clock of the timers: long over, and so far away that nobody gets there. */
+const MOMENTS = [0n, 1n, 1n, BigInt(LONG_TIME)] as const
+/** Makes a call after `put` has written what it gets. */
+type Given = (
+  name: Name,
+  text: string,
+  args: readonly number[],
+  put?: (view: DataView) => void,
+) => Step
+/** `eventfd`, `timerfd`, `signalfd` and `epoll`. */
+function eventStep(dice: Dice, fd: number, given: Given): Step {
   const MOST_EVENTS = 8
+  const flags = dice.of([0, 0, Flag.CLOEXEC, Flag.NONBLOCK])
   const epoll = dice.below(9)
-  switch (dice.below(5)) {
+  switch (dice.below(12)) {
     case 0:
-      return through("epoll", (world, { slot }) =>
-        eventsOf(world).epolls.create(world.kernel.homeOf(slot), false),
-      )
+      return given("eventfd", `${flags}`, [dice.below(3), flags | dice.of([0, Flag.SEMAPHORE])])
     case 1:
+      return given("timer", `${flags}`, [Clock.MONOTONIC, flags])
     case 2: {
-      const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
-      const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
-      return through(`watch ${epoll} ${how} ${fd} ${events}`, (world, { slot }) =>
-        eventsOf(world).epolls.control(world.kernel.homeOf(slot), epoll, how, fd, events, fd, 0),
+      const seconds = dice.of(MOMENTS)
+      return given("set", `${fd} ${seconds}`, [fd, TimerFlag.ABSTIME, SETTING, 0], (view) => {
+        for (let at = 0; at < TIMER_BYTES; at += 8) view.setBigInt64(SETTING + at, 0n, true)
+        view.setBigInt64(SETTING + TIMER_BYTES / 2, seconds, true)
+      })
+    }
+    case 3: {
+      const [set, about] = [someSignals(dice), dice.of([-1, -1, fd])]
+      const put = (view: DataView): void => view.setBigUint64(SET, set, true)
+      return given("signalfd", `${about} ${set}`, [about, SET, flags], put)
+    }
+    case 4: {
+      const [set, isNow] = [someSignals(dice), !dice.rarely(3)]
+      return given(
+        "take",
+        `${set}${isNow ? " now" : ""}`,
+        [SET, TAKEN, INFO, isNow ? TIME : 0],
+        (view) => {
+          view.setBigUint64(SET, set, true)
+          view.setBigInt64(TIME, 0n, true)
+          view.setInt32(TIME + 8, 0, true)
+        },
       )
     }
-    default: {
-      // It goes on the list of those who wait, and does something else until it is woken.
-      const isNow = dice.rarely(2)
-      return through(`news ${epoll}${isNow ? " now" : ""}`, (world, { slot }) => {
-        let told = 0
-        const tell = (_: number, events: number, fd: number): void => {
-          told = (Math.imul(told, 31) + events * 64 + fd) | 0
-        }
-        const count = eventsOf(world).epolls.wait(slot, epoll, MOST_EVENTS, isNow, tell)
-        return count > 0 ? told >>> 0 : count
+    case 5:
+      return given("epoll", "", [flags & Flag.CLOEXEC])
+    case 6:
+    case 7:
+    case 8: {
+      const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
+      const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
+      return given("watch", `${epoll} ${how} ${fd} ${events}`, [epoll, how, fd, EVENT], (view) => {
+        view.setInt32(EVENT, events, true)
+        view.setBigUint64(EVENT + 8, BigInt(fd), true)
       })
+    }
+    default: {
+      const time = dice.rarely(2) ? 0 : -1
+      return given("news", `${epoll} ${time}`, [
+        epoll,
+        ANSWERS,
+        1 + dice.below(MOST_EVENTS),
+        time,
+        0,
+        OUT,
+      ])
     }
   }
 }
@@ -562,6 +625,13 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
+  const given: Given = (name, text, args, put = () => {}) => ({
+    text: `${name}(${text})`,
+    run: (at) => {
+      put(new DataView(at.runners.get(slot)!.place.memory!.buffer))
+      return at.call(slot, name, args)
+    },
+  })
   const through: Through = (text, act) => ({
     text,
     run: (at) => {
@@ -570,7 +640,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const isThread = side.workers[0]!.kernel.homeOf(slot) !== slot
-  switch (dice.below(side.habits.watches ? 35 : 30)) {
+  switch (dice.below(side.habits.watches ? 40 : 30)) {
     case 0:
     case 1:
     case 2: {
@@ -741,7 +811,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       }
     }
     default:
-      return watchStep(dice, fd, through)
+      return eventStep(dice, fd, given)
   }
 }
 

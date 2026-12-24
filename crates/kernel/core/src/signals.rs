@@ -10,7 +10,7 @@ use ground::word::Word;
 
 const STOPS: SignalSet =
     SignalSet::all_of(&[Signal::STOP, Signal::TSTP, Signal::TTIN, Signal::TTOU]);
-const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
+pub const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 /// Signals without effect unless handled.
 const DISCARDED: SignalSet = SignalSet::all_of(&[
     Signal::CHLD,

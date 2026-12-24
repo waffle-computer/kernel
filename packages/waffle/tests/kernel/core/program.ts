@@ -11,9 +11,21 @@ import { AT_CWD } from "../world.ts"
 import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
 const WASI = "wasi_snapshot_preview1"
-const PROC = "runtime_proc"
+export const PROC = "runtime_proc"
 const FS = "runtime_fs"
-const WANTED = [
+/** The calls of `eventful-program.ts`. A kernel without them answers `ENOSYS`. */
+const EVENTFUL = [
+  "eventfd",
+  "timerfd_create",
+  "timerfd_settime",
+  "timerfd_gettime",
+  "signalfd",
+  "sigtimedwait",
+  "epoll_create1",
+  "epoll_ctl",
+  "epoll_pwait",
+] as const
+const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
@@ -28,7 +40,8 @@ const WANTED = [
   [PROC, "ppoll"],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
-] as const
+  ...EVENTFUL.map((name) => [PROC, name] as const),
+]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
 const LIST = 0
@@ -103,7 +116,7 @@ export class Program {
     return count === COUNT_UNTOUCHED ? undefined : count
   }
   /** `undefined` when the program would sleep. */
-  private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
+  protected call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
     const { task } = this
     this.place.seat.proc = task
     this.place.beside?.enter(task.slot)

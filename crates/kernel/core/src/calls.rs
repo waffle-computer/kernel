@@ -3,6 +3,7 @@
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
 use crate::pipes::End;
+use crate::signals::UNCATCHABLE;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
 use abi::{Answer, Numbered, Refusal, Reply};
@@ -12,11 +13,10 @@ use ground::ids::{Fd, InodeId, Slot, WorkerId};
 use ground::lock::{self, Outside};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
-use ground::tables::processes::{Process, Signal, SignalSet};
+use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
 const AT_CWD: i32 = -2;
-const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]

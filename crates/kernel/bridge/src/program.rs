@@ -159,6 +159,13 @@ const LONG: u32 = size_of::<u64>() as u32;
 /// From so many bytes on, JavaScript copies them faster than registers do.
 const FOR_JAVASCRIPT: u32 = 2048;
 
+impl Span {
+    /// Fills it with what is on the stage from `offset` on.
+    #[inline(always)]
+    pub fn take_from_stage(self, offset: u32) {
+        take(offset, self);
+    }
+}
 /// Bytes of the program onto the stage.
 #[inline(never)]
 fn put(mut offset: u32, mut from: Span) {

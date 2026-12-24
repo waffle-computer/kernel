@@ -2,6 +2,8 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Head, Job, P, Task } from "../core.ts"
 import { broken } from "../world.ts"
+import { CheckedCore } from "./checked.ts"
+import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 /** What a case found. */
@@ -38,6 +40,23 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
   if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
   if (runs) kernel.finishJob(kernel.nextJob())
   return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
+}
+
+/** That no call of these names needed the TypeScript core. */
+export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
+  const { core } = h.world.kernel
+  if (!(core instanceof CheckedCore)) return
+  for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
+}
+/** The wait of a program runs `acts` one after the other, and the program is not there to wait for more. Tells how many ran. */
+export function onWaits(program: Program, ...acts: readonly (() => void)[]): () => number {
+  let waits = 0
+  program.onPark = () => {
+    const act = acts[waits++]
+    if (!act) throw new Asleep("it waits again")
+    act()
+  }
+  return () => waits
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

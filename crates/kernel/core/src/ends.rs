@@ -1,11 +1,13 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
 use crate::calls::{Behind, Caller, begin};
+use crate::epoll;
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::pipes::close_end;
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
 };
 use crate::waits::wait_alone;
+use crate::watches::drop_all_of;
 use abi::layout::{
     ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
 };
@@ -89,15 +91,15 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         return true;
     };
     let row = file.row();
-    if !row.watches().is(0) {
-        return false;
-    }
     match Behind::of(row.kind().get()) {
-        Behind::Pipe(_) | Behind::Terminal => return true,
+        Behind::Pipe(_)
+        | Behind::Terminal
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll => return true,
         Behind::Store => {}
-        Behind::Event | Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Elsewhere => {
-            return false;
-        }
+        Behind::Elsewhere => return false,
     }
     let Some(handle) = row.handle().get() else {
         return false;
@@ -118,18 +120,23 @@ pub fn drop_file(me: Locked, file: FileId) {
     if !row.refs().is(0) {
         return;
     }
+    // This may take several savepoints. A file that nobody has and that is not free yet is closed by whoever repairs the tables.
+    if !row.watches().is(0) {
+        drop_all_of(me, file);
+    }
+    match behind {
+        Behind::Event => me.set(row.event().get().row().is_used(), false),
+        Behind::Timer => me.set(row.timer().get().row().is_used(), false),
+        Behind::Signals => me.set(row.signals().get().row().is_used(), false),
+        Behind::Epoll => epoll::close(me, row.epoll().get()),
+        Behind::Pipe(_) | Behind::Terminal => {}
+        // The first has gone above, and `can_drop` lets no other come here.
+        Behind::Store | Behind::Elsewhere => ground::trap(),
+    }
     me.set(row.kind(), FileKind::Free);
     me.fill(global::file_hint(), file);
-    match behind {
-        Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
-        Behind::Terminal => {}
-        // The first has gone above, and `can_drop` lets no other come here.
-        Behind::Store
-        | Behind::Event
-        | Behind::Timer
-        | Behind::Signals
-        | Behind::Epoll
-        | Behind::Elsewhere => ground::trap(),
+    if let Behind::Pipe(end) = behind {
+        close_end(me, row.pipe().get(), end);
     }
 }
 /// As `close` does it. The words written down before it stay so.

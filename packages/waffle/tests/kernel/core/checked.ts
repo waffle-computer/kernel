@@ -19,6 +19,15 @@ export const CALLS = [
   "waitid",
   "clock_nanosleep",
   "poll_oneoff",
+  "eventfd",
+  "timerfd_create",
+  "timerfd_settime",
+  "timerfd_gettime",
+  "signalfd",
+  "sigtimedwait",
+  "epoll_create1",
+  "epoll_ctl",
+  "epoll_pwait",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

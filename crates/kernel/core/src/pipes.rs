@@ -2,6 +2,7 @@
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 use crate::calls::{Caller, begin};
+use crate::events;
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
 use crate::waits::{wait_if_it_may, wake_waiters};
@@ -132,10 +133,27 @@ pub fn read(
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
+    let bytes = bytes.min(STAGE_BYTES);
+    write_from_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
 }
+/// Looks which kind of file it is. The write itself looks once more, with the lock.
 #[inline(always)]
 fn write_from_stage(
+    outside: &mut Outside,
+    caller: u32,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    if opened(me, fd, step)?.row().kind().is(FileKind::Event) {
+        events::write(outside, caller, fd, bytes, step).unpack()
+    } else {
+        write_to_pipe(outside, me, fd, bytes, step)
+    }
+}
+#[inline(always)]
+fn write_to_pipe(
     outside: &mut Outside,
     me: Caller,
     fd: i32,

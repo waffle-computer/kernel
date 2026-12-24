@@ -10,10 +10,17 @@ import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
-import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import {
+  type Case,
+  childOf,
+  type Findings,
+  isInRust,
+  onWaits,
+  runCases,
+  thread,
+} from "./findings.ts"
 import { type Asked, atMoment, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { Timing } from "./timers.ts"
@@ -30,24 +37,9 @@ const HIGHEST = 0xffff_ffff
 /** More than one call may ask. */
 const TOO_MANY = 1025
 
-/** That no `poll` needed the TypeScript core. */
-function isInRust(f: Findings, { world: { kernel } }: Hand): void {
-  if (!(kernel.core instanceof CheckedCore)) return
-  f.equal("polls in TypeScript", kernel.core.tally.calls.poll_oneoff!.missed, 0)
-}
 function asks(f: Findings, program: Program, what: string, want: string, ...asked: Asked[]): void {
   f.equal(what, program.poll(...asked), 0)
   f.equal(`${what}, the answers`, program.heard, want)
-}
-/** The wait runs `acts` one after the other, and the program is not there to wait for more. */
-function onWaits(program: Program, ...acts: readonly (() => void)[]): () => number {
-  let waits = 0
-  program.onPark = () => {
-    const act = acts[waits++]
-    if (!act) throw new Asleep("it waits again")
-    act()
-  }
-  return () => waits
 }
 function writes(f: Findings, program: Program, fd: number, bytes = LITTLE): void {
   program.list([BUFFER, bytes])
@@ -106,7 +98,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.pipe()
     program.close(1)
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "a pipe that nobody reads"(f) {
     const h = new Hand(false)
@@ -114,7 +106,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.pipe()
     program.close(0)
     asks(f, program, "its writer", "1 out+err, 2 err, 3 err", toWrite(1), toRead(1), forErrors(1))
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "files, and what is not open"(f) {
     const h = new Hand(false)
@@ -125,7 +117,7 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "files", "1 in, 2 in, 3 out", toRead(0), toRead(1), toWrite(2), forErrors(0))
     for (const fd of [NO_SUCH_FD, -1, 1 << 20])
       asks(f, program, `descriptor ${fd}`, "1 invalid, 2 in", toRead(fd), toRead(0))
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "an eventfd"(f) {
     const h = new Hand(false)
@@ -139,7 +131,7 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "with nothing, with 7 and with the most", "2 out, 3 in, 4 out, 5 in", ...all)
     const high = eventWith(h, 0, 1)
     asks(f, program, "with a number above 32 bits", "1 in, 2 out", toRead(high), toWrite(high))
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "a timer"(f) {
     const h = new Hand(false)
@@ -153,7 +145,7 @@ const cases: Readonly<Record<string, Case>> = {
     sleeps(f, h, program, LONG_MS, toRead(off), toRead(later))
     sleeps(f, h, program, Infinity, toRead(off))
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "the file of a signal"(f) {
     const h = new Hand(false)
@@ -163,7 +155,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no signal: a poll", program.poll(toRead(ours), toRead(others)), undefined)
     h.world.kernel.kill(h.task.pid, Signal.INT)
     asks(f, program, "one of the two", "1 in", toRead(ours), toRead(others), toWrite(ours))
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "an epoll, and one that watches it"(f) {
     const h = new Hand(false)
@@ -185,7 +177,7 @@ const cases: Readonly<Record<string, Case>> = {
     timing.set(timer, -1)
     asks(f, program, "once it is due", "1 in, 2 in", ...both)
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "each kind of file ends the wait of a poll"(f) {
     const h = new Hand(false)
@@ -242,7 +234,7 @@ const cases: Readonly<Record<string, Case>> = {
       undo()
     }
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "a clock ends a poll"(f) {
     const h = new Hand(false)
@@ -269,7 +261,7 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "a file that is ready before", "2 in", ...ask)
     asks(f, program, "and one that is ready at once", "2 in", inTime(Clock.MONOTONIC, 0), toRead(0))
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "the sooner of a timer and the time of the call counts"(f) {
     const h = new Hand(false)
@@ -283,7 +275,7 @@ const cases: Readonly<Record<string, Case>> = {
       sleeps(f, h, program, LONG_MS, toRead(timer), inTime(Clock.MONOTONIC, call))
     }
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "somebody else takes what a poll was woken for"(f) {
     const h = new Hand(false)
@@ -297,7 +289,7 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "poll", "1 in", toRead(0))
     f.equal("waits", waits(), 3)
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "every handler ends a poll"(f) {
     const h = new Hand(false)
@@ -318,7 +310,7 @@ const cases: Readonly<Record<string, Case>> = {
     onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
     f.equal("ppoll", program.ppoll(undefined, toRead(0)), -Errno.INTR)
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "another thread closes what a poll waits for"(f) {
     const h = new Hand(false)
@@ -333,7 +325,7 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "poll", "1 invalid, 2 in", toRead(0), toRead(2))
     f.equal("a file that the thread keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
   "a ppoll with a mask lets a signal in"(f) {
     const h = new Hand(false)
@@ -385,7 +377,7 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.update(() => {})
     f.equal("woken by a write", Array.from(woken).join(), `${child.slot}`)
     f.isWhole(h)
-    isInRust(f, h)
+    isInRust(f, h, "poll_oneoff")
   },
 }
 

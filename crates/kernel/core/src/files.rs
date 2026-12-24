@@ -13,7 +13,7 @@ use ground::change::{self, Change};
 use ground::free::{Free, Fresh};
 use ground::host;
 use ground::ids::{Fd, FileId, HandleId, InodeId};
-use ground::lock::{Outside, Quiet};
+use ground::lock::{Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
@@ -465,6 +465,42 @@ pub fn free_descriptor(_: Quiet, me: Caller, from: u32) -> Option<Fd> {
     (from..fd_limit(me))
         .map(Fd::at)
         .find(|&fd| me.place(fd).is(None))
+}
+
+/// An open file that nobody has yet. `open_on` puts in what it is open on, such as a pipe.
+#[inline(always)]
+pub fn new_file(
+    me: Locked,
+    caller: Caller,
+    kind: FileKind,
+    flags: FileFlags,
+    open_on: impl FnOnce(Fresh<FileId>),
+) -> Result<FileId, Errno> {
+    let new = free_file(me.quiet(), caller).ok_or(Errno::ENFILE)?;
+    let file = new.id();
+    me.fill(new.field(File::refs), 0);
+    me.fill(new.field(File::flags), flags);
+    open_on(new);
+    me.fill(new.field(File::aux), 0);
+    me.fill(new.field(File::mark), 0);
+    me.set(file.row().kind(), kind);
+    me.fill(global::file_hint(), file.next());
+    Ok(file)
+}
+/// The first free descriptor gets this open file.
+#[inline(always)]
+pub fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
+    let fd = free_descriptor(me.quiet(), caller, 0).ok_or(Errno::EMFILE)?;
+    let high = caller.process.fd_high();
+    if fd.index() >= high.get() {
+        me.set(high, fd.index() + 1);
+    }
+    me.set(
+        caller.place(fd),
+        Some(Descriptor::new(file, closes_with_exec)),
+    );
+    me.add(file.row().refs(), 1);
+    Ok(fd)
 }
 
 /// `exact` puts the copy at `target`, and otherwise that is where the search for a free descriptor begins.

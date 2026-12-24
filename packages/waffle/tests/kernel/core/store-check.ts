@@ -122,6 +122,12 @@ const ROWS: readonly Rows[] = [
     count: rows.MAX_EPOLLS,
     state: rows.Epoll.State,
   },
+  {
+    first: rows.WATCH_BASE,
+    words: rows.Watch.WORDS,
+    count: rows.MAX_WATCHES,
+    state: rows.Watch.Epoll,
+  },
 ]
 /** Where the row with this word says whether it is free. */
 function stateOf(word: number): number | undefined {

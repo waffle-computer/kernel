@@ -147,6 +147,15 @@ pub enum Call {
     Wait = 10,
     Sleep = 11,
     Poll = 12,
+    Eventfd = 13,
+    TimerfdCreate = 14,
+    TimerfdSettime = 15,
+    TimerfdGettime = 16,
+    Signalfd = 17,
+    Sigtimedwait = 18,
+    EpollCreate = 19,
+    EpollCtl = 20,
+    EpollWait = 21,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

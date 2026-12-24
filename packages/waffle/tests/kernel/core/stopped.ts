@@ -42,6 +42,7 @@ import {
 } from "../world.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { pipe, poll, read, wait, waits, write } from "./programs.ts"
+import { eventStops, watchAll } from "./event-stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { Timing } from "./timers.ts"
 import { Watching } from "./watching.ts"
@@ -412,6 +413,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  ...eventStops,
 }
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
@@ -475,6 +477,7 @@ const ends: Readonly<Record<string, End>> = {
       h.world.five.close(3)
     },
   },
+  "exit with watched files": { prepare: (h) => void watchAll(h, 1) },
   "exit with children": {
     prepare: (h) => {
       const [one, two] = [child(h), child(h)]

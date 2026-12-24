@@ -9,7 +9,7 @@ use crate::ids::{
     WatchId,
 };
 use crate::lock::Quiet;
-use crate::tables::events::{Epoll, Event, SignalFile, Timer};
+use crate::tables::events::{Epoll, Event, SignalFile, Timer, Watch};
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
 use crate::tables::store::{Entry, Handle, Inode, head};
@@ -47,6 +47,7 @@ tables! {
     TimerId: Timer;
     SignalFileId: SignalFile;
     EpollId: Epoll;
+    WatchId: Watch;
 }
 impl HasState for Slot {
     /// A Worker that was told to stop may still write where its last process was.
@@ -59,6 +60,12 @@ impl HasState for FileId {
     #[inline(always)]
     fn is_free(self) -> bool {
         self.row().kind().is(FileKind::Free)
+    }
+}
+impl HasState for WatchId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().epoll().is(None)
     }
 }
 /// Tables whose rows say with their first word whether they are used.

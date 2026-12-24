@@ -1,0 +1,280 @@
+/** The calls of `eventfd`, `timerfd`, `signalfd` and `epoll` for `stopped.ts`, which ends the Worker at each of their steps. */
+import { Clock } from "../../../kernel/abi/wire.ts"
+import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { P, Signal } from "../core.ts"
+import { eventsOf } from "./eventful.ts"
+import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
+import { childOf, thread } from "./findings.ts"
+import { BUFFER } from "./program.ts"
+
+/** Long over on the clock of the timers, and so far away that no test gets there. */
+const [PAST_MS, LONG_MS] = [1, 1e9]
+/** Its time has come once, and does not come again during a test. */
+const DUE = inMs(PAST_MS, 4e12)
+/** The descriptors of the cases, which open their files in this order. */
+const [FIRST, SECOND, THIRD, FOURTH, FIFTH] = [0, 1, 2, 3, 4] as const
+/** The one that `watchAll` leaves. */
+const ALL = 6
+
+/** A program of the calling process, or of a child of it. */
+function programOf(h: Hand, isOther = false): EventProgram {
+  eventsOf(h.world)
+  const program = new EventProgram(h)
+  if (isOther) program.by = childOf(h, h.task)
+  return program
+}
+function sleeps(answer: unknown): void {
+  if (answer !== undefined) throw new Error(`it didn't have to wait: ${String(answer)}`)
+}
+function works(...answers: readonly (number | undefined)[]): void {
+  for (const answer of answers)
+    if (answer === undefined || answer < 0) throw new Error(`it failed: ${answer}`)
+}
+function move(program: EventProgram, how: "read" | "write", fd: number, bytes: number): void {
+  program.list([BUFFER, bytes])
+  works(-program[how](fd)!)
+}
+function setDue(program: EventProgram, timer: number): void {
+  works(program.setTime(timer, DUE, TimerFlag.ABSTIME))
+}
+/** Each kind of file that an `epoll` can watch, and one that watches them all. Only the `eventfd` has something, its `count`. */
+export function watchAll(h: Hand, count: number): EventProgram {
+  const program = programOf(h)
+  works(program.pipe())
+  const files = [
+    program.eventfd(count)!,
+    program.timerfd(Clock.MONOTONIC)!,
+    program.signalfd(-1, setOf(Signal.INT))!,
+    program.epoll()!,
+  ]
+  works(...files)
+  works(program.epoll())
+  for (const fd of [FIRST, ...files]) works(program.watch(ALL, fd))
+  return program
+}
+function holdBack(h: Hand, signal: Signal): void {
+  h.world.kernel.changeMask(h.task.slot, MaskChange.Block, 1 << signal)
+  h.world.kernel.kill(h.task.pid, signal)
+}
+
+export const eventStops: Readonly<Record<string, Stop>> = {
+  // New files
+
+  "make an eventfd": {
+    prepare: (h) => void h.open("/etc"),
+    call: (h) => works(programOf(h).eventfd(3, Flag.SEMAPHORE | Flag.CLOEXEC)),
+  },
+  "make a timer": { call: (h) => works(programOf(h).timerfd(Clock.REALTIME, Flag.NONBLOCK)) },
+  "make a signalfd": { call: (h) => works(programOf(h).signalfd(-1, setOf(Signal.INT))) },
+  "make an epoll": { call: (h) => works(programOf(h).epoll(Flag.CLOEXEC)) },
+  // The new object is given back.
+  "make an eventfd without a descriptor": {
+    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 0),
+    call: (h) => programOf(h).eventfd(3),
+    quiet: true,
+  },
+
+  // Numbers
+
+  "read an eventfd that others wait to write": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(1), program.epoll(), program.watch(SECOND, FIRST, Ready.Out | EDGE))
+      works(program.add(FIRST, 2n ** 64n - 3n))
+      const other = programOf(h, true)
+      sleeps(other.add(FIRST, 5n))
+    },
+    call: (h) => programOf(h).take(FIRST),
+    wakes: true,
+  },
+  "write an eventfd that others wait to read": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(0), program.epoll(), program.watch(SECOND, FIRST))
+      sleeps(programOf(h, true).take(FIRST))
+      sleeps(programOf(h, true).wait(SECOND, -1))
+    },
+    call: (h) => works(programOf(h).add(FIRST, 2n ** 32n + 1n)),
+    wakes: true,
+  },
+  "read an eventfd in a thread that has to wait": {
+    prepare: (h) => {
+      works(programOf(h).eventfd(0))
+      thread(h, h.task, true)
+      h.task.threaded = true
+    },
+    call: (h) => sleeps(programOf(h).take(FIRST)),
+  },
+  "write an eventfd that is full": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(0), program.add(FIRST, 2n ** 64n - 2n))
+    },
+    call: (h) => sleeps(programOf(h).add(FIRST, 1n)),
+  },
+
+  // Timers
+
+  "set a timer that somebody waits for": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.timerfd(Clock.MONOTONIC), program.setTime(FIRST, inMs(LONG_MS)))
+      works(program.epoll(), program.watch(SECOND, FIRST))
+      sleeps(programOf(h, true).take(FIRST))
+      sleeps(programOf(h, true).wait(SECOND, -1))
+      setDue(program, FIRST)
+      sleeps(programOf(h, true).wait(SECOND, -1))
+    },
+    call: (h) => works(programOf(h).setTime(FIRST, inMs(LONG_MS, 7), TimerFlag.ABSTIME, false)),
+    wakes: true,
+  },
+  "look at a timer that is due": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.timerfd(Clock.MONOTONIC), program.epoll(), program.watch(SECOND, FIRST))
+      sleeps(programOf(h, true).take(FIRST))
+      setDue(program, FIRST)
+    },
+    call: (h) => works(programOf(h).look(FIRST)),
+    wakes: true,
+  },
+
+  // Signals
+
+  "let a signalfd read other signals": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.signalfd(-1, setOf(Signal.INT)))
+      sleeps(programOf(h, true).takeSignals(FIRST))
+    },
+    call: (h) => works(programOf(h).signalfd(FIRST, setOf(Signal.HUP, Signal.CHLD))),
+    wakes: true,
+  },
+  "read a signalfd": {
+    prepare: (h) => {
+      works(programOf(h).signalfd(-1, setOf(Signal.INT, Signal.HUP)))
+      holdBack(h, Signal.INT)
+      holdBack(h, Signal.HUP)
+    },
+    call: (h) => programOf(h).takeSignals(FIRST),
+  },
+  "take a signal": {
+    prepare: (h) => holdBack(h, Signal.INT),
+    call: (h) => works(programOf(h).sigtimedwait(setOf(Signal.INT, Signal.HUP))),
+  },
+
+  // What an `epoll` watches
+
+  "watch a pipe that has something": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.pipe(), program.epoll(), program.epoll(), program.watch(FOURTH, THIRD))
+      move(program, "write", SECOND, 100)
+      sleeps(programOf(h, true).wait(FOURTH, -1))
+    },
+    call: (h) => works(programOf(h).watch(THIRD, FIRST)),
+    wakes: true,
+  },
+  "watch a full pipe, a timer and an epoll": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.pipe(), program.timerfd(Clock.MONOTONIC), program.epoll(), program.epoll())
+      move(program, "write", SECOND, BLOCK_BYTES)
+      setDue(program, THIRD)
+    },
+    call: (h) => {
+      const program = programOf(h)
+      for (const fd of [SECOND, THIRD, FOURTH])
+        works(program.watch(FIFTH, fd, Ready.Out | Ready.In))
+    },
+    several: true,
+  },
+  "watch a timer that is due in another way": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(1), program.timerfd(Clock.MONOTONIC), program.epoll())
+      works(program.watch(THIRD, FIRST), program.watch(THIRD, SECOND))
+      setDue(program, SECOND)
+    },
+    call: (h) => works(programOf(h).control(THIRD, Ctl.MOD, SECOND, Ready.In | EDGE, 77n)),
+    wakes: true,
+  },
+  "watch one of three no more": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(1), program.eventfd(1), program.eventfd(1), program.epoll())
+      for (const fd of [FIRST, SECOND, THIRD]) works(program.watch(FOURTH, fd))
+    },
+    call: (h) => works(programOf(h).control(FOURTH, Ctl.DEL, SECOND)),
+  },
+
+  // What it tells
+
+  "epoll tells of all kinds of files": {
+    prepare: (h) => {
+      const program = watchAll(h, 1)
+      works(program.watch(ALL, SECOND, Ready.Out))
+      move(program, "write", SECOND, 100)
+      setDue(program, FOURTH)
+      holdBack(h, Signal.INT)
+    },
+    call: (h) => works(programOf(h).wait(ALL, 0)),
+    // First it looks at the files that nobody watches for it.
+    several: true,
+  },
+  "epoll tells of changes": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.pipe(), program.epoll(), program.watch(THIRD, FIRST, Ready.In | EDGE))
+      works(program.watch(THIRD, SECOND, Ready.Out | EDGE))
+      move(program, "write", SECOND, 100)
+    },
+    call: (h) => works(programOf(h).wait(THIRD, 0)),
+  },
+  "epoll tells once": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(1), program.eventfd(1), program.epoll())
+      for (const fd of [FIRST, SECOND]) works(program.watch(THIRD, fd, Ready.In | ONCE))
+    },
+    call: (h) => works(programOf(h).wait(THIRD, 0)),
+  },
+  "epoll finds that it is over": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.pipe(), program.epoll(), program.watch(THIRD, SECOND, Ready.Out))
+      move(program, "write", SECOND, BLOCK_BYTES)
+    },
+    call: (h) => works(programOf(h).wait(THIRD, 0)),
+  },
+  "epoll that has to wait": {
+    prepare: (h) => {
+      watchAll(h, 0)
+      thread(h, h.task, true)
+      h.task.threaded = true
+    },
+    call: (h) => sleeps(programOf(h).wait(ALL, -1)),
+  },
+
+  // The end of a file
+
+  "close an eventfd that two epolls watch": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(1), program.epoll(), program.epoll())
+      for (const epoll of [SECOND, THIRD]) works(program.watch(epoll, FIRST))
+    },
+    call: (h) => works(programOf(h).close(FIRST)),
+    several: true,
+  },
+  "close an epoll that watches all kinds of files": {
+    prepare: (h) => void watchAll(h, 1),
+    call: (h) => works(programOf(h).close(ALL)),
+    several: true,
+  },
+}

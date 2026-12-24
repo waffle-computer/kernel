@@ -7,11 +7,11 @@
 //!
 //! A page that is only on disk is asked for as TypeScript does it, in the row that each process has for that. The disk Worker
 //! answers and wakes whoever waits.
-use crate::calls::{Caller, begin};
+use crate::calls::{Behind, Caller, begin};
 use crate::held::{Step, opened};
 use crate::pipes;
-use crate::timers;
 use crate::waits::wait_on;
+use crate::{events, signal_files, timers};
 use abi::layout::{FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
 use ground::Cut;
@@ -31,11 +31,12 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    read_to_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
 }
 #[inline(always)]
 fn read_to_stage(
     outside: &mut Outside,
+    caller: u32,
     me: Caller,
     fd: i32,
     bytes: u32,
@@ -44,10 +45,11 @@ fn read_to_stage(
     let file = opened(me, fd, step)?;
     let kind = file.row().kind();
     if !kind.is(FileKind::Regular) {
-        return if kind.is(FileKind::Timer) {
-            timers::read(outside, me, fd, bytes, step)
-        } else {
-            pipes::read(outside, me, fd, bytes, step)
+        return match Behind::of(kind.get()) {
+            Behind::Event => events::read(outside, caller, fd, bytes, step).unpack(),
+            Behind::Timer => timers::read(outside, caller, fd, bytes, step).unpack(),
+            Behind::Signals => signal_files::read(outside, caller, fd, bytes, step).unpack(),
+            _ => pipes::read(outside, me, fd, bytes, step),
         };
     }
     // Another thread could close it meanwhile, and whoever watches files wants to hear of reads.

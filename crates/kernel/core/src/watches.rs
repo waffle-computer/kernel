@@ -1,0 +1,272 @@
+//! The files that an `epoll` watches. Each watch is on the lists of its file, so that whoever changes the file finds it there.
+use crate::calls::Behind;
+use crate::epoll::news_of;
+use crate::ready::{Halt, Now, Unsaid, lists_of, readiness};
+use crate::waits::wake_waiters;
+use abi::layout::{Errno, FileKind};
+use abi::questions::Want;
+use ground::free::Fresh;
+use ground::ids::{EpollId, FileId, Slot, WatchId};
+use ground::lock::{Locked, Quiet};
+use ground::tables::events::{Events, First, Link, Watch};
+
+/// What an `epoll` hears of one descriptor, and the number that it tells the program then.
+#[derive(Clone, Copy)]
+pub struct Asked {
+    pub events: Events,
+    pub data: u64,
+}
+
+#[inline(always)]
+pub fn find(_: Quiet, epoll: EpollId, file: FileId, fd: i32) -> Option<WatchId> {
+    WatchId::first(WatchId::MOST).find(|watch| {
+        let row = watch.row();
+        row.epoll().is(Some(epoll)) && row.file().is(file) && row.fd().is(fd)
+    })
+}
+/// The `epoll` watches one more descriptor.
+#[inline(always)]
+pub fn add(
+    me: Locked,
+    thread: Slot,
+    now: Now,
+    epoll: EpollId,
+    file: FileId,
+    fd: i32,
+    asked: Asked,
+) -> Result<(), Halt> {
+    if is_too_deep(me.quiet(), epoll, file) {
+        return Err(Errno::ELOOP.into());
+    }
+    let free = WatchId::first(WatchId::MOST).find_map(|watch| Fresh::of(me.quiet(), watch));
+    let new = free.ok_or(Errno::ENOSPC)?;
+    me.fill(new.field(Watch::file), file);
+    me.fill(new.field(Watch::fd), fd);
+    me.fill(new.field(Watch::is_ready), false);
+    for number in 0..2 {
+        me.fill(new.field(|row| row.links()[number].list()), 0);
+    }
+    let row = new.id().row();
+    me.set(row.epoll(), Some(epoll));
+    me.add(file.row().watches(), 1);
+    me.add(epoll.row().count(), 1);
+    ask(me, thread, now, new.id(), asked)
+}
+/// It asks for something else from now on, as if it was new.
+#[inline(always)]
+pub fn change(
+    me: Locked,
+    thread: Slot,
+    now: Now,
+    watch: WatchId,
+    asked: Asked,
+) -> Result<(), Halt> {
+    let file = watch.row().file().get();
+    // A timer that is due says so now and not in the middle, see `tell_no_more`.
+    readiness(me, thread, now, file, Want::READ).unpack()?;
+    leave_lists(me, watch);
+    ask(me, thread, now, watch, asked)
+}
+/// Puts a watch that is on no list on those of its file, and tells what there is already.
+#[inline(always)]
+fn ask(me: Locked, thread: Slot, now: Now, watch: WatchId, asked: Asked) -> Result<(), Halt> {
+    let row = watch.row();
+    me.set(row.events(), asked.events);
+    me.set(row.data_low(), asked.data as u32);
+    me.set(row.data_high(), (asked.data >> u32::BITS) as u32);
+    join_lists(me, watch)?;
+    if news_of(me, thread, now, watch)?.is_any() {
+        tell_last(me, watch);
+    }
+    Ok(())
+}
+/// The `epoll` watches this no more.
+pub fn drop_watch(me: Locked, watch: WatchId) {
+    let row = watch.row();
+    leave_lists(me, watch);
+    if let Some(epoll) = row.epoll().get() {
+        me.add(epoll.row().count(), -1);
+    }
+    me.add(row.file().get().row().watches(), -1);
+    me.set(row.epoll(), None);
+}
+/// Nobody has this open file any more. There may be more watches than one change can drop, so each is over with its savepoint.
+#[inline(never)]
+pub fn drop_all_of(me: Locked, file: FileId) {
+    for watch in WatchId::first(WatchId::MOST) {
+        let row = watch.row();
+        if !row.epoll().is(None) && row.file().is(file) {
+            drop_watch(me, watch);
+            me.savepoint();
+        }
+    }
+}
+/// The same for an `epoll`.
+#[inline(never)]
+pub fn drop_all_in(me: Locked, epoll: EpollId) {
+    for watch in WatchId::first(WatchId::MOST) {
+        if watch.row().epoll().is(Some(epoll)) {
+            drop_watch(me, watch);
+            me.savepoint();
+        }
+    }
+}
+
+// The lists of a file
+
+fn join_lists(me: Locked, watch: WatchId) -> Result<(), Unsaid> {
+    let row = watch.row();
+    let file = row.file().get();
+    let [first, second] = row.links();
+    let [some, more] = lists_of(me, file, row.events().get().want())?;
+    if let Some(list) = some {
+        join(me, watch, first, &list.watch);
+    }
+    if let Some(list) = more {
+        join(me, watch, second, &list.watch);
+    }
+    let epoll = row.epoll().get().filter(|_| is_quiet(file));
+    if let Some(epoll) = epoll {
+        join(me, watch, second, epoll.row().looked());
+    }
+    Ok(())
+}
+/// Whether nobody says when such a file gets ready, so that the `epoll` has to look. Each has one list only.
+#[inline(always)]
+fn is_quiet(file: FileId) -> bool {
+    matches!(
+        Behind::of(file.row().kind().get()),
+        Behind::Timer | Behind::Signals | Behind::Epoll
+    )
+}
+fn leave_lists(me: Locked, watch: WatchId) {
+    let row = watch.row();
+    if row.is_ready().get() {
+        tell_no_more(me, watch);
+    }
+    let [first, second] = row.links();
+    leave(me, first);
+    leave(me, second);
+}
+/// Puts a watch first on the list that `first` begins.
+#[inline(always)]
+fn join(me: Locked, watch: WatchId, link: &Link, first: &First) {
+    let after = first.get();
+    me.set(link.list(), Link::name_of(first));
+    me.set(&link.after, after);
+    me.set(&link.before, None);
+    if let Some(after) = after {
+        me.set(&after.link_on(first).before, Some(watch));
+    }
+    me.set(first, Some(watch));
+}
+#[inline(never)]
+fn leave(me: Locked, link: &'static Link) {
+    let Some(first) = link.first() else {
+        return;
+    };
+    let (before, after) = (link.before.get(), link.after.get());
+    if let Some(after) = after {
+        me.set(&after.link_on(first).before, before);
+    }
+    let place = before.map_or(first, |before| &before.link_on(first).after);
+    me.set(place, after);
+    me.set(link.list(), 0);
+}
+
+// The list of those that have something to tell
+
+/// Takes a watch from that list. Nobody may call `make_ready` for it later in the same change: that doesn't write down what its
+/// neighbours were, because nobody looks at them when it isn't on the list. Whoever looks at a timer that is due does that, so a
+/// change looks at all timers first.
+pub fn tell_no_more(me: Locked, watch: WatchId) {
+    let row = watch.row();
+    let Some(epoll) = row.epoll().get().map(EpollId::row) else {
+        return;
+    };
+    let (before, after) = (row.ready_before().get(), row.ready_after().get());
+    let to_after = after.map_or(epoll.last_ready(), |after| after.row().ready_before());
+    let to_before = before.map_or(epoll.first_ready(), |before| before.row().ready_after());
+    me.set(to_after, before);
+    me.set(to_before, after);
+    me.set(row.is_ready(), false);
+}
+/// Puts a watch last on that list, and wakes who waits for it. Unlike `make_ready` this may come after `tell_no_more` in one
+/// change.
+#[inline(never)]
+pub fn tell_last(me: Locked, watch: WatchId) {
+    let row = watch.row();
+    if row.is_ready().get() {
+        return;
+    }
+    let Some(epoll) = row.epoll().get().map(EpollId::row) else {
+        return;
+    };
+    let last = epoll.last_ready().get();
+    let place = last.map_or(epoll.first_ready(), |last| last.row().ready_after());
+    me.set(row.ready_before(), last);
+    me.set(row.ready_after(), None);
+    me.set(row.is_ready(), true);
+    me.set(place, Some(watch));
+    me.set(epoll.last_ready(), Some(watch));
+    wake_waiters(me, epoll.wait());
+}
+
+// An `epoll` that watches others
+
+/// How many may watch each other in a row.
+const DEEPEST: u32 = 4;
+/// They may not do so in a circle either.
+#[inline(always)]
+fn is_too_deep(quiet: Quiet, epoll: EpollId, file: FileId) -> bool {
+    let Some(inner) = epoll_of(file) else {
+        return false;
+    };
+    inner == epoll || below(quiet, inner, epoll, 0) + above(quiet, epoll, 0) + 1 > DEEPEST
+}
+#[inline(always)]
+fn epoll_of(file: FileId) -> Option<EpollId> {
+    if file.row().kind().is(FileKind::Epoll) {
+        Some(file.row().epoll().get())
+    } else {
+        None
+    }
+}
+/// How many are below this one in the longest row, or more than there may be when `banned` is one of them.
+fn below(quiet: Quiet, epoll: EpollId, banned: EpollId, level: u32) -> u32 {
+    let mut most = 0;
+    if level > DEEPEST {
+        return level;
+    }
+    for watch in WatchId::first(WatchId::MOST) {
+        let row = watch.row();
+        if !row.epoll().is(Some(epoll)) {
+            continue;
+        }
+        let Some(inner) = epoll_of(row.file().get()) else {
+            continue;
+        };
+        if inner == banned {
+            return DEEPEST + 1;
+        }
+        most = most.max(1 + below(quiet, inner, banned, level + 1));
+    }
+    most
+}
+/// How many are above it.
+fn above(quiet: Quiet, epoll: EpollId, level: u32) -> u32 {
+    let mut most = 0;
+    if level > DEEPEST {
+        return level;
+    }
+    for watch in WatchId::first(WatchId::MOST) {
+        let row = watch.row();
+        let Some(outer) = row.epoll().get() else {
+            continue;
+        };
+        if epoll_of(row.file().get()) == Some(epoll) {
+            most = most.max(1 + above(quiet, outer, level + 1));
+        }
+    }
+    most
+}

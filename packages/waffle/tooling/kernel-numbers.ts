@@ -11,7 +11,7 @@
  */
 import { AREA, KEPT } from "../kernel/core/area.ts"
 import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
-import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import { FROM_THREAD, LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -47,7 +47,16 @@ import {
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
 import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
+import {
+  EVENT_BYTES,
+  Flag,
+  SIGINFO_BYTES,
+  TIMER_BYTES,
+  TimerClockName,
+  TimerFlag,
+} from "../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
+import { SIGNAL_RECORD, SignalRecord } from "../kernel/core-ts/terminals/kernel/events.ts"
 import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
@@ -266,6 +275,11 @@ const program: readonly Numbers[] = [
     RDHUP_MARK,
     HANGUP,
   }),
+  values("object_flag", Flag),
+  values("timer_flag", TimerFlag),
+  states("TimerClockName", TimerClockName),
+  unsigned("signal_record", { ...SignalRecord, BYTES: SIGNAL_RECORD }),
+  unsigned("record", { EVENT_BYTES, TIMER_BYTES, SIGINFO_BYTES }),
   values("wire", {
     ...withoutErrnos(constantsOf(wire)),
     FOLLOW,
@@ -273,6 +287,7 @@ const program: readonly Numbers[] = [
     MASK_BYTES,
     NO_DISPATCH,
     LIBC_CANCEL,
+    FROM_THREAD,
   }),
 ]
 const core: readonly Numbers[] = [

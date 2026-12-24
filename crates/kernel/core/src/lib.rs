@@ -14,6 +14,7 @@ mod epoll;
 mod events;
 mod files;
 mod held;
+mod objects;
 mod path;
 mod pipes;
 mod polls;
@@ -25,6 +26,7 @@ mod signals;
 mod stat;
 mod timers;
 mod waits;
+mod watches;
 
 /// A panic is a trap. The host then treats this Worker as lost.
 #[panic_handler]

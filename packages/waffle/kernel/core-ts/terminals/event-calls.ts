@@ -12,19 +12,29 @@ import { Events, SignalFiles, takeSignal, TimerClock, Timers, type TimerSetting 
 import { Kind } from "./kernel/kinds.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 
-enum Flag {
+/** How `eventfd`, `timerfd_create`, `signalfd` and `epoll_create1` make a descriptor. */
+export enum Flag {
   CLOEXEC = 1,
   NONBLOCK = 2,
   SEMAPHORE = 4,
 }
-const EVENT_BYTES = 16
+/** `struct epoll_event`, `struct itimerspec`, and what `sigtimedwait` tells. */
+export const EVENT_BYTES = 16
+export const TIMER_BYTES = 32
+export const SIGINFO_BYTES = 24
 const MASK_BYTES = 8
-const TIMER_BYTES = 32
-const SIGINFO_BYTES = 24
-const ABSTIME = 1
-const CANCEL_ON_SET = 2
-const BOOTTIME = 7
-const ALARMS = [8, 9]
+/** How `timerfd_settime` takes its time. */
+export enum TimerFlag {
+  ABSTIME = 1,
+  CANCEL_ON_SET = 2,
+}
+/** Clocks that programs name only here. The first goes on like the monotonic one, and the others would wake a computer. */
+export enum TimerClockName {
+  BOOTTIME = 7,
+  REALTIME_ALARM = 8,
+  BOOTTIME_ALARM = 9,
+}
+const ALARMS: readonly number[] = [TimerClockName.REALTIME_ALARM, TimerClockName.BOOTTIME_ALARM]
 /** Preview 1 has no file type for these. */
 const FT_UNKNOWN = 0
 const NS_PER_MS = 1e6
@@ -175,7 +185,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     "runtime_proc.timerfd_create": (clock: number, flags: number) => {
       if (ALARMS.includes(clock)) return -EPERM
       if (flags & ~(Flag.CLOEXEC | Flag.NONBLOCK)) return -EINVAL
-      if (clock !== (TimerClock.REALTIME as number) && clock !== (TimerClock.MONOTONIC as number) && clock !== BOOTTIME) return -EINVAL
+      if (clock !== (TimerClock.REALTIME as number) && clock !== (TimerClock.MONOTONIC as number) && clock !== (TimerClockName.BOOTTIME as number)) return -EINVAL
       return timers.create(seat.proc.home, clock === (TimerClock.REALTIME as number) ? TimerClock.REALTIME : TimerClock.MONOTONIC, (flags & Flag.NONBLOCK) !== 0, (flags & Flag.CLOEXEC) !== 0)
     },
     "runtime_proc.timerfd_settime": (fd: number, flags: number, next: number, old: number) => {
@@ -187,8 +197,8 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       const { view } = guest
       const period = readSpec(view, next)
       const first = readSpec(view, next + TIMER_BYTES / 2)
-      if (flags & ~(ABSTIME | CANCEL_ON_SET) || period < 0 || first < 0) return -EINVAL
-      timers.settime(file, first, (flags & ABSTIME) !== 0, period, setting)
+      if (flags & ~(TimerFlag.ABSTIME | TimerFlag.CANCEL_ON_SET) || period < 0 || first < 0) return -EINVAL
+      timers.settime(file, first, (flags & TimerFlag.ABSTIME) !== 0, period, setting)
       if (old) writeSetting(old)
       return 0
     },

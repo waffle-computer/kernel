@@ -215,8 +215,9 @@ export class Timers implements FileType {
 const scratch = new Float64Array(1)
 const halves = new Int32Array(scratch.buffer)
 
+/** What a `read` of a `signalfd` brings for each signal: `struct signalfd_siginfo`. */
 export const SIGNAL_RECORD = 128
-enum Record {
+export enum SignalRecord {
   Signo = 0,
   Code = 8,
   Pid = 12,
@@ -274,12 +275,12 @@ export class SignalFiles implements FileType {
         kernel.takeSignal(slot, signal)
         const view = new DataView(into.buffer, into.byteOffset + at, SIGNAL_RECORD)
         for (let word = 0; word < SIGNAL_RECORD; word += 4) view.setUint32(word, 0, true)
-        view.setUint32(Record.Signo, signal, true)
+        view.setUint32(SignalRecord.Signo, signal, true)
         if (signal !== CHILD) continue
         const status = words[row + P.ChildStatus]!
-        view.setInt32(Record.Code, codeOf(status), true)
-        view.setInt32(Record.Pid, words[row + P.ChildPid]!, true)
-        view.setInt32(Record.Status, valueOf(status), true)
+        view.setInt32(SignalRecord.Code, codeOf(status), true)
+        view.setInt32(SignalRecord.Pid, words[row + P.ChildPid]!, true)
+        view.setInt32(SignalRecord.Status, valueOf(status), true)
       }
       if (at > 0) return at
       // A signal wakes its process also when it is blocked, so this needs no list. The list is for a change of the mask.

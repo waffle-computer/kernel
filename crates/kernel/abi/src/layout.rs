@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1247713704;
+pub const VERSION: i32 = -2091615984;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1130,6 +1130,32 @@ pub mod poll {
     pub const RDHUP_MARK: i32 = 16384;
     pub const HANGUP: i32 = 1;
 }
+pub mod object_flag {
+    pub const CLOEXEC: i32 = 1;
+    pub const NONBLOCK: i32 = 2;
+    pub const SEMAPHORE: i32 = 4;
+}
+pub mod timer_flag {
+    pub const ABSTIME: i32 = 1;
+    pub const CANCEL_ON_SET: i32 = 2;
+}
+crate::numbered! { TimerClockName
+    Boottime = 7,
+    RealtimeAlarm = 8,
+    BoottimeAlarm = 9,
+}
+pub mod signal_record {
+    pub const SIGNO: u32 = 0;
+    pub const CODE: u32 = 8;
+    pub const PID: u32 = 12;
+    pub const STATUS: u32 = 40;
+    pub const BYTES: u32 = 128;
+}
+pub mod record {
+    pub const EVENT_BYTES: u32 = 16;
+    pub const TIMER_BYTES: u32 = 32;
+    pub const SIGINFO_BYTES: u32 = 24;
+}
 pub mod wire {
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
@@ -1148,6 +1174,7 @@ pub mod wire {
     pub const MASK_BYTES: i32 = 8;
     pub const NO_DISPATCH: i32 = 256;
     pub const LIBC_CANCEL: i32 = 34;
+    pub const FROM_THREAD: i32 = -6;
 }
 pub mod answer {
     pub const DONE: i32 = 0;
