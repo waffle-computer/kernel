@@ -54,6 +54,13 @@ impl Span {
     pub fn unless_at_zero(self) -> Option<Span> {
         if self.at == 0 { None } else { Some(self) }
     }
+    /// The first `bytes` of the stage go to its start. It goes on behind them.
+    #[inline(always)]
+    pub fn fill_next(&mut self, bytes: u32) {
+        if bytes > 0 {
+            take(0, self.split_off(bytes));
+        }
+    }
     #[inline(always)]
     fn is_empty(self) -> bool {
         self.bytes == 0

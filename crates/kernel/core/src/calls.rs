@@ -1,17 +1,17 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
-use crate::path::{SLASH, Who};
+use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, caller};
-use abi::{Answer, Refusal};
+use abi::{Answer, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
-use ground::lock::Outside;
+use ground::lock::{Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
-use ground::tables::files::Descriptor;
+use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
@@ -66,6 +66,15 @@ impl Caller {
     pub fn descriptor(self, fd: i32) -> Option<Descriptor> {
         Fd::from_program(fd).and_then(|fd| self.place(fd).get())
     }
+    /// The file at `fd`, for a call that does something with it. What `O_PATH` opened is only a name.
+    #[inline(always)]
+    pub fn file(self, fd: i32) -> Result<&'static File, Errno> {
+        let file = self.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        if file.flags().get().is_path_only() {
+            return Err(Errno::EBADF);
+        }
+        Ok(file)
+    }
     #[inline(always)]
     pub fn has_threads(self) -> bool {
         !self.process.threads().is(0)
@@ -75,29 +84,12 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
-    /// The directory where a relative path starts. Another thread may go to another one meanwhile, or put another file at the
-    /// descriptor. Then somebody else gets the rows that this reads, so it reads them again.
-    #[inline(always)]
-    fn start(self, directory: i32) -> Result<InodeId, Refusal> {
-        loop {
-            let file = self.directory(directory);
-            let found = file.ok_or(Errno::EBADF.into()).and_then(inode_of);
-            if !self.has_threads() {
-                return found;
-            }
-            self.area().fence().settle_loads();
-            if self.directory(directory) == file {
-                return found;
-            }
-        }
-    }
     #[inline(always)]
     fn directory(self, directory: i32) -> Option<FileId> {
         if directory == AT_CWD {
-            return self.process.cwd().load();
+            return self.process.cwd().get();
         }
-        let fd = Fd::from_program(directory)?;
-        self.place(fd).load().map(Descriptor::file)
+        self.descriptor(directory).map(Descriptor::file)
     }
 }
 /// The directory of the store that is open there.
@@ -199,9 +191,33 @@ pub struct Given {
     pub path: Head64,
 }
 impl Given {
-    /// What it asks now. Under the lock it stays so.
     #[inline(always)]
-    pub fn by(self, me: Caller) -> Result<Question, Refusal> {
+    pub fn new(directory: i32, follow: bool, bytes: u32, path: Head64) -> Given {
+        Given {
+            directory,
+            follow,
+            bytes,
+            path,
+        }
+    }
+    /// What it asks. Under the lock nobody changes the directory where it starts.
+    #[inline(always)]
+    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
+        self.asked(me)
+    }
+    /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
+    /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
+    /// because the same row may be there again.
+    #[inline(always)]
+    pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
+        if me.has_threads() && !self.is_absolute() {
+            None
+        } else {
+            Some(self.asked(me))
+        }
+    }
+    #[inline(always)]
+    fn asked(self, me: Caller) -> Result<Question, Refusal> {
         if self.bytes == 0 {
             return Err(Errno::ENOENT.into());
         }
@@ -217,19 +233,29 @@ impl Given {
             path: self.path.cut(self.bytes),
         })
     }
-    /// Whether it still starts there, so that nobody else has got that directory's row since.
     #[inline(always)]
-    pub fn starts_at(self, me: Caller, start: InodeId) -> bool {
-        !me.has_threads() || self.start(me) == Ok(start)
+    fn is_absolute(self) -> bool {
+        u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
     fn start(self, me: Caller) -> Result<InodeId, Refusal> {
-        if u8x16_extract_lane::<0>(self.path.0) == SLASH {
-            Ok(InodeId::ROOT)
-        } else {
-            me.start(self.directory)
+        if self.is_absolute() {
+            return Ok(InodeId::ROOT);
         }
+        inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
+}
+
+/// A whole call that finds files by their paths. What links on the way have said counts at its end.
+#[inline(always)]
+pub fn with_paths<T: Small>(
+    caller: u32,
+    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let made = make(&mut outside, me);
+    charge_links(&outside, me.area());
+    made.into()
 }
 
 /// Where the fields are, or a negative answer.

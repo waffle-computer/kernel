@@ -13,12 +13,17 @@ const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const FS = "runtime_fs"
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
+/** Without `fd_pread`, which `makePlace` has to give to a program that reads. */
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "fd_filestat_set_size"],
   [WASI, "path_rename"],
   [WASI, "fd_close"],
+  [WASI, "fd_sync"],
+  [WASI, "fd_datasync"],
+  [FS, "sync"],
   [FS, "path_filestat_ext"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
@@ -195,8 +200,24 @@ export class Program {
   read(fd: number): number | undefined {
     return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)
   }
+  readAt(fd: number, position: number): number | undefined {
+    return this.call(WASI, "fd_pread", fd, LIST, this.pieces, BigInt(position), OUT)
+  }
+  resize(fd: number, size: number): number | undefined {
+    return this.call(WASI, "fd_filestat_set_size", fd, BigInt(size))
+  }
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
+  }
+  sync(fd: number): number | undefined {
+    return this.call(WASI, "fd_sync", fd)
+  }
+  datasync(fd: number): number | undefined {
+    return this.call(WASI, "fd_datasync", fd)
+  }
+  /** Its answer is 0, or an errno below that. */
+  syncAll(): number | undefined {
+    return this.call(FS, "sync")
   }
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>

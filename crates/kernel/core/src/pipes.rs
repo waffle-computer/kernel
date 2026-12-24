@@ -24,7 +24,7 @@ const _: () = assert!(STAGE_BYTES >= PIPE_BUF);
 
 /// How many bytes are in it.
 #[inline(always)]
-fn held(row: &Pipe) -> u32 {
+pub fn held(row: &Pipe) -> u32 {
     row.head().get().wrapping_sub(row.tail().get())
 }
 /// Where the bytes of a pipe are.

@@ -17,9 +17,10 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe or a timer.
+        /// What it is open on: a handle of the store, a pipe, a terminal or a timer.
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
+        terminal: Word<TerminalId> = TARGET;
         timer: Word<TimerId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
@@ -59,9 +60,12 @@ impl FileFlags {
         FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
     }
     #[inline(always)]
+    pub fn is_path_only(self) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 != 0
+    }
+    #[inline(always)]
     fn allows(self, wanted: i32) -> bool {
-        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
-            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+        !self.is_path_only() && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
     }
     #[inline(always)]
     pub fn may_read(self) -> bool {

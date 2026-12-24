@@ -1,9 +1,10 @@
 //! Calls that change names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
-use crate::program::Path;
+use crate::program::{Path, Span};
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free};
+use crate::{Here, errno_of, once_free, with_path};
 use abi::Answer;
+use abi::layout::{Errno, wire};
 
 mod kernel {
     use abi::Answer;
@@ -61,16 +62,6 @@ mod slow {
     }
 }
 
-/// A call with one path.
-#[inline(always)]
-fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
-    turns(bytes);
-    let path = Path::of(path, bytes)?;
-    once_free(|| {
-        path.send();
-        call(path)
-    })
-}
 /// A call with two, or with a path and a text.
 #[inline(always)]
 fn with_both(
@@ -141,6 +132,10 @@ pub extern "C" fn path_symlink(
     path: u32,
     bytes: u32,
 ) -> Done {
+    if Span::of(text, text_bytes).is_none() {
+        turns(0);
+        return finish(Call::Symlink, 0, Errno::EFAULT as i32);
+    }
     let made = with_both(path, bytes, text, text_bytes, |path, text| {
         registers::symlink(directory, path, 0, text)
     });
@@ -162,7 +157,7 @@ pub extern "C" fn path_link(
     other_bytes: u32,
 ) -> Done {
     let linked = with_both(path, bytes, other, other_bytes, |path, other| {
-        registers::link(from, path, to, other)
+        registers::link(flags & wire::FOLLOW, from, path, to, other)
     });
     match linked {
         Some(linked) => finish(Call::Link, bytes + other_bytes, errno_of(linked)),

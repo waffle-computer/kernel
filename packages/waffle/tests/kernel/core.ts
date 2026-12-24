@@ -54,10 +54,13 @@ export {
   MAX_WORKERS as MOST_STORE_OWNERS,
   ModeFlag,
   ONE_TURN,
+  ON_DISK,
   PAGE_WAITS,
+  PAGE_WORDS,
   PLACES_LOST_LEAST,
   PageField,
   PageState,
+  STEP_LOOKS,
   STEP_PAGES,
   type Sizes as StoreSizes,
   fileAt,
@@ -66,6 +69,7 @@ export {
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
+export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"

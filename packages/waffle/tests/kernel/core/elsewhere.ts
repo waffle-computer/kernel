@@ -114,12 +114,14 @@ function tryWay(call: string, name: string, isGone: boolean, bad: string[]): str
   })
 }
 
-export function elsewhere(): PartResult {
+/** Every `of`-th of them. */
+export function elsewhere(share = 0, of = 1): PartResult {
   const bad: string[] = []
-  const said = Object.keys(calls).flatMap((call) =>
-    Object.keys(ways).flatMap((way) =>
-      [false, true].map((isGone) => tryWay(call, way, isGone, bad)),
-    ),
-  )
+  const said = Object.keys(calls)
+    .flatMap((call) =>
+      Object.keys(ways).flatMap((way) => [false, true].map((isGone) => ({ call, way, isGone }))),
+    )
+    .filter((_, at) => at % of === share)
+    .map(({ call, way, isGone }) => tryWay(call, way, isGone, bad))
   return { text: said.join("\n"), bad }
 }

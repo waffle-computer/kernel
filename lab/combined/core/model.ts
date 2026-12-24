@@ -71,7 +71,8 @@ export class Model {
   readonly root: Node
   /** Of the last change. No two have the same, even within one millisecond of `now`. */
   private time: bigint
-  constructor(private readonly now: () => number) {
+  /** With `isRepaired`, `open` answers as Linux where the calls in TypeScript don't. */
+  constructor(private readonly now: () => number, public isRepaired = false) {
     this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
     this.root.parent = this.root
@@ -179,15 +180,19 @@ export class Model {
     const [found, isNew] = (flags & Open.CREAT) !== 0 ? this.made(from, path, flags, follow, mode, { person, links: 0 }) : [this.walk(from, path, follow, { person, links: 0 }), false]
     if (failed(found)) return found
     const isPathOnly = (flags & Open.PATH) !== 0
+    const isNoDirectory = found.type !== FileType.DIR && (flags & Open.DIRECTORY) !== 0
+    if (isNoDirectory && this.isRepaired) return -ENOTDIR
     if (found.type === FileType.LINK && !isPathOnly) return -LOOP
-    if (found.type !== FileType.DIR && (flags & Open.DIRECTORY) !== 0) return -ENOTDIR
+    if (isNoDirectory) return -ENOTDIR
     const changes = !isPathOnly && ((access & Access.WRITE) !== 0 || (flags & Open.TRUNC) !== 0)
     if (found.type === FileType.DIR && changes) return -EISDIR
     const want = ((access & Access.READ) !== 0 ? May.READ : 0) | (changes ? May.WRITE : 0)
     if (!isNew && !isPathOnly && !this.may(person, found, want)) return -EACCES
     // The contents of such a file come before the first change, and that they come is none.
     if (changes) found.source = undefined
-    if ((flags & Open.TRUNC) !== 0 && found.size > 0) {
+    // An empty file gets new times too.
+    const isAnew = this.isRepaired && !isNew && found.type === FileType.FILE
+    if ((flags & Open.TRUNC) !== 0 && (found.size > 0 || isAnew)) {
       this.change()
       found.size = 0
       this.touch(found)
@@ -199,9 +204,12 @@ export class Model {
     if ((flags & Open.DIRECTORY) !== 0) return [-EINVAL, false]
     const leaf = this.leaf(from, path, { person: way.person, links: 0 })
     if (failed(leaf)) return [leaf, false]
-    if (["", ".", ".."].includes(leaf.name) || leaf.hasSlash) return [-EISDIR, false]
+    const isNoName = ["", ".", ".."].includes(leaf.name)
+    if (isNoName && this.isRepaired && (flags & Open.EXCL) !== 0) return [-EXIST, false]
+    if (isNoName || leaf.hasSlash) return [-EISDIR, false]
     const there = leaf.directory.names.get(leaf.name)
-    if (!there) return [this.add(way.person, leaf, () => this.node(FileType.FILE, mode & 0o777, way.person)), true]
+    const permissions = this.isRepaired ? 0o7777 : 0o777
+    if (!there) return [this.add(way.person, leaf, () => this.node(FileType.FILE, mode & permissions, way.person)), true]
     if ((flags & Open.EXCL) !== 0) return [-EXIST, false]
     if (there.type === FileType.DIR) return [-EISDIR, false]
     if (there.type !== FileType.LINK || !follow) return [there, false]
@@ -215,7 +223,12 @@ export class Model {
     for (let fd = from; fd < this.ends(p); fd++) if (!p.fds[fd]) return fd
     return -MFILE
   }
+  /** `open` doesn't make directories. */
+  refusesFlags(oflags: number): boolean {
+    return this.isRepaired && (oflags & (Open.CREAT | Open.DIRECTORY | Open.PATH)) === (Open.CREAT | Open.DIRECTORY)
+  }
   open(p: Process, dirfd: number, path: string, dirflags: number, oflags: number, rights: number, fdflags: number, mode: number): number {
+    if (this.refusesFlags(oflags)) return -EINVAL
     if (path === "") return -ENOENT
     if (path.length > LONGEST_PATH) return -ENAMETOOLONG
     const cloexec = (oflags & Open.CLOEXEC) !== 0

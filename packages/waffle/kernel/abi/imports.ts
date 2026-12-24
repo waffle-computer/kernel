@@ -32,13 +32,16 @@ import {
   accessOfRights,
   Clock,
   clockErrno,
+  EBADF,
   EFAULT,
   EINTR,
   EINVAL,
+  EISDIR,
   ENOSYS,
   ENOTSUP,
   ERANGE,
   FdFlag,
+  FT_DIR,
   type GuestMemory,
   MOST_PIECES,
   msOfNs,
@@ -266,9 +269,9 @@ export function makeImports<P>(
       if (n === GONE || n === AWAY) return n === AWAY ? BLOCK : GONE
       if (n === BLOCK && seat.progress === 0) return BLOCK
       if (n < 0) return endMove(out, -n)
-      if (n === ENDED) break
+      if (n === ENDED) return endMove(out, 0)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.READ)
   }
   /** Answers 0 when all came, and otherwise `ENDED`, `AWAY` when the turn is over, or what the kernel said. */
   function readPiece(fd: number, ptr: number, len: number): number {
@@ -306,7 +309,15 @@ export function makeImports<P>(
       if (n === BLOCK || n === GONE) return n
       if (n < 0) return endMove(out, -n)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.WRITE)
+  }
+  /** All pieces were moved. Where all are empty, nobody has asked yet whether the descriptor is one for this, and Linux does. */
+  function endAll(out: number, fd: number, access: Access): number {
+    if (seat.progress > 0) return endMove(out, 0)
+    const result = calls.fdstat(seat.proc, fd, fdstat)
+    if (result < 0) return endMove(out, -result)
+    if ((fdstat.access & access) === 0) return endMove(out, EBADF)
+    return endMove(out, fdstat.type === FT_DIR ? EISDIR : 0)
   }
   function writePiece(fd: number, ptr: number, len: number): number {
     for (let since = 0; ;) {

@@ -109,6 +109,13 @@ impl Question {
         let entry = self.entry();
         self.recall(entry).filter(|&led| is_current(entry, led))
     }
+    /// The answer that this Worker remembers. `Torn` when it has none, or when that is no longer right.
+    #[inline(always)]
+    fn remembered(self) -> Result<&'static Found, Miss> {
+        let entry = self.entry();
+        let led = self.recall(entry).ok_or(Miss::Torn)?;
+        recalled(self.area, entry, led)
+    }
     /// Put the path where a walk reads it.
     #[inline(always)]
     pub fn lay_out(self) {
@@ -142,48 +149,50 @@ fn is_current(entry: &Kept, led: Led) -> bool {
 /// What `stat` tells, in the area.
 #[inline(always)]
 pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static Found, Refusal> {
-    let question = given.by(me)?;
-    let entry = question.entry();
-    let remembered = question.recall(entry).ok_or(Miss::Torn);
-    match remembered.and_then(|led| recalled(question.area, entry, led)) {
-        Ok(found) => return Ok(found),
-        Err(Miss::Refused(refusal)) => return Err(refusal),
-        Err(Miss::Torn) => {}
+    if let Some(question) = given.alone(me)
+        && let Some(found) = without_lock(outside, question?)
+    {
+        return found;
     }
-    let found = followed(outside, me, given, question);
-    charge_links(outside, question.area);
+    // Another thread could change where the path starts, or names keep changing. Under the lock nothing does.
+    let found = lock::with(outside, me.worker, |locked| {
+        let question = given.by(locked.quiet(), me)?;
+        question
+            .remembered()
+            .or_else(|miss| match miss {
+                Miss::Refused(_) => Err(miss),
+                Miss::Torn => look(question),
+            })
+            .map_err(|miss| match miss {
+                Miss::Refused(refusal) => refusal,
+                Miss::Torn => Refusal::NotHere,
+            })
+    });
+    charge_links(outside, me.area());
     found
 }
+/// Nothing when names kept changing.
 #[inline(always)]
-fn followed(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    mut question: Question,
-) -> Result<&'static Found, Refusal> {
-    question.lay_out();
-    for _ in 0..TRIES {
-        let seen = look(question);
-        if !given.starts_at(me, question.start) {
-            question = given.by(me)?;
-            continue;
-        }
-        match seen {
-            Ok(found) => return Ok(found),
-            Err(Miss::Refused(refusal)) => return Err(refusal),
-            Err(Miss::Torn) => {}
-        }
+fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static Found, Refusal>> {
+    match question.remembered() {
+        Ok(found) => return Some(Ok(found)),
+        Err(Miss::Refused(refusal)) => return Some(Err(refusal)),
+        Err(Miss::Torn) => {}
     }
-    // Names keep changing, and under the lock they don't.
-    lock::with(outside, me.worker, |_| {
-        look(given.by(me)?).map_err(|miss| match miss {
-            Miss::Refused(refusal) => refusal,
-            Miss::Torn => Refusal::NotHere,
-        })
-    })
+    for _ in 0..TRIES {
+        let found = match look(question) {
+            Ok(found) => Ok(found),
+            Err(Miss::Refused(refusal)) => Err(refusal),
+            Err(Miss::Torn) => continue,
+        };
+        charge_links(outside, question.area);
+        return Some(found);
+    }
+    None
 }
 #[inline(always)]
 fn look(question: Question) -> Result<&'static Found, Miss> {
+    question.lay_out();
     let entry = question.entry();
     let Question {
         area,
@@ -312,7 +321,7 @@ fn is_terminal(row: &Inode) -> bool {
 }
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
-fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
+pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
     const VOLUME: u32 = 24;
     const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;

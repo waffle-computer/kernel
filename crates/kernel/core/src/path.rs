@@ -369,7 +369,7 @@ pub fn charge_links(outside: &Outside, area: &Area) {
 /// What `..` means in a directory. After somebody has removed that one, the directory above it may be gone too, or another file may
 /// have its row by now. Then `..` is the directory itself.
 #[inline(always)]
-fn above(at: InodeId, row: &Inode) -> Result<InodeId, Miss> {
+pub fn above(at: InodeId, row: &Inode) -> Result<InodeId, Miss> {
     let parent = row.parent().get();
     if !row.links().is(0) {
         return parent.ok_or(Miss::Torn);

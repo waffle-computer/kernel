@@ -63,7 +63,7 @@ export class Program {
   /** Its children, in the order in which it made them. */
   readonly children: Task[] = []
   /** Where the last call put its first result. */
-  private out = 0
+  out = 0
   private next = START
   private readonly places = new Map<string, Place>()
   constructor(
@@ -145,11 +145,17 @@ export class Program {
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)
   }
-  /** Each byte says where it is. */
   write(fd: number, ...lengths: readonly number[]): Answer {
-    const { bytes } = this
-    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+    this.fill()
     return this.move("fd_write", fd, lengths)
+  }
+  /** From a place in the file on. Its position stays. */
+  readAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    return this.move("fd_pread", fd, lengths, position)
+  }
+  writeAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    this.fill()
+    return this.move("fd_pwrite", fd, lengths, position)
   }
   /** A word of the last call's first result. */
   word(index = 0): number {
@@ -177,7 +183,17 @@ export class Program {
     return child
   }
 
-  private move(name: string, fd: number, lengths: readonly number[]): Answer {
+  /** Each byte says where it is. */
+  private fill(): void {
+    const { bytes } = this
+    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+  }
+  private move(
+    name: string,
+    fd: number,
+    lengths: readonly number[],
+    ...position: number[]
+  ): Answer {
     const list = new Uint32Array(lengths.flatMap((length) => [BUFFER, length]))
     let at = BUFFER
     lengths.forEach((length, i) => {
@@ -186,7 +202,7 @@ export class Program {
     })
     const pieces = this.put(new Uint8Array(list.buffer))
     const out = this.room(PIECE_BYTES)
-    const answer = this.call(name, fd, pieces, lengths.length, out)
+    const answer = this.call(name, fd, pieces, lengths.length, ...position, out)
     this.out = out
     return answer
   }
@@ -221,21 +237,24 @@ export class Program {
     return hasLength ? [at, count] : [at]
   }
   private placeOf(module: string, name: string): Place {
-    const known = this.places.get(name)
+    const { threaded } = this.task
+    const key = threaded ? `${name} in a thread` : name
+    const known = this.places.get(key)
     if (known) return known
     const { calls, kernel } = this.world
     const placement = parkPlacement(calls as Calls<Task>, () => {
       throw new MustWait()
     })
     const place = makePlace(
-      { wanted: [{ module, name }].concat(this.isShared ? THREADS : []) },
+      // Only a program that has this one has threads, and its calls hold the files that they use.
+      { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },
       calls,
       placement,
       kernel.core as RustCore | undefined,
       this.memory,
     )
     place.guest.bind(this.memory)
-    this.places.set(name, place)
+    this.places.set(key, place)
     return place
   }
   /** Nothing of a call that did not return is there for the next one. */

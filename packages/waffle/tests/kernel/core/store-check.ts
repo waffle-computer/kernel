@@ -42,7 +42,9 @@ type Reasons = Readonly<Record<string, string>>
 const WITHOUT_LOCK: Reasons = {
   "masks::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
+  "positions::move_position": "the same",
   "reads::mark_used": "a hint for the disk Worker",
+  "saves::ask": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
   "memories::count_memory": "only the Worker itself counts what its programs have",
