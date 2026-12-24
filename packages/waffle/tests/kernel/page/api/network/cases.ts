@@ -4,6 +4,8 @@ import type {
   RuntimeNetwork,
 } from "../../../../../kernel/page/types/network.ts"
 import { DASH, ENV, type PageCase, type Place, textOf } from "../case.ts"
+import type { NetConnect } from "../../../../../browser/net/outbound.ts"
+import { Names } from "./names.ts"
 import { type Client, Service } from "./service.ts"
 
 const DIALS = "/usr/bin/dials"
@@ -11,6 +13,7 @@ const ADDRESSES = "/usr/bin/addresses"
 const HOSTS = "/etc/hosts"
 /** Those that a program can reach here come first. */
 const IN_ORDER = ["::1", "127.0.0.1", "::ffff:127.0.0.2", "fe80::5", "2001:db8::1", "192.0.2.5"]
+const FAR = "203.0.113.7"
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
@@ -61,6 +64,16 @@ async function download(client: Client): Promise<void> {
   for (let next = await reader.read(); !next.done; next = await reader.read())
     await client.sendAll(next.value)
   await client.close()
+}
+
+/** Another computer that sends everything back, and the names that lead to it. */
+function farAway(asked: unknown[]) {
+  const connect: NetConnect = async (target) => {
+    asked.push(target)
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
+    return { readable, writable, remote: { address: FAR, family: "IPv4", port: target.port } }
+  }
+  return { connect, resolve: new Names({ "far.test": { A: [FAR] } }).way.resolve! }
 }
 
 /** The next time that a server comes or goes. */
@@ -172,6 +185,21 @@ export const networkCases: readonly PageCase[] = [
       } finally {
         await runtime.filesystem.remove(HOSTS)
       }
+    },
+  },
+  {
+    name: "a command's child reaches another computer by its name, and the next command doesn't",
+    right: {
+      out: `far.test: 1, the last is ${FAR}\nnames: right\nover\n`,
+      asked: [{ host: FAR, port: 443, names: ["far.test"] }],
+      next: "far.test: Try again\nnames: right\n",
+    },
+    async got(place) {
+      const asked: unknown[] = []
+      const script = "names reach far.test 443; echo over"
+      const { out } = await place.sh(script, { networkEgress: farAway(asked) })
+      const { out: next } = await place.sh("names reach far.test 443")
+      return { out, asked, next }
     },
   },
 ]

@@ -26,6 +26,7 @@ const GUESTS = BROUGHT.concat(
     "network/serves.c",
     "rooted/rival.c",
     "streams/yes.c",
+    "../../guests/terminals/names.c",
   ].map((file) => guestOf(join(API, file))),
 )
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */

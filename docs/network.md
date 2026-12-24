@@ -254,10 +254,18 @@ The request preserves the guest's unresolved hostname or IP literal. While conne
 connector's actual remote address and port. `localAddr` reports `0.0.0.0:0` for IPv4 or
 `[::]:0` for IPv6. It never exposes the connector's physical local endpoint.
 
-Guest programs that use kernel sockets (`runtime_net`) get outbound TCP and UDP from the
-`networkEgress` record their worker launch carries, inherited by spawned, executed and forked
-processes. See [Outbound egress](host-abi.md#outbound-egress). Their DNS goes to a kernel
-forwarder at `127.0.0.1:53`, which forwards each query to the record's `resolve`; see
+Give a command such a record with the option `networkEgress` of `runtime.run()` and
+`runtime.spawn()`:
+
+```ts
+await runtime.run("/usr/bin/git", ["fetch"], { networkEgress: { connect, resolve } })
+```
+
+All programs that the command starts have it too, and no other command has. A program of a
+command without it gets `ENETUNREACH` for other computers. Waffle copies the record when you
+start the command. When the last program of the command has ended, its way out is closed. See
+[Outbound egress](host-abi.md#outbound-egress). DNS goes to a kernel forwarder at
+`127.0.0.1:53`, which forwards each query to the record's `resolve`; see
 [Name resolution](host-abi.md#name-resolution).
 
 ## UDP and DNS
