@@ -94,7 +94,7 @@ const ops = {
   /** What the program writes to its standard output. */
   async run(path: string, ...args: string[]): Promise<string> {
     const { exit, stdout } = await runtime!.run(path, args)
-    return `${new TextDecoder().decode(stdout.bytes)}${exit.code === 0 ? "" : JSON.stringify(exit)}`
+    return `${new TextDecoder().decode(stdout.bytes)}${exit?.code === 0 ? "" : JSON.stringify(exit)}`
   },
   /** Null when there is no such file. */
   async read(path: string): Promise<string | null> {

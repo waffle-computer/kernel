@@ -1,5 +1,6 @@
 /** Volumes that cannot be opened or are given up, see `cases.ts`. */
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { guestsApart, USUAL } from "../../kernel/runner/kernel-guests.ts"
 import { guestOf } from "../../kernel/runner/guests.ts"
 import { When } from "../../kernel/runner/names.ts"
@@ -20,19 +21,18 @@ import { CLEAR_CASES } from "./clear-cases.ts"
 import { PAGE_CASES, SYNC_WRITE } from "./cases.ts"
 
 const LIMIT_MS = 90_000
-const KERNEL = join(import.meta.dir, "../../../kernel/page")
 /** Beside the page for tabs, whose disk Worker is another one. */
 const ENTRIES: Readonly<Record<string, string>> = {
-  "store-page": join(import.meta.dir, "page.ts"),
-  "store-file-worker": join(import.meta.dir, "file-worker.ts"),
-  "store-denied-worker": join(import.meta.dir, "denied-disk-worker.ts"),
-  "store-disk-worker": join(KERNEL, "disk-worker.ts"),
+  "store-page": import.meta.resolve("./page.ts"),
+  "store-file-worker": import.meta.resolve("./file-worker.ts"),
+  "store-denied-worker": import.meta.resolve("./denied-disk-worker.ts"),
+  "store-disk-worker": import.meta.resolve("../../../kernel/page/disk-worker.ts"),
 }
 async function build(folder: string): Promise<void> {
   const site = planned.site(folder, Site.Tabs)
   const bundle = async ([name, source]: [string, string]): Promise<void> => {
     const { outputs } = await Bun.build({
-      entrypoints: [source],
+      entrypoints: [fileURLToPath(source)],
       target: "browser",
       format: "esm",
     })
