@@ -99,7 +99,12 @@ async function released(id: string, more: object = {}): Promise<ProgramPackage> 
   return { name: id, programs: [{ path: `/usr/bin/${id}`, wasm: url, prepared, ...more }] }
 }
 /** A page whose system lacks one program, so that a package can bring it. */
-async function without<T>(id: string, place: Place, work: (own: Place) => Promise<T>): Promise<T> {
+async function without<T>(
+  id: string,
+  place: Place,
+  work: (own: Place) => Promise<T>,
+  options: RuntimeOptions = {},
+): Promise<T> {
   const { fetch } = globalThis
   const played = async (what: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     if (what !== LIST_URL) return fetch(what, init)
@@ -108,7 +113,7 @@ async function without<T>(id: string, place: Place, work: (own: Place) => Promis
   }
   globalThis.fetch = played as typeof fetch
   try {
-    return await withOptions(place, {}, work)
+    return await withOptions(place, options, work)
   } finally {
     globalThis.fetch = fetch
   }
@@ -256,6 +261,31 @@ const preparedCases: readonly PageCase[] = [
         }
         return seen
       }),
+  },
+  {
+    name: "a prepared program that the page writes runs with its receipt in the page's options, and not without",
+    right: ["alpha\n", "alpha\n", REFUSED],
+    async got(place) {
+      const program = (await released("grep")).programs[0]!
+      const bytes = new Uint8Array(await (await fetch(program.wasm as URL)).arrayBuffer())
+      const write = async (own: Place): Promise<string> => {
+        await own.runtime.filesystem.writeFile("/tmp/page", bytes)
+        // This file may be run, and its new contents don't change that.
+        await own.sh("echo alpha >/tmp/text; cp /usr/bin/sed /tmp/own; cat /tmp/page >/tmp/own")
+        return searchWith(own, "/tmp/own")
+      }
+      const vouched = await without(
+        "grep",
+        place,
+        async (own) => {
+          const first = await write(own)
+          await own.sh("cp /tmp/own /tmp/copy")
+          return [first, await searchWith(own, "/tmp/copy")]
+        },
+        { preparedReceipts: [program.prepared as PreparedReceipt] },
+      )
+      return vouched.concat(await without("grep", place, write))
+    },
   },
 ]
 const loadedCases: readonly PageCase[] = [

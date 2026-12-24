@@ -1,5 +1,6 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
 import type { RuntimeAvailability } from "../../../core/control/page-owner.ts"
+import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import { Ending } from "../own/ending.ts"
 import { Notices } from "../own/notices.ts"
@@ -9,6 +10,7 @@ import { Supplies } from "../own/supplies.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
+import { receiptsOf, vouchForAll } from "./catalog/receipts.ts"
 import { filesOf } from "./files.ts"
 import { joined } from "./joined.ts"
 import { lateFilesOf } from "./late-files.ts"
@@ -58,8 +60,9 @@ export function createRuntime(
   refuse(options, OBSERVE_OPTIONS)
   refuse(options.filesystem ?? {}, FILE_OPTIONS)
   refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
+  const receipts = receiptsOf(options.preparedReceipts)
   const supplies = new Supplies()
-  const started = begin(options, start, supplies)
+  const started = begin(options, start, supplies, receipts)
   const page: Page = { options, ending: new Ending(), started, supplies, installed: started }
   // Each call tells of a failed start. Without one, nobody has to hear of it.
   page.started.catch(() => {})
@@ -91,11 +94,13 @@ async function begin(
   options: RuntimeOptions,
   start: StartMachine,
   supplies: Supplies,
+  receipts: readonly PreparedReceipt[],
 ): Promise<Started> {
   const machine = await start(options, errorsOf(options), supplies)
   const { kernel, files, image } = machine
   const notices = new Notices(kernel.words)
   try {
+    vouchForAll(image, receipts)
     const process = await PageProcess.open(kernel, files, image, notices)
     return { ...machine, notices, process, store: new PageStore(files) }
   } catch (error) {

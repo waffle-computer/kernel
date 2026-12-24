@@ -5,6 +5,9 @@ export const hexOf = (source: Int32Array): string =>
     byte.toString(16).padStart(2, "0"),
   ).join("")
 
+/** The other way round, for a hash that a build has written down. */
+export const wordsOf = (hex: string): Int32Array => new Int32Array(Uint8Array.fromHex(hex).buffer)
+
 /** `bytes` may be shared, which the browser's own hash does not take. */
 export async function sourceOf(bytes: Uint8Array): Promise<Int32Array> {
   return new Int32Array(await crypto.subtle.digest("SHA-256", bytes.slice()))

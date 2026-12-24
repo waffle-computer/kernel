@@ -9,8 +9,8 @@ import { notBuilt, refuse } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
 export type CatalogApi = Pick<Runtime, "programs" | "registerProgram" | "registerAdapter">
-/** Options that this group will read. A program is known by its hash, and nobody can add one to the known ones yet. */
-export const CATALOG_OPTIONS = ["preparedReceipts", "memoryGroups"] as const
+/** Options that this group will read. */
+export const CATALOG_OPTIONS = ["memoryGroups"] as const
 
 /** By a runtime's `programs`, because a runtime can be wrapped in another object. */
 const installers = new WeakMap<object, Installer>()

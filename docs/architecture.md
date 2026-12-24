@@ -41,10 +41,11 @@ other process has, and the lane Worker reads its calls from them.
 
 A prepared program has the checks that let the kernel stop it, and functions that the kernel calls
 when it forks. The kernel runs it as it is only when somebody vouches for its bytes: the system
-image for its own programs, or the page with a receipt from the program's build. The page keeps the
-SHA-256 of each such program in a table that all Workers share (`kernel/late/vouched.ts`), and
-writes it there before any file has the bytes. A Worker hashes what it is about to compile and looks
-it up. It never goes by the path, because programs can write to the file.
+image for its own programs, or the page with a receipt from the program's build (`prepared` in a
+package, or the option `preparedReceipts`). The page keeps the SHA-256 of each such program in a
+table that all Workers share (`kernel/late/vouched.ts`), and writes it there before any file has the
+bytes. A Worker hashes what it is about to compile and looks it up. It never goes by the path,
+because programs can write to the file.
 
 Any other program is checked first and gets its checks in the page. It can't fork or have threads.
 
