@@ -2,7 +2,6 @@
 import { waitOnPage } from "../../../../../kernel/events/page-waits.ts"
 import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
-import { Runtime as QuickStart } from "../../../../../kernel/page/runtime.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { codeOf, openBeside, sh, STARTED_MS } from "./in-page.ts"
@@ -24,13 +23,6 @@ import {
 
 const MACHINE_ID = "0123456789abcdef0123456789abcdef"
 const nameOf = (error: unknown): string => (error instanceof Error ? error.name : String(error))
-/** Its Workers are the ones in this folder, and it needs a program to compile. */
-const QUICK = {
-  programs: [],
-  base: "/start/",
-  shell: "../programs/dash",
-  patience: { onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs: 1000 },
-} as const
 /** The kernel's own Worker for programs. */
 const programWorker = (): Worker => new Worker("/worker.js", { type: "module" })
 const LOOP = ["-c", "while :; do :; done"]
@@ -145,26 +137,6 @@ export const lifeCases: readonly PageCase[] = [
         await withRuntime(inVolume("life-left", options), async (next) => {
           said.push(await sh(next, "cat /work/file"))
         })
-      })
-      return said.concat(left)
-    },
-  },
-  {
-    name: "a page that starts everything at once is refused a volume that somebody has, new or not",
-    right: ["WORKSPACE_BUSY", "WORKSPACE_BUSY", "WORKSPACE_BUSY", "WORKSPACE_BUSY", {}],
-    async got(place) {
-      await place.runtime.dispose()
-      const volume = "life-quick"
-      const giveBack = await ownVolume(volume)
-      const said: unknown[] = []
-      const left = await leftBy(async () => {
-        // The second one knows that somebody has used this volume.
-        for (let i = 0; i < 2; i++) {
-          const quick = new QuickStart({ ...QUICK, volume })
-          said.push(await codeOf(quick.saves.promise), await codeOf(quick.sh(["-c", "true"])))
-          await quick.stop()
-        }
-        giveBack()
       })
       return said.concat(left)
     },

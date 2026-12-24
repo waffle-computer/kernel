@@ -70,8 +70,6 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   [Site.Calls]: () => ({
     ...SHIPPED,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
-    "start/worker.js": join(PACKAGE, "kernel/worker/start-worker.ts"),
-    "start/disk.js": join(PACKAGE, "kernel/page/start-disk.ts"),
   }),
   [Site.Package]: () => SHIPPED,
 }
