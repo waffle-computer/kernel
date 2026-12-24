@@ -3,7 +3,9 @@
  * tab has a disk Worker that waits in line for the same lock, and shows what the leader shows. So there is one question,
  * "have I got the file?", and the browser answers it. Messages between tabs only carry the view.
  */
+import { createModuleWorker } from "../../browser/worker/source.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
+import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"
@@ -13,7 +15,6 @@ import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "./patience.ts"
 import { type RecordBook, Records, type VolumeRecord } from "./record.ts"
-import { takesTooLong } from "./start-limit.ts"
 import { isOver, Losses, type NoteStore } from "./unsaved.ts"
 import { View } from "./view.ts"
 import { changeOrLook, lookLater } from "../events/page-waits.ts"
@@ -63,10 +64,10 @@ export interface TabBrowser<S extends TabSystem> extends DiskStarter {
   boot(options: SystemOptions): Promise<S>
   readonly notes: NoteStore
 }
-const browserOfPage = (): TabBrowser<System> => ({
+const browserOfPage = ({ sources }: TabOptions): TabBrowser<System> => ({
   openRecords: (onLost) => Records.open(onLost),
   root: () => navigator.storage.getDirectory(),
-  startDisk: () => new Worker("/disk-worker.js", { type: "module" }),
+  startDisk: () => createModuleWorker(sourcesOf(sources).disk),
   whenGone: (life) => whenReleased(navigator.locks, lifeLock(life)),
   boot: (options) => System.boot(options),
   notes: sessionStorage,
@@ -159,7 +160,7 @@ export class Tab<S extends TabSystem = System> {
     this.view = new View(volume, this.id)
   }
   static open(volume: string, options: TabOptions): Promise<Tab> {
-    return Tab.openIn(browserOfPage(), volume, options)
+    return Tab.openIn(browserOfPage(options), volume, options)
   }
   static async openIn<S extends TabSystem>(
     browser: TabBrowser<S>,
@@ -267,35 +268,23 @@ export class Tab<S extends TabSystem = System> {
   /** Answers nothing if the site was cleared, the page hidden or the tab closed meanwhile. Then what has started has ended. */
   private async start(disk: DiskLink): Promise<S | undefined> {
     const over = Promise.withResolvers<void>()
-    let hasSettled = false
     try {
       const system = await this.browser.boot({
         ...this.options,
+        startLimit: { failures: this.failures, limitMs: this.browser.startLimitMs },
         volume: `${this.volume}/${this.id}-${++this.mounts}`,
         startDisk: async (setup) => {
           // Before this it only loads programs. If it is given up by then, the mount fails, and nobody has to wait for it.
           this.ending = Promise.all([this.ending, over.promise])
-          const worker = await this.mount(disk, setup)
-          void this.watchStart(disk, () => hasSettled)
-          return worker
+          return this.mount(disk, setup)
         },
       })
       this.times.booted = Date.now()
       if (this.disk === disk) return system
       await system.stop()
     } finally {
-      hasSettled = true
       over.resolve()
     }
-  }
-  /**
-   * What is left of a start is mostly loading Workers for programs. The browser may have ended one in silence, and the start waits
-   * for that one for ever. It ends with its disk Worker, so the tab begins with a new one.
-   */
-  private async watchStart(disk: DiskLink, hasSettled: () => boolean): Promise<void> {
-    const isAnswered = (): boolean => hasSettled() || this.disk !== disk
-    if (await takesTooLong(isAnswered, this.failures, this.browser.startLimitMs))
-      this.startAgain("the start failed: the Workers for its programs took too long")
   }
   private async mount(disk: DiskLink, setup: DiskSetup): Promise<Worker> {
     const { worker, mountMs } = await disk.mount(setup)

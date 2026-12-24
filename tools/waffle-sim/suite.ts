@@ -8,7 +8,7 @@ import type { World } from "./world.ts"
 export { fc }
 
 /** A defect the suite must find, and the check that has to name it. */
-interface SuiteMutant extends Mutant {
+export interface SuiteMutant extends Mutant {
   readonly caughtBy: string
 }
 

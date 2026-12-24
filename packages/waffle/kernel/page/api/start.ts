@@ -1,7 +1,8 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import { unlessAborted } from "../own/aborts.ts"
+import { loading } from "../runtime-files.ts"
+import type { StartLimit } from "../start-limit.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
 import { filesOf } from "./files.ts"
@@ -33,11 +34,20 @@ const WORKER_OPTIONS = ["display", "media", "audioWorklet"] as const
 const READ_OPTIONS: ReadonlySet<string> = new Set(["onStartupStage", "sharedMemory"])
 const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => !READ_OPTIONS.has(name))
 
-/** What starts the Workers is loaded only when a runtime starts. A server that doesn't answer holds no end up. */
+/**
+ * What starts the Workers is loaded only when a runtime starts. A server that doesn't answer holds neither the start nor the end up.
+ * The browser doesn't say which file it waits for, so the error names this one, which has asked. It doesn't tell of pieces either.
+ */
 export const startWith =
-  (load: () => Promise<{ readonly startMachine: StartMachine }>): StartMachine =>
+  (
+    get: () => Promise<{ readonly startMachine: StartMachine }>,
+    startLimit?: StartLimit,
+  ): StartMachine =>
   async (options, onError, life, supplies) => {
-    const { startMachine } = await unlessAborted(load(), life.signal)
+    const { startMachine } = await loading((load) => load(get, import.meta.url), {
+      signal: life.signal,
+      startLimit,
+    })
     return startMachine(options, onError, life, supplies)
   }
 const startInPage = startWith(() => import("../own/machine.ts"))

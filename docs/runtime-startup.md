@@ -6,6 +6,17 @@
 
 `runtime.filesystem.ready(signal)` resolves when the kernel worker is ready and rejects on startup failure or abort. When the workspace's storage is lost during startup, `filesystem.onOwnershipLost` runs first; [Park a hidden page](storage.md#park-a-hidden-page) lists the reasons it reports and the startup failures that only reject `ready()`. The filesystem state reports startup and disposal status through `onStateChange`. Persistent storage records `lockGrantedAt` when readiness is reported. Dispose the runtime when finished. After a failed startup, `runtime.dispose()` still tears everything down and resolves: the startup error was already reported by `ready()` and `onStartupStage`, so disposal rejects only for a new teardown failure.
 
+## What a start waits for
+
+A start gives up on what stays silent, and `ready()` then rejects. The limits don't count time in which the browser has stopped the page.
+
+- **The server.** If it sends nothing for 20 seconds, for none of the programs, the error is a `RuntimeFileError` with the `reason` `UNREACHABLE` and the `url` of a file that is missing. A large file on a slow line may take longer, as long as pieces of it come.
+- **The runtime's own scripts.** A build that splits files loads two of them only when a runtime starts: the one that starts the Workers, and the one with the page's calls for files and processes. Each has 20 seconds in all, because the browser doesn't tell of its pieces. The second one's time begins when all else is there. The browser doesn't name them either, so the `url` of the error is that of the script that has asked for one. A page that tries again waits for the same request. Loading the page again makes a new one.
+- **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, or the first one can't be ended in that time, the start fails.
+- **The disk.** It has 20 seconds to answer once the workspace is open. How long a start waits for a workspace that another page holds is up to `onBusy`, `reloadGraceMs` and `handoffTimeoutMs`.
+
+A Worker that programs ask for later has the same limit. They share the others until another one comes, and `onError` hears of it.
+
 ## Files that fail to load later
 
 The runtime loads some of its files only when a program needs them. `boot()` and `processes()` have resolved by then, so no call can reject. The first `fork` of a [prepared program](host-abi.md#continuation-fork) downloads `wafflify.wasm`. An init that forks to start its first shell does this during startup.

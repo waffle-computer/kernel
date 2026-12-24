@@ -32,7 +32,8 @@ pages here still describe the release. Install it from npm to use what they show
 | `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
 | Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
 | `run()` and commands with input, output and error streams                                                                                    | A command's `terminal` option and `openTerminal()`                                          |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | `filesystem.root()`, `filesystem.reconcile()` and every `mounts` call                       |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
+| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
 | Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
 |                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
@@ -43,7 +44,7 @@ The [import index](host-abi.md#import-index) lists the guest imports that aren't
 These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/preview1`,
 `./workers/notification`, `./workers/process-owner` and `./testing/storage-runner`. `./workers/display`, `./workers/media` and `./workers/audio-worklet` stay.
 
-`./testing/filesystem` works in Bun and Node. Its `root()` and `reconcile()` aren't built yet either.
+`./testing/filesystem` works in Bun and Node.
 
 In Bun, `createRuntime()` returns a runtime, but its calls reject with
 `a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails

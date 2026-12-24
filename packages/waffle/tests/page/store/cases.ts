@@ -20,6 +20,7 @@ const EINVAL = 22
 /** `sync-write.c`, and where the page puts it. */
 export const SYNC_WRITE = "sync-write"
 const PROGRAM = "/tmp/sync-write"
+const WRITTEN = "/tmp/written"
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
@@ -337,9 +338,46 @@ const syncs = HOW.map((how): PageCase => {
     },
   }
 })
+const full: readonly PageCase[] = [
+  {
+    name: "on a full disk nothing is lost, a file can be deleted, and all is saved once there is room, without anybody asking",
+    async work(t, volume) {
+      const page = await withVolume(t, volume)
+      const { call } = page
+      await call("start", volume)
+      await call("install", SYNC_WRITE, PROGRAM)
+      await stopped(page)
+      const failed = await call("start", volume, Trouble.FULL)
+      t.check("the disk still has room", failed === null, failed)
+      const wrote = await call("run", PROGRAM, "plain", LAST_WORDS)
+      t.check("the write is accepted", wrote === "done\n", wrote)
+      const told = await call("run", PROGRAM, "only fsync", "")
+      t.check("whoever asks hears why", told === "No space left on device\n", told)
+      const kept = await call("read", WRITTEN)
+      t.check("the bytes are still there", kept === LAST_WORDS, kept)
+      await call("remove", FILE)
+      const gone = await call("read", FILE)
+      t.check("a file can be deleted", gone === null, gone)
+      await call("go")
+      await call("reached")
+      // Without the last save of a page that is left.
+      const next = await openPage(t)
+      await page.close()
+      const again = await next.call("start", volume)
+      t.check("the volume opens", again === null, again)
+      const saved = {
+        written: await next.call("read", WRITTEN),
+        gone: await next.call("read", FILE),
+      }
+      t.check("all is saved", saved.written === LAST_WORDS && saved.gone === null, saved)
+      await stopped(next)
+    },
+  },
+]
 
 export const PAGE_CASES: readonly PageCase[] = denials.concat(
   syncs,
+  full,
   waits,
   starts,
   erasures,
