@@ -81,18 +81,10 @@ async function programsPart(): Promise<Part> {
     return withPath([script, out, status])
   })
   return {
-    lanes: cPrograms(cases)
-      .map(({ name }) => name)
-      .concat("jsguest"),
-    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)], held: [withPath(HELD)] },
+    lanes: cPrograms(cases).map(({ name }) => name),
+    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)] },
   }
 }
-
-/** Nothing in the program looks for a signal while it computes, because that is JavaScript of its own. */
-const HELD: Script = [
-  `stops hold jsguest -e 'os.write("up"); for (;;);'`,
-  "stopped: 1\nthe other half: signal 9\n",
-]
 
 /** `late ring` forks, which no program behind a lane can. `first.c` has a case for what it shows. */
 const FORKS = "late ring"

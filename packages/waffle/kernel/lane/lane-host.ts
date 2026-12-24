@@ -344,8 +344,7 @@ export class LaneHost extends Host {
   private attend(runner: Runner): void {
     const { words, task, heard } = runner
     if (!task) return
-    const isUp =
-      this.calls.gone(task) || this.calls.deliverable(task) || this.kernel.isStopped(task.slot)
+    const isUp = this.calls.gone(task) || this.calls.deliverable(task)
     Atomics.store(words, L.Attention, isUp ? Flag.Up : Flag.Down)
     runner.heard = this.kernel.proc(task.slot, P.Wake)
     if (runner.heard === heard) return
@@ -356,25 +355,11 @@ export class LaneHost extends Host {
   // Calls
 
   private answer(runner: Runner): void {
-    const p = runner.task!
-    runner.busy = true
-    if (!runner.began) hasBegun(this.kernel, p.slot)
-    runner.began = true
-    if (this.mayRun(p)) this.perform(runner)
-    else this.holdBack(runner, p)
-  }
-  /**
-   * Others see nothing of a program here but its calls, so it counts as running only while one is being answered. A stop
-   * holds it at its next call, and its parent hears of that at once, although its code may go on computing.
-   */
-  private holdBack(runner: Runner, p: Task): void {
-    this.wait(p)
-      .then(() => (this.calls.gone(p) ? this.leave(runner, LEAVE) : this.answer(runner)))
-      .catch((error: unknown) => this.leave(runner, error))
-  }
-  private perform(runner: Runner): void {
     const { words, wide } = runner
     const index = words[L.Import]!
+    runner.busy = true
+    if (!runner.began) hasBegun(this.kernel, runner.task!.slot)
+    runner.began = true
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
     const served = runner.served[index]
@@ -439,7 +424,6 @@ export class LaneHost extends Host {
     runner.moving = false
     Atomics.store(words, L.Turn, Turn.Program)
     if (Atomics.load(words, L.Asleep) !== Flag.Down) Atomics.notify(words, L.Turn)
-    if (runner.task) this.standStill(runner.task)
   }
   private handled(runner: Runner, flags: number): void {
     const done = runner.handling.pop()
@@ -475,7 +459,6 @@ export class LaneHost extends Host {
   }
   private wait(p: Task): Promise<void> {
     p.seen = this.kernel.parkedAt
-    this.standStill(p)
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
       if (runner) runner.moving = false
@@ -490,16 +473,10 @@ export class LaneHost extends Host {
   }
   private woken(slot: number): void {
     const waiter = this.waiting.get(slot)
-    if (!waiter) return
-    if (!this.goesOn(waiter.p)) {
-      waiter.p.deadline = Infinity
-      return
-    }
     this.waiting.delete(slot)
-    waiter.go()
+    waiter?.go()
   }
   tick(p: Task): number {
-    if (this.kernel.isStopped(p.slot)) return this.kernel.blockWhileStopped(p.slot)
     return this.calls.gone(p) ? GONE : 0
   }
   /** Signal handlers run in the program, while its call waits here. */

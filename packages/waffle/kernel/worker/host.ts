@@ -587,19 +587,6 @@ export abstract class Host implements Lifecycle {
     this.standStill(p)
     return false
   }
-  /** Something woke `p`, which waits. A stopped one goes on waiting, whatever has come: when it goes on, it is woken again. */
-  protected goesOn(p: Task): boolean {
-    const { kernel } = this
-    p.seen = kernel.proc(p.slot, P.Wake)
-    if (kernel.isStopped(p.slot)) return false
-    kernel.setRunning(p.slot, true)
-    if (!kernel.isStopped(p.slot)) return true
-    // Another Worker stopped it just now, and may have seen that it runs.
-    kernel.setRunning(p.slot, false)
-    // The kernel may be waking a list of programs at this moment. Another change of the tables would begin that list again.
-    queueMicrotask(() => this.tellStill(p))
-    return false
-  }
   /** Makes all other threads of `p` stand still. Yields whenever `p` has to wait for a wake. It ends early when `p` is gone. */
   protected *holdOthers(p: Task): Generator<undefined, void> {
     const { kernel } = this
