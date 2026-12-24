@@ -225,7 +225,8 @@ impl BlockId {
         }
     }
 }
-/// One number for each process and for each pipe.
+/// One number for each process and for each pipe, and one for each Worker that was told to stop and may still write into what its
+/// processes had.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlockOwner(NonZeroU32);
@@ -239,6 +240,13 @@ impl From<PipeId> for BlockOwner {
     #[inline(always)]
     fn from(pipe: PipeId) -> BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
+    }
+}
+impl From<WorkerId> for BlockOwner {
+    #[inline(always)]
+    fn from(gone: WorkerId) -> BlockOwner {
+        const BEFORE: u32 = kernel::MOST_PROCS as u32 + PipeId::MOST;
+        BlockOwner(NonZeroU32::MIN.saturating_add(BEFORE + gone.index()))
     }
 }
 impl Named for BlockOwner {

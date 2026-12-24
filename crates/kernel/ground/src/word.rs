@@ -92,6 +92,10 @@ impl Word<u32> {
     pub(crate) fn set_bits(&self, bits: u32) {
         self.atomic().fetch_or(bits as i32, SeqCst);
     }
+    #[inline(always)]
+    pub(crate) fn clear_bits(&self, bits: u32) {
+        self.atomic().fetch_and(!bits as i32, SeqCst);
+    }
 }
 impl Word<i32> {
     #[inline(always)]

@@ -11,7 +11,15 @@
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, Claimed, JobFor, Step, WaitHow } from "../kernel/core/shared-numbers.ts"
+import {
+  Answer,
+  Caller,
+  Claimed,
+  JobFor,
+  Step,
+  TakenOver,
+  WaitHow,
+} from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
   LIBC_CANCEL,

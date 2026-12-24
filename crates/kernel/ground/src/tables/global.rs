@@ -1,9 +1,9 @@
 //! The words that there is one of for the whole page. They are at the start of the memory.
 use super::files::WaitList;
-use super::processes::{Pid, Status};
-use crate::ids::{FileId, PipeId, Slot};
+use super::processes::{Pid, Status, Workers};
+use crate::ids::{FileId, PipeId, Slot, WorkerId};
 use crate::layout::{Over, global};
-use crate::rows::Field;
+use crate::rows::{Cut, Field};
 use crate::word::{Hint, OrZero, Word};
 
 macro_rules! globals {
@@ -38,6 +38,14 @@ globals! {
     pipe_hint: Hint<PipeId> = PIPE_HINT;
     /// How many blocks somebody has.
     blocks: Word<u32> = BLOCKS;
+    /// How many Workers are gone, how many had the lock then, how many of these were in the middle of a change, and how many words
+    /// of it were put back.
+    deaths: Word<u32> = DEATHS;
+    locks_recovered: Word<u32> = LOCKS_RECOVERED;
+    updates_undone: Word<u32> = UPDATES_UNDONE;
+    words_undone: Word<u32> = WORDS_UNDONE;
+    /// A bit for each Worker that waits for a memory. They change it without the lock.
+    starving: Workers = STARVING;
     /// How much memory programs have asked for. Nothing here uses it.
     demand: Word<i32> = DEMAND;
     /// Process number 1.
@@ -59,4 +67,15 @@ globals! {
     proc_high: Word<u32> = PROC_HIGH;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
+}
+/// Whether a Worker waits for a memory.
+#[inline(always)]
+pub fn starves(worker: WorkerId, does: bool) {
+    let word = starving().at(worker.index() / u32::BITS);
+    let bit = 1u32.wrapping_shl(worker.index());
+    if does {
+        word.set_bits(bit);
+    } else {
+        word.clear_bits(bit);
+    }
 }

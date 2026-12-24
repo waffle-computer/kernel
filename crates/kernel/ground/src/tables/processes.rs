@@ -397,6 +397,14 @@ row! {
         wake: Word<i32> = WAKE;
         /// A bit for each process of its that may go on.
         woken: [Word<u32>; kernel::MASK_WORDS as usize] = WOKEN;
+        /// How much memory its programs have, in pages, and how much of that it has given up. The Worker counts without the lock.
+        pages: Word<u32> = PAGES;
+        dropped: Word<u32> = DROPPED;
+        /// What it says about itself for whoever looks for a Worker.
+        memories: Word<u32> = MEMORIES;
+        load: Word<u32> = LOAD;
+        active: Word<u32> = ACTIVE;
+        spare: Word<u32> = SPARE;
     }
 }
 impl WorkerId {
@@ -451,7 +459,7 @@ row! {
         lost: Workers = LOST;
     }
 }
-type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
+pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
 impl Memory {
     /// Everything but the first word, which says whether there is one.
     #[inline(always)]
