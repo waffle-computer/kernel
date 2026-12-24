@@ -125,6 +125,9 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["watch_read", fn([I32, I32, I32, I32])],
   ["watch_next", fn([I32, I32, I32, I32])],
   ["watch_close", fn([I32])],
+  ["inotify_init1", fn([I32])],
+  ["inotify_add_watch", fn([I32, I32, I32, I32])],
+  ["inotify_rm_watch", fn([I32, I32])],
   ["fd_flock", fn([I32, I32])],
   ["fd_lock", fn([I32, I32, I32, I32, I64, I64, I32])],
   // The extensions the C library uses:

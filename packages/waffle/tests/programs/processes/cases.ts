@@ -231,32 +231,26 @@ const BROKEN = {
   import: {
     about: "imports what nobody has",
     text: "AGFzbQEAAAABBAFgAAACEwEHbm93aGVyZQdub3RoaW5nAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKBAECAAs=",
-    isStarted: true,
   },
   signature: {
     about: "imports `proc_exit` with an i64",
     text: "AGFzbQEAAAABCAJgAX4AYAAAAiQBFndhc2lfc25hcHNob3RfcHJldmlldzEJcHJvY19leGl0AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKBAECAAs=",
-    isStarted: true,
   },
   begin: {
     about: "has no `_start`",
     text: "AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEgIGbWVtb3J5AgAFYmVnaW4AAAoEAQIACw==",
-    isStarted: true,
   },
   argument: {
     about: "wants an argument for `_start`",
     text: "AGFzbQEAAAABBQFgAX8AAwIBAAUDAQABBxMCBm1lbW9yeQIABl9zdGFydAAACgQBAgAL",
-    isStarted: true,
   },
   legacy: {
     about: "uses the old encoding of exceptions",
     text: "AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAAKCQEHAAZAARkLCw==",
-    isStarted: false,
   },
   memory: {
     about: "has no memory",
     text: "AGFzbQEAAAABBAFgAAADAgEABwoBBl9zdGFydAAACgQBAgAL",
-    isStarted: false,
   },
 } as const
 /** Catches everything around `proc_exit(7)`, and then would exit with 99. */
@@ -274,12 +268,11 @@ const NO_EXCEPTIONS = "it has none, and the jump of the program is undefined the
 const UNREACHABLE = "grep -ci unreachable"
 
 const failures: readonly Case[] = [
-  ...Object.entries(BROKEN).map(([name, { about, text, isStarted }]): Case => ({
+  ...Object.entries(BROKEN).map(([name, { about, text }]): Case => ({
     // Nothing is on stderr either: only who starts it hears of it.
     name: `a program that ${about} can't start, and only its parent hears of it`,
     script: `(nodes program ${name} ${text}; try ./${name}) 2>&1`,
     out: lines(...refused("ENOEXEC")),
-    ...(isStarted && { fails: { new: "it starts, and ends when it comes to that" } }),
   })),
   {
     name: "a program that isn't whole can't start",

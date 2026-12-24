@@ -1,7 +1,6 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
-import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type BellOf,
@@ -19,6 +18,7 @@ import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission.ts"
+import { admit } from "../../kernel/worker/admit.ts"
 import {
   type Admission,
   companionOf,
@@ -131,7 +131,7 @@ export async function bootWith(
   const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  const admitter = async (): Promise<Admit> => admit
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,

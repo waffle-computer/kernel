@@ -90,7 +90,6 @@ export class AdmissionOffice {
 const office = new AdmissionOffice()
 /** For a Worker of the page. Each part is loaded with the first program that needs it. */
 export const admission: Admission = {
-  admitter: async () =>
-    (await import("../../interrupt/rewriter-internal.ts")).rewriteInterruptsOwned,
+  admitter: async () => (await import("./admit.ts")).admit,
   away: (source, checked, signal) => office.prepare(source, checked, signal),
 }

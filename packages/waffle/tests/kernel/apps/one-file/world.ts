@@ -1,10 +1,10 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
 import { expect } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
+import { admit } from "../../../../kernel/worker/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
-import { rewriteInterruptsOwned } from "../../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../../check.ts"
 import {
   appCount,
@@ -80,7 +80,7 @@ export interface Options extends NonNullable<Parameters<typeof bootWith>[3]> {
   readonly isApart?: boolean
 }
 const SOURCES = [ending(SYSTEM), ONE, TWO].map((bytes) => Buffer.from(bytes))
-const ADMISSION = { admitter: async () => rewriteInterruptsOwned }
+const ADMISSION = { admitter: async () => admit }
 export const compileChecked: HostOptions["compile"] = async (id, source, checked, signal) => {
   between()
   const compiled = await compile(id, source, ADMISSION, checked, signal)
