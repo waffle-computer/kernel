@@ -41,6 +41,10 @@ const MAGIC: Readonly<Record<RoomKind, number>> = {
   [RoomKind.DISK]: 0x46464157,
   [RoomKind.MEMORY]: 0x01021994,
   [RoomKind.COMPUTED]: 0x9fa0,
+  [RoomKind.PIPES]: 0x50495045,
+  [RoomKind.SOCKETS]: 0x534f434b,
+  [RoomKind.TERMINALS]: 0x1cd1,
+  [RoomKind.OTHER]: 0x09041934,
 }
 const BLOCK_SIZE = 4096
 
@@ -118,9 +122,18 @@ export function threadImports(
     if (path === undefined || !guest.holds(out, bytes)) return EFAULT
     const missing = calls.room(seat.proc, dir, path, (flags & FOLLOW) !== 0, room)
     if (missing === BLOCK) return BLOCK
-    if (missing < 0) return -missing
+    return missing < 0 ? -missing : writeRoom(out)
+  }
+  function fstatfs(fd: number, out: number, bytes: number): number {
+    if (bytes !== STATFS_BYTES) return EINVAL
+    out >>>= 0
+    if (!guest.holds(out, bytes)) return EFAULT
+    const missing = calls.roomOf(seat.proc, fd, room)
+    return missing < 0 ? -missing : writeRoom(out)
+  }
+  function writeRoom(out: number): number {
     const { view } = guest
-    guest.bytes.fill(0, out, out + bytes)
+    guest.bytes.fill(0, out, out + STATFS_BYTES)
     view.setUint32(out, MAGIC[room.kind], true)
     view.setUint32(out + Statfs.BLOCK_SIZE, BLOCK_SIZE, true)
     writeU64(view, out + Statfs.BLOCKS, room.blocks)
@@ -151,5 +164,6 @@ export function threadImports(
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
     "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
     "runtime_fs.path_statfs": plain(statfs, "iiiiii", GOES_ON),
+    "runtime_fs.fd_statfs": plain(fstatfs),
   }
 }

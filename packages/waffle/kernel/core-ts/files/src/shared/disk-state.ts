@@ -16,7 +16,8 @@ export function isSaved(w: Int32Array): boolean {
   return Atomics.load(w, Head.SYNC_ERRNO) === 0 && Atomics.load(w, Head.COMMITTING) === 0 && !isDirty(w)
 }
 
-export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2 }
+/** Where a file is. The last four hold no files with names, and have no room. */
+export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 4, TERMINALS = 5, OTHER = 6 }
 /** In blocks of a page: how many there are, how many nothing uses, and how many programs can still fill. */
 export interface Room { kind: RoomKind; blocks: number; free: number; available: number }
 /** The room that a volume has. What programs have changed and nobody has saved yet takes its room already. */
