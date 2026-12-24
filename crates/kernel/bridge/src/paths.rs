@@ -3,8 +3,9 @@ use crate::asks::once_there;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
-use crate::{Here, errno_of};
-use abi::layout::{FileType, access, open, stat_has, wire};
+use crate::{Here, errno_of, positions};
+use abi::layout::{Errno, FileType, access, open, stat_has, wire};
+use abi::{Opened, makes_directory, open_how};
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -58,6 +59,7 @@ pub extern "C" fn path_filestat_ext(
     out: u32,
     size: u32,
 ) -> Done {
+    turns(bytes);
     let told = if size == STAT_BYTES {
         stat(directory, flags, path, bytes, out)
     } else {
@@ -72,21 +74,20 @@ pub extern "C" fn path_filestat_ext(
 }
 #[inline(always)]
 fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32> {
-    turns(bytes)?;
     let out = Span::of(out, STAT_BYTES)?;
     let path = Path::of(path, bytes)?;
     once_there(|| {
         path.send();
         let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
         if answer.result().is_ok() {
-            tell(out, &found);
+            tell::<STAT_BYTES>(out, &found);
         }
         answer
     })
 }
-/// The fields of `filestat_ext`.
+/// The first `BYTES` bytes of the fields of `filestat_ext`. Preview 1 has the first 64.
 #[inline(always)]
-fn tell(out: Span, found: &Found) {
+pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     /// Those that are valid for every file.
     const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
     const BLOCK_BYTES: u64 = 512;
@@ -112,10 +113,19 @@ fn tell(out: Span, found: &Found) {
     out.put_long::<40>(found.accessed);
     out.put_long::<48>(found.modified);
     out.put_long::<56>(found.changed);
+    if BYTES < STAT_BYTES {
+        return;
+    }
+    // Neither a FIFO nor a pipe has any.
+    let blocks = if is_fifo {
+        0
+    } else {
+        found.size.div_ceil(BLOCK_BYTES)
+    };
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
     out.put_long::<72>(found.owner);
-    out.put_long::<80>(found.size.div_ceil(BLOCK_BYTES));
+    out.put_long::<80>(blocks);
     out.put_long::<88>(device);
 }
 
@@ -138,28 +148,38 @@ impl Wanted {
     /// Whether to follow links, the access and the flags of the descriptor, as the kernel's `open` has them.
     #[inline(always)]
     fn how(&self) -> i32 {
-        const FOLLOW_SHIFT: i32 = 2;
-        const FD_FLAGS_SHIFT: i32 = 8;
         let reads = self.rights & wire::RIGHT_READ as u64 != 0;
         let writes =
             self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
         let read = if reads { access::READ } else { 0 };
         let write = if writes { access::WRITE } else { 0 };
-        read | write
-            | (self.follow & wire::FOLLOW) << FOLLOW_SHIFT
-            | self.fd_flags << FD_FLAGS_SHIFT
+        let follow = if self.follow & wire::FOLLOW != 0 {
+            open_how::FOLLOW
+        } else {
+            0
+        };
+        read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
     #[inline(always)]
     fn open(&self) -> Here<()> {
-        turns(self.bytes)?;
+        turns(self.bytes);
         let out = Span::of(self.out, size_of::<u32>() as u32)?;
-        let path = Path::of(self.path, self.bytes)?;
+        let Some(path) = Path::of(self.path, self.bytes) else {
+            // Linux looks at the flags before it looks for the path.
+            return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
+        };
         let how = self.how();
         let opened = once_there(|| {
             path.send();
             registers::open(self.directory, self.flags, how, self.mode, path)
         })?;
-        Some(opened.map(|fd| out.put_word::<0>(fd)))
+        Some(opened.map(|opened| {
+            let Opened { fd, is_too_long } = Opened::from_small(opened);
+            if is_too_long {
+                positions::empty(fd as i32);
+            }
+            out.put_word::<0>(fd);
+        }))
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

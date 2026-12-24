@@ -86,8 +86,8 @@ export class Program {
   /** Only for one with more than one file, and how often a stack was looked at because not all copies are here. */
   forkMap: ForkMap | undefined
   looks = 0
-  /** The last try to get more copies failed, and nobody was told yet. */
-  companionFailed = false
+  /** Processes that waited for more copies in vain, and why, as an errno. */
+  readonly forkFailures = new WeakMap<Task, number>()
   /** The memory that it wants from outside. */
   outside: Limits | undefined
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
@@ -99,12 +99,16 @@ export class Program {
   long = false
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
+  /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
+  vouched = 0
   /** Set while it is compiled, or while its companion is made. Ends that when nobody waits for it any more. */
   work: AbortController | undefined
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
-  /** The program of the system image that this file is a copy of. */
+  /** The program with a number that this file is a copy of. */
   same: Program | undefined
+  /** Its bytes, as long as copies of its functions may have to be made of them and nobody else has them. */
+  source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
   /** It asks which descriptors it began with. */
@@ -113,7 +117,7 @@ export class Program {
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
   }
-  /** `id` is its number in the system image, or `NONE` for a file that a user made. */
+  /** `id` is its number in the system image or among those that the page vouches for, or `NONE` for any other file. */
   constructor(
     readonly name: string,
     readonly id: number,
@@ -187,13 +191,15 @@ export interface Compiled {
   readonly outside?: Limits | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
+  /** See `Program`. The Workers share these. */
+  readonly source?: Uint8Array
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork, outside }: Compiled,
+  { module, first, again, shared, long, fork, outside, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -203,11 +209,25 @@ export function adopt(
   program.long = long
   program.fork = fork
   program.outside = outside
+  program.source = source
   program.module = module
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
+/**
+ * A long read or write of a file that Rust has begun goes on with the second one in TypeScript, also in a program that never asks
+ * for that.
+ */
+const GOES_ON = [
+  ["fd_read", "fd_pread"],
+  ["fd_write", "fd_pwrite"],
+] as const
+function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
+  const has = (which: string): boolean => wanted.some(({ name }) => name === which)
+  const missing = GOES_ON.filter(([first, second]) => has(first) && !has(second))
+  return wanted.concat(missing.map(([, name]) => ({ module: "wasi_snapshot_preview1", name })))
+}
 /** `shared` is the memory of a program with threads. Without `core` TypeScript answers all calls. */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
@@ -221,7 +241,8 @@ export function makePlace(
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
+  const wanted = core ? withPlaces(program.wanted) : program.wanted
+  const imports = makeGuestImports(wanted, seat, guest, calls, placement)
   const memory = shared ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
@@ -281,9 +302,15 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
   const calls = exports.__waffle_size_calls!
   const more = (pages: number): number => grow(pages, exports.__waffle_clear)
   forTable(() => size.value, more, place.wake).forEach((call, at) => void calls.set(at, call))
+  const wake = place.beside?.wake
+  if (wake) calls.set(SizeCall.WAKE, wake)
 }
-/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
-export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
+/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
+export function fillMemory({ exports, place }: Image, { slot }: Task): void {
+  // The start function wakes whoever waits for it, and a kept instance still calls for the process that had it.
+  place.beside?.enter(slot)
+  direct(() => exports.__waffle_start?.())
+}
 
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {

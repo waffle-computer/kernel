@@ -8,7 +8,6 @@ use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
 use ground::ids::InodeId;
-use ground::lock::Quiet;
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::Word;
 
@@ -59,12 +58,12 @@ pub struct NewInode {
 }
 impl NewInode {
     #[inline(always)]
-    pub fn plan(quiet: Quiet, volume: i32) -> Result<NewInode, Refusal> {
+    pub fn plan(edit: Edit, volume: i32) -> Result<NewInode, Refusal> {
         if lacks_room(volume) {
-            return Err(no_room());
+            return Err(no_room(edit, volume, 0));
         }
         Ok(NewInode {
-            inode: Free::find(quiet).ok_or(no_room())?,
+            inode: Free::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?,
             number: Number::next(volume).ok_or(Errno::ENOSPC)?,
             volume,
         })
@@ -134,17 +133,17 @@ impl NewFile {
     /// Looks whether there can be one with this name in `parent`, where none has it. `text` is how long the text of a link is.
     #[inline(always)]
     pub fn plan(
-        quiet: Quiet,
+        edit: Edit,
         who: Who,
         parent: InodeId,
         name: Name<'static>,
         text: u32,
     ) -> Result<NewFile, Refusal> {
         may_add(who, parent, name)?;
-        let inode = NewInode::plan(quiet, parent.row().volume().get())?;
+        let inode = NewInode::plan(edit, parent.row().volume().get())?;
         Ok(NewFile {
             parent,
-            entry: NewEntry::plan(quiet, parent, name, text)?,
+            entry: NewEntry::plan(edit, parent, name, text)?,
             inode,
         })
     }

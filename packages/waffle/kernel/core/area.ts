@@ -46,8 +46,10 @@ const TEXT_END = POSITION + 8
 const HAS_WAITED = TEXT_END + 4
 /** How much text of links was read that no program has paid for yet. */
 const LINKED = HAS_WAITED + 4
+/** How many links the path of a call has led through. */
+const LINKS = LINKED + 4
 /** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
-const TRAIL = LINKED + 4
+const TRAIL = Math.ceil((LINKS + 4) / 8) * 8
 const TRAIL_ROOM = 64
 const TRAIL_BYTES = 8
 /** The inodes whose readers wait for a change of this Worker, how many these are, and what the end of the change has to do. */
@@ -58,8 +60,21 @@ const AT_END = OPENED_COUNT + 4
 /** How many pages of the cache this Worker has taken since the disk Worker has saved everything, and which time that was. */
 const TAKEN = AT_END + 4
 const TAKEN_SINCE = TAKEN + 4
+/** How many bytes behind its first step a long read has taken, which begin at `POSITION`. */
+const REST = TAKEN_SINCE + 4
+/**
+ * For the pages that this Worker has taken for a long write: where the bytes of the program begin in the first one, how many
+ * JavaScript has copied, and the page where it goes on. Only the kernel writes the first word, and nobody but JavaScript counts.
+ */
+const HELD_FROM = REST + 4
+const COPIED = HELD_FROM + 4
+const COPY_TO = COPIED + 4
+/** What the disk has to bring before a call can be made: a row, a first page and how many, as in a row of `LOADS`. */
+const NEED_OF = COPY_TO + 4
+const NEED_FIRST = NEED_OF + 4
+const NEED_COUNT = NEED_FIRST + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = Math.ceil((TAKEN_SINCE + 4) / 8) * 8
+const LOOK_AT = Math.ceil((NEED_COUNT + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
 /** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
 const ASKER = LIMIT + 8
@@ -80,6 +95,7 @@ export const AREA = {
   TEXT_END,
   HAS_WAITED,
   LINKED,
+  LINKS,
   TRAIL,
   TRAIL_ROOM,
   TRAIL_BYTES,
@@ -89,6 +105,13 @@ export const AREA = {
   AT_END,
   TAKEN,
   TAKEN_SINCE,
+  REST,
+  HELD_FROM,
+  COPIED,
+  COPY_TO,
+  NEED_OF,
+  NEED_FIRST,
+  NEED_COUNT,
   LOOK_AT,
   LIMIT,
   ASKER,

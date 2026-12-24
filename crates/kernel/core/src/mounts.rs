@@ -97,7 +97,7 @@ fn mount_on(
         let hidden = covered.row();
         let above = hidden.parent().get().ok_or(Refusal::NotHere)?;
         let name = name_in(above, covered).ok_or(Refusal::NotHere)?;
-        let root = NewInode::plan(quiet, volume.index() as i32)?;
+        let root = NewInode::plan(edit, volume.index() as i32)?;
 
         // Its readers wait from here on.
         lead(edit, name, root.id());

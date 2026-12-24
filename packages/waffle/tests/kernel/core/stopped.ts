@@ -2,21 +2,35 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
-import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  FILE_ACCESS,
+  LAST_PID,
+  MAX_WORKERS,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   COLD_MAP,
   DiskState,
+  IS_RETIRED,
   InodeField,
   PAGE,
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
+import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import {
+  LockKind,
+  LockMode,
+  Locks,
+  NO_END,
+} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -43,6 +57,7 @@ import {
   clock,
   copyOf,
   differences,
+  GONE,
   LONG,
   newWorker,
   OTHER,
@@ -52,27 +67,67 @@ import {
   WORKER,
 } from "../world.ts"
 import {
+  access,
+  chdir,
+  chmod,
+  closeAtExec,
+  fchdir,
+  fchmod,
+  closesAtExec,
   fill,
   joinApp,
+  fillAt,
+  fstat,
+  kill,
+  killGroup,
+  leaves,
   link,
+  list,
   mkdir,
   pipe,
   read,
+  readAt,
+  readlink,
+  readOverList,
   rename,
+  renumber,
+  resize,
   rmdir,
+  save,
+  saveAll,
+  seek,
+  setTimes,
+  setTimesOpen,
+  setFlags,
+  setpgid,
+  setsid,
+  signal,
+  stat,
   symlink,
+  truncate,
+  threadExit,
+  threadKill,
+  umask,
   unlink,
   wait,
+  waitAt,
   waits,
+  wakeAt,
   write,
 } from "./programs.ts"
+import { HOST_STOPS } from "./stopped-hosts.ts"
+import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
 class Stopped extends Error {}
 
 const TIMER_BYTES = 8
+/** More than goes over the stage. */
+const LONG_WRITE = 20_000
 const LONG_MS = 1e9
+/** Where a thread waits. */
+const WORD = 64
 
 // ---- Processes ----
 
@@ -100,11 +155,33 @@ function thread(h: Hand, runs: boolean): number {
   kernel.finishJob(at)
   return at
 }
+/** With a lock of the process, and with one of the file. */
+function locksAll(h: Hand, fd: number): void {
+  const { files, kernel, seat } = h.world
+  const { slot } = seat.proc
+  const file = kernel.file(slot, fd)
+  const inode = files.inoOf(kernel.handleOf(file))
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
+    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+    if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
+  }
+}
+function as(h: Hand, task: Task): Hand {
+  h.world.seat.proc = task
+  return h
+}
 function going(h: Hand, act: (task: Task) => void, task: Task): void {
   const { proc } = h.world.seat
   h.world.seat.proc = task
   act(task)
   h.world.seat.proc = proc
+}
+
+/** A thread waits for what comes through a pipe, which is empty. */
+function readsInVain(h: Hand): void {
+  pipe(h)
+  const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+  going(h, () => waits(() => read(h, 0, 100)), reader)
 }
 
 /** Somebody else takes all blocks that are to be had. What comes back gives them back. */
@@ -122,6 +199,25 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
+}
+/** The two calls of the Rust module that a program doesn't make by itself. */
+interface Halves {
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  give_pages_back(caller: number): number
+}
+function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
+  const core = world.kernel.core as RustCore | undefined
+  if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
+}
+/** Without a disk there is nothing to save, and so nothing to wait for. */
+const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
+/** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
+function fillFarApart(h: Hand, path: string): void {
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+    openAt(h, path, SECOND_MAPPED + i * PAGE_WORDS * PAGE)
+    fill(h, 0, 1)
+    h.world.five.close(0)
+  }
 }
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
@@ -151,8 +247,16 @@ const FIRST_MAPPED = 7 * 4096
 /** The first one behind a page of such pages. */
 const SECOND_MAPPED = (7 + 1024) * 4096
 
-/** The thread that a case has made. */
-const LAST = { at: NONE }
+/** The program that comes next, and the job to start it. */
+const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
+const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+/** The thread or the process that a case has made. */
+const LAST: { at: number; pid: number } = { at: NONE, pid: 0 }
+function aChild(h: Hand): void {
+  const { slot, pid } = child(h)
+  LAST.at = slot
+  LAST.pid = pid
+}
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
@@ -514,7 +618,11 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => read(h, 0, 4),
   },
-  "close it before its last piece": { prepare: startedText, call: (h) => h.world.five.close(0) },
+  "close it before its last piece": {
+    prepare: startedText,
+    call: (h) => h.world.five.close(0),
+    several: true,
+  },
   "open a file of /proc": {
     prepare: (h) => h.addProc(),
     call: (h) => h.open("/proc/self/stat"),
@@ -598,15 +706,8 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => unlink(h, "/open/a"),
   },
   "unlink of a file whose bytes are not here": { call: (h) => unlink(h, "/bin/tool") },
-  // One step looks at so many places of the maps, and nearly all of these are holes.
   "unlink of a file that takes several steps": {
-    prepare: (h) => {
-      for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
-        openAt(h, "/open/a", SECOND_MAPPED + i * PAGE_WORDS * PAGE)
-        fill(h, 0, 1)
-        h.world.five.close(0)
-      }
-    },
+    prepare: (h) => fillFarApart(h, "/open/a"),
     call: (h) => unlink(h, "/open/a"),
     several: true,
   },
@@ -618,6 +719,159 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => rmdir(h, "/open/d/more"),
   },
+  fstat: { prepare: (h) => void h.open("/open/a"), call: (h) => fstat(h, 0), quiet: true },
+  "fstat of a terminal": {
+    prepare: (h) => void h.world.kernel.openTerminal(h.task.slot, 0, 0, 3 << FILE_ACCESS),
+    call: (h) => fstat(h, 0),
+    quiet: true,
+  },
+  "fstat of a file that others have": {
+    prepare: (h) => {
+      h.open("/open/a")
+      thread(h, true)
+    },
+    call: (h) => fstat(h, 0),
+    quiet: true,
+  },
+  access: { call: (h) => access(h, "/homel/file", 0), quiet: true },
+  chmod: { call: (h) => chmod(h, "/homel/file", 0o600) },
+  "chmod of a directory": { call: (h) => chmod(h, "/home/u", 0o700) },
+  fchmod: { prepare: (h) => void h.open("/open/a"), call: (h) => fchmod(h, 0, 0o600) },
+  utimensat: { call: (h) => setTimes(h, "/homel/file") },
+  futimens: { prepare: (h) => void h.open("/open/a"), call: (h) => setTimesOpen(h, 0) },
+  // TypeScript stores a place and the list of who waits for the disk in no steps, so these three are quiet.
+  seek: { prepare: (h) => void h.open("/open/a"), call: (h) => seek(h, 0, 700), quiet: true },
+  "seek in a file that others have": {
+    prepare: (h) => {
+      h.open("/open/a")
+      thread(h, true)
+    },
+    call: (h) => seek(h, 0, 700),
+  },
+  pread: {
+    prepare: (h) => void h.open("/home/u/file"),
+    call: (h) => readAt(h, 0, 1000, 5000),
+    quiet: true,
+  },
+  // Its first step has moved the position over both. The second gives back what had no place.
+  "read that finds no place for its end": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 2 * AREA.STAGE_BYTES)
+      seek(h, 0, 0)
+    },
+    call: (h) => readOverList(h, 0, AREA.STAGE_BYTES),
+    several: true,
+  },
+  // Its open file is kept from one step to the next.
+  "pread of several steps in a thread": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 2 * AREA.STAGE_BYTES)
+      thread(h, true)
+    },
+    call: (h) => readAt(h, 0, 5, 2 * AREA.STAGE_BYTES - 100),
+    several: true,
+  },
+  pwrite: {
+    prepare: (h) => void openAt(h, "/home/u/file", 0),
+    call: (h) => fillAt(h, 0, 1000, 8192),
+  },
+  // First it takes pages, and then it puts them into the file.
+  "long write": {
+    prepare: (h) => void openAt(h, "/home/u/file", 100),
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  "long write in a thread": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 5000)
+      thread(h, true)
+    },
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  // It begins in the first page of the map, and has one page more than it needs.
+  "long write at the end of a full file": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      resize(h, 0, FIRST_MAPPED - 100)
+      h.world.five.close(0)
+      h.open("/open/a", { write: true, appends: true })
+    },
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  // TypeScript takes no pages before it has the bytes.
+  "what an exception has left of a long write": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      inRust(h, ({ take_pages }, caller) => take_pages(caller, 0, 0, LONG_WRITE, 0))
+    },
+    call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
+    quiet: true,
+  },
+  "ftruncate to less": {
+    prepare: (h) => void openAt(h, "/home/u/file", 0),
+    call: (h) => resize(h, 0, 5000),
+  },
+  "ftruncate to more": {
+    prepare: (h) => {
+      openAt(h, "/home/u/file", 0)
+      resize(h, 0, 5000)
+    },
+    call: (h) => resize(h, 0, 9000),
+  },
+  "ftruncate of a file that takes several steps, in a thread": {
+    prepare: (h) => {
+      fillFarApart(h, "/open/a")
+      openAt(h, "/open/a", 0)
+      thread(h, true)
+    },
+    call: (h) => resize(h, 0, 1),
+    several: true,
+  },
+  truncate: { call: (h) => truncate(h, "/homel/file", 100) },
+  "truncate of a file that takes several steps": {
+    prepare: (h) => fillFarApart(h, "/open/a"),
+    call: (h) => truncate(h, "/open/a", 1),
+    several: true,
+  },
+  "open that empties a file in several steps, in a thread": {
+    prepare: (h) => {
+      fillFarApart(h, "/open/a")
+      thread(h, true)
+    },
+    call: (h) => h.open("/open/a", { flags: Open.TRUNC, write: true }),
+    several: true,
+  },
+  list: { prepare: (h) => void h.open("/open"), call: (h) => list(h, 0, 4) },
+  // First it asks the disk Worker, and then its thread goes onto the list.
+  "fsync that has to wait": {
+    prepare: (h) => void openAt(h, "/open/a", 0),
+    call: (h) => savesOr(h, () => save(h, 0)),
+    several: true,
+    quiet: true,
+  },
+  "sync that has to wait": {
+    call: (h) => savesOr(h, () => saveAll(h)),
+    several: true,
+    quiet: true,
+  },
+  "stat that has to wait for names": {
+    prepare: (h) => {
+      const { files, at } = h.world
+      mkdir(h, "/open/cold")
+      if (!h.durable) return
+      const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+      files.w[row + InodeField.ABSENT] = 1
+      files.w[row + InodeField.COUNT] = 1
+    },
+    call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
+    several: true,
+    quiet: true,
+  },
+  readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
     call: (h) => wait(h),
@@ -632,11 +886,297 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  kill: { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.INT), wakes: true },
+  "kill with SIGCHLD": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.dispose(LAST.at, Signal.CHLD, Disposition.Handle, false)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.CHLD),
+    wakes: true,
+  },
+  "kill that stops": { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.STOP), wakes: true },
+  "kill that lets a program go on": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.kill(LAST.pid, Signal.STOP)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.CONT),
+    wakes: true,
+  },
+  "kill that stops a program before the next one": {
+    prepare: (h) => {
+      const one = child(h)
+      LAST.pid = one.pid
+      goesOn(h, one)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.STOP),
+    wakes: true,
+  },
+  "kill of a program whose next one can't begin any more": {
+    prepare: (h) => {
+      const one = child(h)
+      LAST.pid = one.pid
+      goesOn(h, one)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.INT),
+    wakes: true,
+  },
+  "kill a group": {
+    prepare: (h) => {
+      const one = child(h)
+      for (const { pid } of [one, child(h), child(h)]) setpgid(h, pid, one.pid)
+      LAST.pid = one.pid
+    },
+    call: (h) => killGroup(h, LAST.pid, Signal.INT),
+    several: true,
+    wakes: true,
+  },
+  "handle SIGCHLD": { call: (h) => signal(h, Signal.CHLD, SignalMode.HANDLE) },
+  "take the handler from a signal that waits": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.INT)
+      kernel.kill(h.task.pid, Signal.INT)
+      kernel.setProc(h.task.slot, P.Blocked, 0)
+    },
+    call: (h) => leaves(() => signal(h, Signal.INT, SignalMode.DEFAULT)),
+  },
+  "send a thread a signal": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+      h.world.kernel.setProc(LAST.at, P.Blocked, 1 << Signal.INT)
+    },
+    call: (h) => threadKill(h, 2, Signal.INT),
+    wakes: true,
+  },
+  "the last call of a thread": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+    },
+    call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
+  },
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (h) => {
+      const { calls, kernel } = h.world
+      pipe(h)
+      const files = [0, h.open("/etc/passwd")]
+      for (const fd of files) kernel.useFile(h.task.slot, fd)
+      for (const fd of files) calls.close(h.task, fd)
+    },
+    call: (h) => h.world.kernel.releaseFiles(h.task.slot),
+  },
+  "close the program that was read": {
+    prepare: (h) => {
+      const { calls, kernel } = h.world
+      const { slot } = h.task
+      if (calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0) throw new Error("no program")
+      kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
+      kernel.setProc(slot, P.Uses, 0)
+    },
+    call: (h) => h.world.kernel.closeProgram(h.task.slot),
+  },
+  "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
+  "ask in a thread whether a file closes at exec": {
+    prepare: (h) => {
+      h.open("/etc")
+      thread(h, true)
+    },
+    call: (h) => closesAtExec(h, 0),
+    quiet: true,
+  },
+  // Rust looks a second time with the lock, because TypeScript empties a place for a moment.
+  "ask in a thread whether a number without a file closes at exec": {
+    prepare: (h) => void thread(h, true),
+    call: (h) => closesAtExec(h, 0),
+    quiet: true,
+  },
+  "write a file at the end from now on": {
+    prepare: (h) => void h.open("/home/u/file"),
+    call: (h) => setFlags(h, 0, FdFlag.APPEND),
+  },
+  "a pipe that never waits from now on": {
+    prepare: (h) => void pipe(h),
+    call: (h) => setFlags(h, 0, FdFlag.NONBLOCK),
+  },
+  "move a file to the number of another": {
+    prepare: (h) => void [h.open("/etc"), h.open("/open/a")],
+    call: (h) => renumber(h, 0, 1),
+    several: true,
+  },
+  "close the end of a pipe that a thread waits for": {
+    prepare: readsInVain,
+    call: (h) => h.world.five.close(1),
+    wakes: true,
+    several: true,
+  },
+  "copy a file onto the end of a pipe that a thread waits for": {
+    prepare: (h) => {
+      readsInVain(h)
+      h.open("/etc")
+    },
+    call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
+    wakes: true,
+    several: true,
+  },
+  "copy one end of a pipe onto the other": {
+    prepare: (h) => void pipe(h),
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+    several: true,
+  },
+  "begin a program that a pipe is closed for": {
+    prepare: (h) => void pipe(h, 1),
+    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    several: true,
+  },
+  chdir: { call: (h) => chdir(h, "/homel") },
+  "chdir out of a directory where a child works too": {
+    prepare: (h) => {
+      chdir(h, "/home")
+      child(h)
+    },
+    call: (h) => chdir(h, "u"),
+  },
+  "chdir into /proc": { prepare: (h) => h.addProc(), call: (h) => chdir(h, "/proc/self") },
+  "chdir out of /proc": {
+    prepare: (h) => {
+      h.addProc()
+      chdir(h, "/proc/self/fd")
+    },
+    call: (h) => chdir(h, "/home"),
+  },
+  fchdir: { prepare: (h) => void h.open("/home/u"), call: (h) => fchdir(h, 0) },
+  "another umask": { call: (h) => umask(h, 0o077) },
+  "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
+  "wait for a word until it is late": { call: (h) => waitAt(h, WORD, 0n), several: true },
+  // The wait ends for a signal that the C library has put off.
+  "wait for a word, and leave": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      kernel.critical(h.task.slot, 1)
+      kernel.kill(h.task.pid, Signal.INT)
+    },
+    call: (h) => waitAt(h, WORD),
+    several: true,
+  },
+  "wake two of three threads": {
+    prepare: (h) => {
+      for (const slot of [thread(h, true), thread(h, true), thread(h, true)])
+        going(h, () => waits(() => waitAt(h, WORD)), new Task(slot, h.task.pid, h.task.slot))
+    },
+    call: (h) => wakeAt(h, WORD, 2),
+    wakes: true,
+  },
+  "give a process to another Worker": {
+    prepare: aChild,
+    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    wakes: true,
+  },
+  "take a process": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.begin()
+      h.world.kernel.giveJob(LAST.at, WORKER, START)
+    },
+    call: (h) => h.world.kernel.nextJob(),
+  },
+  "finish a job": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      aChild(h)
+      const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
+      kernel.giveJob(LAST.at, WORKER, { ...START, block, bytes })
+    },
+    call: (h) => h.world.kernel.finishJob(LAST.at),
+  },
+  "learn a program": { call: (h) => h.world.kernel.addModule(77, Job.Exec) },
+  "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
+  "give blocks back": {
+    prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),
+    call: (h) => h.world.kernel.releaseBlocks(0, 3 * BLOCK_BYTES),
+  },
+  "begin a program": {
+    prepare: (h) => {
+      for (const fd of [h.open("/etc"), h.open("/open/a")]) closeAtExec(h, fd)
+      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    },
+    // It may close many files, each for itself.
+    several: true,
+    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+  },
+  // Whoever writes something down for readers that take no lock can't take it back, in this case and in the next two: what a
+  // process runs, the program of a thread, and the size of a memory.
+  "begin a program in one of two threads": {
+    several: true,
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+    },
+    call: (h) => h.world.kernel.replace(LAST.at, START, NEXT),
+    wakes: true,
+  },
+  "another thread": {
+    several: true,
+    call: (h) => h.world.kernel.spawnThread(h.task.slot, 0, 0),
+  },
+  "hold the other threads": {
+    prepare: (h) => void thread(h, true),
+    call: (h) => h.world.kernel.holdThreads(h.task.slot),
+  },
+  "let the other threads go on": {
+    prepare: (h) => {
+      thread(h, true)
+      h.world.kernel.holdThreads(h.task.slot)
+    },
+    call: (h) => h.world.kernel.releaseThreads(h.task.slot),
+    wakes: true,
+  },
+  "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
+  "a memory that this Worker has made": {
+    several: true,
+    call: (h) => h.world.kernel.addMemory(h.task.slot, 100),
+  },
+  "give a memory back": {
+    prepare: (h) => void h.world.kernel.addMemory(h.task.slot, 100),
+    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
+  },
+  "take a free memory": {
+    prepare: (h) => {
+      h.world.kernel.addMemory(h.task.slot, 100)
+      h.world.kernel.releaseMemory(h.task.slot)
+    },
+    call: (h) => h.world.kernel.takeMemory(h.task.slot, 0),
+  },
+  "learn a memory": {
+    prepare: ({ task, world: { at, kernel, tasks } }) => {
+      newWorker(kernel.memory, at, OTHER, tasks).kernel.addMemory(task.slot, 100)
+    },
+    call: (h) => h.world.kernel.learnMemory(0),
+  },
+  "lend a memory to a child": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.addMemory(h.task.slot, 100)
+    },
+    call: (h) => h.world.kernel.passMemory(h.task.slot, LAST.at),
+  },
+  setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
+  setsid: {
+    prepare: aChild,
+    call: (h) => going(h, () => setsid(h), new Task(LAST.at, LAST.pid)),
+  },
+  ...HOST_STOPS,
 }
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
 interface End {
   prepare?(h: Hand): void
+  /** The Worker is lost in this call, and not in the one that ends the process. */
+  call?(h: Hand): unknown
+  /** Somebody else buries this Worker too, after the lost one, and its number goes to a new one. */
+  readonly gone?: number
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
@@ -661,12 +1201,91 @@ function goesOn(h: Hand, task: Task): void {
   const { kernel } = h.world
   let left: number = NONE
   going(h, () => (left = thread(h, true)), task)
-  const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  kernel.replace(left, job)
+  kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
+}
+/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+function hasAnother(h: Hand): void {
+  const { kernel } = h.world
+  pipe(h)
+  h.open("/open/a")
+  const lost = child(h, GONE)
+  going(
+    h,
+    () => {
+      kernel.close(lost.slot, 0)
+      h.open("/open/b")
+      h.world.five.dup(2, 9, 0)
+      thread(h, true)
+      kernel.addMemory(lost.slot, 100)
+      child(h)
+    },
+    lost,
+  )
+  kernel.close(h.task.slot, 1)
+  going(h, () => waits(() => read(h, 0, 100)), h.task)
 }
 const ends: Readonly<Record<string, End>> = {
   exit: {},
+  "tell another Worker to stop, and be lost": {
+    prepare: hasAnother,
+    call: (h) => h.world.kernel.condemn(GONE),
+    gone: GONE,
+  },
+  "bury another Worker, and be lost": {
+    prepare: hasAnother,
+    call: (h) => h.world.kernel.recover(GONE),
+    gone: GONE,
+  },
+  "bury a Worker that was told to stop, and be lost": {
+    prepare(h) {
+      hasAnother(h)
+      h.world.kernel.condemn(GONE)
+    },
+    call: (h) => h.world.kernel.recover(GONE),
+    gone: GONE,
+  },
+  "give the number of a Worker to a new one, and be lost": {
+    prepare(h) {
+      hasAnother(h)
+      void h.world.kernel.recover(GONE)
+    },
+    call: (h) => h.world.kernel.revive(GONE),
+  },
+  "say that the disk Worker is gone, and be lost": {
+    prepare(h) {
+      askDisk(h)
+      const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+      going(h, () => waits(() => read(h, 0, 100)), reader)
+    },
+    call: (h) => h.world.kernel.endDiskWaits(),
+  },
+  "copy a file onto the last end of a pipe, and be lost": {
+    prepare: (h) => {
+      pipe(h)
+      h.open("/etc")
+      const reader = child(h)
+      for (const fd of [1, 2]) h.world.kernel.close(reader.slot, fd)
+      h.world.kernel.close(h.task.slot, 0)
+    },
+    call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
+  },
+  // Of all files with a name only a FIFO can be watched.
+  "copy a file onto a FIFO that has locks and a watch, and be lost": {
+    prepare: (h) => {
+      const { files } = h.world
+      addFifos(h.world)
+      files.waited(files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0))
+      h.open("/open/fifo", { write: true })
+      h.open("/etc")
+      locksAll(h, 0)
+      const watching = new Watching(h)
+      watching.control(watching.create(), Ctl.ADD, 0)
+      // It keeps the epoll, and not the file that is watched.
+      h.world.kernel.close(child(h).slot, 0)
+    },
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+  },
   "exit of the last that has a pipe": {
     prepare: (h) => {
       pipe(h)
@@ -832,22 +1451,34 @@ const ends: Readonly<Record<string, End>> = {
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
 export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
-/** Neither how often somebody was woken counts, nor what is noted about the lost Worker. Of a wait that has moved away, nobody asks the row. */
+/**
+ * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away.
+ * Of a wait that has moved away, nobody asks the row.
+ */
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
   for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
-  for (const worker of [WORKER, OTHER])
+  for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
-  for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
+  for (let number = 0; number < MAX_WORKERS; number++)
+    copy.store[Head.RETIRED + number]! &= IS_RETIRED
+  for (const word of [
+    G.OverWake,
+    G.Demand,
+    G.Deaths,
+    G.LocksRecovered,
+    G.UpdatesUndone,
+    G.WordsUndone,
+  ])
     words[word] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -868,6 +1499,8 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
+  addFifos(judge)
+  epollsOf(judge.kernel)
   let left = Infinity
   const relics: Tables[] = []
   const step = (): void => {
@@ -875,14 +1508,17 @@ async function tryEnd(
     if (relics.length === 0) relics.push(copyOf(live))
     throw new Stopped()
   }
-  const run = (steps: number): boolean => {
+  const run = async (steps: number): Promise<boolean> => {
     restore(live, before)
     left = Infinity
     relics.length = 0
     const doomed = newWorker(memory, at, WORKER, tasks, step)
+    addFifos(doomed)
+    epollsOf(doomed.kernel)
     left = steps
     try {
-      doomed.kernel.end(leaving, status)
+      if (call) await call(as(hand.with(doomed), me))
+      else doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
       const [relic] = relics
@@ -894,6 +1530,8 @@ async function tryEnd(
   }
   const lost = async (): Promise<Tables> => {
     await judge.kernel.recover(WORKER)
+    if (gone !== undefined) await judge.kernel.recover(gone)
+    if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
     for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
@@ -902,11 +1540,11 @@ async function tryEnd(
   restore(live, before)
   const old = await lost()
   const bad: string[] = []
-  if (run(Infinity)) bad.push(`${name}: stopped too early`)
+  if (await run(Infinity)) bad.push(`${name}: stopped too early`)
   const done = await lost()
   const count = { old: 0, done: 0 }
   let steps = 0
-  for (; bad.length === 0 && run(steps); steps++) {
+  for (; bad.length === 0 && (await run(steps)); steps++) {
     const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge)) say(text)
@@ -924,12 +1562,14 @@ async function tryEnd(
   }
 }
 
-/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that puts the thread on the list. */
+/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that moves it or puts the thread on the list. */
 const KEEPS_FIRST = [
   "write in a thread that has to wait",
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
+  "seek in a file that others have",
+  "fstat of a file that others have",
 ]
 
 /** It frees what nobody names any more in a change of its own, after the one that takes the name away. */
@@ -942,8 +1582,22 @@ const FREES_LATER = [
   "unlink of a file whose bytes are not here",
   "rmdir",
   "rmdir where somebody works",
+  "move a file to the number of another",
 ]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER))
+/** TypeScript opens a file for a call that names it, in a change of its own. */
+const OPENS_FIRST = ["utimensat", "truncate"]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, OPENS_FIRST))
+/** TypeScript stores where a list goes on in no step, and of a file of `/proc` nothing but the position. */
+const READS_PROC = [
+  "read a file of /proc",
+  "read a piece of a file of /proc",
+  "read its next piece",
+  "read its last piece",
+  "read a piece of it from the start again",
+  "read how long the machine runs",
+  "read the load of the machine",
+]
+const IN_NO_STEP = new Set(READS_PROC.concat("list"))
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
@@ -956,8 +1610,9 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
+    const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several }, durable, ({ kernel }) =>
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, ({ kernel }) =>
         epollsOf(kernel).audit(),
       )
       said.push(

@@ -2,6 +2,7 @@
  * What the files of `/proc` say, in Rust and in TypeScript, from the same tables at the same moment. The processes, threads and
  * their numbers are random. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-files.ts [SEEDS]`.
  */
+import { realNow, still } from "./still-clock.ts"
 import { ENTRIES, Entry, Proc } from "../../../kernel/core-ts/late/proc.ts"
 import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { asleepAt } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -207,6 +208,8 @@ class Files extends Scene {
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const count = new Proc(kernel, files).write(h.task.slot, this.handle, bytes)
+    // A write whose only piece is empty asks twice.
+    if (bytes.length === 0) new Proc(kernel, files).write(h.task.slot, this.handle, bytes)
     const row = this.rowOf(pid)
     if (count > 0 && row !== h.task.slot) {
       // TypeScript has named the process instead of its thread.
@@ -262,20 +265,23 @@ class Files extends Scene {
 stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
 await checkStores(process.env.LAB_CORE)
-const begun = performance.now()
-const realNow = performance.now.bind(performance)
+const begun = realNow()
 for (let seed = 1; seed <= SEEDS; seed++) {
   const dice = new Dice(seed)
   const up = dice.rarely(10) ? -5 : dice.number() + dice.below(1000) / 7
-  performance.now = () => clock.now + up - performance.timeOrigin
   const before = wrong.length
-  new Files(dice).play()
+  // The two clocks needn't agree, and somebody may set the one on the wall at any time.
+  clock.ahead = dice.number() - dice.number()
+  const began = clock.now + clock.ahead
+  still.now = () => began + up
+  const files = new Files(dice)
+  clock.now += dice.number() - dice.number()
+  files.play()
   if (wrong.length > before) wrong.push(`(seed ${seed})`)
 }
-performance.now = realNow
 await saveReached()
 const bad = wrong.concat(Array.from(strayStores))
-const took = Math.round(performance.now() - begun)
+const took = Math.round(realNow() - begun)
 console.log(
   bad.length === 0
     ? `ok: ${reads} reads, ${pieces} in pieces, and ${writes} names, ${took} ms`

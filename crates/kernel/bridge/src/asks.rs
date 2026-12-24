@@ -1,7 +1,7 @@
 //! Calls with a path may need a name that only the page can bring. The kernel says so, and the call waits and is made again.
 use crate::turns::caller;
 use crate::waits::Handled;
-use crate::{Here, host};
+use crate::{Here, disk, host};
 use abi::{Answer, Failure, RefusalOf, StopOf};
 
 mod kernel {
@@ -18,6 +18,7 @@ mod kernel {
 #[inline(always)]
 pub fn once_there(mut call: impl FnMut() -> Answer) -> Here<u32> {
     let mut has_asked = false;
+    let mut asked_disk = 0;
     let told = loop {
         match call().result() {
             Ok(value) => break Some(Ok(value)),
@@ -29,6 +30,12 @@ pub fn once_there(mut call: impl FnMut() -> Answer) -> Here<u32> {
                 if let Err(failure) = Failure::from_wait(bring()) {
                     break Some(Err(failure));
                 }
+            }
+            Err(RefusalOf::Needs) => {
+                if let Err(failure) = disk::bring(asked_disk) {
+                    break Some(Err(failure));
+                }
+                asked_disk += 1;
             }
         }
     };

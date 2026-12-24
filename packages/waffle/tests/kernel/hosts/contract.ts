@@ -9,6 +9,7 @@ import { stopped } from "../core/stopped.ts"
 import { FILES } from "../core/together-files.ts"
 import { together } from "../core/together.ts"
 import { chooseCore } from "../core/version.ts"
+import { walks } from "../core/walks.ts"
 import { stopClock } from "../world.ts"
 
 export interface Part {
@@ -20,6 +21,7 @@ const Kind = {
   Noted: "noted",
   Between: "between",
   Elsewhere: "elsewhere",
+  Walks: "walks",
   Stopped: "stopped",
   Together: "together",
   Files: "files",
@@ -40,7 +42,7 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
     spread(Kind.Together),
     spread(Kind.Files),
   ),
-  [Core.LOADS]: [Kind.Between, Kind.Elsewhere],
+  [Core.LOADS]: spread(Kind.Elsewhere).concat(Kind.Between, Kind.Walks),
 }
 export const ALL_PARTS: readonly Part[] = Object.values(Core).flatMap((core) =>
   TRIED[core].map((part) => ({ name: `${core}, ${part}`, core, part })),
@@ -61,6 +63,7 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   await chooseCore(core, bytesOf)
   if (kind === Kind.Noted) return noted()
   if (kind === Kind.Between) return between()
-  if (kind === Kind.Elsewhere) return elsewhere()
+  if (kind === Kind.Elsewhere) return elsewhere(share, SHARES)
+  if (kind === Kind.Walks) return walks()
   return kind === Kind.Stopped ? stopped(share, SHARES) : runPart(part)
 }

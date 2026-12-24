@@ -7,19 +7,29 @@ import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import {
+  Clock,
+  FdFlag,
+  Open,
+  Signal,
+  SignalMode,
+  WaitId,
+  WaitOption,
+} from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
-  Disposition,
   F,
   FileKind,
   FOLLOW,
+  Futex,
   G,
+  Head,
   Job,
   kernelLayout,
   type Lifecycle,
@@ -42,14 +52,20 @@ import {
   answering,
   AT_CWD,
   broken,
+  clearBehindEnds,
+  clearFreeFiles,
+  clearFreeHandles,
+  clearOldLinks,
   clock,
   copyOf,
   differences,
   furnish,
   idle,
+  joinWaiting,
   newTask,
   newWorker,
   type Tables,
+  tablesFor,
   tablesOf,
   unusedPages,
   USERS,
@@ -68,33 +84,72 @@ export const GUEST_PAGES = 4
 export const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
+const FS = "runtime_fs"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
 const IMPORTS = {
   read: [WASI, "fd_read", "iiii"],
   write: [WASI, "fd_write", "iiii"],
   close: [WASI, "fd_close", "i"],
   flags: [WASI, "fd_fdstat_set_flags", "ii"],
-  open: ["runtime_fs", "path_open_mode", "iiiiiIIiii"],
+  open: [FS, "path_open_mode", "iiiiiIIiii"],
   pipe: [PROC, "pipe2", "ii"],
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
-  stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
+  kill: [PROC, "kill", "ii"],
+  killGroup: [PROC, "kill_group", "ii"],
+  pid: [PROC, "getpid", ""],
+  parent: [PROC, "parent_process_id", ""],
+  group: [PROC, "getpgid", "i"],
+  session: [PROC, "getsid", "i"],
+  setpgid: [PROC, "setpgid", "ii"],
+  setsid: [PROC, "setsid", ""],
+  signal: [PROC, "signal", "ii"],
+  thread: [PROC, "thread_id_of", "i"],
+  threadKill: [PROC, "thread_kill", "ii"],
+  waitAt: [PROC, "__waffle_wait32", "iiIi"],
+  stat: [FS, "path_filestat_ext", "iiiiii"],
+  chdir: [FS, "chdir", "ii"],
+  fchdir: [FS, "fchdir", "i"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
-  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  mkdir: [FS, "path_create_directory_mode", "iiii"],
   rmdir: [WASI, "path_remove_directory", "iii"],
   unlink: [WASI, "path_unlink_file", "iii"],
   symlink: [WASI, "path_symlink", "iiiii"],
   link: [WASI, "path_link", "iiiiiii"],
   rename: [WASI, "path_rename", "iiiiii"],
+  fstat: [FS, "fd_filestat_ext", "iii"],
+  chmod: [FS, "path_filestat_set_mode", "iiiii"],
+  fchmod: [FS, "fd_filestat_set_mode", "ii"],
+  utimensat: [WASI, "path_filestat_set_times", "iiiiIIi"],
+  futimens: [WASI, "fd_filestat_set_times", "iIIi"],
+  access: [FS, "path_access", "iiiii"],
+  readdir: [WASI, "fd_readdir", "iiiIi"],
+  readlink: [WASI, "path_readlink", "iiiiii"],
+  ftruncate: [WASI, "fd_filestat_set_size", "iI"],
+  truncate: [FS, "path_truncate", "iiiI"],
+  pread: [WASI, "fd_pread", "iiiIi"],
+  pwrite: [WASI, "fd_pwrite", "iiiIi"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
+  "close",
+  "open",
+  "pipe",
+  "dup",
+  "pid",
+  "parent",
+  "group",
+  "session",
+  "setpgid",
+  "setsid",
+  "thread",
+])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -102,9 +157,17 @@ const MOST_TURNS = 400
 
 /** Chromium has room for about a hundred memories at once, so those of programs that have ended are used again. */
 const memories: WebAssembly.Memory[] = []
-function cleanMemory(): WebAssembly.Memory {
-  const memory = memories.pop()
-  if (!memory) return new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
+const sharedMemories: WebAssembly.Memory[] = []
+const memoriesFor = ({ hasThreads }: Habits): WebAssembly.Memory[] =>
+  hasThreads ? sharedMemories : memories
+function cleanMemory(habits: Habits): WebAssembly.Memory {
+  const memory = memoriesFor(habits).pop()
+  if (!memory)
+    return new WebAssembly.Memory({
+      initial: GUEST_PAGES,
+      maximum: GUEST_PAGES,
+      shared: habits.hasThreads,
+    })
   new Uint8Array(memory.buffer).fill(0)
   return memory
 }
@@ -144,7 +207,7 @@ export class Side {
     readonly habits: Habits,
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
-    const memory = answering.tables(at)
+    const memory = tablesFor(at)
     SharedStore.format(memory, at, habits.isDurable)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
@@ -155,8 +218,11 @@ export class Side {
         habits.volume,
       )
     this.tables = tablesOf(first)
-    for (const user of USERS) this.add(newTask(first.calls, user), first)
-    first.kernel.beFirst(0)
+    const { kernel } = first
+    const slots = USERS.map((user) => newTask(first.calls, user).slot)
+    // The first one gets another number by that.
+    kernel.beFirst(0)
+    for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
@@ -185,7 +251,7 @@ export class Side {
       calls,
       placement,
       kernel.core as RustCore | undefined,
-      cleanMemory(),
+      cleanMemory(this.habits),
     )
     place.guest.bind(place.memory!)
     place.seat.proc = task
@@ -336,7 +402,7 @@ export class Side {
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
-    if (!busy) memories.push(place.memory!)
+    if (!busy) memoriesFor(this.habits).push(place.memory!)
   }
   fork(slot: number, moves: boolean): number {
     const { worker } = this.runners.get(slot)!
@@ -410,6 +476,11 @@ export class Side {
     this.countThreads(kernel)
     return number
   }
+  /** A program wakes threads with an instruction, which is no call. */
+  wakeAt(slot: number, address: number, count: number): number {
+    const { beside, wake } = this.runners.get(slot)!.place
+    return (beside?.wake ?? wake)(address, count, 0)
+  }
   /** What a call must know is also on the tasks. */
   private countThreads(kernel: World["kernel"]): void {
     for (const { task } of this.runners.values()) task.threaded = kernel.hasThreads(task.slot)
@@ -442,16 +513,32 @@ export class Side {
     const { kernel } = this.workers[0]!
     return Array.from({ length: PROCESSES }, (_, slot) => kernel.proc(slot, P.Wake))
   }
+  private changes = 0
   /** As far as both must agree. How often somebody was woken is not part of that, and neither are the bells of the Workers. */
   comparable(): Tables {
     const tables = copyOf(this.tables)
     const { kernel: words } = tables
-    for (let slot = 0; slot < PROCESSES; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+    // Nor how many turns there were at the words that threads wait for. Rust takes none when the word has changed already. Who has
+    // waited longest shows in who is woken.
+    for (let slot = 0; slot < PROCESSES; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      for (const field of [P.Wake, P.Turns, P.FutexTurn]) words[row + field] = 0
+      if (words[row + P.Futex] !== Futex.Waiting) words[row + P.FutexAt] = 0
+    }
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    joinWaiting(tables)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
+    clearBehindEnds(tables)
+    clearFreeFiles(tables)
+    clearFreeHandles(tables)
+    clearOldLinks(tables)
+    // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
+    const changes = tables.store[Head.CHANGES]!
+    tables.store[Head.CHANGES] = Number(changes !== this.changes)
+    this.changes = changes
     return tables
   }
 }
@@ -467,6 +554,10 @@ export interface Step {
 }
 /** A step that a kernel makes for the process, and not its program. */
 type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
+/** No process ever has this number. */
+const NOBODY = 31_999
+/** SIGTSTP. */
+const STOP_FROM_KEYS = 20
 const SIGNALS = [
   1,
   2,
@@ -476,15 +567,24 @@ const SIGNALS = [
   Signal.CHLD,
   Signal.CONT,
   Signal.STOP,
-  20,
+  STOP_FROM_KEYS,
   3,
 ] as const
+const NO_SIGNAL = 0
+/** Those that end a process which doesn't handle them. SIGKILL does it also while the process is stopped. */
+const ENDS: ReadonlySet<number> = new Set([1, 2, 3, 10, Signal.TERM])
+const STOPS: ReadonlySet<number> = new Set([Signal.STOP, STOP_FROM_KEYS])
 const LENGTHS = [
   0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
+/** So much goes into a file in one change with both cores. Rust makes one change of a longer write too, see `long-writes.ts`. */
+export const FILE_WRITE = AREA.STAGE_BYTES
 const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
 /** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
 const [NO_TIME, LONG_TIME] = [0, 1_000_000] as const
+const FOR_EVER = -1
+/** Where threads wait for each other. The last one is not where a word can be. */
+const WORDS = [2048, 2048, 2052, 2050] as const
 const PATHS = [
   "/open/a",
   "/open/b",
@@ -559,7 +659,8 @@ function piecesToWrite(
   isFile: boolean,
   isAlone: boolean,
 ): Pieces {
-  const count = hasThreads || isFile ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+  if (isFile) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), FILE_WRITE)])
+  const count = hasThreads ? 1 : dice.of([1, 1, 1, 2, 3, 0])
   const most = hasHandlers || !isAlone ? PIPE_BUF : Infinity
   if (count === 1) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), most)])
   let left: number = PIPE_BUF
@@ -605,6 +706,121 @@ function watchStep(dice: Dice, fd: number, through: Through): Step {
     }
   }
 }
+type Call = (name: Name, ...args: number[]) => Step
+/**
+ * Rust follows Linux in some places where TypeScript did not, and `repaired.ts` has a case for each. The two have nothing in common
+ * any more once a step has come to such a place. So this knows the places, and whoever chooses a step takes a harmless one there.
+ */
+class Repairs {
+  private readonly kernel: World["kernel"]
+  constructor(private readonly side: Side) {
+    this.kernel = side.workers[0]!.kernel
+  }
+  private home(slot: number, field: P): number {
+    return this.kernel.proc(this.kernel.homeOf(slot), field)
+  }
+  /** Whether a signal for whom the field says would act on a process that is stopped, or wait there beside one of the thread's own. */
+  isAtKill(field: P.Pid | P.Group, id: number, signal: number): boolean {
+    return Array.from(this.side.runners.keys()).some(
+      (slot) =>
+        this.home(slot, field) === id &&
+        (this.actsOnStopped(slot, signal) || this.isSecond(slot, signal)),
+    )
+  }
+  /** In Rust a signal waits until the process goes on. In TypeScript it ends it, and a second stop is forgotten. */
+  private actsOnStopped(slot: number, signal: number): boolean {
+    const isKept = (this.home(slot, P.Caught) | this.home(slot, P.Ignored)) & (1 << signal)
+    const acts = ENDS.has(signal) || STOPS.has(signal)
+    return this.home(slot, P.Stopped) !== 0 && isKept === 0 && acts
+  }
+  /** Whether the only thread has this signal waiting. */
+  isSecond(slot: number, signal: number): boolean {
+    return this.isAlone(slot) && this.waits(slot, 1 << signal)
+  }
+  /** Whether a signal waits that does nothing from now on. */
+  isAtDispose(slot: number, signal: number, how: number): boolean {
+    const doesNothing =
+      how === SignalMode.IGNORE || (how === SignalMode.DEFAULT && !ENDS.has(signal))
+    const home = this.kernel.homeOf(slot)
+    return (
+      doesNothing &&
+      Array.from(this.side.runners.keys()).some(
+        (other) => this.kernel.homeOf(other) === home && this.waits(other, 1 << signal),
+      )
+    )
+  }
+  /** Whether a second thread could take what the first one has sent itself. */
+  isAtThread(slot: number): boolean {
+    return this.isAlone(slot) && this.waits(slot, -1)
+  }
+  private isAlone(slot: number): boolean {
+    return this.home(slot, P.Threads) === 0
+  }
+  private waits(slot: number, signals: number): boolean {
+    return (this.kernel.waitingSignals(slot) & signals) !== 0
+  }
+}
+/** Another process or a group gets a signal. */
+function killStep(dice: Dice, side: Side, others: readonly Runner[], call: Call): Step {
+  const signal = dice.of(SIGNALS)
+  const { pid } = dice.of(others).task
+  const [name, field] = dice.rarely(3)
+    ? (["killGroup", P.Group] as const)
+    : (["kill", P.Pid] as const)
+  return call(name, pid, new Repairs(side).isAtKill(field, pid, signal) ? NO_SIGNAL : signal)
+}
+/** A program chooses what a signal does or which ones wait, or sends itself one. */
+function signalStep(dice: Dice, side: Side, slot: number, call: Call, through: Through): Step {
+  const signal = dice.of(SIGNALS)
+  const repairs = new Repairs(side)
+  const isSecond = repairs.isSecond(slot, signal)
+  const change = dice.of([MaskChange.Block, MaskChange.Unblock])
+  if (dice.rarely(3))
+    return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
+      kernel.changeMask(slot, change, 1 << signal),
+    )
+  if (dice.rarely(5))
+    return call("threadKill", dice.below(5), dice.of([NO_SIGNAL, isSecond ? NO_SIGNAL : signal]))
+  if (dice.rarely(5))
+    return call(
+      "signal",
+      signal,
+      dice.of([isSecond ? SignalMode.QUERY : SignalMode.RAISE, SignalMode.QUERY]),
+    )
+  const how = dice.of(
+    [SignalMode.DEFAULT, SignalMode.IGNORE].concat(
+      side.habits.hasHandlers ? [SignalMode.HANDLE, SignalMode.HANDLE] : [],
+    ),
+  )
+  const [noWait, noStop] = [dice.rarely(6) ? 0x200 : 0, dice.rarely(6) ? 0x100 : 0]
+  if (repairs.isAtDispose(slot, signal, how)) return call("signal", signal, SignalMode.QUERY)
+  return call("signal", signal, how | noWait | noStop)
+}
+/** Who a program and the others are, and which groups and sessions they make. */
+function groupStep(dice: Dice, side: Side, { slot }: Task, call: Call): Step {
+  const pids = Array.from(side.runners.values(), ({ task }) => task.pid)
+  const one = dice.of([0, NOBODY].concat(pids))
+  if (dice.rarely(3)) return call(dice.of(["group", "session"]), one)
+  if (dice.rarely(4)) return call(dice.of(["pid", "parent"]))
+  if (dice.rarely(6)) return call("thread", dice.below(5))
+  if (dice.rarely(4) && slot !== 0) return call("setsid")
+  return call("setpgid", one, dice.of([0, 0, -1, dice.of(pids)]))
+}
+/** A thread waits for a word of its memory, or wakes others that do. All words there are 0, and the memories are apart. */
+function futexStep(dice: Dice, slot: number, call: Call): Step {
+  const address = dice.of(WORDS)
+  if (dice.rarely(2)) {
+    const [expected, timeout] = dice.of([
+      [0, FOR_EVER],
+      [0, FOR_EVER],
+      [0, NO_TIME],
+      [1, FOR_EVER],
+    ] as const)
+    return call("waitAt", address, expected, timeout, 0)
+  }
+  const count = dice.of([0, 1, 1, 2, 100])
+  return { text: `wakeAt(${address}, ${count})`, run: (at) => at.wakeAt(slot, address, count) }
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -614,7 +830,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   )
   const pidOf = ({ task }: Runner): number => task.pid
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9)
-  const call = (name: Name, ...args: number[]): Step => ({
+  const call: Call = (name, ...args) => ({
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
@@ -626,6 +842,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const isThread = side.workers[0]!.kernel.homeOf(slot) !== slot
+  if (side.habits.hasThreads && dice.rarely(8)) return futexStep(dice, slot, call)
   switch (dice.below(side.habits.watches ? 32 : 27)) {
     case 0:
     case 1:
@@ -724,50 +941,18 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 20:
     case 21: {
       if (others.length === 0) return call("close", fd)
-      const signal = dice.of(SIGNALS)
-      const target = pidOf(dice.of(others))
-      if (dice.rarely(3))
-        return through(`kill group ${target} ${signal}`, ({ calls }, task) =>
-          calls.killGroup(task, target, signal),
-        )
-      return through(`kill ${target} ${signal}`, ({ calls }, task) =>
-        calls.kill(task, target, signal),
-      )
+      return killStep(dice, side, others, call)
     }
-    case 22: {
-      const [signal, how, noWait, noStop] = [
-        dice.of(SIGNALS),
-        dice.of(
-          [Disposition.Default, Disposition.Ignore].concat(
-            side.habits.hasHandlers ? [Disposition.Handle, Disposition.Handle] : [],
-          ),
-        ),
-        dice.rarely(6),
-        dice.rarely(6),
-      ] as const
-      const change = dice.of([MaskChange.Block, MaskChange.Unblock])
-      if (dice.rarely(3))
-        return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
-          kernel.changeMask(slot, change, 1 << signal),
-        )
-      return through(`dispose ${signal} ${how} ${noWait} ${noStop}`, ({ kernel }, { slot }) =>
-        kernel.dispose(slot, signal, how, noWait, noStop),
-      )
-    }
-    case 23: {
-      const target = dice.of(Array.from(side.runners.keys()))
-      const group = dice.of([0, task.pid, pidOf(dice.of(Array.from(side.runners.values())))])
-      if (dice.rarely(4) && slot !== 0)
-        return through("setsid", ({ kernel }, { slot }) => kernel.setsid(slot))
-      return through(`setpgid ${target} ${group}`, ({ kernel }, { slot }) =>
-        kernel.setpgid(slot, target, group),
-      )
-    }
+    case 22:
+      return signalStep(dice, side, slot, call, through)
+    case 23:
+      return groupStep(dice, side, task, call)
     case 24: {
       if (dice.rarely(3))
         return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }
       if (!dice.rarely(3) || slot === 0 || !side.habits.hasThreads)
         return call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
+      if (new Repairs(side).isAtThread(slot)) return call("flags", fd, 0)
       return { text: "start a thread", run: (at) => at.startThread(slot) }
     }
     case 25:

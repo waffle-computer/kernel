@@ -2,25 +2,47 @@
  * What Linux says in `/proc` and TypeScript did not. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
+import { still } from "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Errno, G, P, Signal, Task, W, WORKER_BASE } from "../core.ts"
+import { Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { ENAMETOOLONG } from "../../../kernel/core-ts/abi/wire.ts"
+import {
+  Errno,
+  F,
+  FILE_BASE,
+  G,
+  Kind,
+  P,
+  Signal,
+  Task,
+  THREAD_OVER,
+  W,
+  WORKER_BASE,
+} from "../core.ts"
+import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { clock, OTHER, stopClock } from "../world.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { LONGEST_PATH } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { AT_CWD, clock, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
 import { asText } from "./proc-scene.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
+import { chdir, fchdir, fstat, identityOf, mkdir, unlink } from "./programs.ts"
+import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const ROOM = 4096
 const { STAGE_BYTES } = AREA
 /** More than one step of the module. */
 const LONG = STAGE_BYTES + 3000
+/** A user who isn't root. */
+const SOMEBODY = 1000
 /** Permission bits, without the kind of file. */
 const BITS = 0o7777
 const ARGUMENTS = new TextEncoder().encode("look\0around\0")
+const LOOK = { path: "look", args: ARGUMENTS, name: "/bin/look" }
 
 /** A process that looks, and others that it can look at. */
 class Look {
@@ -34,7 +56,7 @@ class Look {
   /** A child in another Worker, which has begun a program. */
   child(): Task {
     const child = childOf(this.h, this.h.task, OTHER)
-    this.h.world.kernel.commands.runs(child.slot, "look", ARGUMENTS, "/bin/look")
+    this.h.world.kernel.commands.runs(child.slot, LOOK)
     return child
   }
   end(child: Task): void {
@@ -105,6 +127,79 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`the thread ${thread}`, look.program.stat(`/proc/${number}/task/${thread}`), 0)
     f.equal("a stranger", look.program.stat(`/proc/${number}/task/${look.h.task.pid}`), Errno.NOENT)
     f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
+    f.isWhole(look.h)
+  },
+  "whoever works in a directory still knows its path when something is mounted on it"(f) {
+    const look = new Look(f)
+    const { files, calls } = look.h.world
+    files.makeDirs("/open/covered/deep")
+    const child = look.child()
+    f.equal("chdir", calls.chdir(look.h.task, "/open/covered"), 0)
+    f.equal("chdir deeper", calls.chdir(child, "/open/covered/deep"), 0)
+    f.isTrue("mount", new Volumes(files).mount("/open/covered") > 0)
+    f.equal("its path", look.program.readlink("/proc/self/cwd"), "/open/covered")
+    const deep = look.program.readlink(`/proc/${child.pid}/cwd`)
+    f.equal("the path deeper", deep, "/open/covered/deep")
+    f.isWhole(look.h)
+  },
+  "a process works in a directory of /proc, and in nothing else that is there"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    const child = look.child()
+    const isIn = (path: string): void =>
+      f.equal(`it works in ${path}`, program.readlink("/proc/self/cwd"), path)
+    const { kernel } = h.world
+    const pid = kernel.proc(h.task.slot, P.Pid)
+    const [own, other] = [pid, child.pid].map((number) => `/proc/${number}`)
+    f.equal("its own", chdir(h, "/proc/self"), 0)
+    isIn(own!)
+    f.equal("a relative name", program.readlink("fd/../cwd"), own)
+    f.equal("a thread of it", chdir(h, `task/${pid}`), 0)
+    isIn(`${own}/task/${pid}`)
+    f.equal("up from there", chdir(h, "../.."), 0)
+    isIn(own!)
+    f.equal("through a link of a directory", chdir(h, "cwd/fd"), 0)
+    isIn(`${own}/fd`)
+    const fd = look.open(other!)
+    f.equal("where one is open", fchdir(h, fd), 0)
+    f.equal("close it", program.close(fd), 0)
+    isIn(other!)
+    f.equal("a file", chdir(h, "comm"), Errno.NOTDIR)
+    f.equal("a pipe", program.pipe(), 0)
+    f.equal("the link of a pipe", chdir(h, "/proc/self/fd/0"), Errno.NOTDIR)
+    f.equal("none", chdir(h, "none"), Errno.NOENT)
+    isIn(other!)
+    look.end(child)
+    look.collect(child)
+    f.equal("a name when that process is gone", program.stat("comm"), Errno.NOENT)
+    f.equal("out of it", chdir(h, "/etc"), 0)
+    isIn("/etc")
+    f.isWhole(h)
+  },
+  "nobody works in a directory of /proc that they may not search"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const { kernel } = look.h.world
+    kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
+    f.equal("the open files of root", chdir(look.h, `/proc/${child.pid}/fd`), Errno.ACCES)
+    f.equal("the process", chdir(look.h, `/proc/${child.pid}`), 0)
+    f.isWhole(look.h)
+  },
+  "a path has an end, however deep the directory is"(f) {
+    const look = new Look(f)
+    const { calls } = look.h.world
+    const { task } = look.h
+    const name = "n".repeat(200)
+    let path = "/open"
+    f.equal("the first", calls.chdir(task, path), 0)
+    for (let bytes = path.length; bytes < 2 * STAGE_BYTES; bytes += name.length + 1) {
+      f.equal("mkdir", calls.mkdir(task, AT_CWD, name, 0o755), 0)
+      f.equal("chdir", calls.chdir(task, name), 0)
+      path += `/${name}`
+      if (path.length > LONGEST_PATH && path.length < STAGE_BYTES) continue
+      const told = look.program.readlink("/proc/self/cwd")
+      f.equal(`with ${path.length} bytes`, told, path.length < LONGEST_PATH ? path : ENAMETOOLONG)
+    }
     f.isWhole(look.h)
   },
   "the process with the last number has a directory too"(f) {
@@ -354,7 +449,7 @@ const cases: Readonly<Record<string, Case>> = {
 }
 
 stopClock()
-performance.now = () => clock.now - performance.timeOrigin
+still.now = () => clock.now
 await chooseCore(process.env.LAB_CORE, coreFile)
 const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
 await runCases(cases, () => isOld)

@@ -34,7 +34,7 @@ pub extern "C" fn getcwd(to: u32, room: u32, out: u32) -> Done {
 /// The path has no zero behind it. The program learns its length also when there is no room, so it knows how much it needs.
 #[inline(always)]
 fn path(to: u32, room: u32, out: u32) -> Here<()> {
-    turns(0)?;
+    turns(0);
     let bytes = match once_free(|| kernel::getcwd(caller()))? {
         Ok(bytes) => bytes,
         Err(failure) => return Some(Err(failure)),

@@ -1,15 +1,15 @@
 //! What the links of `/proc` say, and the path of any file there.
 use super::names::{may_look, node_of, open_as};
 use super::{About, Subject, shapes};
-use crate::calls::is_stored;
+use crate::calls::{Caller, begin, is_stored};
 use crate::commands::copy_path;
 use crate::path::walk_all;
-use crate::stat::Question;
-use crate::whole_path::{Called, say_entry, say_path as say_stored};
+use crate::whole_path::{Called, TextBytes, say_entry, say_path as say_stored};
 use abi::Refusal;
 use abi::layout::{Errno, FileKind, FileType, ProcEntry};
 use ground::ids::{InodeId, Node, ProcId, Slot, VolumeId};
-use ground::lock::{Ending, Quiet};
+use ground::lock::{self, Ending, Quiet};
+use ground::packed::Packed;
 use ground::say;
 use ground::tables::area::Side;
 use ground::tables::files::File;
@@ -42,26 +42,59 @@ impl Ending for Unsaid {
     }
 }
 
-/// Writes what a link says. `question` is that of the call, whose path has led to the link and isn't needed any more. Where the links
-/// of a process lead is only for its owner.
+/// `readlink` of a link that is here. The text is on the stage then.
+#[inline(never)]
+pub fn read_link(caller: u32, link: ProcId) -> Packed<Result<TextBytes, Refusal>> {
+    /// So often it looks for a name without the lock.
+    const TRIES: u32 = 4;
+    let (me, mut outside) = begin(caller);
+    let mut called = None;
+    let mut tries = 0;
+    loop {
+        let said = lock::with(&mut outside, me.worker, |locked| {
+            let quiet = locked.quiet();
+            let mut called = called;
+            loop {
+                let text = Text::begin(me.worker);
+                match say_link(quiet, me, text, link, called) {
+                    // Names keep changing. Now they can't.
+                    Err(Unsaid::Unnamed(file)) if tries >= TRIES => {
+                        called = Some(Called::look(file));
+                    }
+                    said => {
+                        said?;
+                        return Ok::<_, Unsaid>(TextBytes::of(text)?);
+                    }
+                }
+            }
+        });
+        called = match said {
+            Ok(bytes) => return Packed::new(Ok(bytes)),
+            Err(Unsaid::Refused(refusal)) => return Packed::new(Err(refusal)),
+            Err(Unsaid::Unnamed(file)) => Some(Called::look(file)),
+        };
+        tries += 1;
+    }
+}
+/// Writes what a link says. Where the links of a process lead is only for its owner.
 #[inline(always)]
-pub fn say_link(
+fn say_link(
     quiet: Quiet,
-    question: Question,
+    me: Caller,
     text: Text,
     link: ProcId,
     called: Option<Called>,
 ) -> Result<(), Unsaid> {
     let subject = Subject::of(link).ok_or(Errno::ENOENT)?;
     if subject.about == About::Entry(ProcEntry::Own) {
-        let own = question.thread.home().get().row().pid().get();
+        let own = me.thread.home().get().row().pid().get();
         text.number(own.0 as u64);
         return Ok(());
     }
     // As on Linux: when the process is gone, nobody can tell any more who may look.
     let home = subject
         .home(quiet)
-        .filter(|&home| may_look(question.who.uid, home))
+        .filter(|&home| may_look(me.process.uid().get(), home))
         .ok_or(Errno::EACCES)?;
     if !subject.is_left(home) {
         return Err(Errno::ENOENT.into());
@@ -75,7 +108,7 @@ pub fn say_link(
             let directory = home.row().cwd().get().and_then(node_of);
             Ok(say_stored(quiet, text, directory.ok_or(Errno::ENOENT)?)?)
         }
-        About::Entry(ProcEntry::Exe) => say_exe(quiet, question, text, home, called),
+        About::Entry(ProcEntry::Exe) => say_exe(quiet, me, text, home, called),
         About::Entry(_) => Err(Errno::EINVAL.into()),
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
@@ -111,18 +144,18 @@ fn say_file(quiet: Quiet, text: Text, node: Node, called: Option<Called>) -> Res
 #[inline(always)]
 fn say_exe(
     quiet: Quiet,
-    question: Question,
+    me: Caller,
     text: Text,
     home: Slot,
     called: Option<Called>,
 ) -> Result<(), Unsaid> {
-    let Question { area, thread, .. } = question;
+    let area = me.area();
     let path = area.path(Side::First);
     let bytes = copy_path(area, home, path);
     if bytes == 0 {
         return Err(Errno::ENOENT.into());
     }
-    let looks = thread.home().get();
+    let looks = me.thread.home().get();
     let start = Node::ROOT;
     let found = walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true);
     match found.unpack() {

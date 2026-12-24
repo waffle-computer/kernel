@@ -1,13 +1,24 @@
 /** What a case is, and the calls that many of them make. */
-import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
+  DupFlag,
   END,
   FIRST_VOLUME,
+  FOLLOW,
+  freePage,
+  Head,
+  Job,
+  type MaskChange,
+  NONE,
+  PAGE,
+  PAGE_WORDS,
   PageField,
   PageState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { DupFlag, FOLLOW, Head, Job, NONE, STAT_BYTES } from "../core.ts"
+  STAT_BYTES,
+  STEP_LOOKS,
+  type Task,
+  Volumes,
+} from "../core.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
@@ -15,18 +26,28 @@ import type { Answer, Program } from "./program.ts"
 export interface Case {
   /** What was there before the call. */
   readonly prepare?: (p: Program) => unknown
-  /** What it answers is compared too. */
+  /** What it answers is compared too, also when that takes a while. */
   readonly call: (p: Program) => unknown
   /**
    * The Worker of the caller ends for good, with all its programs, and another one clears up. For the end of a process, which
    * is not one change. The caller is then a child of the first process, and everybody else lives in another Worker.
    */
   readonly isLost?: boolean
+  /** After a stop, whoever clears up buries this Worker too. For what the page does with a Worker, which it does again then. */
+  readonly buries?: number
   /**
    * Rust leaves this call to TypeScript, so the case only shows that nothing is left behind by that. Whoever ports the call
    * takes this away. The comparison fails when it is missing, and when it is no longer true.
    */
   readonly notInRust?: true
+  /**
+   * Rust makes several changes where TypeScript makes one, so a stop between them leaves what TypeScript never does. Then only
+   * the rules of the tables hold after a stop. Say why nobody minds. Of a descriptor that closes, the row of the process says
+   * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
+   */
+  readonly isInPieces?: true
+  /** Only a program whose threads share its memory makes this call. */
+  readonly needsThreads?: true
 }
 export type Cases = Readonly<Record<string, Case>>
 
@@ -49,6 +70,12 @@ export function open(p: Program, path: string, how: How = {}): Answer {
   return p.call("path_open_mode", dir, follow, path, flags, rights, 0, fdflags, mode)
 }
 export const CREATE = { flags: Open.CREAT, rights: READ_WRITE } as const
+/** A new file with a few bytes in many places. One step of a cut looks at fewer places than there are, also when one page stays. */
+export function fillFarApart(p: Program, path: string): void {
+  open(p, path, CREATE)
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS + 1; i++) p.writeAt(0, i * PAGE_WORDS * PAGE, 1)
+  close(p, 0)
+}
 export const stat = (p: Program, path: string, follow: number = FOLLOW): Answer =>
   p.call("path_filestat_ext", CWD, follow, path, STAT_BYTES)
 export const unlink = (p: Program, path: string): Answer => p.call("path_unlink_file", CWD, path)
@@ -60,6 +87,20 @@ export const neverWaits = (p: Program, fd: number): Answer =>
   p.call("fd_fdstat_set_flags", fd, FdFlag.NONBLOCK)
 export const wait = (p: Program, options: number = WaitOption.EXITED, id = 0): Answer =>
   p.call("waitid", id === 0 ? WaitId.ALL : WaitId.PID, id, options)
+/** What `sigprocmask` gets: the signals 1 to 64, a bit each. */
+export const signals = (...some: readonly number[]): Uint8Array =>
+  new Uint8Array(
+    BigUint64Array.of(some.reduce((all, signal) => all | (1n << BigInt(signal - 1)), 0n)).buffer,
+  )
+export const mask = (p: Program, how: MaskChange, ...some: readonly number[]): unknown =>
+  p.call("signal_mask", how, signals(...some))
+export const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
+  p.call("signal", signal, mode)
+export function childOf(p: Program): Task {
+  const child = p.fork()
+  if (typeof child === "number") throw new Error(`no child: ${child}`)
+  return child
+}
 /** What `call` does as somebody else. */
 export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () => unknown): void {
   const { task } = p
@@ -94,9 +135,13 @@ export function freezePages({ world: { files } }: Program): void {
   const { w, at } = files
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
-    w[row + PageField.STATE] = PageState.FROZEN
-    page = w[row + PageField.NEXT]!
+    const next = w[row + PageField.NEXT]!
+    // Nobody needs its bytes any more.
+    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) freePage(w, row, page)
+    else w[row + PageField.STATE] = PageState.FROZEN
+    page = next
   }
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
+  w[Head.PAGE_AGAIN] = 0
 }

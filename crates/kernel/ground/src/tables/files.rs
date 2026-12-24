@@ -1,9 +1,9 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal, wire};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId};
+use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId, WorkerId};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -18,9 +18,10 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe or a timer.
+        /// What it is open on: a handle of the store, a pipe, a terminal or a timer.
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
+        terminal: Word<TerminalId> = TARGET;
         timer: Word<TimerId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
@@ -62,9 +63,12 @@ impl FileFlags {
         FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
     }
     #[inline(always)]
+    pub fn is_path_only(self) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 != 0
+    }
+    #[inline(always)]
     fn allows(self, wanted: i32) -> bool {
-        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
-            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+        !self.is_path_only() && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
     }
     #[inline(always)]
     pub fn may_read(self) -> bool {
@@ -77,6 +81,26 @@ impl FileFlags {
     #[inline(always)]
     pub fn is_nonblocking(self) -> bool {
         self.0 & fd_flag::NONBLOCK as u32 != 0
+    }
+    /// A write is over when the disk has it.
+    #[inline(always)]
+    pub fn saves(self) -> bool {
+        self.0 & wire::SAVING_FLAGS as u32 != 0
+    }
+    /// Of the bits in `layout::fd_flag`.
+    #[inline(always)]
+    pub fn flags(self) -> i32 {
+        self.0 as i32 & kernel::FILE_FLAGS
+    }
+    /// The same open file with other flags.
+    #[inline(always)]
+    pub fn with(self, flags: i32) -> FileFlags {
+        FileFlags(self.0 & !(kernel::FILE_FLAGS as u32) | (flags & kernel::FILE_FLAGS) as u32)
+    }
+    /// Of the bits in `layout::access`. One that is only a name may have some too.
+    #[inline(always)]
+    pub fn access(self) -> i32 {
+        (self.0 >> kernel::FILE_ACCESS) as i32 & (access::READ | access::WRITE)
     }
 }
 /// What a descriptor says: which open file, and whether `exec` closes it.
@@ -96,6 +120,21 @@ impl Descriptor {
     #[inline(always)]
     pub fn file(self) -> FileId {
         FileId::at((self.0.get() & kernel::FD_FILE as u32).wrapping_sub(1))
+    }
+    /// The same descriptor, but `exec` keeps it.
+    #[inline(always)]
+    pub fn kept_by_exec(self) -> Descriptor {
+        let bits = self.0.get() & !(kernel::FD_CLOEXEC as u32);
+        Descriptor(NonZeroU32::new(bits).unwrap_or(NonZeroU32::MIN))
+    }
+    #[inline(always)]
+    pub fn closes_with_exec(self) -> bool {
+        self.0.get() & kernel::FD_CLOEXEC as u32 != 0
+    }
+    /// The host has opened it, for paths that start at the root. It stays open with `exec`, whatever the program says.
+    #[inline(always)]
+    pub fn is_of_host(self) -> bool {
+        self.0.get() & kernel::FD_PREOPEN as u32 != 0
     }
 }
 impl Named for Descriptor {
@@ -230,7 +269,8 @@ impl BlockId {
         }
     }
 }
-/// One number for each process and for each pipe.
+/// One number for each process and for each pipe, and one for each Worker that was told to stop and may still write into what its
+/// processes had.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlockOwner(NonZeroU32);
@@ -244,6 +284,13 @@ impl From<PipeId> for BlockOwner {
     #[inline(always)]
     fn from(pipe: PipeId) -> BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
+    }
+}
+impl From<WorkerId> for BlockOwner {
+    #[inline(always)]
+    fn from(gone: WorkerId) -> BlockOwner {
+        const BEFORE: u32 = kernel::MOST_PROCS as u32 + PipeId::MOST;
+        BlockOwner(NonZeroU32::MIN.saturating_add(BEFORE + gone.index()))
     }
 }
 impl From<FileId> for BlockOwner {

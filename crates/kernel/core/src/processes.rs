@@ -8,7 +8,7 @@ use ground::free::Fresh;
 use ground::ids::{FileId, ProcId, Slot, TerminalId, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
-use ground::tables::processes::{Command, Controls, Lives, Pid, Process};
+use ground::tables::processes::{Command, Controls, Gid, Lives, Pid, Process, Uid};
 
 /// The child's row, or a negative errno. It runs in the caller's own Worker until JavaScript moves it. `now` is when it begins.
 #[unsafe(no_mangle)]
@@ -16,7 +16,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let slot = make_child(locked, me)?;
-        be_born(me, slot, now);
+        be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
     })
     .into()
@@ -29,10 +29,7 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     if !own.kill().is(None) || is_at_limit(me.quiet()) {
         return Err(Errno::EAGAIN);
     }
-    let slot = new.id();
-    let pid = new_pid(me);
-    new.clear(me.quiet());
-    me.fill(new.field(Process::pid), pid);
+    let slot = begin_row(me, new);
     me.fill(new.field(Process::parent), Some(own.home().get()));
     me.fill_from(new.field(Process::group), from.group());
     me.fill(new.field(Process::home), slot);
@@ -43,10 +40,6 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     // that it had, so no other thread of the child gets that.
     me.fill_from(new.field(Process::blocked), own.blocked());
     me.fill_from(new.field(Process::critical), own.critical());
-    me.set(slot.row().state(), ProcessState::Running);
-    if slot.index() >= global::proc_high().get() {
-        me.set(global::proc_high(), slot.index() + 1);
-    }
     let directory = from.cwd().get();
     me.fill(new.field(Process::cwd), directory);
     refer(me, directory);
@@ -66,6 +59,49 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     }
     Ok(slot)
 }
+/// The agent of the page, or of a Worker in a test, which starts the first program and reads its output. Its row, or `EAGAIN`.
+#[unsafe(no_mangle)]
+pub extern "C" fn create_host(caller: u32, uid: i32, gid: i32, now: f64) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let new = free_slot(locked.quiet(), true).ok_or(Errno::EAGAIN)?;
+        let slot = begin_leader(locked, new, None);
+        locked.fill(new.field(Process::worker), Lives::In(me.worker));
+        locked.fill(new.field(Process::uid), Uid(uid));
+        locked.fill(new.field(Process::gid), Gid(gid));
+        locked.fill(new.field(Process::is_page), true);
+        be_born(None, slot, now);
+        Ok::<Slot, Refusal>(slot)
+    })
+    .into()
+}
+/// A process with a group and a session of its own.
+#[inline(always)]
+pub fn begin_leader(me: Locked, new: Fresh<Slot>, parent: Option<Slot>) -> Slot {
+    let slot = begin_row(me, new);
+    let pid = slot.row().pid();
+    me.fill(new.field(Process::parent), parent);
+    me.fill_from(new.field(Process::group), pid);
+    me.fill_from(new.field(Process::session), pid);
+    me.fill(new.field(Process::worker), Lives::Nowhere);
+    me.fill(new.field(Process::umask), kernel::FIRST_UMASK as u32);
+    me.fill(new.field(Process::home), slot);
+    me.fill(new.field(Process::thread), kernel::MAIN_THREAD);
+    slot
+}
+/// Takes a free row for a process or a thread, with zeros in it and a number that nobody else has.
+#[inline(always)]
+pub fn begin_row(me: Locked, new: Fresh<Slot>) -> Slot {
+    let slot = new.id();
+    let pid = new_pid(me);
+    new.clear(me.quiet());
+    me.fill(new.field(Process::pid), pid);
+    me.set(slot.row().state(), ProcessState::Running);
+    if slot.index() >= global::proc_high().get() {
+        me.set(global::proc_high(), slot.index() + 1);
+    }
+    slot
+}
 /// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
 #[inline(always)]
 fn fill_as_parent(me: Locked, to: Fresh<Slot>, from: &Process) {
@@ -78,15 +114,25 @@ fn fill_as_parent(me: Locked, to: Fresh<Slot>, from: &Process) {
 }
 /// One more has an open file.
 #[inline(always)]
-fn refer(me: Locked, file: Option<FileId>) {
+pub fn refer(me: Locked, file: Option<FileId>) {
     if let Some(file) = file {
         me.add(file.row().refs(), 1);
     }
 }
+/// Its parent will never ask for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn forget_child(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        locked.set(me.thread.parent(), None);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
 
 /// The last rows are for the page.
 #[inline(always)]
-fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
+pub fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
     let kept = if is_for_page {
         0
     } else {
@@ -95,7 +141,7 @@ fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
     Slot::first(Slot::count() - kept).find_map(|slot| Fresh::of(quiet, slot))
 }
 #[inline(always)]
-fn is_at_limit(quiet: Quiet) -> bool {
+pub fn is_at_limit(quiet: Quiet) -> bool {
     if !global::over().is(Over::No) {
         return true;
     }
@@ -167,16 +213,36 @@ fn is_in_foreground(group: Pid) -> bool {
 }
 
 /// What `/proc` tells about it: a new process runs what its parent does, until `exec`, and has the name of the thread that made
-/// it. Readers take no lock, and the sequence word is odd while the row changes. Nobody else writes the row, because the child
-/// has not begun.
+/// it. Without a `maker` it runs nothing. Readers take no lock, and the sequence word is odd while the row changes. Nobody else
+/// writes the row, because the process has not begun.
 #[inline(always)]
-fn be_born(me: Caller, slot: Slot, now: f64) {
-    let (row, from) = (slot.command(), me.thread.home().get().command());
+pub fn be_born(maker: Option<Slot>, slot: Slot, now: f64) {
+    let row = slot.command();
     let seq = row.seq().without_lock();
     seq.store(row.seq().get() | 1);
     row.started().without_lock().put(now);
-    row.named(from.used().len()).take(from.used());
-    let name = me.slot.command().named(Command::NAME_BYTES);
-    row.named(Command::NAME_BYTES).take(name);
+    match maker {
+        Some(maker) => {
+            let from = maker.row().home().get().command();
+            row.named(from.used().len()).take(from.used());
+            take_name(slot, maker);
+        }
+        None => row.named(Command::HEAD_BYTES).clear(),
+    }
     seq.add_one();
+}
+/// The same for a thread, which has a name and a start of its own. For all else, `/proc` looks at its process.
+#[inline(always)]
+pub fn begin_thread(maker: Slot, slot: Slot, now: f64) {
+    let row = slot.command();
+    let seq = row.seq().without_lock();
+    seq.store(row.seq().get() | 1);
+    row.started().without_lock().put(now);
+    take_name(slot, maker);
+    seq.add_one();
+}
+#[inline(always)]
+fn take_name(slot: Slot, maker: Slot) {
+    let name = maker.command().named(Command::NAME_BYTES);
+    slot.command().named(Command::NAME_BYTES).take(name);
 }

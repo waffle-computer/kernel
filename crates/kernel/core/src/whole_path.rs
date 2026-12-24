@@ -15,7 +15,8 @@ use ground::word::Named;
 const SLASH: u8 = b'/';
 
 /// How long a text on the stage is.
-pub struct TextBytes(u32);
+#[derive(Clone, Copy)]
+pub struct TextBytes(pub u32);
 impl TextBytes {
     #[inline(always)]
     pub fn of(text: Text) -> Result<TextBytes, Errno> {
@@ -39,7 +40,7 @@ pub extern "C" fn getcwd(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let text = Text::begin(me.worker);
-        say_path(locked.quiet(), text, me.works_in()?)?;
+        say_path(locked.quiet(), text, me.works_in(locked.quiet())?)?;
         Ok::<_, Refusal>(TextBytes::of(text)?)
     })
     .into()

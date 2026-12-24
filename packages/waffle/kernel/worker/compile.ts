@@ -3,7 +3,8 @@
  * follows when it first forks. The first and the third step always give the same result, so a build does them once, when
  * the programs are built. Only a program that somebody brings along is prepared here.
  *
- * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself.
+ * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself. One that the page has a
+ * receipt for has a number, see `late/vouched.ts`.
  */
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
@@ -44,6 +45,13 @@ export const FORK_SECTION = "waffle.fork"
 /** The names of the files of copies: the usual ones or all, and the rest. */
 export const forkFile = (id: string, file: number): string =>
   `${id}.${file === 0 ? "fork" : "fork-rest"}.wasm`
+/** A program waits for this, and a connection that has died without a word would keep it for minutes. */
+const FETCH_MS = 60_000
+/** `signal` comes when it doesn't wait any more. */
+export const fetchCopies = (url: string, signal: AbortSignal): Promise<WebAssembly.Module> =>
+  WebAssembly.compileStreaming(
+    fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]) }),
+  )
 /** Every file of copies says which program it is for. */
 export const BUILD_SECTION = "waffle.build"
 /** Whether these copies are for exactly this program. They are when they were made here. */
@@ -147,7 +155,7 @@ export function forkPartsOf(
     return undefined
   // The kernel calls functions of a program that forks, and believes what they answer.
   if (!isTrusted)
-    throw new WebAssembly.CompileError("a program that is not from the system image cannot fork")
+    throw new WebAssembly.CompileError("a program that nobody vouches for cannot fork")
   // To go on, a copy runs from the beginning and skips what is done. It would not skip this.
   if (WebAssembly.Module.exports(module).some(({ name }) => name === MAIN))
     throw new WebAssembly.CompileError("a program with a start function cannot fork")

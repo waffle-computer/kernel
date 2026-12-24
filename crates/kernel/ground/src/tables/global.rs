@@ -1,10 +1,10 @@
 //! The words that there is one of for the whole page. They are at the start of the memory.
 use super::files::WaitList;
-use super::processes::{Pid, Status};
+use super::processes::{Pid, Status, Workers};
 use crate::at;
-use crate::ids::{FileId, PipeId, Slot};
+use crate::ids::{FileId, PipeId, Slot, WorkerId};
 use crate::layout::{Over, global};
-use crate::rows::Field;
+use crate::rows::{Cut, Field};
 use crate::word::{Hint, OrZero, Word};
 
 macro_rules! globals {
@@ -41,6 +41,8 @@ unsafe fn fixed<T: Field>(place: u32) -> &'static T {
     unsafe { &*(place as *const T) }
 }
 globals! {
+    /// When the system began, on the clock that nobody can set. The page says it before anything runs.
+    began: Word<f64> = BEGAN;
     /// The number that the next process gets, or 0 before the first.
     next_pid: Word<Pid> = NEXT_PID;
     /// The numbers have begun again, so each has to be looked for.
@@ -50,8 +52,20 @@ globals! {
     pipe_hint: Hint<PipeId> = PIPE_HINT;
     /// How many blocks somebody has.
     blocks: Word<u32> = BLOCKS;
-    /// How much memory programs have asked for. Nothing here uses it.
+    /// How many Workers are gone, how many had the lock then, how many of these were in the middle of a change, and how many words
+    /// of it were put back.
+    deaths: Word<u32> = DEATHS;
+    locks_recovered: Word<u32> = LOCKS_RECOVERED;
+    updates_undone: Word<u32> = UPDATES_UNDONE;
+    words_undone: Word<u32> = WORDS_UNDONE;
+    /// A bit for each Worker that waits for a memory. They change it without the lock.
+    starving: Workers = STARVING;
+    /// The page sleeps on this word until somebody needs another Worker.
     demand: Word<i32> = DEMAND;
+    /// How many more Workers may come. The page changes it.
+    room: Word<u32> = ROOM;
+    /// How often a Worker had nothing to do any more.
+    uses: Word<i32> = USES;
     /// Process number 1.
     first: Word<OrZero<Slot>> = FIRST;
     over: Word<Over> = OVER;
@@ -80,4 +94,15 @@ globals! {
     load_fifteen: Word<u32> = LOAD_FIFTEEN;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
+}
+/// Whether a Worker waits for a memory.
+#[inline(always)]
+pub fn starves(worker: WorkerId, does: bool) {
+    let word = starving().at(worker.index() / u32::BITS);
+    let bit = 1u32.wrapping_shl(worker.index());
+    if does {
+        word.set_bits(bit);
+    } else {
+        word.clear_bits(bit);
+    }
 }

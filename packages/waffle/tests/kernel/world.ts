@@ -3,6 +3,7 @@ import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import {
+  beganIn,
   check,
   DentryField as D,
   END,
@@ -23,6 +24,7 @@ import {
   Device,
   Files,
   Kernel,
+  Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
   F,
@@ -44,6 +46,7 @@ import {
   WORKER_BASE,
   STARTED_FIELDS,
   type KernelLayout,
+  type Sizes,
   kernelLayout,
   newMemory,
   Task,
@@ -56,6 +59,8 @@ export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
 export const OTHER = 2
+/** A Worker that the page gives up. */
+export const GONE = 3
 export interface User {
   readonly uid: number
   readonly gid: number
@@ -94,10 +99,17 @@ export interface World {
   readonly five: FiveCalls
 }
 
-/** Times are part of the tables, so the tests set the clock. */
-export const clock = { now: 1_700_000_000_000 }
+/** Times are part of the tables, so the tests set the clock. The one that nobody can set is `ahead` of it when a system begins. */
+export const clock = { now: 1_700_000_000_000, ahead: 0 }
 export function stopClock(): void {
   Date.now = () => clock.now
+}
+
+/** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
+export function tablesFor(at: KernelLayout): SharedArrayBuffer {
+  const memory = answering.tables(at)
+  beganIn(memory)[0] = clock.now + clock.ahead
+  return memory
 }
 
 /** Who answers the five calls, and which memory it needs for the tables. The core in Rust puts itself here, see `core/version.ts`. */
@@ -106,8 +118,15 @@ export interface Answering {
   five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
   isStepped: boolean
+  /** It answers as Linux where the calls in TypeScript don't. */
+  isRepaired: boolean
 }
-export const answering: Answering = { tables: newMemory, five: fiveCalls, isStepped: true }
+export const answering: Answering = {
+  tables: newMemory,
+  five: fiveCalls,
+  isStepped: true,
+  isRepaired: false,
+}
 
 export const idle: Lifecycle = {
   exec: () => 0,
@@ -176,6 +195,8 @@ export function newWorker(
   bell?: BellOf,
 ): World {
   const kernel = new Kernel(memory, at, worker, bell)
+  // Who closes a file asks it while anybody has a lock.
+  kernel.locks = new Locks(kernel)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step
@@ -199,9 +220,18 @@ export function newWorker(
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
-  const at = kernelLayout({ pages, processes })
-  const memory = answering.tables(at)
-  SharedStore.format(memory, at, durable)
+  const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
+    SharedStore.format(memory, at, durable)
+  return worldOn(format, { pages, processes })
+}
+/** `open` gets the tables ready for files. It may put a disk behind them. */
+export function worldOn(
+  open: (memory: SharedArrayBuffer, at: KernelLayout) => void,
+  { pages = CACHE_PAGES, processes = FEW_PROCESSES, rows }: Sizes = {},
+): World {
+  const at = kernelLayout({ pages, processes, ...(rows !== undefined && { rows }) })
+  const memory = tablesFor(at)
+  open(memory, at)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)
@@ -330,15 +360,20 @@ export function copyOf({ at, kernel, store }: Tables): Tables {
   return { at, kernel: kernel.slice(), store: store.slice() }
 }
 let restored = 0
-/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
+/** More than one call can add to a version word. */
+const VERSIONS = 1 << 14
+/**
+ * Put the tables back. Version words go on, also those of rows that were free, so that nobody takes what it remembers from in
+ * between for right.
+ */
 export function restore(into: Tables, { kernel, store }: Tables): void {
   into.kernel.set(kernel)
   into.store.set(store)
-  restored += 2
+  restored = (restored + VERSIONS) | 0
   const { at } = into
   into.store[Head.NAMES]! += restored
   into.store[Head.MOVED]! += restored
-  for (let ino = 0; ino < store[Head.INODE_HIGH]!; ino++)
+  for (let ino = 0; ino < at.inodes; ino++)
     into.store[at.inode + ino * I.WORDS + I.SEQ]! += restored
 }
 
@@ -378,6 +413,16 @@ const IDLE_INODE = [
   I.ABOVE,
   I.COOKIE,
 ]
+/** What a Worker fills in while it has taken a page for a long write, except on the list for the disk. */
+const IDLE_HELD = [
+  PageField.NEXT,
+  PageField.INODE,
+  PageField.INDEX,
+  PageField.PLACE,
+  PageField.USED,
+]
+const isOnlyHeld = (state: number): boolean =>
+  (state & PageState.HELD) !== 0 && (state & PageState.DIRTY) === 0
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
@@ -402,6 +447,84 @@ export function unusedPages({ at, store }: Tables): Set<number> {
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
 }
+/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+export function clearOldLinks({ at, store }: Tables): void {
+  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
+  const listed = new Set<number>()
+  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
+  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+}
+/**
+ * Free rows of open files say what they were when they were in use, and only Rust takes one for a call that cuts a long file by its
+ * name. The hint says where to look for a free one, so all that counts is which one that finds.
+ */
+export function clearFreeFiles({ kernel: words }: Tables): void {
+  const isFree = (file: number): boolean =>
+    words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free
+  const free = upTo(MAX_FILES).filter(isFree)
+  for (const file of free)
+    for (const field of [F.Refs, F.Flags, F.Target, F.Aux, F.Mark])
+      words[FILE_BASE + file * F.WORDS + field] = 0
+  const hint = words[G.FileHint]!
+  words[G.FileHint] = free.find((file) => file >= hint) ?? free[0] ?? 0
+}
+/**
+ * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
+ * the list was empty that is the next one after all that were ever used, and it is the last of the list from then on.
+ */
+export function clearFreeHandles({ at, store }: Tables): void {
+  const rowOf = (handle: number): number => at.handle + handle * H.WORDS
+  const free: number[] = []
+  for (let handle = store[Head.HANDLE_FREE]!; handle !== 0; handle = store[rowOf(handle) + H.NEXT]!)
+    free.push(handle)
+  for (; free.length > 0 && free.at(-1) === store[Head.HANDLE_HIGH]! - 1; free.pop())
+    store[Head.HANDLE_HIGH]!--
+  for (let handle = store[Head.HANDLE_HIGH]!; handle < at.handles; handle++)
+    store.fill(0, rowOf(handle), rowOf(handle) + H.WORDS)
+  store[Head.HANDLE_FREE] = free[0] ?? 0
+  free.forEach((handle, i) => {
+    store.fill(0, rowOf(handle), rowOf(handle) + H.WORDS)
+    store[rowOf(handle) + H.NEXT] = free[i + 1] ?? 0
+  })
+  // One in use still says which came after it in the list.
+  const isFree = new Set(free)
+  for (let handle = 1; handle < store[Head.HANDLE_HIGH]!; handle++)
+    if (!isFree.has(handle)) store[rowOf(handle) + H.NEXT] = 0
+}
+/** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
+export function clearListHints({ at, store }: Tables): void {
+  for (let handle = 1; handle < at.handles; handle++)
+    store[at.handle + handle * H.WORDS + H.DIR_AT] = 0
+}
+/**
+ * Bytes behind the end of a file mean nothing either, and whoever makes it longer clears them first. A page that a write gave back
+ * half full can have some.
+ */
+function tailsOf({ at, store }: Tables): readonly Uint8Array[] {
+  const PAGE_BYTES = PAGE_WORDS * WORD_BYTES
+  const bytes = new Uint8Array(store.buffer, store.byteOffset, store.byteLength)
+  const numbers = new Float64Array(store.buffer, store.byteOffset, store.length >> 1)
+  const tails: Uint8Array[] = []
+  for (let page = 1; page < store[Head.PAGE_HIGH]!; page++) {
+    const row = at.pageTable + page * PageField.WORDS
+    const [ino, index] = [store[row + PageField.INODE]!, store[row + PageField.INDEX]!]
+    if (ino <= 0 || index < 0) continue
+    const size = numbers[(at.inode + ino * I.WORDS + I.SIZE) / 2]!
+    const used = Math.min(Math.max(size - index * PAGE_BYTES, 0), PAGE_BYTES)
+    const start = (at.page + page * PAGE_WORDS) * WORD_BYTES
+    tails.push(bytes.subarray(start + used, start + PAGE_BYTES))
+  }
+  return tails
+}
+export function clearBehindEnds(tables: Tables): void {
+  for (const tail of tailsOf(tables)) tail.fill(0)
+}
+function withoutTails(tables: Tables): Tables {
+  if (tailsOf(tables).every((tail) => tail.every((byte) => byte === 0))) return tables
+  const copy = copyOf(tables)
+  clearBehindEnds(copy)
+  return copy
+}
 const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
@@ -413,11 +536,26 @@ function isVersion(at: Layout, word: number): boolean {
 }
 
 /**
+ * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
+ * TypeScript only while there is a second thread. `core/repaired.ts` has the cases for it.
+ */
+export function joinWaiting({ kernel: words, at }: Tables): void {
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    if (words[row + P.Home] !== slot) continue
+    words[row + P.Shared]! |= words[row + P.Pending]!
+    words[row + P.Pending] = 0
+  }
+}
+
+/**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
  * the disk was told, and a time that was taken and not used.
  */
-export function differences(a: Tables, b: Tables, undone = false): string[] {
+export function differences(left: Tables, right: Tables, undone = false): string[] {
+  // Of the bytes behind the end of a file some may be cleared by now.
+  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
   const { at } = a
   const [freeA, freeB] = undone
     ? [freeNames(a), freeNames(b)]
@@ -541,8 +679,9 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: at.pageTable,
       rows: at.pages,
       words: PageField.WORDS,
-      idle: [PageField.USED],
-      isFree: () => true,
+      idle: IDLE_HELD,
+      busy: [PageField.USED],
+      isFree: (table, row) => isOnlyHeld(table[row + PageField.STATE]!),
     },
     {
       name: "page",

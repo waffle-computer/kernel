@@ -27,7 +27,7 @@ fn ticks(ms: f64) -> u64 {
     // A number below 0 becomes 0.
     (ms / MS_PER_SECOND * TICKS_PER_SECOND as f64) as u64
 }
-/// When the root of `/proc` was made, in milliseconds.
+/// When the root of `/proc` was made, in milliseconds on the clock that somebody may set.
 #[inline(always)]
 fn booted() -> f64 {
     let made = VolumeId::computed().map_or(0, |(_, root)| root.row().modified().get());
@@ -243,7 +243,7 @@ fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool) {
     text.number(process.threads().get() as u64 + 1);
     say!(text, " 0 ");
     let started = steady(text.area(), row, |command| command.started().get());
-    column(text, ticks(started - booted()));
+    column(text, ticks(started - global::began().get()));
     let pages = pages_of(home);
     column(text, pages * WASM_PAGE);
     column(text, pages);
@@ -335,9 +335,10 @@ fn processes(quiet: Quiet) -> impl Iterator<Item = &'static Process> {
 fn last_pid() -> u64 {
     global::next_pid().get().0.saturating_sub(1) as u64
 }
+/// How long the system runs. No clock that somebody sets changes that.
 #[inline(always)]
 fn up_time(now: f64) -> f64 {
-    (now - booted()).max(0.0)
+    (now - global::began().get()).max(0.0)
 }
 #[inline(always)]
 fn say_load(text: Text, average: &Word<u32>) {

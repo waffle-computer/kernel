@@ -1,4 +1,4 @@
-/** What the scripts of this folder share: a list of what is wrong, other processes and threads, and how the cases run. */
+/** What the scripts of this folder share: a list of what is wrong, and how the cases run. */
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import {
   COLD_MAP,
@@ -7,7 +7,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, Job, P, Task } from "../core.ts"
+import { Head } from "../core.ts"
 import { broken } from "../world.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
@@ -29,22 +29,10 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
-export const childOf = (h: Hand, task: Task, worker?: number): Task => {
-  const { kernel } = h.world
-  const slot = kernel.fork(task.slot)
-  if (slot < 0) throw new Error(`fork: ${slot}`)
-  if (worker !== undefined) kernel.setProc(slot, P.Worker, worker)
-  return new Task(slot, kernel.proc(slot, P.Pid))
-}
-/** Another thread of a process, which has begun when it `runs`. Answers its row. */
-export function thread(h: Hand, task: Task, runs: boolean): number {
-  const { kernel } = h.world
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
-  if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
-  if (runs) kernel.finishJob(kernel.nextJob())
-  return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
+/** Somebody wants to hear of `change` from now on. Only TypeScript tells such things, so calls go on there. */
+export function hearOf({ world: { files } }: Hand, change: number): void {
+  files.witness = { tell() {}, tellOpen() {}, tellGone() {}, spread() {} }
+  files.w[Head.WATCHED] = change
 }
 
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
@@ -78,6 +66,17 @@ export class ColdFile {
     this.w[this.question + LoadField.STATE] = LoadState.DONE
     this.h.world.kernel.wakeDiskWaiters()
   }
+}
+
+/** Tells everybody who has asked the disk for something that it is there. */
+export function answerAll({ world }: Hand): void {
+  const { w, at } = world.files
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
+    if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
+    w[row + LoadField.ERRNO] = 0
+    w[row + LoadField.STATE] = LoadState.DONE
+  }
+  world.kernel.wakeDiskWaiters()
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

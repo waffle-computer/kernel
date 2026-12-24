@@ -23,6 +23,8 @@ export const Answer = {
   FROM_PAGE: -0x1_0005,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
+  /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
+  NEEDS: -(2 ** 31) + 2,
   /** This call is not made in Rust, or not for this case. It goes when the last call is. */
   NOT_HERE: -(2 ** 31),
 } as const
@@ -43,3 +45,26 @@ export const Step = {
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
 } as const
+
+/** To whom a job goes, when it is not a certain Worker, which has its number there. */
+export const JobFor = {
+  /** Whoever can take it first. */
+  ANYBODY: -1,
+  /** Somebody who has nothing to do. Without one it is not given away. */
+  IDLE: -2,
+} as const
+
+/** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
+export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
+
+/** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
+export const WaitHow = {
+  /** It does not wait when there is nothing to tell. */
+  RETURNS: 1,
+  /** The child stays as it is, to be told of again. */
+  KEEPS: 2,
+  EVENTS_SHIFT: 8,
+} as const
+
+/** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
+export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const

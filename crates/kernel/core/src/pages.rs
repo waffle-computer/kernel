@@ -134,28 +134,49 @@ fn word_within(map: &Word<Place>, at: u32) -> Option<&'static Word<Place>> {
     }
 }
 /// The same for a page that is written now. What is missing of the map is made.
-#[inline(never)]
+#[inline(always)]
 fn made_word(
     edit: Edit,
     inode: InodeId,
     index: u32,
     spared: Spared,
-) -> Packed<Result<&'static Word<Place>, Halt>> {
-    let row = inode.row();
-    let made =
-        |map: &Word<Place>, name: i32, at: u32| made_within(edit, inode, map, name, at, spared);
-    Packed::new(
-        match Way::to(index) {
-            Way::Direct(at) => Ok(row.direct().at(at)),
-            Way::First(at) => made(row.indirect(), map_page::FIRST, at),
-            Way::Other(map, at) => made(row.double(), map_page::MAPS, map)
-                .and_then(|word| made(word, map_page::OTHERS - map as i32, at)),
+) -> Result<&'static Word<Place>, Halt> {
+    Ok(made_run(edit, inode, index, spared)?.word(inode, index))
+}
+/// The words of the map for pages that follow each other in a file, up to the one at `end`.
+#[derive(Clone, Copy)]
+pub struct Run {
+    /// The page that has them, or nothing for those in the row of the file.
+    map: Option<PageId>,
+    first: u32,
+    pub end: u32,
+}
+impl Run {
+    #[inline(always)]
+    pub fn word(self, inode: InodeId, index: u32) -> &'static Word<Place> {
+        match self.map {
+            None => inode.row().direct().at(index),
+            Some(map) => map.map().at(index - self.first),
         }
-        .map_err(|missing| match missing {
-            Missing::Room(refusal) => Halt::Refused(refusal),
-            Missing::OnDisk => Halt::Cold(index),
-        }),
-    )
+    }
+}
+/// The run that has the word for the page at `index`, which is written now. What is missing of the map is made.
+#[inline(always)]
+pub fn made_run(edit: Edit, inode: InodeId, index: u32, spared: Spared) -> Result<Run, Halt> {
+    if index < DIRECT {
+        return Ok(Run {
+            map: None,
+            first: 0,
+            end: DIRECT,
+        });
+    }
+    let map = made_map(edit, inode, index, spared).unpack()?;
+    let first = first_of_map(index);
+    Ok(Run {
+        map: Some(map),
+        first,
+        end: first + PAGE_WORDS,
+    })
 }
 /// Why a page of the map cannot be had.
 #[derive(Clone, Copy)]
@@ -163,27 +184,44 @@ enum Missing {
     Room(Refusal),
     OnDisk,
 }
+#[inline(never)]
+fn made_map(
+    edit: Edit,
+    inode: InodeId,
+    index: u32,
+    spared: Spared,
+) -> Packed<Result<PageId, Halt>> {
+    let row = inode.row();
+    let made = |word: &Word<Place>, name: i32| made_within(edit, inode, word, name, spared);
+    let map = match Way::to(index) {
+        Way::Direct(_) | Way::First(_) => made(row.indirect(), map_page::FIRST),
+        Way::Other(map, _) => made(row.double(), map_page::MAPS)
+            .and_then(|maps| made(maps.map().at(map), map_page::OTHERS - map as i32)),
+    };
+    Packed::new(map.map_err(|missing| match missing {
+        Missing::Room(refusal) => Halt::Refused(refusal),
+        Missing::OnDisk => Halt::Cold(index),
+    }))
+}
 #[inline(always)]
 fn made_within(
     edit: Edit,
     inode: InodeId,
-    map: &Word<Place>,
+    word: &Word<Place>,
     name: i32,
-    at: u32,
     spared: Spared,
-) -> Result<&'static Word<Place>, Missing> {
-    let page = match map.get() {
-        Place::In(page) => page,
-        Place::OnDisk => return Err(Missing::OnDisk),
+) -> Result<PageId, Missing> {
+    match word.get() {
+        Place::In(page) => Ok(page),
+        Place::OnDisk => Err(Missing::OnDisk),
         Place::Hole => {
             let page = new_page(edit, inode, name, false, spared).unpack();
             let page = page.map_err(Missing::Room)?;
             page.bytes().clear();
-            edit.set(map, Place::In(page));
-            page
+            edit.set(word, Place::In(page));
+            Ok(page)
         }
-    };
-    Ok(page.map().at(at))
+    }
 }
 
 // Taking pages
@@ -291,8 +329,20 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
         || is_over(store::FIRST_VOLUME)
         || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
 }
+/// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]
-fn count_pages(edit: Edit, volume: i32, more: i32) {
+pub fn pages_left(volume: i32) -> i32 {
+    if volume == store::FIRST_VOLUME {
+        return i32::MAX;
+    }
+    let left = |volume: i32| {
+        let row = mount(volume);
+        row.limit().get() - row.pages().get()
+    };
+    left(volume).min(left(store::FIRST_VOLUME))
+}
+#[inline(always)]
+pub fn count_pages(edit: Edit, volume: i32, more: i32) {
     edit.add(mount(volume).pages(), more);
     edit.add(mount(store::FIRST_VOLUME).pages(), more);
 }
@@ -309,9 +359,9 @@ fn page_again(edit: Edit) -> Option<PageId> {
 fn fresh_page(edit: Edit, volume: i32, spared: Spared) -> Result<PageId, Refusal> {
     let is_durable = head().is_durable().get();
     if is_durable && head().pages_left().get() <= kept_pages(volume, spared) as i32 {
-        return Err(no_room());
+        return Err(no_room(edit, volume, pages_of_step(volume)));
     }
-    let page = Free::<PageId>::find(edit.quiet()).ok_or(no_room())?;
+    let page = Free::<PageId>::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?;
     let page = page.take(*edit).id();
     edit.add(head().pages_left(), -1);
     edit.set(page.row().state(), 0);
@@ -321,14 +371,24 @@ fn fresh_page(edit: Edit, volume: i32, spared: Spared) -> Result<PageId, Refusal
 }
 /// So many pages stay free when a file of this volume takes one: for loads, for others, and for a step of a write to memory.
 #[inline(always)]
-fn kept_pages(volume: i32, spared: Spared) -> u32 {
-    const MAPS_OF_A_STEP: u32 = 3;
+pub fn kept_pages(volume: i32, spared: Spared) -> u32 {
     let for_memory = if volume == store::FIRST_VOLUME {
-        (page_count() >> 4).min(store::WRITE_PAGES as u32) + MAPS_OF_A_STEP
+        one_step()
     } else {
         0
     };
     few_pages() + spared.0 + for_memory
+}
+/// The most that one step of a write in TypeScript takes, with pages of the map.
+#[inline(always)]
+fn one_step() -> u32 {
+    const MAPS_OF_A_STEP: u32 = 3;
+    (page_count() >> 4).min(store::WRITE_PAGES as u32) + MAPS_OF_A_STEP
+}
+/// So many have to be free for one such step, whoever makes it.
+#[inline(always)]
+fn pages_of_step(volume: i32) -> u32 {
+    kept_pages(volume, Spared(page_count() >> 4)) + one_step()
 }
 
 // Changing and freeing pages
@@ -362,7 +422,7 @@ fn find_page_to_write(
     extent: Extent,
     spared: Spared,
 ) -> Result<PageId, Halt> {
-    let word = made_word(edit, inode, index, spared).unpack()?;
+    let word = made_word(edit, inode, index, spared)?;
     let old = word.get();
     // What is replaced as a whole need not be fetched first.
     if old == Place::OnDisk && extent.keeps_some {
@@ -452,7 +512,7 @@ pub fn free_page(edit: Edit, page: PageId) {
 }
 /// No map names a page any more that is not in memory. Of a volume in memory the disk Worker has it.
 #[inline(always)]
-fn lose_place(edit: Edit, volume: i32) {
+pub fn lose_place(edit: Edit, volume: i32) {
     if volume == store::FIRST_VOLUME {
         return;
     }

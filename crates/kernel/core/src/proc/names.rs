@@ -82,8 +82,12 @@ pub fn is_link(file: ProcId) -> bool {
     kind_is(file, FileType::Link)
 }
 #[inline(always)]
-fn kind_is(file: ProcId, kind: FileType) -> bool {
-    Subject::of(file).is_some_and(|subject| shapes::mode_of(subject.entry()).is(kind))
+fn kind_is(file: ProcId, wanted: FileType) -> bool {
+    kind(file) == Some(wanted)
+}
+#[inline(always)]
+pub fn kind(file: ProcId) -> Option<FileType> {
+    Subject::of(file).and_then(|subject| shapes::mode_of(subject.entry()).kind())
 }
 
 /// Whether this user has all of `want`, which is of the bits in `layout::may`. Root has everything. A group counts for nothing here.
@@ -104,6 +108,16 @@ pub fn may(quiet: Quiet, uid: Uid, file: ProcId, want: i32) -> bool {
 fn allowed(bits: u32, is_owner: bool) -> i32 {
     const OWNER: u32 = 6;
     (if is_owner { bits >> OWNER } else { bits }) as i32
+}
+/// `access`, with bits as `layout::may` has them. Not even root can run what is here.
+#[inline(always)]
+pub fn may_use(quiet: Quiet, uid: Uid, file: ProcId, wanted: i32) -> Result<(), Errno> {
+    const ANY: i32 = may::READ | may::WRITE | may::SEARCH;
+    let runs = wanted & may::SEARCH != 0 && !is_directory(file);
+    if runs || !may(quiet, uid, file, wanted & ANY) {
+        return Err(Errno::EACCES);
+    }
+    Ok(())
 }
 /// Whether a file can be opened with these flags, which are of the bits in `layout::open_flag`.
 #[inline(never)]
@@ -139,8 +153,12 @@ pub fn may_open(quiet: Quiet, uid: Uid, file: ProcId, flags: i32) -> Result<(), 
 }
 /// Whether this user may go through this directory.
 #[inline(always)]
-pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> bool {
-    may(quiet, uid, directory, may::SEARCH)
+pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<(), Errno> {
+    if may(quiet, uid, directory, may::SEARCH) {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
 }
 /// The link of a descriptor says what that may do.
 #[inline(always)]

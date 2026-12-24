@@ -1,4 +1,5 @@
 //! What every change of a file does to its inode: its times, and that the disk Worker has to save it.
+use crate::needs::Need;
 use abi::Refusal;
 use abi::layout::{Errno, mode_flag, store};
 use ground::edit::Edit;
@@ -40,16 +41,21 @@ pub fn is_kept(volume: i32) -> bool {
 /// The disk has no room for more than what is unsaved now, and that is where files of this volume are.
 #[inline(always)]
 pub fn lacks_room(volume: i32) -> bool {
-    head().is_full().load() && volume == store::FIRST_VOLUME
+    head().full().load() != 0 && volume == store::FIRST_VOLUME
 }
-/// What a call says that finds no free page or row. The disk Worker may make room, and TypeScript asks it for that.
+/// What a call says that finds no free row for something in this volume, or not the `pages` that it needs. The disk Worker may make
+/// room.
 #[inline(always)]
-pub fn no_room() -> Refusal {
-    if head().is_durable().get() {
-        Refusal::NotHere
-    } else {
-        Errno::ENOSPC.into()
+pub fn no_room(edit: Edit, volume: i32, pages: u32) -> Refusal {
+    if !head().is_durable().get() {
+        return Errno::ENOSPC.into();
     }
+    let need = if lacks_room(volume) {
+        Need::Save
+    } else {
+        Need::Room(pages)
+    };
+    need.note(edit.worker().area())
 }
 /// Tells the disk Worker to save a row, whose list `list` is. Only what is in its volume.
 #[inline(always)]

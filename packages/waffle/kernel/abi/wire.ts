@@ -6,7 +6,8 @@ export * from "./guest.ts"
 export * from "../../core/control/errno.ts"
 export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
 
-/** Preview 1's file type `symbolic_link`. */
+/** Preview 1's file types `socket_stream` and `symbolic_link`. */
+export const FT_SOCKET = 6
 export const FT_SYMLINK = 7
 
 /** `path_open_mode` oflags: Preview 1's four, then the private ones. */
@@ -23,8 +24,15 @@ export enum Open {
 }
 export enum FdFlag {
   APPEND = 1,
+  DSYNC = 2,
   NONBLOCK = 4,
+  RSYNC = 8,
+  SYNC = 16,
 }
+/** What `fcntl` can change on an open file. */
+export const CHANGEABLE_FLAGS = FdFlag.APPEND | FdFlag.NONBLOCK
+/** With one of these a write returns when it is on the disk. As on Linux, `O_RSYNC` does the same as `O_SYNC`. */
+export const SAVING_FLAGS = FdFlag.DSYNC | FdFlag.RSYNC | FdFlag.SYNC
 export enum Access {
   READ = 1,
   WRITE = 2,
@@ -41,10 +49,10 @@ export const TIMER_ABSTIME = 1
 /** The two rights bits that carry an access mode, in the low word of `rights_base`. */
 export const RIGHT_READ = 0x2
 export const RIGHT_WRITE = 0x40
-const RIGHT_READDIR = 0x4000
+export const RIGHT_READDIR = 0x4000
 /** `fd_seek` and `fd_tell`. */
-const RIGHTS_OF_POSITION = 0x24
-const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
+export const RIGHTS_OF_POSITION = 0x24
+export const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
 
 export const accessOfRights = (rights: bigint): number => accessOf(Number(rights & 0xffffffffn))
 /** The low half of the rights says it all. */

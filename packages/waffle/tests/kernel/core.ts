@@ -2,7 +2,7 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
-export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export { type JobRequest, WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
@@ -10,12 +10,18 @@ export {
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  Futex,
   KEPT_BLOCKS,
+  M,
   MAX_FILES,
+  MAX_MEMORIES,
+  MAX_THREADS,
+  MEMORY_BASE,
   MODULE_BASE,
   MOST_PROCS,
   QUEUE_BASE,
@@ -24,9 +30,12 @@ export {
   W,
   WORD_BYTES,
   WORKER_BASE,
+  WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
+export { beganIn } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
+  COLD_MAP,
   DIRECT_PAGES,
   DentryField,
   END,
@@ -39,10 +48,16 @@ export {
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ModeFlag,
   ONE_TURN,
+  ON_DISK,
   PAGE_WAITS,
+  PAGE_WORDS,
+  PLACES_LOST_LEAST,
   PageField,
   PageState,
+  STEP_LOOKS,
+  STEP_PAGES,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
@@ -50,6 +65,7 @@ export {
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
+export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
@@ -57,7 +73,7 @@ export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
-export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
+export { LockKind, LockMode, Locks, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"

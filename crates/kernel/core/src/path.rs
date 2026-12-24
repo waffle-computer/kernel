@@ -1,6 +1,7 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
 use crate::asks::missed;
+use crate::needs::Need;
 use crate::proc::{self, Lead};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, mode_flag, store};
@@ -17,9 +18,7 @@ use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, entry_count};
 
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
-pub const LOOP_MAX: u32 = 40;
-/// What links on the way may say together.
-pub const MOST_LINK_TEXT: u32 = store::MOST_LINK_TEXT as u32;
+const LOOP_MAX: u32 = 40;
 const LONGEST_LINK: u32 = store::PAGE_BYTES as u32;
 pub const LONGEST_NAME: u32 = store::LONGEST_NAME as u32;
 const VECTOR: u32 = 16;
@@ -185,14 +184,13 @@ fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Why a name is missing. The directory may be one whose names are on disk, and TypeScript knows those. Or its names come from the
-/// page.
+/// Why a name is missing. The names of the directory may be on disk, or the page brings them.
 #[inline(always)]
 pub fn missing(area: &Area, directory: InodeId, name: Name) -> Refusal {
     let row = directory.row();
     let mode = row.mode().get();
     if row.is_absent().get() {
-        Refusal::NotHere
+        Need::Names(directory).note(area)
     } else if mode.has(mode_flag::NAMES_COME) {
         missed(area, directory, name.text, name.hash)
     } else {
@@ -232,9 +230,6 @@ pub struct Walk<'held> {
     text: Option<Node>,
     /// How much waits on the trail.
     waiting: u32,
-    /// All links on the way count, not only nested ones: links that name each other branch without end.
-    links: u32,
-    linked: u32,
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
 }
@@ -248,8 +243,6 @@ impl<'held> Walk<'held> {
             looks: None,
             text: None,
             waiting: 0,
-            links: 0,
-            linked: 0,
             ends_in_link: false,
         }
     }
@@ -388,9 +381,7 @@ impl<'held> Walk<'held> {
         if from == end {
             return Ok(Reached::End(at));
         }
-        if !proc::may_search(quiet, self.who.uid, directory) {
-            return Err(Errno::EACCES.into());
-        }
+        proc::may_search(quiet, self.who.uid, directory)?;
         let next = next_slash(path, from);
         let name = path.part(from, next - from);
         if name.len() > LONGEST_NAME {
@@ -417,7 +408,7 @@ impl<'held> Walk<'held> {
         }
         match proc::lead(quiet, self.who.uid, process, link)? {
             Lead::To(node) => {
-                self.count_link()?;
+                count_link(self.area)?;
                 Ok(on(node, rest))
             }
             Lead::Path => Ok(Reached::Link {
@@ -427,21 +418,12 @@ impl<'held> Walk<'held> {
             }),
         }
     }
-    #[inline(always)]
-    fn count_link(&mut self) -> Result<(), Errno> {
-        self.links += 1;
-        if self.links > LOOP_MAX {
-            return Err(Errno::ELOOP);
-        }
-        Ok(())
-    }
     /// From here on the text of a link is read. What is left from `rest` on waits, if there is any.
     #[inline(always)]
     fn go_through(&mut self, link: Node, rest: Option<u32>) -> Result<(), Errno> {
-        self.count_link()?;
-        self.linked += self.size_of(link).ok_or(Errno::ENOENT)?;
-        if self.linked > MOST_LINK_TEXT {
-            return Err(Errno::ELOOP);
+        count_link(self.area)?;
+        if self.size_of(link).is_none() {
+            return Err(Errno::ENOENT);
         }
         if let Some(rest) = rest {
             const { assert!(LOOP_MAX <= TRAIL) };
@@ -525,6 +507,22 @@ pub fn walk_all(
         Miss::Torn | Miss::UnderLock => Refusal::NotHere,
     }))
 }
+/// Another path begins, which may have as many links as the one before.
+#[inline(always)]
+pub fn count_links_anew(area: &Area) {
+    area.links().put(0);
+}
+/// All links on the way count, not only nested ones: links that name each other branch without end.
+#[inline(always)]
+pub fn count_link(area: &Area) -> Result<(), Errno> {
+    let links = area.links().get() + 1;
+    area.links().put(links);
+    if links > LOOP_MAX {
+        Err(Errno::ELOOP)
+    } else {
+        Ok(())
+    }
+}
 #[inline(never)]
 pub fn lay_out_link(area: &Area, side: Side, link: InodeId, bytes: u32) {
     let path = area.path(side);
@@ -545,7 +543,7 @@ pub fn charge_links(outside: &Outside, area: &Area) {
 /// What `..` means in a directory. After somebody has removed that one, the directory above it may be gone too, or another file may
 /// have its row by now. Then `..` is the directory itself.
 #[inline(always)]
-fn above(at: InodeId, row: &Inode) -> Result<InodeId, Miss> {
+pub fn above(at: InodeId, row: &Inode) -> Result<InodeId, Miss> {
     let parent = row.parent().get();
     if !row.links().is(0) {
         return parent.ok_or(Miss::Torn);

@@ -31,7 +31,9 @@ pub fn count(me: Locked, up: u64, ran: u64) {
     let more = ran.saturating_sub(global::load_ran().get() as u64);
     // The time that is left over has its share of what ran, and counts for the next period.
     let rest = more * (since - counted) / since;
-    let active = ((more - rest) << BITS) / (counted * MS_PER_TICK);
+    let active = ((more - rest) << BITS)
+        .checked_div(counted * MS_PER_TICK)
+        .unwrap_or(0);
     let go_on = |average: &'static Word<u32>, left: u64| {
         let load = next(average.get() as u64, power(left, periods), active);
         me.set(average, load as u32);

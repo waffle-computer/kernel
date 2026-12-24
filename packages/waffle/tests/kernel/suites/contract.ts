@@ -23,7 +23,7 @@ const suite: Suite = {
     "The calls on the kernel's tables in both versions of the core, and Workers that end in them",
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
-  parts: shares(6),
+  parts: shares(15),
   limitMs: 5 * MINUTE_MS,
   when: When.Night,
   site: () => Site.Core,

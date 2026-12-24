@@ -83,10 +83,11 @@ export class Scene {
     const { words } = this.h.world
     if (dice.rarely(2)) {
       const args = dice.bytes(dice.rarely(8) ? MOST_BYTES : 40)
-      commands.runs(row, asText(dice.bytes(30)), args, asText(dice.bytes(20)))
+      const [path, name] = [asText(dice.bytes(30)), asText(dice.bytes(20))]
+      commands.runs(row, { path, args, name })
     } else commands.rename(row, asText(dice.bytes(20)))
     const at = COMMAND_BASE + row * COMMAND_WORDS
-    const started = clock.now + dice.number() - dice.number() / 3
+    const started = clock.now + clock.ahead + dice.number() - dice.number() / 3
     new Float64Array(words.buffer, words.byteOffset)[(at + C.Started) >> 1] = started
     // Somebody was ended while it changed this.
     if (dice.rarely(9)) words[at + C.Seq]! |= 1

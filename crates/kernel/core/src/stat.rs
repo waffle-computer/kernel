@@ -1,6 +1,6 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Miss, Walk, Who, charge_links, walk_all};
+use crate::path::{Miss, Walk, Who, charge_links, count_links_anew, walk_all};
 use crate::proc;
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
@@ -113,6 +113,13 @@ impl Question {
         let entry = self.entry();
         self.recall(entry).filter(|&led| is_current(entry, led))
     }
+    /// The answer that this Worker remembers. `Torn` when it has none, or when that is no longer right.
+    #[inline(always)]
+    fn remembered(self) -> Result<&'static Found, Miss> {
+        let entry = self.entry();
+        let led = self.recall(entry).ok_or(Miss::Torn)?;
+        recalled(self.area, entry, led)
+    }
     /// Follows the path, which is laid out, also through `/proc`. `follow` is about a link at its end.
     #[inline(always)]
     pub fn walk(self, quiet: Quiet, follow: bool) -> Result<Node, Refusal> {
@@ -133,6 +140,7 @@ impl Question {
         if self.bytes <= PIECE_BYTES {
             self.path.put(self.area.path(Side::First));
         }
+        count_links_anew(self.area);
     }
 }
 /// A path that led somewhere still does while nothing moved. One that led nowhere may do so once there is a new name, or once
@@ -160,43 +168,45 @@ fn is_current(entry: &Kept, led: Led) -> bool {
 /// What `stat` tells, in the area.
 #[inline(always)]
 pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static Found, Refusal> {
-    let question = given.by(me)?;
-    let entry = question.entry();
-    let remembered = question.recall(entry).ok_or(Miss::Torn);
-    match remembered.and_then(|led| recalled(question.area, entry, led)) {
-        Ok(found) => return Ok(found),
-        Err(Miss::Refused(refusal)) => return Err(refusal),
-        Err(Miss::Torn | Miss::UnderLock) => {}
+    if let Some(question) = given.alone(me)
+        && let Some(found) = without_lock(outside, question?)
+    {
+        return found;
     }
-    let found = followed(outside, me, given, question);
-    charge_links(outside, question.area);
+    // The path goes through `/proc`, another thread could change where it starts, or names keep changing. Under the lock nothing does.
+    let found = lock::with(outside, me.worker, |locked| {
+        let question = given.by(locked.quiet(), me)?;
+        let seen = question.remembered().or_else(|miss| match miss {
+            Miss::Refused(_) => Err(miss),
+            Miss::Torn | Miss::UnderLock => look(question),
+        });
+        seen.or_else(|miss| match miss {
+            Miss::Refused(refusal) => Err(refusal),
+            Miss::Torn | Miss::UnderLock => look_locked(locked.quiet(), question),
+        })
+    });
+    charge_links(outside, me.area());
     found
 }
+/// Nothing when names kept changing.
 #[inline(always)]
-fn followed(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    mut question: Question,
-) -> Result<&'static Found, Refusal> {
-    question.lay_out();
-    for _ in 0..TRIES {
-        let seen = look(question);
-        if !given.starts_at(me, question.start) {
-            question = given.by(me)?;
-            continue;
-        }
-        match seen {
-            Ok(found) => return Ok(found),
-            Err(Miss::Refused(refusal)) => return Err(refusal),
-            Err(Miss::Torn) => {}
-            Err(Miss::UnderLock) => break,
-        }
+fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static Found, Refusal>> {
+    match question.remembered() {
+        Ok(found) => return Some(Ok(found)),
+        Err(Miss::Refused(refusal)) => return Some(Err(refusal)),
+        Err(Miss::Torn | Miss::UnderLock) => {}
     }
-    // The path goes through `/proc`, or names keep changing. Under the lock they don't.
-    lock::with(outside, me.worker, |locked| {
-        look_locked(locked.quiet(), given.by(me)?)
-    })
+    for _ in 0..TRIES {
+        let found = match look(question) {
+            Ok(found) => Ok(found),
+            Err(Miss::Refused(refusal)) => Err(refusal),
+            Err(Miss::Torn) => continue,
+            Err(Miss::UnderLock) => return None,
+        };
+        charge_links(outside, question.area);
+        return Some(found);
+    }
+    None
 }
 #[inline(always)]
 fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refusal> {
@@ -223,6 +233,7 @@ fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refus
 }
 #[inline(always)]
 fn look(question: Question) -> Result<&'static Found, Miss> {
+    question.lay_out();
     let entry = question.entry();
     let Question {
         area,
@@ -360,7 +371,7 @@ pub fn shown(mode: Mode, volume: i32) -> u32 {
 }
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
-fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
+pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     let row = inode.row();
     let kind = row.mode().get();
     if before & 1 != 0 || kind.bits() == 0 {

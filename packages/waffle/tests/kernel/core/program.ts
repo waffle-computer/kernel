@@ -12,20 +12,33 @@ import { AT_CWD } from "../world.ts"
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const FS = "runtime_fs"
+const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
+/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "fd_filestat_set_size"],
   [WASI, "path_rename"],
   [WASI, "path_create_directory"],
+  [WASI, "path_readlink"],
+  [FS, "path_truncate"],
   [WASI, "fd_close"],
+  [WASI, "fd_sync"],
+  [WASI, "fd_datasync"],
+  [FS, "sync"],
   [FS, "path_filestat_ext"],
   [FS, "path_open_mode"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
+  [PROC, "sigsuspend"],
+  [PROC, "signal_pending"],
+  [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
+  [PROC, WAIT32],
+  [PROC, WAIT64],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
 ] as const
@@ -38,6 +51,11 @@ const SEEK_OUT = 264
 const TIME = 272
 const TIME_LEFT = 288
 const MASK = 304
+const MASK_BYTES = 8
+const PENDING = 312
+const TAKEN = 320
+const INFO = 328
+const INFO_BYTES = 24
 const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
@@ -51,6 +69,12 @@ const PIECE_BYTES = 8
 /** Where the second path of a call begins. */
 export const SECOND_PATH = BUFFER + 256
 const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
+const NS_PER_SECOND = 1_000_000_000n
+/** As a wait of a program says it. */
+const FOR_EVER = -1n
+/** The memory of a program with threads. */
+export const threadsMemory = (pages = 1): WebAssembly.Memory =>
+  new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
@@ -59,6 +83,8 @@ export class Asleep extends Error {}
 
 export class Program {
   readonly place: Place
+  /** How many calls it may still make before the next look at the clock. */
+  readonly budget: WebAssembly.Global
   /** Runs where the program would sleep. The call goes on when it returns. */
   onPark: () => void = () => {
     throw new Asleep("it waits")
@@ -70,6 +96,7 @@ export class Program {
   ) {
     const { world } = h
     const placement = parkPlacement(world.calls as Calls<Task>, () => this.onPark())
+    this.budget = placement.budget
     const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: pages }
     const core = world.kernel.core as RustCore | undefined
@@ -139,11 +166,26 @@ export class Program {
     return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, bytes, STAT, STAT_BYTES)
   }
   /** Opens a file to read it. `moved` is its descriptor then. */
-  open(path: string, flags = 0): number | undefined {
+  open(path: string, flags = 0, follow = FOLLOW): number | undefined {
     const [at, bytes] = this.path(path)
     const [rights, inheriting] = [BigInt(RIGHT_READ), 0n]
     const how = [flags, rights, inheriting, 0, FILE_MODE, OUT] as const
-    return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, at, bytes, ...how)
+    return this.call(FS, "path_open_mode", AT_CWD, follow, at, bytes, ...how)
+  }
+  /** Goes to a place that is so far from the start, the position or the end. */
+  seek(fd: number, offset: number, whence: Whence): number | undefined {
+    return this.call(WASI, "fd_seek", fd, BigInt(offset), whence, SEEK_OUT)
+  }
+  /** What a link says, or the errno. */
+  readlink(path: string): string | number | undefined {
+    const room = PAGE - BUFFER
+    const args = [AT_CWD, ...this.path(path), BUFFER, room, OUT] as const
+    const errno = this.call(WASI, "path_readlink", ...args)
+    if (errno !== 0) return errno
+    return String.fromCharCode(...this.bytes.subarray(BUFFER, BUFFER + (this.moved ?? 0)))
+  }
+  truncate(path: string, size: number): number | undefined {
+    return this.call(FS, "path_truncate", AT_CWD, ...this.path(path), BigInt(size))
   }
   mkdir(path: string): number | undefined {
     return this.call(WASI, "path_create_directory", AT_CWD, ...this.path(path))
@@ -169,11 +211,55 @@ export class Program {
     this.view.setBigUint64(MASK, set, true)
     return this.call(PROC, "signal_mask", how, MASK, 0)
   }
+  /** Waits for a signal with this mask, or with its own one. */
+  suspend(set?: bigint): number | undefined {
+    this.view.setBigUint64(MASK, set ?? 0n, true)
+    return this.call(PROC, "sigsuspend", MASK, set === undefined ? 0 : MASK_BYTES)
+  }
+  /** The signals that wait, as the program sees them. */
+  pending(): bigint {
+    this.view.setBigUint64(PENDING, -1n, true)
+    this.call(PROC, "signal_pending", PENDING)
+    return this.view.getBigUint64(PENDING, true)
+  }
+  /** Waits for one of these signals, for so many nanoseconds or as long as it takes. */
+  takeSignal(set: bigint, time?: bigint, asksWho = true): number | undefined {
+    this.view.setBigUint64(MASK, set, true)
+    this.view.setBigInt64(TIME, (time ?? 0n) / NS_PER_SECOND, true)
+    this.view.setInt32(TIME + 8, Number((time ?? 0n) % NS_PER_SECOND), true)
+    this.view.setInt32(TAKEN, -1, true)
+    this.bytes.fill(0xff, INFO, INFO + INFO_BYTES)
+    const [info, until] = [asksWho ? INFO : 0, time === undefined ? 0 : TIME]
+    return this.call(PROC, "sigtimedwait", MASK, TAKEN, info, until)
+  }
+  /** What it has told: the signal, its code, who sent it, and the status of that child. */
+  get taken(): readonly number[] {
+    return [TAKEN, INFO, INFO + 4, INFO + 8].map((at) => this.view.getInt32(at, true))
+  }
   read(fd: number): number | undefined {
     return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)
   }
+  readAt(fd: number, position: number): number | undefined {
+    return this.call(WASI, "fd_pread", fd, LIST, this.pieces, BigInt(position), OUT)
+  }
+  resize(fd: number, size: number): number | undefined {
+    return this.call(WASI, "fd_filestat_set_size", fd, BigInt(size))
+  }
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
+  }
+  writeAt(fd: number, position: number): number | undefined {
+    return this.call(WASI, "fd_pwrite", fd, LIST, this.pieces, BigInt(position), OUT)
+  }
+  sync(fd: number): number | undefined {
+    return this.call(WASI, "fd_sync", fd)
+  }
+  datasync(fd: number): number | undefined {
+    return this.call(WASI, "fd_datasync", fd)
+  }
+  /** Its answer is 0, or an errno below that. */
+  syncAll(): number | undefined {
+    return this.call(FS, "sync")
   }
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>
@@ -209,6 +295,24 @@ export class Program {
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  startThread(argument: number): number | undefined {
+    return this.call("wasi", "thread-spawn", argument)
+  }
+  /** Waits until another thread wakes `address`, while the word there is `expected`. The time is in nanoseconds. */
+  waitAt(address: number, expected = 0, timeout = FOR_EVER): number | undefined {
+    return this.call(PROC, WAIT32, address, expected, timeout, 0)
+  }
+  /** The same for 64 bits. */
+  waitAtLong(address: number, expected: bigint, timeout = FOR_EVER): number | undefined {
+    return this.call(PROC, WAIT64, address, expected, timeout, 0)
+  }
+  /** Wakes up to `count` threads that wait there, and answers how many. */
+  wakeAt(address: number, count: number): number {
+    const { beside, seat, wake } = this.place
+    seat.proc = this.task
+    beside?.enter(this.task.slot)
+    return (beside?.wake ?? wake)(address, count, 0)
   }
   /** Milliseconds that the last sleep did not get, or `undefined` when it did not say. */
   get left(): number | undefined {

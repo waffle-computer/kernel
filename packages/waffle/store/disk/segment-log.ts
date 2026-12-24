@@ -112,6 +112,10 @@ export class SegmentLog {
   get isLong(): boolean {
     return this.segments.length > SEGMENTS_MOST
   }
+  /** Once a tree has all that is in the log now, at least one whole segment is free again. */
+  get hasPast(): boolean {
+    return this.segments[0] !== this.here.segment
+  }
   /** The number of the last group. */
   get group(): number {
     return this.here.group
@@ -431,6 +435,25 @@ function highestIn(file: DiskFile, id: LogId, segment: number): number {
   for (let at = 0; at < SEGMENT; at += PAGE)
     highest = Math.max(highest, reader.chunkAt(segment, at)?.[Chunk.GROUP] ?? 0)
   return highest
+}
+
+/**
+ * Does any group in the file have a higher number? For a file without a root record, so nothing tells how to check a chunk.
+ * Each segment of a log begins with a chunk. In an old volume one of those is enough, so a large file is not read from end to end.
+ */
+export const hasGroupAbove = (file: DiskFile, number: number): boolean =>
+  hasChunkAbove(file, number, PAGE) || hasChunkAbove(file, number, SEGMENT)
+
+/** Only the first `bytes` of each segment. */
+function hasChunkAbove(file: DiskFile, number: number, bytes: number): boolean {
+  const words = new Int32Array(bytes / 4)
+  for (let at = 0; at < file.getSize(); at += SEGMENT) {
+    file.read(new Uint8Array(words.buffer), { at })
+    for (let chunk = 0; chunk < words.length; chunk += PAGE_WORDS)
+      if (words[chunk + Chunk.MAGIC] === CHUNK_MAGIC && words[chunk + Chunk.GROUP]! > number)
+        return true
+  }
+  return false
 }
 
 /** The records of a group, or undefined when one of its chunks is missing. */

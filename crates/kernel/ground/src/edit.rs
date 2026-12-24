@@ -22,6 +22,8 @@ pub enum Names {
     Come,
     /// One goes away or moves, so a path that led somewhere may not do so any more.
     Move,
+    /// They stay, but other users may search a directory now, so a path may lead somewhere else for them.
+    Stay,
 }
 /// The bits of `Area::at_end`.
 mod at_end {
@@ -55,9 +57,7 @@ pub fn edit<T, E: Ending>(
         return Err(Refusal::Busy.into());
     };
     let edit = Edit(held.changes());
-    let area = worker.area();
-    area.opened_count().put(0);
-    area.at_end().put(0);
+    edit.begin();
     let result = work(edit);
     match result {
         Err(ending) if ending.takes_back() && edit.has_readers() => held.give_up_with_readers(),
@@ -70,6 +70,23 @@ pub fn edit<T, E: Ending>(
     result
 }
 impl Edit<'_> {
+    /// Nobody waits yet, and nothing is noted for the end.
+    #[inline(always)]
+    fn begin(self) {
+        let area = self.area();
+        area.opened_count().put(0);
+        area.at_end().put(0);
+    }
+    /// The files are whole here, so what came before need not be undone. The lock stays taken.
+    ///
+    /// This is not the one of [`Locked`], which knows nothing of readers: it would forget which files are open, and if the change
+    /// were refused or cut short after that, their readers would wait for good. Here they are let in first. So a file that
+    /// changes once more has to be opened once more.
+    #[inline(always)]
+    pub fn savepoint(self) {
+        self.end();
+        self.begin();
+    }
     #[inline(always)]
     fn area(self) -> &'static Area {
         self.worker().area()
@@ -113,8 +130,8 @@ impl Edit<'_> {
     #[inline(always)]
     pub fn open_names(self, names: Names, one: InodeId, two: InodeId) {
         let (words, seq, other) = (head(), one.row().seq(), two.row().seq());
-        let opens_moved = names == Names::Move && is_even(words.moved());
-        let opens_names = is_even(words.names());
+        let opens_moved = names != Names::Come && is_even(words.moved());
+        let opens_names = names != Names::Stay && is_even(words.names());
         let opens_one = is_even(seq);
         let opens_two = two != one && is_even(other);
         let mut notes = self.notes();
@@ -147,7 +164,7 @@ impl Edit<'_> {
             bump(other);
             self.remember(two);
         }
-        settle(words.names());
+        settle(seq);
     }
     #[inline(always)]
     fn remember(self, inode: InodeId) {
@@ -169,7 +186,7 @@ impl Edit<'_> {
         if self.has_readers() {
             self.let_readers_in(what);
         }
-        self.savepoint();
+        self.0.savepoint();
         if what & at_end::DISK != 0 {
             tell_disk();
         }

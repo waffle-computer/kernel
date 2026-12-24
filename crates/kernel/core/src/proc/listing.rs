@@ -1,11 +1,13 @@
 //! What a directory of `/proc` has in it.
 use super::{About, Subject, shapes};
+use crate::listing::{dirent, file_number, put_head};
 use crate::signals::rows_in_use;
 use abi::Numbered;
-use abi::layout::{FileType, ProcEntry, ProcessState};
+use abi::layout::{Errno, FileType, ProcEntry, ProcessState, mode_flag};
 use ground::Cut;
-use ground::ids::{Fd, Node, ProcId, Slot};
+use ground::ids::{Fd, Node, ProcId, Slot, WorkerId};
 use ground::lock::Quiet;
+use ground::tables::area::STAGE_BYTES;
 use ground::tables::processes::Pid;
 use ground::text::Text;
 
@@ -18,9 +20,62 @@ mod cookie {
 }
 const _: () = assert!(cookie::FIXED + ProcEntry::Fd as u32 <= cookie::NUMBERED);
 
+/// What to list for a directory whose names are worked out.
+#[inline(always)]
+pub fn listed(directory: Node) -> Option<ProcId> {
+    match directory {
+        Node::Computed(file) => Some(file),
+        Node::Stored(root) => {
+            let is_top = root.row().mode().get().has(mode_flag::NAMES_COMPUTED);
+            is_top.then_some(ProcId::TOP)
+        }
+    }
+}
+/// As `list` of `listing.rs`.
+#[inline(always)]
+pub fn list(
+    quiet: Quiet,
+    worker: WorkerId,
+    directory: ProcId,
+    cookie: i64,
+    room: u32,
+) -> Result<u64, Errno> {
+    if Listing::of(quiet, directory).is_none() {
+        return Err(Errno::ENOENT);
+    }
+    let behind = cookie.clamp(0, i32::MAX as i64) as u32;
+    Ok(put_list(quiet, worker, directory, behind, room))
+}
+#[inline(never)]
+fn put_list(quiet: Quiet, worker: WorkerId, directory: ProcId, mut behind: u32, room: u32) -> u64 {
+    let text = Text::begin(worker);
+    let Some(listing) = Listing::of(quiet, directory) else {
+        return 0;
+    };
+    while let Some(item) = listing.next(behind) {
+        let from = text.bytes();
+        text.back_to(from + dirent::NAME);
+        item.say_name(text);
+        let end = text.bytes();
+        // The next step begins with this one, and cuts it if the program has no room for it either.
+        if end > STAGE_BYTES {
+            return (behind as u64) << u32::BITS | from as u64;
+        }
+        let head = text.area().stage().part(from, dirent::NAME);
+        let name_bytes = end - from - dirent::NAME;
+        let file = item.node.map_or(0, file_number);
+        put_head(head, file, item.kind, item.cookie as i64, name_bytes);
+        if end >= room {
+            return room as u64;
+        }
+        behind = item.cookie;
+    }
+    text.bytes() as u64
+}
+
 /// Goes through a directory.
 #[derive(Clone, Copy)]
-pub struct Listing<'held> {
+struct Listing<'held> {
     quiet: Quiet<'held>,
     directory: Subject,
     /// The process that it is about, if it is about one.
@@ -28,11 +83,11 @@ pub struct Listing<'held> {
 }
 /// One of its entries.
 #[derive(Clone, Copy)]
-pub struct Item {
-    pub cookie: u32,
+struct Item {
+    cookie: u32,
     /// Nothing when the directory above is gone.
-    pub node: Option<Node>,
-    pub kind: FileType,
+    node: Option<Node>,
+    kind: FileType,
     name: ItemName,
 }
 #[derive(Clone, Copy)]
@@ -44,7 +99,7 @@ enum ItemName {
 impl<'held> Listing<'held> {
     /// Nothing when the process is gone, or what it has left has no such directory.
     #[inline(always)]
-    pub fn of(quiet: Quiet<'held>, directory: ProcId) -> Option<Listing<'held>> {
+    fn of(quiet: Quiet<'held>, directory: ProcId) -> Option<Listing<'held>> {
         let directory = Subject::of(directory)?;
         if !directory.is_there(quiet) {
             return None;
@@ -57,7 +112,7 @@ impl<'held> Listing<'held> {
     }
     /// The first one behind `behind`, or at the start when that is 0.
     #[inline(always)]
-    pub fn next(self, behind: u32) -> Option<Item> {
+    fn next(self, behind: u32) -> Option<Item> {
         if behind < cookie::ABOVE {
             return Some(self.dots(behind));
         }
@@ -148,7 +203,7 @@ impl Item {
         }
     }
     #[inline(always)]
-    pub fn say_name(self, text: Text) {
+    fn say_name(self, text: Text) {
         match self.name {
             ItemName::Here => text.byte(b'.'),
             ItemName::Above => {

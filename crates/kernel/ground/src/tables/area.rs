@@ -7,7 +7,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, Node, Slot, WorkerId};
+use crate::ids::{InodeId, Node, PageId, Slot, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -32,13 +32,25 @@ row! {
         reply: [Own<i32>; 4] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
-        /// meanwhile.
+        /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
+        /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
+        rest: Own<u32> = REST;
+        /// Where the bytes of a long write begin in the first of its pages, how many JavaScript has copied there, and the page
+        /// where it goes on.
+        held_from: Own<u32> = HELD_FROM;
+        copied: Own<u32> = COPIED;
+        copy_to: Own<OrZero<PageId>> = COPY_TO;
+        /// What the disk Worker has to bring before the last call can be made, see `needs` in the core.
+        need_of: Own<OrZero<InodeId>> = NEED_OF;
+        need_first: Own<i32> = NEED_FIRST;
+        need_count: Own<u32> = NEED_COUNT;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
         linked: Own<u32> = LINKED;
+        /// How many links the path of a call has led through so far, however often a walk begins for it.
+        links: Own<u32> = LINKS;
         /// The texts that a walk goes on with later, the last one first.
         trail: [Waiting; TRAIL as usize] = TRAIL;
         /// The inodes whose readers wait for the change that this Worker makes, and how many, see `edit`.

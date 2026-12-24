@@ -32,17 +32,21 @@ fn subject_of(
     Ok((handle, subject))
 }
 
-/// Up to `bytes` onto the stage, from the position on, which moves. A function of its own, so that `read` stays small.
+/// For `read`: from the position of the open file on, which moves.
+pub const AT_POSITION: f64 = -1.0;
+/// Up to `bytes` onto the stage, from `place` on. A function of its own, so that `read` stays small, and one for both calls, so that
+/// it needs no memory.
 #[inline(never)]
-pub fn read(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
+pub fn read(caller: u32, fd: i32, place: f64, bytes: u32, step: Step) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_text(&mut outside, me, fd, bytes, step).into()
+    read_text(&mut outside, me, fd, place, bytes, step).into()
 }
 #[inline(always)]
 fn read_text(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
+    place: f64,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
@@ -51,7 +55,13 @@ fn read_text(
     lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let (handle, subject) = subject_of(file, |row| row.flags().get().may_read())?;
-        let from = handle.position().get() as u32;
+        let moves = place == AT_POSITION;
+        let place = if moves {
+            handle.position().get()
+        } else {
+            place
+        };
+        let from = place as u32;
         let count = match kept_text(file.row(), handle, from) {
             KeptText::Nothing => {
                 let all = Text::begin(me.worker);
@@ -63,7 +73,9 @@ fn read_text(
         };
         if count > 0 {
             keep(locked, me, file, step);
-            locked.set(handle.position(), (from + count) as f64);
+            if moves {
+                locked.set(handle.position(), (from + count) as f64);
+            }
         }
         Ok(count)
     })

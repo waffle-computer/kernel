@@ -5,6 +5,7 @@
  * A file has a number from `COMPUTED` on, made of the process and what it is about the process. So a handle, a working
  * directory and `st_ino` need nothing else, and a number never means another process later.
  */
+import { sharedNow } from "../../../store/clock.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
@@ -161,7 +162,11 @@ export class Proc implements ComputedFiles {
     }
     return { ino: ROOT_INO, volume: 0 }
   }
-  /** When the root was made, in milliseconds. */
+  /** Milliseconds since the system began. No clock that somebody sets changes that. */
+  get upMs(): number {
+    return Math.max(0, sharedNow() - this.kernel.began)
+  }
+  /** When the root was made, in milliseconds of the wall clock. */
   get booted(): number {
     return Number(nsAt(this.files.w, this.bootedAt)) / NS_PER_MS
   }

@@ -5,6 +5,7 @@
  * The one thread of a process writes its row without the lock, because nobody else does. Whoever makes a process has the lock,
  * and so has each of several threads. A reader takes no lock: the sequence word is odd while the row changes.
  */
+import { sharedNow } from "../../../store/clock.ts"
 import { COMMAND_BASE, COMMAND_WORDS, NONE } from "../combined/kernel/layout.ts"
 
 export enum C {
@@ -30,7 +31,14 @@ export interface Command {
   readonly path: string
   readonly args: string
 }
-const now = (): number => performance.timeOrigin + performance.now()
+/** What a process runs. */
+export interface Runs {
+  readonly path: string
+  /** With a zero after each. */
+  readonly args: Uint8Array
+  /** Where the name of the process comes from, which is the last part. It can be that of a script. */
+  readonly name: string
+}
 
 export class Commands {
   private readonly bytes: Uint8Array
@@ -50,7 +58,7 @@ export class Commands {
   born(parent: number, slot: number, maker = parent): void {
     this.change(slot, (row) => {
       const { words } = this
-      this.f64[(row + C.Started) >> 1] = now()
+      this.f64[(row + C.Started) >> 1] = sharedNow()
       if (parent === NONE) return void words.fill(0, row + C.Name, row + C.Text)
       const from = COMMAND_BASE + parent * COMMAND_WORDS
       const used = C.Text + ((words[from + C.PathBytes]! + words[from + C.ArgumentBytes]! + 3) >> 2)
@@ -61,7 +69,7 @@ export class Commands {
   /** A thread has the name of the one that made it, until somebody gives it another. */
   threadBorn(maker: number, slot: number): void {
     this.change(slot, (row) => {
-      this.f64[(row + C.Started) >> 1] = now()
+      this.f64[(row + C.Started) >> 1] = sharedNow()
       this.nameLike(row, maker)
     })
   }
@@ -70,7 +78,7 @@ export class Commands {
     this.words.copyWithin(row + C.Name, from + C.Name, from + C.PathBytes)
   }
   /** `exec`: another file, and the name of what was asked for, which can be a script. */
-  runs(slot: number, path: string, args: Uint8Array, name = path): void {
+  runs(slot: number, { path, args, name }: Runs): void {
     this.change(slot, (row) => {
       const { words, bytes } = this
       const text = (row + C.Text) * 4

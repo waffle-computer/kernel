@@ -1,18 +1,23 @@
 /** Calls on files, names and descriptors. */
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
+  Change,
   COLD_MAP,
   DiskState,
+  DupFlag,
+  Errno,
   FIRST_VOLUME,
+  FOLLOW,
+  Head,
   InodeField,
   ModeFlag,
   MountField,
+  mountRow,
   PAGE,
   PLACES_LOST_LEAST,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { DupFlag, Errno, FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
+  ROOT_INO,
+  STAT_BYTES,
+} from "../core.ts"
 import { LONG } from "../world.ts"
 import {
   type Cases,
@@ -65,6 +70,19 @@ function writtenInMemory(p: Program): void {
   mountMemory(p)
   open(p, `${MEMORY}/file`, { ...CREATE, mode: 0o666 })
   p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+}
+
+/** Does it while somebody hears of changes to files. Answers how often. */
+function told(p: Program, act: () => void): number {
+  let times = 0
+  p.world.files.witness = {
+    tell: () => {},
+    tellOpen: () => void times++,
+    tellGone: () => {},
+    spread: () => {},
+  }
+  act()
+  return times
 }
 
 export const FILE_CASES: Cases = {
@@ -149,9 +167,8 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_dup", 0, 5, DupFlag.CLOEXEC),
   },
-  "dup what is not open": { notInRust: true, call: (p) => p.call("dup", NOBODY_HAS) },
+  "dup what is not open": { call: (p) => p.call("dup", NOBODY_HAS) },
   "dup to a number that is too high": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => dup2(p, 0, MOST_FDS),
   },
@@ -180,6 +197,14 @@ export const FILE_CASES: Cases = {
     call: (p) => close(p, 0),
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
+  "close the last while somebody watches": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+    },
+    call: (p) => close(p, 0),
+  },
   "close the last of an unlinked file": {
     notInRust: true,
     prepare: (p) => {
@@ -188,7 +213,28 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => close(p, 0),
   },
-  "close the end of a pipe": { notInRust: true, prepare: (p) => pipe(p), call: (p) => close(p, 1) },
+  "close the last while somebody watches files": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+    },
+    call: (p) => told(p, () => close(p, 0)),
+  },
+  "copy a file onto the last of another while somebody watches files": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      open(p, "/etc")
+      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+    },
+    call: (p) => told(p, () => dup2(p, 1, 0)),
+  },
+  "close the end of a pipe": {
+    isInPieces: true,
+    prepare: (p) => pipe(p),
+    call: (p) => close(p, 1),
+  },
   "close what is not open": { call: (p) => close(p, NOBODY_HAS) },
   "read a file": { prepare: (p) => open(p, "/etc/passwd"), call: (p) => p.read(0, 5000) },
   "read a file into several pieces": {
@@ -211,6 +257,10 @@ export const FILE_CASES: Cases = {
     notInRust: true,
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, FAR, 1, 0),
+  },
+  "read without a place for the count": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => p.call("fd_read", 0, 0, 0, FAR),
   },
   // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {
@@ -308,7 +358,6 @@ export const FILE_CASES: Cases = {
   },
   // It makes room for that, so TypeScript asks it.
   "write a file when the disk is full": {
-    notInRust: true,
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
       const { w } = p.world.files
@@ -323,17 +372,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/a", { rights: READ_WRITE })
       p.world.files.w[Head.WATCHED] = Change.WRITTEN
     },
-    call: (p) => {
-      let told = 0
-      p.world.files.witness = {
-        tell: () => {},
-        tellOpen: () => void told++,
-        tellGone: () => {},
-        spread: () => {},
-      }
-      p.write(0, 100)
-      return told
-    },
+    call: (p) => told(p, () => p.write(0, 100)),
   },
   "write a file that is only read": {
     notInRust: true,

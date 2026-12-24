@@ -91,8 +91,8 @@ const stops: Readonly<Record<string, Stop>> = {
   "close the last": { prepare: (h) => void h.open("/open/a"), call: (h) => h.world.five.close(0) },
   "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0), several: AND_FREED },
   // It has no inode. Its number, cut down to the rows of the table, is that of `/home/u`.
-  "close the last of a file in /proc": { prepare: (h) => { h.addProc(); h.open("/home/u"); h.open("/proc/uptime") }, call: (h) => h.world.five.close(1) },
-  "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1) },
+  "close the last of a file in /proc": { prepare: (h) => { h.addProc(); h.open("/home/u"); h.open("/proc/uptime") }, call: (h) => h.world.five.close(1), several: true },
+  "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1), several: true },
   "stat": { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
   "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },
   "block a signal": { call: (h) => h.mask(0, 2n) },
@@ -183,6 +183,8 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
     if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
+    // TypeScript opens a file for a call that names it, and may have ended before it could close that. The page does the same.
+    for (const handle of judge.files.orphansOf(WORKER)) judge.files.close(handle)
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge).concat(look(judge))) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))

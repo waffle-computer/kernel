@@ -1,22 +1,21 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
-use crate::path::{SLASH, Who};
+use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
-use abi::{Answer, Numbered, Refusal, Reply};
+use abi::layout::{Errno, FileKind, Job, VERSION, area, caller};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, open_how};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, Node, Slot, WorkerId};
-use ground::lock::{self, Outside};
+use ground::lock::{Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
-use ground::tables::files::Descriptor;
-use ground::tables::processes::{Process, Signal, SignalSet};
+use ground::tables::files::{Descriptor, File};
+use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
-const AT_CWD: i32 = -2;
-const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
+pub const AT_CWD: i32 = -2;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -53,6 +52,11 @@ impl Caller {
             worker: worker_of(caller),
         }
     }
+    /// The number that says all of this, for a function that isn't inlined.
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.slot.index() | self.worker.index() << caller::SLOT_BITS
+    }
     #[inline(always)]
     pub fn area(self) -> &'static Area {
         self.worker.area()
@@ -67,6 +71,15 @@ impl Caller {
     pub fn descriptor(self, fd: i32) -> Option<Descriptor> {
         Fd::from_program(fd).and_then(|fd| self.place(fd).get())
     }
+    /// The file at `fd`, for a call that does something with it. What `O_PATH` opened is only a name.
+    #[inline(always)]
+    pub fn file(self, fd: i32) -> Result<&'static File, Errno> {
+        let file = self.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        if file.flags().get().is_path_only() {
+            return Err(Errno::EBADF);
+        }
+        Ok(file)
+    }
     #[inline(always)]
     pub fn has_threads(self) -> bool {
         !self.process.threads().is(0)
@@ -76,39 +89,22 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
-    /// The directory where a relative path starts. Another thread may go to another one meanwhile, or put another file at the
-    /// descriptor. Then somebody else gets the rows that this reads, so it reads them again.
-    #[inline(always)]
-    fn start(self, directory: i32) -> Result<Node, Refusal> {
-        loop {
-            let file = self.directory(directory);
-            let found = file.ok_or(Errno::EBADF.into()).and_then(node_of);
-            if !self.has_threads() {
-                return found;
-            }
-            self.area().fence().settle_loads();
-            if self.directory(directory) == file {
-                return found;
-            }
-        }
-    }
     /// The directory that the process works in. Under the lock it stays there.
     #[inline(always)]
-    pub fn works_in(self) -> Result<Node, Refusal> {
-        self.start(AT_CWD)
+    pub fn works_in(self, _: Quiet) -> Result<Node, Refusal> {
+        node_of(self.directory(AT_CWD).ok_or(Errno::EBADF)?)
     }
     #[inline(always)]
-    fn directory(self, directory: i32) -> Option<FileId> {
+    pub fn directory(self, directory: i32) -> Option<FileId> {
         if directory == AT_CWD {
-            return self.process.cwd().load();
+            return self.process.cwd().get();
         }
-        let fd = Fd::from_program(directory)?;
-        self.place(fd).load().map(Descriptor::file)
+        self.descriptor(directory).map(Descriptor::file)
     }
 }
 /// The file of the store or of `/proc` that is open there.
 #[inline(always)]
-fn node_of(file: FileId) -> Result<Node, Refusal> {
+pub fn node_of(file: FileId) -> Result<Node, Refusal> {
     let open = file.row();
     if !is_stored(open.kind().get()) {
         return Err(Errno::ENOTDIR.into());
@@ -117,7 +113,7 @@ fn node_of(file: FileId) -> Result<Node, Refusal> {
     handle.row().node().get().ok_or(Refusal::NotHere)
 }
 #[inline(always)]
-fn worker_of(caller: u32) -> WorkerId {
+pub fn worker_of(caller: u32) -> WorkerId {
     WorkerId::at(caller >> caller::SLOT_BITS)
 }
 /// What is behind an open file, and so what its end does.
@@ -197,13 +193,73 @@ pub struct Given {
     /// Where it starts when it is relative: a descriptor or `AT_CWD`.
     pub directory: i32,
     pub follow: bool,
-    pub bytes: u32,
-    pub path: Head64,
+    bytes: u32,
+    path: Head64,
+    /// It is the second text of a call. Those wait beside the stage, see `Aside`.
+    is_aside: bool,
 }
 impl Given {
-    /// What it asks now. Under the lock it stays so.
     #[inline(always)]
-    pub fn by(self, me: Caller) -> Result<Question, Refusal> {
+    pub fn new(directory: i32, follow: bool, bytes: u32, path: Head64) -> Given {
+        Given {
+            directory,
+            follow,
+            bytes,
+            path,
+            is_aside: false,
+        }
+    }
+    /// Puts its text beside the stage, because a walk along the first path writes on it. Answers how many bytes that are, and what
+    /// finds them there.
+    #[inline(always)]
+    pub fn put_aside(self, area: &Area) -> (u32, Given) {
+        let bytes = self.bytes & !ON_STAGE;
+        if self.bytes > REGISTERS {
+            let text = area.stage().part(area::PATH_BYTES, bytes.min(LONGEST_PATH));
+            area.aside().take(text);
+        } else {
+            self.path.put(area.aside());
+        }
+        let is_aside = true;
+        (bytes, Given { is_aside, ..self })
+    }
+    /// The same with the start of the path, when that is not in registers yet.
+    #[inline(always)]
+    fn loaded(self, me: Caller) -> Given {
+        if self.bytes & ON_STAGE == 0 {
+            return self;
+        }
+        let area = me.area();
+        let from = if self.is_aside {
+            area.aside()
+        } else {
+            area.staged(0)
+        };
+        Given {
+            bytes: self.bytes & !ON_STAGE,
+            path: Head64::at(from),
+            ..self
+        }
+    }
+    /// What it asks. Under the lock nobody changes the directory where it starts.
+    #[inline(always)]
+    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
+        self.loaded(me).asked(me)
+    }
+    /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
+    /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
+    /// because the same row may be there again.
+    #[inline(always)]
+    pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
+        let given = self.loaded(me);
+        if me.has_threads() && !given.is_absolute() {
+            None
+        } else {
+            Some(given.asked(me))
+        }
+    }
+    #[inline(always)]
+    fn asked(self, me: Caller) -> Result<Question, Refusal> {
         if self.bytes == 0 {
             return Err(Errno::ENOENT.into());
         }
@@ -220,19 +276,29 @@ impl Given {
             path: self.path.cut(self.bytes),
         })
     }
-    /// Whether it still starts there, so that nobody else has got that directory's row since.
     #[inline(always)]
-    pub fn starts_at(self, me: Caller, start: Node) -> bool {
-        !me.has_threads() || self.start(me) == Ok(start)
+    fn is_absolute(self) -> bool {
+        u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
     fn start(self, me: Caller) -> Result<Node, Refusal> {
-        if u8x16_extract_lane::<0>(self.path.0) == SLASH {
-            Ok(Node::ROOT)
-        } else {
-            me.start(self.directory)
+        if self.is_absolute() {
+            return Ok(Node::ROOT);
         }
+        node_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
+}
+
+/// A whole call that finds files by their paths. What links on the way have said counts at its end.
+#[inline(always)]
+pub fn with_paths<T: Small>(
+    caller: u32,
+    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let made = make(&mut outside, me);
+    charge_links(&outside, me.area());
+    made.into()
 }
 
 /// Where the fields are, or a negative answer.
@@ -248,16 +314,11 @@ pub extern "C" fn stat_into(
     d: v128,
 ) -> Loaded {
     let (me, mut outside) = begin(caller);
-    let given = Given {
-        directory,
-        follow: follow != 0,
-        bytes,
-        path: Head64(a, b, c, d),
-    };
+    let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
     stat(&mut outside, me, given).into()
 }
 
-/// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
+/// `how` is as [`open_how`] says.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -271,22 +332,20 @@ pub extern "C" fn open(
     c: v128,
     d: v128,
 ) -> Answer {
-    const ACCESS: i32 = 3;
-    const FOLLOW: i32 = 4;
-    const FD_FLAGS_SHIFT: i32 = 8;
     let (me, mut outside) = begin(caller);
     let wanted = Wanted {
         flags,
-        access: how & ACCESS,
-        fd_flags: how >> FD_FLAGS_SHIFT,
+        access: how & open_how::ACCESS,
+        fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
+        is_for_call: how & open_how::FOR_CALL != 0,
     };
-    let given = Given {
+    let given = Given::new(
         directory,
-        follow: how & FOLLOW != 0,
+        how & open_how::FOLLOW != 0,
         bytes,
-        path: Head64(a, b, c, d),
-    };
+        Head64(a, b, c, d),
+    );
     files::open(&mut outside, me, given, wanted).into()
 }
 
@@ -301,7 +360,7 @@ pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i3
     files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
 }
 
-// Signals, and the mask of a thread
+// Signals that a call finds at its end
 
 /// Whether the program has to do something before its call returns: run a signal handler, stop or leave. The part beside it asks
 /// that at the end of every call, so no call here has to think of it.
@@ -321,64 +380,35 @@ pub extern "C" fn is_called(caller: u32) -> bool {
     seems_due && is_due(thread)
 }
 
-/// The mask as it was comes with the answer. A signal that this would uncover is not for here, because what it does
-/// without a handler is still in TypeScript.
-#[unsafe(no_mangle)]
-pub extern "C" fn mask(caller: u32, change: i32, bits: u32) -> Reply {
-    let change = MaskChange::from_number(change);
-    change_mask(Caller::of(caller), change, SignalSet::from_bits(bits))
-        .map(SignalSet::bits)
-        .into()
-}
-/// Without a change it only tells the mask.
-#[inline(always)]
-fn change_mask(
-    me: Caller,
-    change: Option<MaskChange>,
-    signals: SignalSet,
-) -> Result<SignalSet, Refusal> {
-    let mask = me.thread.blocked();
-    let old = mask.get();
-    let next = match change {
-        Some(MaskChange::Block) => old.and(signals),
-        Some(MaskChange::Unblock) => old.without(signals),
-        Some(MaskChange::Set) => signals,
-        None => old,
-    }
-    .without(UNCATCHABLE);
-    if uncovers(me, next) {
-        return Err(Refusal::NotHere);
-    }
-    if next == old {
-        return Ok(old);
-    }
-    // Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its look at
-    // the mask until it has written down what follows: in `pending` or `kill`, or in `shared` or `stopped` of the process. This
-    // stores the mask first and looks then, so one of the two sees the other.
-    mask.without_lock().store(next);
-    let lets_in = !old.without(next).is_empty();
-    let holds_back = !next.without(old).is_empty();
-    if lets_in && uncovers(me, next) || holds_back && is_sending(me) {
-        mask.without_lock().store(old);
-        return Err(Refusal::NotHere);
-    }
-    Ok(old)
-}
 /// Whether something is there that this mask does not hold back, for the thread or for its process.
 #[inline(always)]
-fn uncovers(me: Caller, mask: SignalSet) -> bool {
+pub fn uncovers(me: Caller, mask: SignalSet) -> bool {
     let waiting = me.thread.pending().load().and(me.process.shared().load());
     has_to_stop(me) || !waiting.without(mask).is_empty()
 }
-/// The same for the mask that it has, looked at closely. A signal can also wait because the program is in the middle of something.
+/// The same for the mask that it has, looked at closely. A signal can also wait because the program is in the middle of something,
+/// or for the next program, for which all threads are leaving.
 /// It gets one row and not the whole `Caller`, which would need a stack here.
 #[inline(never)]
 fn is_due(thread: &'static Process) -> bool {
     let process = thread.home().get().row();
+    must_stop(thread, process) || !handled_next(thread, process).is_empty()
+}
+/// The signals whose handlers are due, or will be when the process goes on after a stop.
+#[inline(always)]
+pub fn due(me: Caller) -> SignalSet {
+    handled_next(me.thread, me.process)
+}
+#[inline(always)]
+fn handled_next(thread: &Process, process: &Process) -> SignalSet {
     let waiting = thread.pending().load().and(process.shared().load());
     let caught = waiting.within(process.caught().get());
-    let has_handler = !caught.without(thread.blocked().get()).is_empty();
-    must_stop(thread, process) || has_handler && thread.critical().is(0)
+    let takes_some = thread.critical().is(0) && process.after().is(Job::None);
+    if takes_some {
+        caught.without(thread.blocked().get())
+    } else {
+        SignalSet::NONE
+    }
 }
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {
@@ -387,10 +417,4 @@ fn has_to_stop(me: Caller) -> bool {
 #[inline(always)]
 fn must_stop(thread: &Process, process: &Process) -> bool {
     thread.kill().load().is_some() || process.stopped().load().is_some()
-}
-/// Whether somebody may have looked at the mask before it changed, and end or stop the process for it. The lock comes first:
-/// who has given it back has written `kill` or `stopped` before.
-#[inline(always)]
-fn is_sending(me: Caller) -> bool {
-    lock::is_taken() || has_to_stop(me)
 }

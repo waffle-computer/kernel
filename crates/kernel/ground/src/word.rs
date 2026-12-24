@@ -92,15 +92,20 @@ impl Word<u32> {
     pub(crate) fn set_bits(&self, bits: u32) {
         self.atomic().fetch_or(bits as i32, SeqCst);
     }
+    #[inline(always)]
+    pub(crate) fn clear_bits(&self, bits: u32) {
+        self.atomic().fetch_and(!bits as i32, SeqCst);
+    }
 }
 impl Word<i32> {
     #[inline(always)]
     pub(crate) fn swap(&self, value: i32) -> i32 {
         self.atomic().swap(value, SeqCst)
     }
+    /// Answers what it says then.
     #[inline(always)]
-    pub(crate) fn add_one(&self) {
-        self.atomic().fetch_add(1, SeqCst);
+    pub(crate) fn add_one(&self) -> i32 {
+        self.atomic().fetch_add(1, SeqCst).wrapping_add(1)
     }
     /// Wakes up to `count` of those who sleep on it.
     #[inline(always)]
@@ -171,16 +176,25 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     pub fn store(self, value: T::Written) {
         self.0.store(value);
     }
-    /// Stores `to` if it is `from`.
+    /// Stores `to` if it is `from`, and says whether it was.
     #[inline(always)]
-    pub fn replace(self, from: T::Written, to: T::Written) {
-        self.0.exchange(from, to);
+    pub fn replace(self, from: T::Written, to: T::Written) -> bool {
+        self.0.exchange(from, to)
+    }
+}
+impl<T: Count> WithoutLock<'_, T> {
+    /// Adds so many, and answers what it says then.
+    #[inline(always)]
+    pub fn count(self, more: i32) -> i32 {
+        let before = self.0.raw().atomic().fetch_add(more, SeqCst);
+        before.wrapping_add(more)
     }
 }
 impl WithoutLock<'_, i32> {
+    /// Answers what it says then.
     #[inline(always)]
-    pub fn add_one(self) {
-        self.0.add_one();
+    pub fn add_one(self) -> i32 {
+        self.0.add_one()
     }
     /// The number after the last one that anybody has got here.
     #[inline(always)]

@@ -9,9 +9,11 @@ import { P, ROOT_INO, THREAD_OVER } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
+import { childOf, thread } from "./relatives.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
+import { Watching } from "./watching.ts"
 
 /** More than one step of the module. */
 const LONG = 16384
@@ -231,7 +233,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the program opens", h.world.calls.openProgram(h.task.slot, ROOT_INO, "/bin/tool"), 0)
     f.isWhole(h)
   },
-  "a write threw, and a call with two open directories follows"(f) {
+  "a write threw, and a rename and a short write follow"(f) {
     const h = new Hand(false)
     const program = new Program(h)
     begin(h, program)
@@ -245,6 +247,9 @@ const cases: Readonly<Record<string, Case>> = {
     )
     f.equal("the rename", program.rename(from, "a", to, "moved"), 0)
     f.equal("the file in its new place", h.stat("/open/d/moved"), 0)
+    // The rename has the lock from its look at the directories to its end, so it keeps nothing and lets go of nothing.
+    program.list([BUFFER, 5])
+    f.equal("the short write", program.write(1), 0)
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
@@ -252,11 +257,12 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     begin(h, program)
-    const { files, five } = h.world
-    const fd = h.open("/open/a", { write: true })
-    const { seek } = files
-    files.seek = () => {
-      files.seek = seek
+    const { calls, five } = h.world
+    // For an epoll Rust asks TypeScript.
+    const fd = new Watching(h).create()
+    const { seek } = calls
+    calls.seek = () => {
+      calls.seek = seek
       throw new RangeError("Maximum call stack size exceeded.")
     }
     f.equal(
@@ -353,7 +359,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a read of a pipe threw, and a read of another pipe follows",
   "a write threw, and one that goes out in parts to another pipe follows",
   "a write threw, and the thread starts a program from a file",
-  "a write threw, and a call with two open directories follows",
+  "a write threw, and a rename and a short write follow",
   "a write threw after it had waited, and another process gets the row of its open file",
 ])
 stopClock()

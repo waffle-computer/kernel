@@ -6,8 +6,8 @@
 //! let tries = Tries::new(Handled::Restarts);
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
-use crate::turns::caller;
-use crate::{Here, host, once_free};
+use crate::turns::{self, caller};
+use crate::{Here, disk, host, once_free};
 use abi::layout::step;
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
@@ -20,8 +20,6 @@ mod kernel {
     unsafe extern "C" {
         pub safe fn let_go(caller: u32) -> Answer;
         pub safe fn file_over(caller: u32);
-        pub safe fn left_at(caller: u32) -> f64;
-        pub safe fn go_on_from(caller: u32, position: f64);
         pub safe fn look_at(caller: u32) -> Moment;
         pub safe fn limit(caller: u32) -> Milliseconds;
     }
@@ -51,6 +49,8 @@ pub struct Tries {
     loads: u32,
     /// What there is to do when the call is over, in the bits of `left`.
     left: u32,
+    /// So many bytes of those that it has moved are paid for, see `turns::spend`.
+    paid: u32,
 }
 /// What a call may leave behind when it is over.
 mod left {
@@ -76,6 +76,7 @@ impl Tries {
             is_limited: false,
             loads: 0,
             left: 0,
+            paid: 0,
         }
     }
     /// The call waits no longer than until then, on the clock of `host::now`.
@@ -100,14 +101,28 @@ impl Tries {
         }
         self
     }
-    /// The call has done a part, and that is its answer when a handler has run. A read also ends with it where it would wait. A
-    /// write waits until everything is out.
+    /// The call has moved so many bytes by now and goes on, and they are its answer when a handler has run. A read also ends with
+    /// them where it would wait. A write waits until everything is out. When it is the turn of others they run first.
     #[inline(always)]
-    pub fn has_done_a_part(&mut self) {
-        self.how |= step::LATER;
+    pub fn has_done_a_part(&mut self, bytes: u32) {
         self.handled = Handled::Ends;
+        self.goes_on(bytes);
     }
-
+    /// The same for a call that nothing ends before it is through.
+    #[inline(always)]
+    pub fn goes_on(&mut self, bytes: u32) {
+        self.how |= step::LATER;
+        if turns::is_used_up_by(bytes - self.paid) {
+            self.paid = bytes;
+            turns::give_way();
+        }
+    }
+    /// The call has moved so many bytes in all, and doesn't move more here.
+    #[inline(always)]
+    pub fn spend(&mut self, bytes: u32) {
+        turns::spend(bytes - self.paid);
+        self.paid = bytes;
+    }
     /// What the next try says about itself.
     #[inline(always)]
     pub fn how(&self) -> u32 {
@@ -120,7 +135,7 @@ impl Tries {
             Ok(value) => return Tried::Done(value),
             Err(StopOf::NotYet(seen)) => (seen, self.until),
             Err(StopOf::FromDisk(seen)) if self.may_load() => {
-                return self.wait_for_disk(seen);
+                return self.wait(seen, self.until, Handled::GoesOn);
             }
             Err(StopOf::FromDisk(_)) => return Tried::NotHere,
             Err(StopOf::LookAt(seen)) => (seen, sooner(self.until)),
@@ -134,6 +149,7 @@ impl Tries {
                 host::wait_for_lock();
                 return Tried::Again;
             }
+            Err(StopOf::Refused(RefusalOf::Needs)) => return self.bring(),
             Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
                 return Tried::NotHere;
             }
@@ -153,14 +169,14 @@ impl Tries {
             Err(failure) => Tried::Failed(failure),
         }
     }
-    /// Meanwhile other programs of this Worker run, and their reads leave the position of another file where a later step of this
-    /// call looks for its own.
+    /// Waits for what the disk has to bring. The thread has kept the open file for that.
     #[inline(always)]
-    fn wait_for_disk(&mut self, seen: Seen) -> Tried {
-        let position = kernel::left_at(caller());
-        let tried = self.wait(seen, self.until, Handled::GoesOn);
-        kernel::go_on_from(caller(), position);
-        tried
+    fn bring(&mut self) -> Tried {
+        self.how |= step::AGAIN;
+        self.left |= left::FILE;
+        let asked = self.loads;
+        self.loads += 1;
+        disk::bring(asked).map_or_else(Tried::Failed, |()| Tried::Again)
     }
     /// Whether the call may wait for the disk once more.
     #[inline(always)]
@@ -235,7 +251,7 @@ fn late(until: f64) -> u32 {
 /// The moment when the kernel wants to look again, on the clock of `host::now`, or `until` if that is sooner.
 #[inline(never)]
 fn sooner(until: f64) -> f64 {
-    until.min(kernel::look_at(caller()).0 - host::origin())
+    until.min(host::of_shared(kernel::look_at(caller())))
 }
 /// When a limit is over that begins now, on the same clock.
 #[inline(never)]
