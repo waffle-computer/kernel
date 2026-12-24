@@ -114,7 +114,8 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         Behind::Store => {}
         Behind::Elsewhere => return false,
     }
-    let Some(handle) = row.handle().get() else {
+    // Nor is it for here to tell somebody who watches files.
+    let Some(handle) = row.handle().get().filter(|_| !is_watched()) else {
         return false;
     };
     let inode = handle.row().inode().get();

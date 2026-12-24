@@ -67,6 +67,19 @@ function writtenInMemory(p: Program): void {
   p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
 }
 
+/** Does it while somebody hears of changes to files. Answers how often. */
+function told(p: Program, act: () => void): number {
+  let times = 0
+  p.world.files.witness = {
+    tell: () => {},
+    tellOpen: () => void times++,
+    tellGone: () => {},
+    spread: () => {},
+  }
+  act()
+  return times
+}
+
 export const FILE_CASES: Cases = {
   "open a file": { call: (p) => open(p.as(OWNER), "/home/u/file") },
   "open a file for writing, through links": {
@@ -186,6 +199,23 @@ export const FILE_CASES: Cases = {
       unlink(p, "/home/u/file")
     },
     call: (p) => close(p, 0),
+  },
+  "close the last while somebody watches files": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+    },
+    call: (p) => told(p, () => close(p, 0)),
+  },
+  "copy a file onto the last of another while somebody watches files": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      open(p, "/etc")
+      p.world.files.w[Head.WATCHED] = Change.CLOSED_READER
+    },
+    call: (p) => told(p, () => dup2(p, 1, 0)),
   },
   "close the end of a pipe": {
     isInPieces: true,
@@ -326,17 +356,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/a", { rights: READ_WRITE })
       p.world.files.w[Head.WATCHED] = Change.WRITTEN
     },
-    call: (p) => {
-      let told = 0
-      p.world.files.witness = {
-        tell: () => {},
-        tellOpen: () => void told++,
-        tellGone: () => {},
-        spread: () => {},
-      }
-      p.write(0, 100)
-      return told
-    },
+    call: (p) => told(p, () => p.write(0, 100)),
   },
   "write a file that is only read": {
     notInRust: true,
