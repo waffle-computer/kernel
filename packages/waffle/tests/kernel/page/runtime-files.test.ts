@@ -93,6 +93,15 @@ test("a start names a file that never comes, and nobody waits for it any more", 
   expect(await reasonOf(start)).toMatchObject({ url: never, reason: "unreachable" })
   while (open > 0) await Bun.sleep(1)
 })
+test("what a start does with files that are there, such as compiling them, may take as long as it likes", async () => {
+  const { limitMs } = STARTS.startLimit
+  const start = loading(async (load) => {
+    const right = await load(fetchJson, urlOf("/right.json"))
+    await Bun.sleep(2 * limitMs)
+    return right
+  }, STARTS)
+  expect(await start).toEqual({ is: "right" })
+})
 test("a start that is given up says why, and ends its requests", async () => {
   const waiting = new AbortController()
   const reason = new Error("the page has something better to do")

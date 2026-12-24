@@ -1,5 +1,6 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { CORE_FILE } from "../../../kernel/core/core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
@@ -191,6 +192,22 @@ test("a server that stays silent ends the start before there is any Worker", asy
     cause: { message: "nothing came from the server for 0.04 s" },
   })
   expect([workers, disks]).toEqual([[], []])
+})
+
+test("a core that never comes ends the start too, and leaves no memory behind", async () => {
+  const platform = defaultSharedMemoryPlatform
+  const ledger = new SharedMemoryLedger(platform)
+  const counted = new CountedMemory(ledger.openRuntime(platform))
+  const error = await boot({ counted, core: () => new Promise(() => {}) }).catch(
+    (reason: unknown) => reason,
+  )
+  expect(error).toMatchObject({
+    name: "RuntimeFileError",
+    url: `file:///${CORE_FILE}`,
+    reason: "unreachable",
+  })
+  expect(workers).toEqual([])
+  while (ledger.snapshot().reservedBytes > 0) await Bun.sleep(1)
 })
 
 /** The disk Worker takes its lock, says so, and has it until the test ends it. */

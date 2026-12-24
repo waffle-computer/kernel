@@ -22,10 +22,15 @@ export class StartClock {
   private looks = 0
   private readonly late = Promise.withResolvers<never>()
   private readonly timer: ReturnType<typeof setInterval>
-  /** `from`: what it waits for, as the error says it. */
-  constructor(from: string, { failures = 0, limitMs = START_LIMIT_MS }: StartLimit = {}) {
+  /** `from`: what it waits for, as the error says it. No time passes while `isMissing` says that nothing has to come. */
+  constructor(
+    from: string,
+    { failures = 0, limitMs = START_LIMIT_MS }: StartLimit = {},
+    isMissing = (): boolean => true,
+  ) {
     const allMs = limitMs * 2 ** Math.min(failures, MOST_DOUBLINGS)
     this.timer = setInterval(() => {
+      if (!isMissing()) return this.moved()
       if (++this.looks < LOOKS) return
       this.late.reject(new TookTooLong(`nothing came from ${from} for ${allMs / 1000} s`))
     }, allMs / LOOKS)

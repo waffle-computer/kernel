@@ -57,15 +57,16 @@ const told = (body: Body | null, onPiece: () => void): Body | null =>
 
 /**
  * `work` loads what a start needs, all at the same time if it likes. The browser asks for some files only after others, so all have
- * time for as long as something comes for any of them. When nothing does, the first one that is missing is unreachable.
+ * time for as long as something comes for any of them. When nothing does, the first one that is missing is unreachable. What `work`
+ * does with files that are there, such as compiling them, has no limit.
  */
 export async function loading<T>(
   work: (load: Load) => Promise<T>,
   { signal, startLimit }: { readonly signal?: AbortSignal; readonly startLimit?: StartLimit } = {},
 ): Promise<T> {
   const over = new AbortController()
-  const clock = new StartClock("the server", startLimit)
   const missing = new Set<string>()
+  const clock = new StartClock("the server", startLimit, () => missing.size > 0)
   const load: Load = async (get, path) => {
     missing.add(path)
     const file = await get(path, over.signal, clock.moved)
