@@ -225,6 +225,10 @@ export class VolumeFile implements DiskFile {
   }
 }
 
+/** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
+export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
+  (await findPath(volume, await storage.getDirectory())) !== undefined
+
 async function findPath(volume: string, root: Directory): Promise<string | undefined> {
   const mine = `${volume}.`
   for await (const name of root.keys()) if (name.startsWith(mine)) return name

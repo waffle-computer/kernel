@@ -6,8 +6,8 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../../../../../kernel/late/system-image.ts"
-import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
+import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
@@ -25,6 +25,7 @@ import {
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
 
@@ -95,23 +96,21 @@ export async function fileRuntime({
   if (disk === Disk.NONE) keepInMemory(memory, at, pages)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
-  files.lock.mayPark = kernel.mutex.mayPark = false
+  const { runtime, lastCalls, resolve } = startLater(options)
+  const files = new PageFiles(memory, at, lastCalls)
+  kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
   const others = new Files(memory, at, PAGE_OWNER + 2)
   others.lock.mayPark = false
-  const runtime = createRuntime(options, () =>
-    Promise.resolve({
-      kernel,
-      files,
-      image,
-      watches: () => addedTo(kernel).watches,
-      bring: () => Promise.resolve(-StoreErrno.IO),
-      prepare: () => Promise.resolve(),
-      stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
-    }),
-  )
+  resolve({
+    kernel,
+    files,
+    image,
+    watches: () => addedTo(kernel).watches,
+    bring: () => Promise.resolve(-StoreErrno.IO),
+    stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
+  })
   return {
     runtime,
     filesystem: runtime.filesystem,

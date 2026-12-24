@@ -41,7 +41,9 @@ export interface ProgramPackage {
   readonly packages?: readonly ProgramPackage[]
   /** Release what the package prepared itself, such as a standard library on the filesystem.
    * Runs once per installation, after its markers are gone and every process that loaded or
-   * launched one of its programs has physically stopped. */
+   * launched one of its programs has physically stopped. It may use files. The end of the runtime
+   * waits for it, however long it takes, and keeps the storage and the page until then. So a wait
+   * for something outside, such as a server, needs a time limit of its own. */
   readonly dispose?: () => Promise<void>
 }
 

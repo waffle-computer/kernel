@@ -15,6 +15,7 @@ import late from "../suites/late.ts"
 import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
+import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
 import pageStore from "../../page/store/suite.ts"
 import programs from "../suites/programs.ts"
@@ -54,6 +55,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   sleepers,
   compare,
   "page-calls": pageCalls,
+  "page-life": pageLife,
   speed,
   "runner-check": runnerCheck,
 }

@@ -1,7 +1,12 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
-import { Head, PAGE, SharedStore } from "../core.ts"
-import { System } from "../../../kernel/page/system.ts"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { Head, kernelLayout, newMemory, PAGE, SharedStore } from "../core.ts"
+import { makeVouched } from "../../../kernel/late/vouched.ts"
+import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import { Errno } from "../../../vfs/errno.ts"
+import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
@@ -86,14 +91,18 @@ test(
   PATIENT_MS,
 )
 
-test("a page without a volume that is given up while its disk Worker starts makes no other one", async () => {
-  const locks = new PlayedLocks()
-  const booting = System.boot({ locks, pages: PAGES })
+/** A page without a volume that needs its disk Worker, which has not answered yet. */
+async function needingWorker(options: SystemOptions = {}): Promise<System> {
+  const booting = System.boot({ locks: new PlayedLocks(), pages: PAGES, ...options })
   while (workers.length === 0) await Bun.sleep(1)
   workers[0]!.onmessage!({ data: { ready: true } })
   const system = await booting
   system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
   while (workers.length === 1) await Bun.sleep(1)
+  return system
+}
+test("a page without a volume that is given up while its disk Worker starts makes no other one", async () => {
+  const system = await needingWorker()
   const stopped = system.stop()
   await Bun.sleep(QUIET_MS)
   // It says so because the lock of the page is free.
@@ -101,6 +110,73 @@ test("a page without a volume that is given up while its disk Worker starts make
   await stopped
   await Bun.sleep(QUIET_MS)
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+})
+const SAID = "it could not begin"
+test.each([
+  // Nobody has its lock here, as if it had ended right after that.
+  ["has ended", { ready: 0, lostSince: undefined }, "The files in memory are lost"],
+  ["can't start", { trouble: { errno: Errno.EIO, message: SAID } }, SAID],
+])("a page without a volume hears that its disk Worker %s", async (_, answer, message) => {
+  const told: unknown[] = []
+  const system = await needingWorker({ onError: (error) => told.push(error) })
+  workers[1]!.onmessage!({ data: answer })
+  await system.diskLost
+  expect(told.map(String).join()).toContain(message)
+  expect(system.files.isLost).toBe(true)
+  await system.stop()
+  expect(told).toHaveLength(1)
+})
+
+const DASH = { id: "dash", path: "/usr/bin/dash", aliases: [] }
+const DASH_BYTES = 5000
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
+/** Memory for the tables, and `more` bytes for the programs. */
+function memoryFor(more: number) {
+  const tables = newMemory(kernelLayout()).byteLength + makeVouched().byteLength
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(tables + more),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
+  const ledger = new SharedMemoryLedger(platform)
+  const reserved = (): number => ledger.snapshot().reservedBytes
+  return { counted: () => new CountedMemory(ledger.openRuntime(platform)), reserved }
+}
+test("a start without memory for its programs gives back what it had for the tables, so the next one is refused for the same", async () => {
+  const fetches = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (url: unknown) =>
+        String(url).endsWith("manifest.json")
+          ? Response.json({ programs: [DASH] })
+          : new Response(new Uint8Array(DASH_BYTES)),
+      { preconnect: () => {} },
+    ),
+  )
+  const { counted, reserved } = memoryFor(DASH_BYTES - 1)
+  const starting = (): Promise<unknown> =>
+    System.boot({ locks: new PlayedLocks(), counted: counted() }).catch((error: unknown) => error)
+  for (let start = 0; start < 2; start++) {
+    expect(await starting()).toBeInstanceOf(SharedMemoryAdmissionError)
+    // Not much later: what nobody knows any more is given back too, whenever the engine finds it.
+    await Bun.sleep(QUIET_MS)
+    expect(reserved()).toBe(0)
+  }
+  fetches.mockRestore()
+})
+test("a start that ends before the browser gave the page its lock leaves none", async () => {
+  const slowMs = 5
+  const locks = new PlayedLocks(slowMs)
+  const { counted, reserved } = memoryFor(0)
+  const stop = new AbortController()
+  const booting = System.boot({ locks, counted: counted(), signal: stop.signal }).catch(String)
+  await until(() => reserved() > 0)
+  stop.abort("not now")
+  expect(await booting).toBe("not now")
+  await until(() => reserved() === 0)
+  await Bun.sleep(4 * slowMs)
+  expect(Array.from(locks.held)).toEqual([])
 })
 
 test("a Worker that asks for the tool for `fork` while it is being ended starts no download", async () => {

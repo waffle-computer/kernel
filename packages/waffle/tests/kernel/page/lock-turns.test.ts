@@ -15,8 +15,12 @@ import {
   newMemory,
 } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
-import { PageWatches, type WatchBatch } from "../../../kernel/page/page-watch.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import type { WatchBatch } from "../../../kernel/page/watch-batch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
+import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
+import { NO_END } from "./api/start-later.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
 
 const HANG_MS = 20_000
@@ -55,8 +59,8 @@ function pageStore() {
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const page = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
-  files.lock.mayPark = page.mutex.mayPark = false
+  const files = new PageFiles(memory, at, NO_END)
+  page.mutex.mayPark = false
   page.handles = files
   const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const worker = new Kernel(memory, at, 0)
@@ -64,6 +68,7 @@ function pageStore() {
   worker.handles = theirs
   return { page, files, words, worker, theirs }
 }
+const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0
 test.each<[what: string, use: (files: Files) => Promise<unknown>]>([
@@ -132,7 +137,7 @@ test("a page whose file call throws doesn't wait for the lock any more", async (
   expect(pageWaits(words)).toBe(false)
 })
 type Stop = () => Promise<void>
-test.each<[what: string, listen: (page: Kernel, files: Files) => Promise<Stop>]>([
+test.each<[what: string, listen: (page: Kernel, files: PageFiles) => Promise<Stop>]>([
   [
     "connections",
     async (page) => {
@@ -189,6 +194,36 @@ test("a page that failed to take its file events asks for the lock again when it
   while (!["one", "two"].every((name) => heard.includes(name))) await Bun.sleep(1)
   await leave()
   watches.stop()
+})
+test("file events that can't be taken while the lock is free are reported, and the next look has them", async () => {
+  const { page, files, worker, theirs } = pageStore()
+  watchesFor(worker, theirs)
+  const thrown = Promise.withResolvers<unknown>()
+  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
+  const tables = watchesFor(page, files)
+  const watches = new PageWatches(page, files, tables)
+  const heard = Promise.withResolvers<WatchBatch>()
+  const leave = await watches.watch("/", { onBatch: heard.resolve })
+  const take = spyOn(tables, "takeFor").mockImplementationOnce(() => {
+    throw new Error("the tables' own")
+  })
+  expect(theirs.open(ROOT_INO, "/one", OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+  expect(String(await thrown.promise)).toContain("the tables' own")
+  expect((await heard.promise).events.map(({ name }) => name)).toContain("one")
+  take.mockRestore()
+  report.mockRestore()
+  await leave()
+  watches.stop()
+})
+test("a watch that is still being opened when all are stopped looks out for nothing", async () => {
+  const { page, files, words, worker } = pageStore()
+  const watches = new PageWatches(page, files, watchesFor(page, files))
+  worker.lock()
+  const opening = watches.watch("/", { onBatch: () => {} }).catch(errnoIn)
+  while (!pageWaits(words)) await Bun.sleep(1)
+  watches.stop()
+  worker.commit()
+  expect(await opening).toBe(Errno.ECANCELED)
 })
 test("a watcher that throws while the lock is free keeps nothing from the others, nor from itself later", async () => {
   const { page, files, worker, theirs } = pageStore()
