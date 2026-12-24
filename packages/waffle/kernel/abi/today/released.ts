@@ -16,7 +16,7 @@ import {
   ENOENT,
   ENOSYS,
   FT_FILE,
-  type Guest,
+  type GuestMemory,
   WaitId,
   WaitOption,
 } from "../wire.ts"
@@ -39,7 +39,7 @@ enum Ended {
 
 export function releasedImports<P>(
   seat: Seat<P>,
-  guest: Guest,
+  guest: GuestMemory,
   calls: Calls<P>,
 ): { blocking: Record<string, BlockingImport>; plain: Record<string, AnyImport> } {
   const child = new ChildEvent()
@@ -64,10 +64,11 @@ export function releasedImports<P>(
     subscription >>>= 0
     out >>>= 0
     if (count !== 1) return -ENOSYS
-    if (!guest.holds(subscription, POLL_BYTES) || !guest.holds(out, POLL_BYTES)) return -EFAULT
+    const asked = guest.take(subscription, POLL_BYTES)
+    if (!asked || !guest.holds(out, POLL_BYTES)) return -EFAULT
     const { view } = guest
-    const kind: PollKind = view.getUint32(subscription, true)
-    const id = view.getUint32(subscription + 4, true)
+    const kind: PollKind = asked.getUint32(0, true)
+    const id = asked.getUint32(4, true)
     if (kind !== PollKind.JOB && kind !== PollKind.CHILD_START) return -ENOSYS
     if (kind === PollKind.JOB && wait(id, WaitOption.NOWAIT) === BLOCK) return BLOCK
     view.setUint32(out, kind, true)

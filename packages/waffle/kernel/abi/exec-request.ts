@@ -17,7 +17,8 @@ import {
   ENAMETOOLONG,
   ENOENT,
   ENOSYS,
-  type Guest,
+  Gathered,
+  type GuestMemory,
   PATH_MAX,
   writeByteString,
 } from "./wire.ts"
@@ -55,134 +56,118 @@ export const MAX_STRINGS = 0x200000
 /** One more would be a list that leads back to itself. */
 const MAX_ACTIONS = 0x10000
 
-/** Where a list is put together. It holds nothing between two calls. */
-let scratch = new Uint8Array(4096)
+/** Where a list is put together. */
+const scratch = new Gathered()
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
 
-/** Copy the string at `ptr` with its NUL, at most `limit` bytes, to `at` in `scratch`. Answers where it ends there, or a negative errno. */
-function copyString(memory: Uint8Array, ptr: number, at: number, limit = MAX_STRING): number {
-  let into = scratch
-  const end = Math.min(memory.length, ptr + limit)
-  for (let from = ptr; from < end; from++) {
-    if (at === into.length) {
-      into = new Uint8Array(at * 2)
-      into.set(scratch)
-      scratch = into
-    }
-    const byte = memory[from]!
-    into[at++] = byte
-    if (byte === 0) return at
-  }
-  return ptr + limit > memory.length ? -EFAULT : -E2BIG
-}
 /** Copy a list of strings that ends with a null pointer. `room` is what it may take up. */
-function copyStrings(guest: Guest, list: number, room: number): StringBlock | number {
+function copyStrings(guest: GuestMemory, list: number, room: number): StringBlock | number {
   if (list === 0) return NO_STRINGS
-  const { bytes, view } = guest
-  let at = 0
-  let count = 0
-  for (let entry = list; ; entry += POINTER_BYTES) {
-    if (!guest.holds(entry, POINTER_BYTES)) return -EFAULT
-    const ptr = view.getUint32(entry, true)
-    if (ptr === 0) return { bytes: scratch.slice(0, at), count }
-    at = copyString(bytes, ptr, at)
-    if (at < 0) return at
-    count++
-    if (sizeOf(at, count) > room) return -E2BIG
+  const pointers = guest.pointers(list, MAX_STRINGS / POINTER_BYTES)
+  if (typeof pointers === "number") return pointers
+  scratch.empty()
+  const left = room - pointers.length * POINTER_BYTES
+  for (const pointer of pointers) {
+    const errno = guest.addString(scratch, pointer, MAX_STRING)
+    if (errno < 0) return errno
+    if (scratch.length > left) return -E2BIG
   }
+  return { bytes: scratch.bytes.slice(0, scratch.length), count: pointers.length }
 }
-const sizeOf = (bytes: number, count: number): number => bytes + count * POINTER_BYTES
+const sizeOf = ({ bytes, count }: StringBlock): number => bytes.length + count * POINTER_BYTES
 
 /** The string at `ptr` as a byte string of less than `limit` bytes, which is at most `MAX_STRING`. */
-function text(guest: Guest, ptr: number, limit: number): string | number {
+function text(guest: GuestMemory, ptr: number, limit: number): string | number {
   if (ptr === 0) return -EFAULT
-  const end = copyString(guest.bytes, ptr, 0, limit)
-  if (end === -E2BIG) return -ENAMETOOLONG
-  return end < 0 ? end : byteString(scratch, 0, end - 1)
+  scratch.empty()
+  const errno = guest.addString(scratch, ptr, limit)
+  if (errno === -E2BIG) return -ENAMETOOLONG
+  return errno < 0 ? errno : byteString(scratch.bytes, 0, scratch.length - 1)
 }
 
-export function readExec(guest: Guest, at: number, size: number): ExecRequest | number {
+export function readExec(guest: GuestMemory, at: number, size: number): ExecRequest | number {
   if (size !== ExecField.BYTES) return -EINVAL
-  if (!guest.holds(at, size)) return -EFAULT
-  return execAt(guest, at)
+  const record = guest.take(at, size)
+  return record ? execOf(guest, record) : -EFAULT
 }
-function execAt(guest: Guest, at: number): ExecRequest | number {
-  const { view } = guest
-  const executable = text(guest, view.getUint32(at + ExecField.PATH, true), PATH_MAX)
+function execOf(guest: GuestMemory, record: DataView): ExecRequest | number {
+  const executable = text(guest, record.getUint32(ExecField.PATH, true), PATH_MAX)
   if (typeof executable === "number") return executable
   if (executable === "") return -ENOENT
-  const argv = copyStrings(guest, view.getUint32(at + ExecField.ARGV, true), MAX_STRINGS)
+  const argv = copyStrings(guest, record.getUint32(ExecField.ARGV, true), MAX_STRINGS)
   if (typeof argv === "number") return argv
   const environ = copyStrings(
     guest,
-    view.getUint32(at + ExecField.ENVP, true),
-    MAX_STRINGS - sizeOf(argv.bytes.length, argv.count),
+    record.getUint32(ExecField.ENVP, true),
+    MAX_STRINGS - sizeOf(argv),
   )
   if (typeof environ === "number") return environ
   return { executable, argv, environ }
 }
 
-export function readSpawn(guest: Guest, at: number, size: number): SpawnRequest | number {
+export function readSpawn(guest: GuestMemory, at: number, size: number): SpawnRequest | number {
   if (size !== SpawnField.BYTES) return -EINVAL
-  if (!guest.holds(at, size)) return -EFAULT
-  const { view } = guest
-  const exec = execAt(guest, at)
+  const record = guest.take(at, size)
+  if (!record) return -EFAULT
+  const exec = execOf(guest, record)
   if (typeof exec === "number") return exec
-  const list = view.getUint32(at + SpawnField.SEARCH, true)
+  const list = record.getUint32(SpawnField.SEARCH, true)
   const search = list === 0 ? undefined : text(guest, list, MAX_STRING)
   if (typeof search === "number") return search
-  const fileActions = readActions(guest, view.getUint32(at + SpawnField.ACTIONS, true))
+  const fileActions = readActions(guest, record.getUint32(SpawnField.ACTIONS, true))
   if (typeof fileActions === "number") return fileActions
-  const mask = view.getUint32(at + SpawnField.MASK, true)
-  const defaults = view.getUint32(at + SpawnField.DEFAULT, true)
-  if (!guest.holds(mask, 8) || !guest.holds(defaults, 8)) return -EFAULT
+  const mask = record.getUint32(SpawnField.MASK, true)
+  const defaults = record.getUint32(SpawnField.DEFAULT, true)
+  const [masked, defaulted] = [guest.take(mask, 8), guest.take(defaults, 8)]
+  if (!masked || !defaulted) return -EFAULT
   return {
     ...exec,
     search,
     fileActions,
-    signalMask: mask === 0 ? undefined : view.getBigUint64(mask, true),
-    signalDefault: defaults === 0 ? 0n : view.getBigUint64(defaults, true),
+    signalMask: mask === 0 ? undefined : masked.getBigUint64(0, true),
+    signalDefault: defaults === 0 ? 0n : defaulted.getBigUint64(0, true),
   }
 }
 /** libc keeps the newest action first. Their paths take up no more than a list of arguments may. */
-function readActions(guest: Guest, newest: number): readonly FileAction[] | number {
+function readActions(guest: GuestMemory, newest: number): readonly FileAction[] | number {
   const actions: FileAction[] = []
   let room = MAX_STRINGS
-  for (let at = newest; at !== 0; at = guest.view.getUint32(at + ActionField.NEXT, true)) {
-    if (!guest.holds(at, ActionField.PATH)) return -EFAULT
-    const action = readAction(guest, at)
+  for (let at = newest; at !== 0;) {
+    const record = guest.take(at, ActionField.PATH)
+    if (!record) return -EFAULT
+    const action = readAction(guest, record, at + ActionField.PATH)
     if (typeof action === "number") return action
     if ("path" in action) room -= action.path.length
     if (room < 0 || actions.push(action) > MAX_ACTIONS) return -E2BIG
+    at = record.getUint32(ActionField.NEXT, true)
   }
   actions.reverse()
   return actions
 }
-function readAction(guest: Guest, at: number): FileAction | number {
-  const { view } = guest
-  const kind: FileActionKind = view.getInt32(at + ActionField.KIND, true)
-  const fd = view.getInt32(at + ActionField.FD, true)
+function readAction(guest: GuestMemory, record: DataView, pathAt: number): FileAction | number {
+  const kind: FileActionKind = record.getInt32(ActionField.KIND, true)
+  const fd = record.getInt32(ActionField.FD, true)
   switch (kind) {
     case FileActionKind.CLOSE:
     case FileActionKind.CLOSEFROM:
     case FileActionKind.FCHDIR:
       return { kind, fd }
     case FileActionKind.DUP2:
-      return { kind, fd, source: view.getInt32(at + ActionField.SOURCE, true) }
+      return { kind, fd, source: record.getInt32(ActionField.SOURCE, true) }
     case FileActionKind.CHDIR: {
-      const path = text(guest, at + ActionField.PATH, PATH_MAX)
+      const path = text(guest, pathAt, PATH_MAX)
       return typeof path === "number" ? path : { kind, path }
     }
     case FileActionKind.OPEN: {
-      const path = text(guest, at + ActionField.PATH, PATH_MAX)
+      const path = text(guest, pathAt, PATH_MAX)
       if (typeof path === "number") return path
       return {
         kind,
         fd,
         path,
-        oflags: view.getInt32(at + ActionField.OFLAGS, true),
-        mode: view.getUint32(at + ActionField.MODE, true) & 0xffff,
+        oflags: record.getInt32(ActionField.OFLAGS, true),
+        mode: record.getUint32(ActionField.MODE, true) & 0xffff,
       }
     }
     default:
