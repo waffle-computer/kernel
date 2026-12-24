@@ -80,7 +80,8 @@ test("another thread is woken for the second of two signals that the handler of 
   taker.kernel.changeMask(taker.slot, MaskChange.Block, bits(USR1, USR2))
   taker.kernel.critical(taker.slot, -1)
   expect(wakesOf(all, sleeper)).not.toBe(before)
-  expect([first, sleeper.kernel.claimSignal(sleeper.slot)].sort()).toEqual([USR1, USR2].sort())
+  const taken = [first, sleeper.kernel.claimSignal(sleeper.slot)]
+  expect(new Set(taken)).toEqual(new Set([USR1, USR2]))
 })
 test("nobody is woken when a thread blocks a signal that has not come", () => {
   const all = caught()
