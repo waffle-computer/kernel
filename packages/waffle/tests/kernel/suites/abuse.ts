@@ -86,6 +86,9 @@ async function outside(page: KernelPage): Promise<string> {
     if (ran.out !== out)
       wrong.push(`${script.slice(-60)} should print ${JSON.stringify(out)}: ${JSON.stringify(ran)}`)
   }
+  // The Workers keep a few small instances. Whoever gives back more than it had takes the sum below zero.
+  const held = await page.call<number>("memoryHeld")
+  if (held < 0) wrong.push(`programs have ${held} pages`)
   return wrong.concat(await page.call<readonly string[]>("pageAudit")).join("\n")
 }
 async function afterwards(page: KernelPage): Promise<string> {
