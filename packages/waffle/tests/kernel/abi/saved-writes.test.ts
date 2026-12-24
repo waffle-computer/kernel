@@ -102,9 +102,16 @@ test("fd_pwrite waits like fd_write, and one that writes nothing does not wait",
   expect(once()).toBe(0)
   expect(scene.told()).toBe(LENGTH)
   expect(call(write, scene.open(PLAIN, 0))).toBe(0)
-  // There is something to save, and it is not of this write.
-  expect(call(write, fd, 0)).toBe(0)
-  expect(scene.told()).toBe(0)
+  // There is something to save, and it is not of these writes.
+  const nothing = (written: () => number): void => {
+    scene.begin()
+    expect(written()).toBe(0)
+    expect(scene.told()).toBe(0)
+  }
+  nothing(() => call(write, fd, 0))
+  scene.world.guest.view.setUint32(IOVS + 4, 0, true)
+  nothing(() => call(write, fd))
+  nothing(once)
 })
 
 test("the program hears why its bytes could not be saved, and the next write is a new one", () => {
