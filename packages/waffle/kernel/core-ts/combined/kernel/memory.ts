@@ -47,10 +47,10 @@ export function kernelLayout({ processes = 128, pipes = 1024, blocks = 96, pages
   const store = layoutOf({ ...LAB_SIZES, pages, inodes: rows, dentries: rows * 2, loads: FIRST_PROCESS_LOAD + processes }, (blockBytes + blocks * BLOCK_BYTES) / WORD_BYTES)
   return { ...store, processes, pipes, blocks, maskWords: Math.min(MASK_WORDS, Math.ceil(processes / BITS)), ringBytes, blockBytes }
 }
-/** With it the system begins. The page makes it, and all Workers for programs take their clock from the page. */
-export function newMemory(at: KernelLayout): SharedArrayBuffer {
-  const memory = new SharedArrayBuffer(at.base * WORD_BYTES + at.bytes)
+export const beganIn = (memory: SharedArrayBuffer): Float64Array => new Float64Array(memory, G.Began * WORD_BYTES, 1)
+/** With its memory the system begins. The page makes that, and all Workers for programs take their clock from the page. */
+export function begin(memory: SharedArrayBuffer): SharedArrayBuffer {
   beganIn(memory)[0] = sharedNow()
   return memory
 }
-export const beganIn = (memory: SharedArrayBuffer): Float64Array => new Float64Array(memory, G.Began * WORD_BYTES, 1)
+export const newMemory = (at: KernelLayout): SharedArrayBuffer => begin(new SharedArrayBuffer(at.base * WORD_BYTES + at.bytes))

@@ -1,7 +1,9 @@
 /** A Worker counts its time as the page does, whatever its browser says about when it began. */
 import { afterEach, expect, test } from "bun:test"
 import { sharedNow } from "../../../store/clock.ts"
+import { newTables } from "../../../kernel/core/tables.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
+import { beganIn, kernelLayout, newMemory } from "../core.ts"
 import { SKEW_MS } from "./skew.ts"
 
 const CLOSE_MS = 0.2
@@ -38,4 +40,18 @@ test(
     expect(mostAnswers).toBe(1)
   },
   SLOW_MS,
+)
+
+const MEMORIES = {
+  TypeScript: newMemory,
+  Rust: (at) => newTables(at).buffer as SharedArrayBuffer,
+} satisfies Record<string, typeof newMemory>
+test.each(Object.entries(MEMORIES))(
+  "the memory for the core in %s says when its system began",
+  (_, make) => {
+    const before = sharedNow()
+    const [began] = beganIn(make(kernelLayout()))
+    expect(began).toBeGreaterThanOrEqual(before)
+    expect(began).toBeLessThanOrEqual(sharedNow())
+  },
 )
