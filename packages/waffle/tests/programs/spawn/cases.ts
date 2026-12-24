@@ -5,6 +5,11 @@ const NO_PLACES = "the C library of the released programs refuses to ask for a g
 
 const OLD_EXECVP = "execvp of the released programs says ENOENT when the last entry of PATH is a file"
 
+const NO_FLAG_AT_ANOTHER_NUMBER =
+  "close-on-exec at another number than the opened one closes the file for the child"
+
+const NO_SCRIPT = "posix_spawnp starts no script, and says ENOENT when the last entry of PATH is a file"
+
 const SEARCHES = lines(
   "PATH=none:good tool: good/tool",
   "PATH=file:good tool: good/tool",
@@ -52,6 +57,7 @@ const cases: readonly Case[] = [
       "close-on-exec at the first free number: closed",
       "status 0",
     ),
+    fails: { today: NO_FLAG_AT_ANOTHER_NUMBER },
   },
   {
     name: "a child begins in the group or the session that is asked for",
@@ -75,6 +81,7 @@ const cases: readonly Case[] = [
     name: "posix_spawnp says what the search along PATH came to",
     script: "search spawnp; echo status $?",
     out: SEARCHES,
+    fails: { today: NO_SCRIPT },
   },
   {
     name: "execvp says what the search along PATH came to",
