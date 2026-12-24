@@ -523,6 +523,25 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("once more", heardOf(), 0)
     f.isWhole(h)
   },
+  "a thread that is missing in the list of its process ends"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const child = childOf(h, h.task)
+    const second = thread(h, child, true)
+    kernel.setProc(child.slot, P.NextThread, 0)
+    let threw = false
+    try {
+      kernel.end(second, THREAD_OVER)
+    } catch {
+      threw = true
+    }
+    f.isTrue("its end throws, and nobody looks for it for ever", threw)
+    kernel.setProc(child.slot, P.NextThread, second + 1)
+    f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
+    kernel.end(second, THREAD_OVER)
+    f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
+    f.isWhole(h)
+  },
   "the end of a child stops a program that runs"(f) {
     const h = new Hand(false)
     const { kernel } = h.world

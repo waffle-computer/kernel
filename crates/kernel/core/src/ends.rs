@@ -178,6 +178,8 @@ fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), Lives::In(me.worker()));
+    // What follows closes files, and that can send the process a signal. It must not end once more in the middle of this.
+    me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));
 }
 /// The row stays, because it is also the one of the process.
@@ -194,11 +196,12 @@ fn drop_thread(me: Locked, slot: Slot) {
     let home = row.home().get();
     let process = home.row();
     me.add(process.cpu_past(), row.cpu().get() as i32);
-    let before =
-        threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)));
-    if let Some(before) = before {
-        me.set(before.row().next_thread(), row.next_thread().get());
-    }
+    let Some(before) =
+        threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
+    else {
+        ground::trap();
+    };
+    me.set(before.row().next_thread(), row.next_thread().get());
     me.add(process.threads(), -1);
     unqueue(me, row);
     me.set(row.job(), Job::None);
