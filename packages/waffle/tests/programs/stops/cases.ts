@@ -26,11 +26,12 @@ const whats = Object.values(What)
 const stopped = Object.entries(WHERE).flatMap(([where, { of, threads }]) =>
   whats.flatMap((what) =>
     Object.entries(SIGNALS).map(([signal, name]): Case => {
-      const isLong = what === What.Fill || what === What.Copy
+      // For threads `interrupt-bulk.test.ts` counts the pieces, and `interrupt_differential.rs` holds the tool to the same.
+      const isTimed = !threads && (what === What.Fill || what === What.Copy)
       return {
         name: `${name} ends ${NAMES[what]}${of}`,
         script: `stop ${where} ${what} ${signal}`,
-        out: lines(`ended by ${signal}`, ...(isLong ? ["soon"] : [])),
+        out: lines(`ended by ${signal}`, ...(isTimed ? ["soon"] : [])),
         limitMs: LIMIT_MS,
         threads,
       }
