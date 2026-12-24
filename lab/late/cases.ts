@@ -93,8 +93,11 @@ export type Case = readonly [name: string, prepare: (shelf: Shelf) => unknown, s
 const LOOK_MS = 20
 const LONG = "0123456789abcde\n".repeat(200_000)
 const HELLO = "hello\n"
-/** The same program with an empty custom section "x" at its end, so that it is no copy of one that the page has. */
-const changed = (program: Uint8Array): Uint8Array => Uint8Array.of(...program, 0, 2, 1, 0x78)
+/** A program that only ends, `(memory (export "memory") 1) (func (export "_start"))`, and no copy of one that the page has. */
+const STRANGER = Uint8Array.from(
+  atob("AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAAKBAECAAs="),
+  (letter) => letter.charCodeAt(0),
+)
 const file = (shelf: Shelf): Promise<number> => shelf.file("/work/a", HELLO)
 const slowly = async (shelf: Shelf): Promise<void> => {
   shelf.delayMs = SLOW_MS
@@ -161,9 +164,9 @@ export const CASES: readonly Case[] = [
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],
   ["posix_spawn of a program that nobody knows", async (s) => {
-    await s.file("/work/a", changed(await s.machine.program("cat")), 0o755)
+    await s.file("/work/a", STRANGER, 0o755)
     await s.file("/work/in", HELLO)
-  }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],
+  }, "late spawn ./a once in; ls", { out: "ended 0\na\nin\nonce\n", asked: ["1", "2"] }],
   ["posix_spawn gets no file", async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO), "late spawn /usr/bin/cat once in; echo $?", { out: "I/O error\n1\n", asked: ["1"] }],
   ["the parent ends in posix_spawn", async (s) => {
     s.firstMs = STOPPED_MS
