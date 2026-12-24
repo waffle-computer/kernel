@@ -37,7 +37,7 @@ import {
 } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
 import { chooseCore } from "./version.ts"
-import { Talker, onWaits, handles, interrupt, isInRust, two, kept, keptToo } from "./talker.ts"
+import { Talker, onWakes, handles, interrupt, isInRust, two, kept, keptToo } from "./talker.ts"
 
 const LITTLE = 100
 const STAGE_BYTES = 8192
@@ -70,12 +70,21 @@ function beforeStep({ world: { files } }: Hand, step: number, act: () => void): 
   files.meanwhile = count
 }
 
+/** A listener whose queue has no more room. */
+function fullListener(talker: Talker): number {
+  const listener = talker.listener(inet(PORT))
+  const connects = (): number | undefined =>
+    talker.connect(talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK), inet(PORT))
+  while (connects() === 0);
+  return listener
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "accept waits for a connection and tells whose it is"(f) {
     const [h, server, client] = two(f)
     const listener = server.listener(inet(PORT))
     let fd = 0
-    const waits = onWaits(server, () => {
+    const waits = onWakes(server, () => {
       f.isTrue("the thread keeps no file while it waits", kept(h) !== 0)
       fd = client.socket()
       f.equal("connect", client.connect(fd, inet(PORT)), 0)
@@ -91,6 +100,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the accepted one doesn't wait", server.receive(accepted), Errno.AGAIN)
     f.isWhole(h)
     isInRust(f, h, "socket", "bind", "listen", "accept4", "connect", "getsockname", "getpeername")
+  },
+  "whoever accepts a local connection learns the process that made it"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const listener = server.listener(unix("\0there"))
+    const client = anotherProcess(server)
+    const fd = client.socket(Domain.UNIX)
+    f.equal("connect", client.connect(fd, unix("\0there")), 0)
+    f.equal("accept", server.accept(listener), 0)
+    const { pid } = client.program.by!
+    f.equal("the process", server.option(server.told, SocketOption.PEERCRED), pid)
+    f.isWhole(h)
   },
   "accept gives up after its time limit"(f) {
     const h = new Hand(false)
@@ -128,20 +149,21 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "connect waits for room at a listener that is full"(f) {
     const [h, client, server] = two(f)
-    const listener = server.listener(inet(PORT))
-    while (
-      client.connect(
-        client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK),
-        inet(PORT),
-      ) === 0
-    );
-    const waits = onWaits(client, () => f.equal("accept", server.accept(listener), 0))
+    const listener = fullListener(server)
+    const waits = onWakes(client, () => f.equal("accept", server.accept(listener), 0))
     const fd = client.socket()
     f.equal("connect", client.connect(fd, inet(PORT)), 0)
     f.equal("waits", waits(), 1)
     f.equal("connect once more", client.connect(fd, inet(PORT)), NetErrno.ISCONN)
     f.isWhole(h)
     isInRust(f, h, "connect", "accept4")
+  },
+  "the end of a full listener refuses who waits for room"(f) {
+    const [h, client, server] = two(f)
+    const listener = fullListener(server)
+    onWakes(client, () => f.equal("close", server.program.close(listener), 0))
+    f.equal("connect", client.connect(client.socket(), inet(PORT)), NetErrno.CONNREFUSED)
+    f.isWhole(h)
   },
   "nobody listens there"(f) {
     const h = new Hand(false)
@@ -159,6 +181,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the next connect", client.connect(quick, inet(PORT)), NetErrno.CONNABORTED)
     f.equal("and the one after it", client.connect(quick, inet(PORT)), NetErrno.INPROGRESS)
     f.equal("which hears why", client.connect(quick, inet(PORT)), NetErrno.CONNREFUSED)
+    const ended = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    f.equal("another one", client.connect(ended, inet(PORT)), NetErrno.INPROGRESS)
+    f.equal("shutdown", client.net("shutdown", ended, Shut.WRITE), NetErrno.NOTCONN)
+    f.equal("a connect after that", client.connect(ended, inet(PORT)), Errno.INVAL)
     f.equal("another computer", client.connect(client.socket(), FAR), NetErrno.NETUNREACH)
     f.isWhole(h)
     isInRust(f, h, "connect", "getsockopt")
@@ -176,10 +202,10 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("accept of the gateway", gate.accept(listener), 0)
       f.equal("settle", sockets.settle(fileOf(gate.told), errno), 0)
     }
-    onWaits(client, accepted(0))
+    onWakes(client, accepted(0))
     f.equal("connect", client.connect(there, FAR), 0)
     f.equal("its peer", client.name(there, "getpeername"), FAR.join())
-    onWaits(client, accepted(NetErrno.CONNREFUSED))
+    onWakes(client, accepted(NetErrno.CONNREFUSED))
     f.equal("connect that is refused", client.connect(refused, FAR), NetErrno.CONNREFUSED)
     client.program.onPark = () => {
       throw new Asleep("it may not wait")
@@ -225,7 +251,7 @@ const cases: Readonly<Record<string, Case>> = {
     talker.limit(one, SocketOption.RCVTIMEO, LONG_MS)
     const handled = handles(talker, Signal.INT, RAN_AND_RESTARTS)
     const until: number[] = []
-    onWaits(talker, () => {
+    onWakes(talker, () => {
       until.push(h.task.deadline - performance.now())
       interrupt(h)
     })
@@ -240,7 +266,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, reader, writer] = two(f)
     const [one, other] = reader.pair()
     let handled = handles(reader, Signal.INT, RAN_AND_RESTARTS)
-    onWaits(
+    onWakes(
       reader,
       () => interrupt(h),
       () => f.equal("send", writer.send(other, ONE), 0),
@@ -248,7 +274,7 @@ const cases: Readonly<Record<string, Case>> = {
     reader.receives(one, ONE, LITTLE)
     f.equal("handlers that ran", handled(), 1)
     handled = handles(reader, Signal.INT, RAN)
-    onWaits(reader, () => interrupt(h))
+    onWakes(reader, () => interrupt(h))
     f.equal("receive", reader.receive(one), Errno.INTR)
     f.equal("handlers that ran then", handled(), 1)
     f.equal("a file that the thread still keeps", kept(h), 0)
@@ -259,11 +285,11 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, reader, writer] = two(f)
     const [one, other] = reader.pair()
     const sends = (): void => f.equal("send", writer.send(other, ONE, STAGE_BYTES), 0)
-    const waits = onWaits(reader, sends, sends, sends)
+    const waits = onWakes(reader, sends, sends, sends)
     reader.receives(one, ONE, 2.5 * STAGE_BYTES, Message.WAITALL)
     f.equal("waits", waits(), 3)
     f.equal("a file that the thread still keeps", kept(h), 0)
-    onWaits(reader, () => f.equal("shutdown", writer.net("shutdown", other, Shut.WRITE), 0))
+    onWakes(reader, () => f.equal("shutdown", writer.net("shutdown", other, Shut.WRITE), 0))
     reader.receives(one, ONE, STAGE_BYTES / 2, Message.WAITALL, STAGE_BYTES)
     reader.receives(one, ONE, 0, Message.WAITALL, STAGE_BYTES)
     f.isWhole(h)
@@ -363,7 +389,7 @@ const cases: Readonly<Record<string, Case>> = {
     writer.program.onPark = () => {}
     f.equal("send until the limit", writer.send(one, ONE), Errno.AGAIN)
     writer.limit(one, SocketOption.SNDTIMEO, 0)
-    onWaits(writer, () => reader.receives(other, ONE, PIPE_BYTES))
+    onWakes(writer, () => reader.receives(other, ONE, PIPE_BYTES))
     f.equal("send that waits for room", writer.send(one, TWO), 0)
     reader.receives(other, TWO, LITTLE)
     f.isWhole(h)
@@ -376,7 +402,7 @@ const cases: Readonly<Record<string, Case>> = {
     ) as [number, number]
     reader.bind(one, inet(PORT))
     for (const bytes of [LITTLE, 0, STAGE_BYTES, STAGE_BYTES + 1, LONGEST_DATAGRAM]) {
-      onWaits(reader, () => {
+      onWakes(reader, () => {
         f.equal(`send of ${bytes}`, writer.sendTo(other, inet(PORT), ONE, bytes), 0)
         f.equal(`send of ${bytes}, how many`, writer.told, bytes)
       })
@@ -443,7 +469,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", writer.connect(fd, inet(PORT)), 0)
     f.equal("accept", reader.accept(listener), 0)
     const accepted = reader.told
-    onWaits(reader, () => f.equal("shutdown", writer.net("shutdown", fd, Shut.WRITE), 0))
+    onWakes(reader, () => f.equal("shutdown", writer.net("shutdown", fd, Shut.WRITE), 0))
     reader.receives(accepted, ONE, 0)
     f.equal("send back", reader.send(accepted, TWO), 0)
     writer.receives(fd, TWO, LITTLE)
@@ -465,7 +491,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", reader.connect(fd, inet(PORT)), 0)
     f.equal("send", writer.send(fd, ONE), 0)
     reader.receives(fd, ONE, LITTLE)
-    onWaits(reader, () => writer.must("shutdown", fd, Shut.READ))
+    onWakes(reader, () => writer.must("shutdown", fd, Shut.READ))
     reader.receives(fd, ONE, 0, 0, LITTLE)
     f.equal("the address", reader.address, "")
     f.isWhole(h)
@@ -476,7 +502,7 @@ const cases: Readonly<Record<string, Case>> = {
     const listener = server.listener(inet(PORT))
     const fd = client.socket()
     f.equal("connect", client.connect(fd, inet(PORT)), 0)
-    onWaits(client, () => f.equal("close", server.program.close(listener), 0))
+    onWakes(client, () => f.equal("close", server.program.close(listener), 0))
     f.equal("receive", client.receive(fd), NetErrno.CONNRESET)
     f.equal("the next one", client.receive(fd), 0)
     f.isWhole(h)
@@ -530,7 +556,7 @@ const cases: Readonly<Record<string, Case>> = {
       asked: Asked,
       act: () => number | undefined,
     ): void => {
-      const waits = onWaits(waiter, () => f.equal(what, act(), 0))
+      const waits = onWakes(waiter, () => f.equal(what, act(), 0))
       f.equal(`poll until ${what}`, program.poll(asked), 0)
       f.equal(`poll until ${what}, the answers`, program.heard, want)
       f.equal(`poll until ${what}, waits`, waits(), 1)

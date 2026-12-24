@@ -16,13 +16,13 @@ import {
 } from "../../../kernel/abi/socket-wire.ts"
 import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, P } from "../core.ts"
+import { Errno } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
 import { Asleep } from "./program.ts"
 import { inet, inet6, LENGTH, putAddress, putRoom, unix, VALUE } from "./socket-steps.ts"
-import { isInRust, onWaits, Talker, two } from "./talker.ts"
+import { isInRust, onWaits, onWakes, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const [PORT, OTHER_PORT] = [5000, 5001] as const
@@ -41,6 +41,22 @@ function bindErrno(talker: Talker, fd: number, address: Uint8Array): number | un
 function sharesPort(talker: Talker, fd: number): void {
   talker.program.view.setInt32(VALUE, 1, true)
   talker.must("setsockopt", fd, OptionLevel.SOCKET, SocketOption.REUSEADDR, VALUE, 4)
+}
+
+/** A listener and a client that both have a name. The last call told the socket that was taken. */
+function connected(talker: Talker): {
+  readonly listener: number
+  readonly client: number
+  readonly there: Uint8Array
+  readonly here: Uint8Array
+} {
+  const [there, here] = [unix("\0there"), unix("\0here")]
+  const listener = talker.listener(there)
+  const client = talker.socket(Domain.UNIX)
+  talker.bind(client, here)
+  talker.f.equal("connect", talker.connect(client, there), 0)
+  talker.f.equal("accept", talker.accept(listener), 0)
+  return { listener, client, there, here }
 }
 
 const cases: Cases = {
@@ -94,12 +110,7 @@ const cases: Cases = {
   "a connection keeps the name that its side has, and one that was taken has none of its own"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const [there, here] = [unix("\0there"), unix("\0here")]
-    const listener = talker.listener(there)
-    const client = talker.socket(Domain.UNIX)
-    talker.bind(client, here)
-    f.equal("connect", talker.connect(client, there), 0)
-    f.equal("accept", talker.accept(listener), 0)
+    const { listener, there, here } = connected(talker)
     f.equal(
       "the name of the client",
       bindErrno(talker, talker.socket(Domain.UNIX), here),
@@ -133,15 +144,8 @@ const cases: Cases = {
     const [h, client, server] = two(f)
     const listener = server.listener(HERE, 0)
     f.equal("the one that has room", client.connect(client.socket(), HERE), 0)
-    const { kernel } = h.world
-    let wakes = 0
-    onWaits(client, () => {
-      const before = kernel.proc(h.task.slot, P.Wake)
-      server.must("listen", listener, 4)
-      wakes = kernel.proc(h.task.slot, P.Wake) - before
-    })
+    onWakes(client, () => server.must("listen", listener, 4))
     f.equal("one that waits", client.connect(client.socket(), HERE), 0)
-    f.isTrue("nobody woke it", wakes !== 0)
     f.isWhole(h)
   },
   "a call waits as long as its socket said when the wait began"(f) {
@@ -171,7 +175,7 @@ const cases: Cases = {
     f.equal("connect", client.connect(fd, HERE), 0)
     f.equal("accept", server.accept(listener), 0)
     const taken = server.told
-    onWaits(client, () => server.program.close(taken))
+    onWakes(client, () => server.program.close(taken))
     f.equal("send", client.send(fd, ONE, 100_000, Message.NOSIGNAL), 0)
     f.equal("how much went", client.told, 65_536)
     f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), NetErrno.CONNRESET)
@@ -212,12 +216,7 @@ const cases: Cases = {
   "each side of a local connection knows the name of the other"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    const [there, here] = [unix("\0there"), unix("\0here")]
-    const listener = talker.listener(there)
-    const client = talker.socket(Domain.UNIX)
-    talker.bind(client, here)
-    f.equal("connect", talker.connect(client, there), 0)
-    f.equal("accept", talker.accept(listener), 0)
+    const { client, there, here } = connected(talker)
     f.equal("who came", talker.address, here.join())
     f.equal("the name of the client", talker.name(talker.told, "getpeername"), here.join())
     f.equal("the name of the server", talker.name(client, "getpeername"), there.join())

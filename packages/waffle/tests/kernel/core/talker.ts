@@ -132,6 +132,18 @@ export function onWaits({ program }: Talker, ...acts: readonly (() => void)[]): 
   }
   return () => waits
 }
+/** The same, and each of `acts` has to wake the program. */
+export function onWakes(talker: Talker, ...acts: readonly (() => void)[]): () => number {
+  const { f, h, program } = talker
+  const { kernel } = h.world
+  const waking = acts.map((act, index) => () => {
+    const { slot } = program.by ?? h.task
+    const before = kernel.proc(slot, P.Wake)
+    act()
+    f.isTrue(`nobody ended wait ${index + 1}`, kernel.proc(slot, P.Wake) !== before)
+  })
+  return onWaits(talker, ...waking)
+}
 export function handles({ h, program }: Talker, signal: Signal, answer: number): () => number {
   const { kernel } = h.world
   kernel.dispose(h.task.slot, signal, Disposition.Handle, false)

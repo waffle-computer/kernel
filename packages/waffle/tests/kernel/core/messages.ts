@@ -4,7 +4,7 @@
  */
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { bridgeAlone } from "./files.ts"
+import { bridgeAlone, withTheRest } from "./files.ts"
 
 const FD = 3
 const STAGE_BYTES = 8192
@@ -184,7 +184,7 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
     slow: { "runtime_net.recvfrom": () => SAID_ELSEWHERE },
     turns: { budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET) },
   } as unknown as Imports
-  const { exports } = new WebAssembly.Instance(module, withTheRest(offered))
+  const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
   view.setUint32(LENGTH, 8, true)
   const [from, args] = {
     sendto: ["runtime_net", [FD, BUFFER, LARGE, 0, 0, 0, OUT]],
@@ -202,16 +202,6 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
   }
   if (port !== undefined) equal("whose it is", view.getUint32(NAME + 4, true), port)
   return wrong
-}
-/** Everything else that the module wants does nothing. */
-function withTheRest(offered: Imports): Imports {
-  const all: Imports = {}
-  for (const { module: from, name, kind } of WebAssembly.Module.imports(module)) {
-    const found = offered[from]?.[name]
-    if (!found && kind !== "function") throw new Error(`${from}.${name} is a ${kind}`)
-    all[from] = { ...all[from], [name]: found ?? ((() => 0) as unknown as WebAssembly.ImportValue) }
-  }
-  return all
 }
 
 let failed = 0
