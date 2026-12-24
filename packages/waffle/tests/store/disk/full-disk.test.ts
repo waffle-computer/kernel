@@ -95,7 +95,7 @@ test.each(Object.entries(FULL_DEVICES))(
     const full = new FullFile()
     full.say = say
     await longFull(function* (day, file) {
-      expect(day.w[Head.SYNC_ERRNO]).toBe(errno)
+      expect(day.unsaved.at(-1)).toBe(errno)
       expect(day.store.unlink(ROOT_INO, "/old")).toBe(0)
       file.isDiskFull = false
       yield QUIET_MS + 1
