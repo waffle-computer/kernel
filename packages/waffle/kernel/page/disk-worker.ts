@@ -6,7 +6,7 @@ import { holdLife } from "../../store/disk/disk-watch.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
-import type { FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import type { FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 import { openOwn, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
@@ -17,7 +17,11 @@ export type { DiskSetup } from "./disk-messages.ts"
 const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
-addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup>) => void serve(data))
+const going = Promise.withResolvers<void>()
+addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup | GoAhead>) => {
+  if ("goAhead" in data) going.resolve()
+  else void serve(data)
+})
 async function serve(setup: OwnDiskSetup): Promise<void> {
   const { memory, at, name, life, pageLock, checkpointAt, places, patience, bell } = setup
   let kernel: Kernel | undefined
@@ -26,7 +30,9 @@ async function serve(setup: OwnDiskSetup): Promise<void> {
     const tables = new Kernel(memory, at, DISK_OWNER, bell)
     kernel = tables
     await holdLife(life)
+    post({ here: true })
     const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
+    await going.promise
     const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     const file = new ToldFile(
       opened,

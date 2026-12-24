@@ -1,6 +1,6 @@
 /** The pages that suites open, and how each is built. A run builds each one once, before its first browser starts. */
 import { cp } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import type { BunPlugin } from "bun"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
@@ -76,6 +76,11 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   [Site.Package]: () => SHIPPED,
 }
 
+/** A page of these sites gets this in a file of its own, as from a build that splits an app. */
+const LATER: Partial<Record<Site, string>> = {
+  [Site.Calls]: join(PACKAGE, "kernel/page/own/machine.ts"),
+}
+
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
 const MODULES = "core"
@@ -97,7 +102,11 @@ export async function buildSite(
   // This one tries both cores, and its suites bring the modules.
   const getsRust = modules !== undefined && site !== Site.Core
   const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
-  await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name), define)))
+  const laterIn = (name: string): string | undefined =>
+    name === "page.js" ? LATER[site] : undefined
+  await Promise.all(
+    entries.map(([name, source]) => bundle(source, join(out, name), define, laterIn(name))),
+  )
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
   if (!getsRust) return
   await copyCore(join(out, MODULES), modules)
@@ -124,18 +133,26 @@ const testsInPage: BunPlugin = {
     build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
   },
 }
+/** With `later` there are more files than `to`, beside it. `later` keeps its name. */
 async function bundle(
   source: string,
   to: string,
   define: Readonly<Record<string, string>>,
+  later?: string,
 ): Promise<void> {
   const built = await Bun.build({
-    entrypoints: [source],
+    entrypoints: later ? [source, later] : [source],
+    splitting: later !== undefined,
+    naming: { entry: "[name].js" },
     target: "browser",
     format: "esm",
     plugins: [receipts, testsInPage],
     define,
   })
   if (!built.success) throw new AggregateError(built.logs, `cannot build ${source}`)
-  await Bun.write(to, built.outputs[0]!)
+  const first = `${basename(source, ".ts")}.js`
+  for (const output of built.outputs) {
+    const name = basename(output.path)
+    await Bun.write(name === first ? to : join(dirname(to), name), output)
+  }
 }

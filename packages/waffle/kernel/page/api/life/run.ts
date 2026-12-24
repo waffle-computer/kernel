@@ -8,10 +8,11 @@ import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
 import { CountedMemory } from "../../counted-memory.ts"
-import { unlessAborted } from "../../own/aborts.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
 import { Supplies } from "../../own/supplies.ts"
+import { loading } from "../../runtime-files.ts"
+import type { StartLimit } from "../../start-limit.ts"
 import { vouchForAll } from "../catalog/receipts.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import type { LifePlan } from "./options.ts"
@@ -33,8 +34,9 @@ export interface Surroundings {
   readonly onError: (error: unknown) => void
   /** Lets another runtime have the page. */
   readonly leavePage: () => void
-  /** Only a test has its own. */
+  /** Only a test has its own ones. */
   readonly load?: LoadFurnished
+  readonly startLimit?: StartLimit
 }
 /** Starts it. What it answers is there at once, and `page.started` says how the start went. */
 export function live(
@@ -83,20 +85,24 @@ interface Beginning extends Pick<Page, "life" | "ending" | "supplies"> {
 }
 async function begin(
   options: RuntimeOptions,
-  { start, onError, load = loadFurnished }: Surroundings,
+  { start, onError, load = loadFurnished, startLimit }: Surroundings,
   { life, ending, parking, supplies }: Beginning,
 ): Promise<Started> {
   try {
     life.signal.throwIfAborted()
     // Beside what starts the Workers, so that nobody waits for one after the other.
-    const loading = load()
+    const rest = load()
     // It counts once it is waited for.
-    loading.catch(() => {})
+    rest.catch(() => {})
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, ending, async () => {
       vouchForAll(machine.image, life.plan.receipts)
-      const { furnished } = await unlessAborted(loading, life.signal)
+      // The browser doesn't say which file it waits for, so the error names this one, which has asked.
+      const { furnished } = await loading((get) => get(() => rest, import.meta.url), {
+        signal: life.signal,
+        startLimit,
+      })
       return furnished(machine, life)
     })
     life.tellStage(Stage.Ready)
