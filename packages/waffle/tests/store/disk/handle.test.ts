@@ -1561,6 +1561,46 @@ test.each(MEANINGS)(
   },
 )
 
+test("a sync that is being saved when the sign of a clear comes is not done", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    const done = w[Head.SYNC_DONE]
+    // The program would go on at once. Here it can look only once the disk has ended, and then hears of that instead.
+    let doneWhileUnsure: number | undefined
+    spyOn(file, "flush").mockImplementationOnce(() => {
+      tellSite(w, SiteState.UNSURE)
+      setTimeout(() => {
+        doneWhileUnsure = w[Head.SYNC_DONE]
+        tellSite(w, SiteState.CLEARED)
+      }, PAGE_LOOKS_MS)
+    })
+    put(store, "/a", 2)
+    yield* sync(system, -Errno.IO)
+    expect(doneWhileUnsure).toBe(done)
+  })
+  expect(how).toContain("cleared")
+})
+
+test("a sign of a clear also ends the syncs that were done while the page had no time", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    expect(yield* isAnswered(system, () => put(store, "/before", 1))).toBe(true)
+    tellSite(w, SiteState.UNSURE)
+    expect(yield* isAnswered(system, () => put(store, "/after", 2))).toBe(false)
+    expect(file.isBusy).toBe(true)
+    tellSite(w, SiteState.KEPT)
+    file.isBusy = false
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/after")).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+})
+
 test("programs read from the disk while the page looks into a sign of a clear", async () => {
   const how = await run(new EndingFile(new MemoryFile()), function* (system) {
     const { w } = system
