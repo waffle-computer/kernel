@@ -61,13 +61,10 @@ pub fn at_path(quiet: Quiet, caller: u32, bytes: u32) -> Packed<Result<SocketId,
 fn find_file(quiet: Quiet, me: Caller, bytes: u32) -> Result<SocketId, Refusal> {
     let question = path_of(me, put_aside(me, bytes)).by(me)?;
     let file = find(quiet, question)?.row();
-    let mode = file.mode().get();
-    if !question.who.may(file, mode, may::WRITE) {
+    if !question.who.may(file, file.mode().get(), may::WRITE) {
         return Err(Errno::EACCES.into());
     }
-    if !mode.is(FileType::Socket) {
-        return Err(Errno::ECONNREFUSED.into());
-    }
+    // No other file ever gets this number, so whatever else has a word here is refused too.
     SocketId::from_word(file.aux().get())
         .filter(|socket| socket.row().inode().is(number_of(file)))
         .ok_or(Errno::ECONNREFUSED.into())
