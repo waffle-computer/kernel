@@ -5,8 +5,15 @@ export const hexOf = (source: Int32Array): string =>
     byte.toString(16).padStart(2, "0"),
   ).join("")
 
-/** The other way round, for a hash that a build has written down. */
-export const wordsOf = (hex: string): Int32Array => new Int32Array(Uint8Array.fromHex(hex).buffer)
+const HEX = 16
+/** Two of them write a byte. */
+const DIGITS = 2
+/** The other way round, for a hash that a build has written down. Not every project that uses these types knows `Uint8Array.fromHex`. */
+export function wordsOf(hex: string): Int32Array {
+  const byteAt = (_: unknown, at: number): number =>
+    Number.parseInt(hex.slice(at * DIGITS, (at + 1) * DIGITS), HEX)
+  return new Int32Array(Uint8Array.from({ length: hex.length / DIGITS }, byteAt).buffer)
+}
 
 /** `bytes` may be shared, which the browser's own hash does not take. */
 export async function sourceOf(bytes: Uint8Array): Promise<Int32Array> {
