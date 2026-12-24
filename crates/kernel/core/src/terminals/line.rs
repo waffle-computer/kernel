@@ -422,24 +422,32 @@ fn is_killed(line: Edit, byte: u8, echoes: bool) -> bool {
     if typed(line.line()) == 0 {
         return true;
     }
-    if echoes {
-        let settings = line.settings();
-        let ends_line = has(settings.local().get(), local_flag::ECHOK);
-        let more = if ends_line {
-            output_length(settings.output().get(), LF, 0)
-        } else {
-            0
-        };
-        let is_shown = has_echoed(line, byte, byte == LF, more);
-        if !is_shown && !has_muted(line) {
-            return false;
-        }
-        if is_shown && ends_line {
-            emit(line, LF);
-        }
+    if echoes && !has_shown_killed(line, byte) && !has_muted(line) {
+        return false;
     }
     shorten(line, 0);
     true
+}
+/// The line goes off the screen, or it stays there behind the key, and the next one begins below it.
+#[inline(always)]
+fn has_shown_killed(line: Edit, byte: u8) -> bool {
+    const WIPES: i32 = local_flag::ECHOE | local_flag::ECHOK | local_flag::ECHOKE;
+    let settings = line.settings();
+    let local = settings.local().get();
+    if local & WIPES == WIPES {
+        return has_shown_erased(line, 0);
+    }
+    let ends_line = has(local, local_flag::ECHOK);
+    let more = if ends_line {
+        output_length(settings.output().get(), LF, 0)
+    } else {
+        0
+    };
+    let is_shown = has_echoed(line, byte, byte == LF, more);
+    if is_shown && ends_line {
+        emit(line, LF);
+    }
+    is_shown
 }
 #[inline(always)]
 fn is_erased(line: Edit, byte: u8, echoes: bool, is_word: bool) -> bool {

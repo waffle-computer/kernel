@@ -95,6 +95,8 @@ const TAB_STOP = 8
 const ECHO_BYTES = 256
 /** Turns a control character into the letter that stands for it, and DEL into `?`. */
 const CARET_BIT = 0x40
+/** With all of these the kill key takes the line off the screen. */
+const WIPES = Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOKE
 const ERASED_COLUMN = 3
 const SEVEN_BITS = 0x7f
 
@@ -425,15 +427,18 @@ export class Line {
   }
   private kill(byte: number, echo: boolean): boolean {
     if (this.typed === 0) return true
-    if (echo) {
-      const newline = (this.lflag & Lflag.ECHOK) !== 0
-      const reserve = newline ? this.outputLength(Ascii.LF, 0) : 0
-      const sent = this.tryEcho(byte, byte === Ascii.LF, false, reserve)
-      if (!sent && !this.mute()) return false
-      if (sent && newline) this.emit(Ascii.LF)
-    }
+    if (echo && !this.showKilled(byte) && !this.mute()) return false
     this.shorten(0)
     return true
+  }
+  /** The line goes off the screen, or it stays there behind the key, and the next one begins below it. */
+  private showKilled(byte: number): boolean {
+    if ((this.lflag & WIPES) === WIPES) return this.showErased(0)
+    const newline = (this.lflag & Lflag.ECHOK) !== 0
+    const reserve = newline ? this.outputLength(Ascii.LF, 0) : 0
+    const sent = this.tryEcho(byte, byte === Ascii.LF, false, reserve)
+    if (sent && newline) this.emit(Ascii.LF)
+    return sent
   }
   private erase(byte: number, echo: boolean, word: boolean): boolean {
     const start = this.eraseStart(word)

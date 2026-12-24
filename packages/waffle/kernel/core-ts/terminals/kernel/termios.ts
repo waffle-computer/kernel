@@ -48,6 +48,7 @@ export enum Lflag {
   NOFLSH = 0o200,
   TOSTOP = 0o400,
   ECHOCTL = 0o1000,
+  ECHOKE = 0o4000,
   IEXTEN = 0o100000,
 }
 /** Words of `struct termios`. The control characters follow the byte `c_line`. */
@@ -105,7 +106,7 @@ export function defaultTermios(): Int32Array {
   words[TermiosWord.IFLAG] = Iflag.ICRNL | Iflag.IMAXBEL | Iflag.IUTF8
   words[TermiosWord.OFLAG] = Oflag.OPOST | Oflag.ONLCR
   words[TermiosWord.CFLAG] = Cflag.B38400 | Cflag.CS8 | Cflag.CREAD
-  words[TermiosWord.LFLAG] = Lflag.ISIG | Lflag.ICANON | Lflag.ECHO | Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOCTL | Lflag.IEXTEN
+  words[TermiosWord.LFLAG] = Lflag.ISIG | Lflag.ICANON | Lflag.ECHO | Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOCTL | Lflag.ECHOKE | Lflag.IEXTEN
   words[TermiosWord.ISPEED] = words[TermiosWord.OSPEED] = DEFAULT_SPEED
   const bytes = new Uint8Array(words.buffer)
   for (const [key, value] of DEFAULT_KEYS) bytes[CC_BYTE + key] = value
