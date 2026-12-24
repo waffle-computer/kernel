@@ -296,16 +296,13 @@ async function firstCall(memory = new MemoryFile()): Promise<number> {
   return mounted.calls + 1
 }
 
-/** What is in memory once the volume in `file` is open. */
-async function tablesOf(file: OpenFile): Promise<Int32Array> {
-  const at = layoutOf(SIZES)
+/** What is in memory once the volume in `file` is open. So many pages have to fit on the disk that the file has to grow. */
+async function tablesOf(file: OpenFile): Promise<Buffer> {
+  const at = layoutOf({ ...SIZES, pages: 2048 })
   const memory = new SharedArrayBuffer(at.bytes)
-  await openWithRetries(memory, at, DISK, file)
-  return new Int32Array(memory)
+  await openWithRetries(memory, at, DISK, file, 100)
+  return Buffer.from(memory)
 }
-
-const firstOther = (words: Int32Array, others: Int32Array): number =>
-  words.findIndex((word, i) => word !== others[i])
 
 test("a file that ends at any call while its volume is being opened is opened again, and nothing of the first try is left", async () => {
   const before = new EndingFile(new MemoryFile())
@@ -317,7 +314,7 @@ test("a file that ends at any call while its volume is being opened is opened ag
   for (let i = 2; i <= 2 * whole.calls + 1; i++) {
     const file = new EndingFile(used(), (call) => call === i >> 1)
     file.endsLate = i % 2 === 1
-    expect([i, firstOther(await tablesOf(file), tables), file.reopened]).toEqual([i, -1, 1])
+    expect([i, tables.equals(await tablesOf(file)), file.reopened]).toEqual([i, true, 1])
   }
 })
 
