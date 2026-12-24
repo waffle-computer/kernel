@@ -32,6 +32,7 @@ import {
   I as Pipe,
   MAX_FILES,
   MAX_TERMINALS,
+  ModuleRows,
   MODULE_BASE,
   MOST_PROCS,
   P,
@@ -52,17 +53,9 @@ import {
 } from "./core.ts"
 import { Locks } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
-import {
-  Fifo,
-  FIFO_BASE,
-  INOTIFY_BASE,
-  Lock,
-  LOCK_BASE,
-  LOCK_WAIT_BASE,
-  MAX_FIFOS,
-  MAX_LOCKS,
-} from "../../kernel/core-ts/terminals/kernel/rows.ts"
 
+const { Fifo, FIFO_BASE, INOTIFY_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } =
+  ModuleRows
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1

@@ -93,12 +93,12 @@ impl Asked {
 
 #[unsafe(export_name = "runtime_fs.fd_flock")]
 pub extern "C" fn fd_flock(fd: i32, operation: i32) -> Done {
-    let ask = if operation & flock::NONBLOCK != 0 {
+    let ask = if operation & flock::NO_WAIT != 0 {
         LockAsk::Set
     } else {
         LockAsk::SetWait
     };
-    let mode = match operation & !flock::NONBLOCK {
+    let mode = match operation & !flock::NO_WAIT {
         flock::SHARED => LockMode::Read as i32,
         flock::EXCLUSIVE => LockMode::Write as i32,
         flock::UNLOCK => LockMode::None as i32,
@@ -122,7 +122,7 @@ pub extern "C" fn fd_flock(fd: i32, operation: i32) -> Done {
 mod flock {
     pub const SHARED: i32 = 1;
     pub const EXCLUSIVE: i32 = 2;
-    pub const NONBLOCK: i32 = 4;
+    pub const NO_WAIT: i32 = 4;
     pub const UNLOCK: i32 = 8;
 }
 

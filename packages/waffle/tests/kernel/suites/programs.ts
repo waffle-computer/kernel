@@ -20,7 +20,7 @@ async function programs(run: TestRun): Promise<void> {
   await machine.boot()
   if (chosen.some(({ each }) => each.python)) await machine.addPython()
   for (const found of chosen) {
-    const { name, each } = found
+    const { name } = found
     const known = knownOf(run, found)
     await run.test(name, () => check(machine, found, longestFor(known)), { known })
   }
