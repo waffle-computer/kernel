@@ -7,6 +7,10 @@
 #define NS_PER_MS 1000000LL
 #define UPTIME 0
 #define SYSINFO_WORDS 16
+#define MS_PER_TICK 10
+/* Of `/proc/self/stat`. The second one is the program's name in brackets, which may have spaces. */
+#define NAME_FIELD 2
+#define START_FIELD 22
 
 __attribute__((import_module("runtime_fs"), import_name("sysinfo"))) int host_sysinfo(uint32_t *out, int bytes);
 
@@ -22,14 +26,23 @@ static int64_t ns(clockid_t clock) {
 }
 static struct timespec spec(int64_t at) { return (struct timespec){at / NS_PER_S, at % NS_PER_S}; }
 
-/* Both clocks in ns, and how long the system has run by /proc in ms and by sysinfo in s. */
+/* How long the system had run when this process began, in ms. */
+static long began(void) {
+  char line[1024] = "";
+  FILE *file = fopen("/proc/self/stat", "r");
+  if (file) fgets(line, sizeof line, file);
+  char *field = strrchr(line, ')');
+  for (int i = NAME_FIELD; field && i < START_FIELD; i++) field = strchr(field + 1, ' ');
+  return field ? atol(field) * MS_PER_TICK : -1;
+}
+/* Both clocks in ns, how long the system has run by /proc in ms and by sysinfo in s, and when this process began. */
 static int says(void) {
   double up = 0;
   FILE *file = fopen("/proc/uptime", "r");
   if (file) fscanf(file, "%lf", &up);
   uint32_t info[SYSINFO_WORDS] = {0};
   host_sysinfo(info, sizeof info);
-  printf("%lld %lld %.0f %u\n", (long long)ns(CLOCK_MONOTONIC), (long long)ns(CLOCK_REALTIME), up * 1000, info[UPTIME]);
+  printf("%lld %lld %.0f %u %ld\n", (long long)ns(CLOCK_MONOTONIC), (long long)ns(CLOCK_REALTIME), up * 1000, info[UPTIME], began());
   return 0;
 }
 /* Tells the time to whoever reads, again and again. */
@@ -60,7 +73,7 @@ static int sets(clockid_t clock, int flags, int ms, const char *program) {
   char number[16], moment[32], which[16];
   sprintf(number, "%d", fd);
   sprintf(moment, "%lld", (long long)due);
-  sprintf(which, "%d", (int)clock);
+  sprintf(which, "%d", clock == CLOCK_MONOTONIC);
   execl(program, program, "ends", which, number, moment, (char *)0);
   return 1;
 }

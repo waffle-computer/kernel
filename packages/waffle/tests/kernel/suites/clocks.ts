@@ -1,6 +1,6 @@
 /**
- * Workers whose clocks began at a time that is wrong, as after somebody set the computer's clock, or when a Worker was
- * held up between the two readings that its browser takes. Programs in all of them must see one clock.
+ * A page and Workers whose clocks began at a time that is wrong, as after somebody set the computer's clock, or when a
+ * Worker was held up between the two readings that its browser takes. Programs in all of them must see one clock.
  */
 import { join } from "node:path"
 import { untilObserved } from "../../../testing/page-wait.ts"
@@ -28,29 +28,39 @@ const SEEN_MS = 10_000
 /** Of a program that its alarm has ended. */
 const ALARMED = 142
 
-/** How much later than it did each Worker believes to have begun, in the order in which the page starts them. */
+const PAGE = "/page.js"
+/**
+ * How much later than it did the page and each Worker believe to have begun, Workers in the order in which the page
+ * starts them. The page is an hour off, as after the computer has slept. So a moment of the computer's clock that a
+ * program names is never by chance the same number on the clock that all share.
+ */
 type Skews = Readonly<Record<string, readonly number[]>>
 const SKEWS: Readonly<Record<string, Skews>> = {
   /** The computer's clock was set between their starts. */
   "clocks 20 s apart": {
+    [PAGE]: [JUMP_MS],
     "/worker.js": [20_000, -20_000],
     "/lane-worker.js": [-15_000],
     "/runner.js": [-15_000],
   },
   /** Workers that were held up for a moment. */
   "clocks 5 ms apart": {
+    [PAGE]: [-JUMP_MS],
     "/worker.js": [5, -5],
     "/lane-worker.js": [-5],
     "/runner.js": [5],
   },
 }
 const CHANNEL = "the computer's clock"
-/** Goes before the script of a Worker, so that nothing in it has read a clock yet. */
+/** Goes before the script of the page or a Worker, so that nothing in it has read a clock yet. */
 const skewed = (ms: number): string => `
 Object.defineProperty(performance, "timeOrigin", { value: performance.timeOrigin + ${ms} })
+`
+/** For Workers, whose computer's clock is off by `ms` and can be set. The page sees the right one. */
+const settable = (ms: number): string => `
 {
   const { now } = Date
-  let set = 0
+  let set = ${ms}
   Date.now = () => now() + set
   new BroadcastChannel(${JSON.stringify(CHANNEL)}).onmessage = ({ data }) => (set = data)
 }
@@ -60,12 +70,19 @@ enum Clock {
   Monotonic,
 }
 const CLOCKS = [Clock.Monotonic, Clock.Real]
+/** How much too early a deadline of each may be, because two Workers read it. */
+const EARLY_MS: Readonly<Record<Clock, number>> = {
+  [Clock.Monotonic]: CLOSE_MS,
+  [Clock.Real]: DATE_MS,
+}
 
 interface Told {
   readonly monotonic: number
   readonly real: number
   readonly up: number
   readonly sysinfo: number
+  /** How long the system had run when the process began. */
+  readonly born: number
 }
 /** Where a program can run. The page starts the shell of the last one in the first Worker. */
 const Place = { First: "the first Worker", Second: "the second Worker", Lane: "a lane" } as const
@@ -73,7 +90,11 @@ type Place = (typeof Place)[keyof typeof Place]
 const programIn = (place: Place): string => (place === Place.Lane ? "clock-lane" : "clock")
 
 class Clocks {
-  constructor(readonly page: KernelPage) {}
+  /** How much the computer's clock is off in Workers. */
+  set = 0
+  /** What the page's clock said before the system began. */
+  opened = 0
+  page!: KernelPage
   async sh(script: string, place: Place = Place.First): Promise<Ended> {
     if (place !== Place.Second) return this.page.sh(script)
     return this.page.call("on", 1, "sh", script, {})
@@ -85,10 +106,15 @@ class Clocks {
     return out.trim()
   }
   async told(place: Place): Promise<Told> {
-    const [monotonic, real, up, sysinfo] = (await this.output(`${programIn(place)} says`, place))
-      .split(" ")
-      .map(Number) as [number, number, number, number]
-    return { monotonic: monotonic / 1e6, real: real / 1e6, up, sysinfo: sysinfo * 1000 }
+    const said = await this.output(`${programIn(place)} says`, place)
+    const [monotonic, real, up, sysinfo, born] = said.split(" ").map(Number) as [
+      number,
+      number,
+      number,
+      number,
+      number,
+    ]
+    return { monotonic: monotonic / 1e6, real: real / 1e6, up, sysinfo: sysinfo * 1000, born }
   }
   /** What the page says at this moment. */
   here = (): Promise<{ shared: number; date: number }> =>
@@ -96,6 +122,22 @@ class Clocks {
       () => ({ shared: performance.timeOrigin + performance.now(), date: Date.now() }),
       undefined,
     )
+  /** Sets the computer's clock for all Workers, and waits until programs see that everywhere. */
+  async setBy(ms: number): Promise<void> {
+    // For Workers that start from now on.
+    this.set = ms
+    await this.page.tab.page.evaluate(
+      ([channel, set]) => new BroadcastChannel(channel).postMessage(set),
+      [CHANNEL, ms] as const,
+    )
+    const isSeen = async (place: Place): Promise<boolean> => {
+      const { date } = await this.here()
+      const ahead = (await this.told(place)).real - date
+      return isBetween(ahead, ms - DATE_MS, ms + LATE_MS)
+    }
+    for (const place of Object.values(Place))
+      await untilObserved(() => isSeen(place), `a clock set by ${ms} ms in ${place}`, SEEN_MS)
+  }
 }
 
 const isBetween = (value: number, least: number, most: number): boolean =>
@@ -107,7 +149,8 @@ const shown = (what: string, value: number, least: number, most: number): string
 async function inTurn(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
   let least = (await clocks.here()).shared
-  let boot: { least: number; most: number } | undefined
+  // The system began at one moment, whoever is asked how long ago that was. Each answer says it better.
+  const start = { least: clocks.opened, most: least }
   const places = Object.values(Place)
   for (const place of places.concat(places)) {
     const before = await clocks.here()
@@ -119,14 +162,13 @@ async function inTurn(clocks: Clocks): Promise<string> {
     expect("CLOCK_MONOTONIC", told.monotonic, least - CLOSE_MS, after.shared + CLOSE_MS)
     expect("CLOCK_REALTIME", told.real, before.date - DATE_MS, after.date + DATE_MS)
     least = told.monotonic
-    // The system began at one moment, whoever is asked how long ago that was.
     const began = told.monotonic - told.up
     const took = after.shared - before.shared
-    boot ??= { least: began - STEP_MS, most: began + took + STEP_MS }
-    expect("the start by /proc/uptime", began, boot.least - took, boot.most)
-    // A lane has no such call yet.
-    if (place !== Place.Lane)
-      expect("sysinfo", told.sysinfo, told.up - STEP_MS, told.up + took + 1000)
+    expect("the start by /proc/uptime", began, start.least - took, start.most + STEP_MS)
+    start.least = Math.max(start.least, began - STEP_MS)
+    start.most = Math.min(start.most, began + took)
+    expect("sysinfo", told.sysinfo, told.up - STEP_MS, told.up + took + 1000)
+    expect("the process's start", told.born, told.up - took - STEP_MS, told.up + STEP_MS)
   }
   return wrong.join("\n")
 }
@@ -145,41 +187,42 @@ async function handed(clocks: Clocks): Promise<string> {
   }
   return wrong.join("\n")
 }
-/** Asks for some lateness in microseconds, and says so when it isn't one. */
-async function late(clocks: Clocks, script: string, place?: Place): Promise<string[]> {
-  const us = Number(await clocks.output(script, place))
-  const isRight = isBetween(us / 1000, -CLOSE_MS, LATE_MS)
-  return isRight ? [] : [shown(`${place ?? ""} ${script}`, us / 1000, -CLOSE_MS, LATE_MS)]
+/** Asks for some lateness on a clock in microseconds, and says so when it isn't one. */
+async function late(clocks: Clocks, clock: Clock, script: string, place: Place): Promise<string[]> {
+  const ms = Number(await clocks.output(script, place)) / 1000
+  const isRight = isBetween(ms, -EARLY_MS[clock], LATE_MS)
+  return isRight ? [] : [shown(`${place}: ${script}`, ms, -EARLY_MS[clock], LATE_MS)]
 }
 /** What the page's clock says about a script that lasts as long as its timer. */
-async function lasts(clocks: Clocks, what: string, script: () => Promise<unknown>) {
+async function lasts(clocks: Clocks, clock: Clock, what: string, script: () => Promise<unknown>) {
   const before = await clocks.here()
   await script()
   const ms = (await clocks.here()).shared - before.shared
-  return isBetween(ms, TIMER_MS, LATE_MS) ? [] : [shown(what, ms, TIMER_MS, LATE_MS)]
+  const least = TIMER_MS - EARLY_MS[clock]
+  return isBetween(ms, least, LATE_MS) ? [] : [shown(what, ms, least, LATE_MS)]
 }
-/** Behind a lane a program can wait for a timer that it was given, but not make one yet. */
-const TIMER_MOVES = MOVES.filter(([, from]) => from === "clock")
 /** A timer that one program sets and another one waits for. */
-async function timers(clocks: Clocks): Promise<string> {
+async function timers(clocks: Clocks, asked: readonly Clock[] = CLOCKS): Promise<string> {
   const wrong: string[] = []
-  for (const clock of CLOCKS)
+  for (const clock of asked)
     for (const isAbsolute of [0, 1])
-      for (const [place, from, to] of TIMER_MOVES) {
+      for (const [place, from, to] of MOVES) {
         const script = `${from} sets ${clock} ${isAbsolute} ${TIMER_MS} /usr/bin/${to}`
-        const lasted = await lasts(clocks, `${place}: ${script}`, async () =>
-          wrong.push(...(await late(clocks, script, place))),
+        const lasted = await lasts(clocks, clock, `${place}: ${script}`, async () =>
+          wrong.push(...(await late(clocks, clock, script, place))),
         )
         wrong.push(...lasted)
       }
   return wrong.join("\n")
 }
 /** Until a moment of a clock that the program has read before. */
-async function sleeps(clocks: Clocks): Promise<string> {
+async function sleeps(clocks: Clocks, asked: readonly Clock[] = CLOCKS): Promise<string> {
   const wrong: string[] = []
   for (const place of Object.values(Place))
-    for (const clock of CLOCKS)
-      wrong.push(...(await late(clocks, `${programIn(place)} sleeps ${clock} ${TIMER_MS}`, place)))
+    for (const clock of asked) {
+      const script = `${programIn(place)} sleeps ${clock} ${TIMER_MS}`
+      wrong.push(...(await late(clocks, clock, script, place)))
+    }
   return wrong.join("\n")
 }
 /** The Worker that answers lanes doesn't wake a program for its alarm yet, so only the ones that leave a lane are here. */
@@ -189,7 +232,7 @@ async function alarms(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
   for (const [place, from, to] of ALARM_MOVES) {
     const script = `${from} alarms ${TIMER_MS} /usr/bin/${to}`
-    const lasted = await lasts(clocks, `${place}: ${script}`, async () => {
+    const lasted = await lasts(clocks, Clock.Monotonic, `${place}: ${script}`, async () => {
       const { status } = await clocks.sh(script, place)
       if (status !== ALARMED) wrong.push(`${place}: ${script}: status ${status}`)
     })
@@ -197,37 +240,27 @@ async function alarms(clocks: Clocks): Promise<string> {
   }
   return wrong.join("\n")
 }
-/** Somebody sets the computer's clock. `date` follows it, and nothing else does. */
-async function wallClockSet(clocks: Clocks): Promise<string | undefined> {
-  const { page } = clocks.page.tab
+/** Somebody sets the computer's clock. `date` and its deadlines follow it, and nothing else does. */
+async function wallClockSet(clocks: Clocks): Promise<string> {
+  const wrong: string[] = []
   const before = await clocks.told(Place.First)
-  const setTo = (ms: number): Promise<void> =>
-    page.evaluate(([channel, set]) => new BroadcastChannel(channel).postMessage(set), [
-      CHANNEL,
-      ms,
-    ] as const)
-  const ahead = async (): Promise<number> => {
-    const [{ date }, { real }] = [await clocks.here(), await clocks.told(Place.First)]
-    return real - date
+  for (const ms of [JUMP_MS, -JUMP_MS]) {
+    await clocks.setBy(ms)
+    const { monotonic } = await clocks.told(Place.First)
+    const most = (await clocks.here()).shared + CLOSE_MS
+    if (!isBetween(monotonic, before.monotonic, most))
+      wrong.push(shown("CLOCK_MONOTONIC", monotonic, before.monotonic, most))
+    const ended = [await timers(clocks, [Clock.Real]), await sleeps(clocks, [Clock.Real])]
+    wrong.push(...ended.filter((text) => text !== "").map((text) => `set by ${ms} ms: ${text}`))
   }
-  await setTo(JUMP_MS)
-  await untilObserved(
-    async () => (await ahead()) >= JUMP_MS - DATE_MS,
-    "the new time in a program",
-    SEEN_MS,
-  )
-  const { monotonic } = await clocks.told(Place.First)
-  const { shared } = await clocks.here()
-  await setTo(0)
-  await untilObserved(async () => (await ahead()) < LATE_MS, "the old time again", SEEN_MS)
-  if (isBetween(monotonic, before.monotonic, shared + CLOSE_MS)) return undefined
-  return shown("CLOCK_MONOTONIC", monotonic, before.monotonic, shared + CLOSE_MS)
+  await clocks.setBy(0)
+  return wrong.join("\n")
 }
 const CASES: Readonly<Record<string, (clocks: Clocks) => Promise<string | undefined>>> = {
   "programs one after the other": inTurn,
   "a time through a pipe": handed,
-  "a timer that another program waits for": timers,
-  "a sleep until a moment": sleeps,
+  "a timer that another program waits for": (clocks) => timers(clocks),
+  "a sleep until a moment": (clocks) => sleeps(clocks),
   "an alarm that moves": alarms,
 }
 const JUMP = "the computer's clock is set while programs run"
@@ -248,7 +281,7 @@ const costs =
 /** A test is right when it answers nothing. */
 const said = (wrong: string | undefined): string | undefined => (wrong === "" ? undefined : wrong)
 
-async function clocks(run: TestRun): Promise<void> {
+async function testClocks(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const skews = SKEWS[part]!
   const all: Record<string, (clocks: Clocks) => Promise<string | undefined>> = { ...CASES }
@@ -259,20 +292,23 @@ async function clocks(run: TestRun): Promise<void> {
   )
   if (chosen.length === 0) return
   const asked = new Map<string, number>()
+  const clocks = new Clocks()
   const respond = async (path: string): Promise<Response | undefined> => {
     const list = skews[path]
     if (!list) return undefined
     const count = asked.get(path) ?? 0
     asked.set(path, count + 1)
     const script = await Bun.file(join(planned.site(folder, Site.New), path)).text()
-    return new Response(skewed(list[count % list.length]!) + script, {
+    const settings = path === PAGE ? "" : settable(clocks.set)
+    return new Response(skewed(list[count % list.length]!) + settings + script, {
       headers: { "content-type": "text/javascript", "cache-control": "no-store" },
     })
   }
-  const page = await KernelPage.open(run, {
+  clocks.page = await KernelPage.open(run, {
     respond: (path) => (skews[path] ? respond(path) : undefined),
   })
-  await page.boot({
+  clocks.opened = (await clocks.here()).shared
+  await clocks.page.boot({
     workers: 2,
     warm: 2,
     runners: 1,
@@ -281,7 +317,7 @@ async function clocks(run: TestRun): Promise<void> {
     host: { lanes: ["clock-lane"] },
   })
   for (const { name, work } of chosen)
-    await page.test(name, async () => said(await work(new Clocks(page))), LIMIT_MS)
+    await clocks.page.test(name, async () => said(await work(clocks)), LIMIT_MS)
   if (Object.keys(skews).some((path) => !asked.has(path)))
     throw new Error("some Worker got the script without a skew")
 }
@@ -295,6 +331,6 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.New,
   guests: () => kernelGuests("clock", "clock-lane"),
-  run: clocks,
+  run: testClocks,
 }
 export default suite
