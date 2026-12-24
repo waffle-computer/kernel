@@ -831,7 +831,7 @@ test("while the page has no time to let the file grow, programs go on with the r
   const file = new AskingFile(new MemoryFile())
   const wasBusy: boolean[] = []
   const how = await run(file, function* (system) {
-    const { store, disk } = system
+    const { store } = system
     const { row } = yield* bad(system)
     yield* untilBusy(system, file)
     const size = file.memory.getSize()
@@ -843,7 +843,9 @@ test("while the page has no time to let the file grow, programs go on with the r
     }
     expect(valueOf(afterCrash(file.memory), "/while busy", 4)).toBe(8)
     file.isBusy = false
-    while (disk.isTight) yield
+    // Not until `isTight` says no: with nothing left to write, that can be so before the answer has come.
+    const latest = performance.now() + BUSY_MS
+    while (file.memory.getSize() === size && performance.now() < latest) yield
     expect(file.memory.getSize()).toBeGreaterThan(size)
   })
   expect(how).toBe(FINISHED)
