@@ -21,6 +21,7 @@ const BROUGHT: readonly Guest[] = [
 const GUESTS = BROUGHT.concat(
   [
     "commands/tree.c",
+    "network/dials.c",
     "rooted/rival.c",
     "streams/yes.c",
     "terminals/glass.c",
