@@ -10,7 +10,7 @@
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
+import { Answer, Caller, JobFor, Step } from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
   LIBC_CANCEL,
@@ -289,6 +289,7 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  values("job_for", JobFor),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

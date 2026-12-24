@@ -1,16 +1,18 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
 use crate::calls::{Behind, Caller, begin};
+use crate::exec::go_on;
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
+use crate::memories::free_memory;
 use crate::pipes::close_end;
 use crate::signals::{
-    comes_first, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
+    comes_first, pass_on, release, rows_in_use, send, stands_still, status_of, threads_of,
+    wake_threads,
 };
 use crate::waits::wait_alone;
-use abi::layout::{
-    ChildNews, Errno, FileKind, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
-};
+use abi::layout::{ChildNews, Errno, FileKind, Job, Over, ProcessState, WaitFor, wait_event};
+use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
 use ground::ids::{BlockId, FileId, Slot, TerminalId};
@@ -21,29 +23,29 @@ use ground::tables::global;
 use ground::tables::processes::{Controls, Lives, Pid, Process, Reason, Signal, SignalSet, Status};
 use ground::word::{OrZero, Word};
 
-/// The program of a thread is over. With `THREAD_OVER` only the thread is, or else its whole process. `NotHere` when something
-/// in it is for TypeScript, and then nothing has changed.
+/// The program of a thread is over. With `THREAD_OVER` only the thread is, or else its whole process, unless that goes on with
+/// another program. Answers whether nobody is there to start that one. `NotHere` when something in it is for TypeScript, and then
+/// nothing has changed.
 #[unsafe(no_mangle)]
-pub extern "C" fn end(caller: u32, status: i32) -> Answer {
+pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         if !can_leave(locked.quiet(), me) {
             return Err(Refusal::NotHere);
         }
-        leave(locked, me.slot, Status::from_number(status));
-        Ok(())
+        leave(locked, me.slot, Status::from_number(status), now);
+        Ok(me.process.state().is(ProcessState::Ready))
     })
     .into()
 }
 
 // What may end with it. All of that is asked before the first change, because nothing may fail after it.
 
-/// What this module does not do yet: another program that follows, a Worker that was told to stop and may still write, the end of
-/// a terminal's session, a write to a terminal that was cut off, and open files of kinds that JavaScript looks after.
+/// What this module does not do yet: a Worker that was told to stop and may still write, the end of a terminal's session, a write
+/// to a terminal that was cut off, and open files of kinds that JavaScript looks after.
 #[inline(always)]
 fn can_leave(quiet: Quiet, me: Caller) -> bool {
-    let is_plain = me.process.after().is(Job::None) && me.thread.held_by().is(None);
-    is_plain
+    me.thread.held_by().is(None)
         && can_anybody_end()
         && can_drop(quiet, me.thread.uses().get())
         && can_drop(quiet, me.thread.uses_too().get())
@@ -55,7 +57,7 @@ fn can_leave(quiet: Quiet, me: Caller) -> bool {
 pub fn can_signal(quiet: Quiet, mut homes: impl Iterator<Item = Slot>) -> bool {
     !homes.any(|home| home.row().first_left().get()) || can_anybody_end() && can_all_end(quiet)
 }
-fn can_anybody_end() -> bool {
+pub fn can_anybody_end() -> bool {
     !global::locks().get() && !is_watched() && !is_anybody_writing()
 }
 fn can_end(quiet: Quiet, process: &Process) -> bool {
@@ -147,13 +149,14 @@ fn drop_stored(me: Locked, file: FileId) {
 // Leaving
 
 /// The process is over when its last thread has left, so nobody runs in its memory any more.
-fn leave(me: Locked, slot: Slot, status: Status) {
+fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
     drop_from(me, row.uses());
     drop_from(me, row.uses_too());
-    let is_over = slot == home && row.threads().is(0);
+    // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
+    let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
     if is_over {
         return finish(me, home, status);
     }
@@ -162,23 +165,32 @@ fn leave(me: Locked, slot: Slot, status: Status) {
     }
     stop_waiting(me, row);
     me.set(row.active(), false);
+    pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
     if slot == home {
         leave_first(me, row, status);
     } else {
         drop_thread(me, slot);
     }
     // A `fork` may be waiting until this one runs no more.
-    if process.still().get() {
+    if !process.still().is(None) {
         wake_threads(me, home);
     }
-    finish_when_left(me, home);
+    match process.after().get() {
+        Some(Job::None) | None => finish_when_left(me, home),
+        Some(after) if has_left(process) => go_on(me, home, after, now),
+        Some(_) => {}
+    }
     // It may be the last one that ran of a program that was told to stop.
     stands_still(me, home);
 }
-/// Whoever takes the last thread away ends the process.
+/// Whether no thread is left in it.
+#[inline(always)]
+fn has_left(process: &Process) -> bool {
+    process.threads().is(0) && process.first_left().get()
+}
+/// Whoever takes the last thread away ends the process, when no other program follows.
 pub fn finish_when_left(me: Locked, home: Slot) {
-    let row = home.row();
-    if row.threads().is(0) && row.first_left().get() {
+    if has_left(home.row()) {
         finish(me, home, Status::NONE);
     }
 }
@@ -267,7 +279,7 @@ fn is_reason(row: &Process, why: Reason) -> bool {
 // The end of a process
 
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
-fn end_process(me: Locked, slot: Slot, status: Status) {
+pub fn end_process(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     unqueue(me, row);
     for fd in 0..row.fd_high().get() {
@@ -378,12 +390,6 @@ fn end_system(me: Locked, status: Status) {
 fn unqueue(me: Locked, row: &Process) {
     if row.state().is(ProcessState::Ready) {
         me.add(global::queued(), -1);
-    }
-}
-fn free_memory(me: Locked, row: &Process) {
-    if let Some(memory) = row.memory().get() {
-        me.set(memory.row().state(), MemoryState::Free);
-        me.set(row.memory(), None);
     }
 }
 fn free_blocks(me: Locked, slot: Slot) {

@@ -960,12 +960,8 @@ export abstract class Host implements Lifecycle {
     p.argv = request.argv
     p.environ = request.environ
     this.kernel.prepareExec(p.slot)
-    this.kernel.commands.runs(
-      p.slot,
-      this.absolute(p, request.executable),
-      request.argv.bytes,
-      name,
-    )
+    const path = this.absolute(p, request.executable)
+    this.kernel.runs(p.slot, { path, args: request.argv.bytes, name })
     p.entry = undefined
     p.threaded = false
     if (p.image) this.returnMemory(p.image, p)
@@ -1014,13 +1010,12 @@ export abstract class Host implements Lifecycle {
       return -ENOMEM
     }
     this.counters.execs++
-    const path = this.absolute(p, executable)
-    const runs = (): void => kernel.commands.runs(p.home, path, argv.bytes, name)
+    const runs = { path: this.absolute(p, executable), args: argv.bytes, name }
     if (kernel.hasThreads(p.slot)) {
-      kernel.replace(p.slot, job, this.onlyIn(program), runs)
+      kernel.replace(p.slot, job, runs, this.onlyIn(program))
       return GONE
     }
-    runs()
+    kernel.runs(p.slot, runs)
     kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
     this.giveAway(p, program, job)

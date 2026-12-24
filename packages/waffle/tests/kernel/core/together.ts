@@ -205,8 +205,11 @@ export class Side {
     furnish(first.files)
     if (habits.volume) new Volumes(first.files).mount(habits.volume.at, habits.volume)
     this.tables = tablesOf(first)
-    for (const user of USERS) this.add(newTask(first.calls, user), first)
-    first.kernel.beFirst(0)
+    const { kernel } = first
+    const slots = USERS.map((user) => newTask(first.calls, user).slot)
+    // The first one gets another number by that.
+    kernel.beFirst(0)
+    for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }

@@ -41,3 +41,11 @@ export const Step = {
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
 } as const
+
+/** To whom a job goes, when it is not a certain Worker, which has its number there. */
+export const JobFor = {
+  /** Whoever can take it first. */
+  ANYBODY: -1,
+  /** Somebody who has nothing to do. Without one it is not given away. */
+  IDLE: -2,
+} as const

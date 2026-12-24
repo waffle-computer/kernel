@@ -1,12 +1,16 @@
 //! The threads of a program, which know each other by numbers of their own.
 use crate::calls::{Caller, begin};
-use crate::signals::{send_to_thread, threads_of};
-use abi::layout::Errno;
-use abi::{Answer, Refusal};
-use ground::ids::Slot;
-use ground::lock::{self, Quiet};
-use ground::tables::processes::{Process, Reason, Signal, SignalSet};
-use ground::word::Named;
+use crate::jobs::{Request, place, set_job};
+use crate::processes::{begin_row, free_slot, is_at_limit};
+use crate::signals::{pass_on, send_to_thread, threads_of, wake_threads};
+use abi::layout::{Errno, Job, kernel};
+use abi::stored::Stored;
+use abi::times::Moment;
+use abi::{Answer, Refusal, Small};
+use ground::ids::{BlockId, ProgramId, Slot};
+use ground::lock::{self, Locked, Quiet};
+use ground::tables::processes::{Lives, Process, Reason, Signal, SignalSet};
+use ground::word::{Named, OrMinusOne};
 
 /// The number of a thread that is about to end. In a call it stands for the caller.
 const NO_THREAD: i32 = 0;
@@ -51,6 +55,8 @@ pub extern "C" fn retire(caller: u32) -> Answer {
         if row.home().is(me.slot) || has_to_end(me.process, row) {
             return Err(Refusal::from(Errno::ESRCH));
         }
+        let taken = SignalSet::ALL.without(row.blocked().get());
+        pass_on(locked, row.home().get(), taken);
         locked.set(row.thread(), NO_THREAD);
         locked.set(row.blocked(), SignalSet::ALL);
         locked.set(row.pending(), SignalSet::NONE);
@@ -65,4 +71,109 @@ fn has_to_end(process: &Process, thread: &Process) -> bool {
         Some(Reason::Leaving | Reason::Signal(Signal::KILL)) => true,
         Some(Reason::Signal(_)) => process.stopped().is(None),
     }
+}
+
+// Beginning and standing still
+
+/// The number that a program has for a thread. The first has 1.
+#[derive(Clone, Copy)]
+struct Number(i32);
+impl Small for Number {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0 as u32
+    }
+}
+/// Another thread for the process of the caller. A Worker that has nothing to do gets it, or it waits in the queue.
+#[unsafe(no_mangle)]
+pub extern "C" fn spawn_thread(caller: u32, program: u32, argument: i32, now: Moment) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let (slot, number) = make_thread(locked, me)?;
+        let memory = me.process.memory().get();
+        let job = Request {
+            kind: Job::Thread,
+            program: Some(ProgramId::at(program)),
+            block: BlockId::at(0),
+            bytes: 0,
+            value: argument,
+            arena: number,
+            from: <OrMinusOne<_> as Stored>::bits(memory),
+        };
+        set_job(locked, slot, job, slot.row());
+        place(locked, slot, now);
+        Ok::<_, Refusal>(Number(number))
+    })
+    .into()
+}
+#[inline(always)]
+fn make_thread(me: Locked, caller: Caller) -> Result<(Slot, i32), Errno> {
+    let (own, process) = (caller.thread, caller.process);
+    let new = free_slot(me.quiet(), false).ok_or(Errno::EAGAIN)?;
+    let is_full = process.threads().is(kernel::MAX_THREADS as u32) || is_at_limit(me.quiet());
+    if is_full || !own.kill().is(None) {
+        return Err(Errno::EAGAIN);
+    }
+    let slot = begin_row(me, new);
+    let row = slot.row();
+    let last = process.last_thread();
+    let number = last.get().max(kernel::MAIN_THREAD) + 1;
+    me.fill(new.field(Process::parent), None);
+    // Nobody looks for a thread by these, but a number that is still in one of them is given to nobody else.
+    me.fill_from(new.field(Process::group), row.pid());
+    me.fill_from(new.field(Process::session), row.pid());
+    me.fill(new.field(Process::worker), Lives::Nowhere);
+    me.fill(new.field(Process::umask), kernel::FIRST_UMASK as u32);
+    me.fill_from(new.field(Process::home), own.home());
+    me.fill(new.field(Process::thread), number);
+    me.fill_from(new.field(Process::blocked), own.blocked());
+    me.fill_from(new.field(Process::next_thread), process.next_thread());
+    if process.threads().is(0) {
+        share_signals(me, process);
+    }
+    me.set(process.next_thread(), Some(slot));
+    me.add(process.threads(), 1);
+    me.set(last, number);
+    Ok((slot, number))
+}
+/// What was sent to a process while it had one thread is for any of them now.
+#[inline(always)]
+fn share_signals(me: Locked, process: &Process) {
+    let waiting = process.pending().get();
+    if !waiting.is_empty() {
+        me.set(process.shared(), process.shared().get().and(waiting));
+        me.set(process.pending(), SignalSet::NONE);
+    }
+}
+
+/// Keeps all other threads of the process where they are, because the caller copies their memory. False when another one already
+/// does that. Whether they stand still is in the rows of the threads.
+#[unsafe(no_mangle)]
+pub extern "C" fn hold_threads(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let still = me.process.still();
+        if !still.is(None) {
+            return Ok::<_, Refusal>(false);
+        }
+        locked.set(still, Some(me.slot));
+        // Without the lock, a thread says that it runs and then looks here. One of us sees the other.
+        locked.confirm(still);
+        Ok(true)
+    })
+    .into()
+}
+/// Lets the other threads go on, when it was the caller who held them.
+#[unsafe(no_mangle)]
+pub extern "C" fn release_threads(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let still = me.process.still();
+        if still.is(Some(me.slot)) {
+            locked.set(still, None);
+            wake_threads(locked, me.thread.home().get());
+        }
+        Ok::<_, Refusal>(())
+    })
+    .into()
 }

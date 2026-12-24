@@ -29,10 +29,7 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     if !own.kill().is(None) || is_at_limit(me.quiet()) {
         return Err(Errno::EAGAIN);
     }
-    let slot = new.id();
-    let pid = new_pid(me);
-    new.clear(me.quiet());
-    me.fill(new.field(Process::pid), pid);
+    let slot = begin_row(me, new);
     me.fill(new.field(Process::parent), Some(own.home().get()));
     me.fill_from(new.field(Process::group), from.group());
     me.fill(new.field(Process::home), slot);
@@ -43,10 +40,6 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     // that it had, so no other thread of the child gets that.
     me.fill_from(new.field(Process::blocked), own.blocked());
     me.fill_from(new.field(Process::critical), own.critical());
-    me.set(slot.row().state(), ProcessState::Running);
-    if slot.index() >= global::proc_high().get() {
-        me.set(global::proc_high(), slot.index() + 1);
-    }
     let directory = from.cwd().get();
     me.fill(new.field(Process::cwd), directory);
     refer(me, directory);
@@ -66,6 +59,19 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     }
     Ok(slot)
 }
+/// Takes a free row for a process or a thread, with zeros in it and a number that nobody else has.
+#[inline(always)]
+pub fn begin_row(me: Locked, new: Fresh<Slot>) -> Slot {
+    let slot = new.id();
+    let pid = new_pid(me);
+    new.clear(me.quiet());
+    me.fill(new.field(Process::pid), pid);
+    me.set(slot.row().state(), ProcessState::Running);
+    if slot.index() >= global::proc_high().get() {
+        me.set(global::proc_high(), slot.index() + 1);
+    }
+    slot
+}
 /// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
 #[inline(always)]
 fn fill_as_parent(me: Locked, to: Fresh<Slot>, from: &Process) {
@@ -83,10 +89,20 @@ fn refer(me: Locked, file: Option<FileId>) {
         me.add(file.row().refs(), 1);
     }
 }
+/// Its parent will never ask for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn forget_child(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        locked.set(me.thread.parent(), None);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
 
 /// The last rows are for the page.
 #[inline(always)]
-fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
+pub fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
     let kept = if is_for_page {
         0
     } else {
@@ -95,7 +111,7 @@ fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
     Slot::first(Slot::count() - kept).find_map(|slot| Fresh::of(quiet, slot))
 }
 #[inline(always)]
-fn is_at_limit(quiet: Quiet) -> bool {
+pub fn is_at_limit(quiet: Quiet) -> bool {
     if !global::over().is(Over::No) {
         return true;
     }

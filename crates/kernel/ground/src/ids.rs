@@ -75,6 +75,8 @@ rows_of! {
     TerminalId below kernel::MAX_TERMINALS;
     /// The memory of a program.
     MemoryId below kernel::MAX_MEMORIES;
+    /// A program of the system image.
+    ProgramId below kernel::MAX_PROGRAMS;
     /// A command or an app that the page has started.
     AppId below feature::MAX_APPS;
     /// A descriptor of a process.
@@ -133,6 +135,14 @@ impl Owner {
     pub fn word(self) -> i32 {
         self.0.get() as i32
     }
+    /// The Worker, for what only Workers do: starting programs and having their memories. The page has no business there.
+    #[inline(always)]
+    pub fn as_worker(self) -> WorkerId {
+        if self.index() >= WorkerId::MOST {
+            crate::trap();
+        }
+        WorkerId::at(self.index())
+    }
 }
 impl From<WorkerId> for Owner {
     #[inline(always)]
@@ -150,6 +160,18 @@ impl crate::abi::Small for Fd {
     }
 }
 impl crate::abi::Small for Slot {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.index()
+    }
+}
+impl crate::abi::Small for BlockId {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.index()
+    }
+}
+impl crate::abi::Small for MemoryId {
     #[inline(always)]
     fn small(self) -> u32 {
         self.index()

@@ -5,7 +5,7 @@ use crate::path::{SLASH, Who};
 use crate::pipes::End;
 use crate::signals::UNCATCHABLE;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
+use abi::layout::{Errno, FileKind, Job, MaskChange, VERSION, caller};
 use abi::{Answer, Numbered, Refusal, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
@@ -345,7 +345,9 @@ fn change_mask(
         None => old,
     }
     .without(UNCATCHABLE);
-    if uncovers(me, next) {
+    // A signal that this thread let through before is not held back now: its handler runs first.
+    let held = old.within(next);
+    if uncovers(me, held) {
         return Err(Refusal::NotHere);
     }
     if next == old {
@@ -353,11 +355,11 @@ fn change_mask(
     }
     // Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its look at
     // the mask until it has written down what follows: in `pending` or `kill`, or in `shared` or `stopped` of the process. This
-    // stores the mask first and looks then, so one of the two sees the other.
+    // stores the mask first and looks then, so one of the two sees the other. The lock comes first: who has given it back has
+    // written everything else before.
     mask.without_lock().store(next);
-    let lets_in = !old.without(next).is_empty();
-    let holds_back = !next.without(old).is_empty();
-    if lets_in && uncovers(me, next) || holds_back && is_sending(me) {
+    let holds_more = !next.without(old).is_empty();
+    if holds_more && lock::is_taken() || uncovers(me, held) {
         mask.without_lock().store(old);
         return Err(Refusal::NotHere);
     }
@@ -369,7 +371,8 @@ fn uncovers(me: Caller, mask: SignalSet) -> bool {
     let waiting = me.thread.pending().load().and(me.process.shared().load());
     has_to_stop(me) || !waiting.without(mask).is_empty()
 }
-/// The same for the mask that it has, looked at closely. A signal can also wait because the program is in the middle of something.
+/// The same for the mask that it has, looked at closely. A signal can also wait because the program is in the middle of something,
+/// or for the next program, for which all threads are leaving.
 /// It gets one row and not the whole `Caller`, which would need a stack here.
 #[inline(never)]
 fn is_due(thread: &'static Process) -> bool {
@@ -377,7 +380,8 @@ fn is_due(thread: &'static Process) -> bool {
     let waiting = thread.pending().load().and(process.shared().load());
     let caught = waiting.within(process.caught().get());
     let has_handler = !caught.without(thread.blocked().get()).is_empty();
-    must_stop(thread, process) || has_handler && thread.critical().is(0)
+    let takes_some = thread.critical().is(0) && process.after().is(Job::None);
+    must_stop(thread, process) || has_handler && takes_some
 }
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {
@@ -386,10 +390,4 @@ fn has_to_stop(me: Caller) -> bool {
 #[inline(always)]
 fn must_stop(thread: &Process, process: &Process) -> bool {
     thread.kill().load().is_some() || process.stopped().load().is_some()
-}
-/// Whether somebody may have looked at the mask before it changed, and end or stop the process for it. The lock comes first:
-/// who has given it back has written `kill` or `stopped` before.
-#[inline(always)]
-fn is_sending(me: Caller) -> bool {
-    lock::is_taken() || has_to_stop(me)
 }

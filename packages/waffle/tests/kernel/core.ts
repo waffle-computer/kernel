@@ -2,7 +2,7 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
-export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export { type JobRequest, WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
@@ -16,7 +16,11 @@ export {
   FILE_BASE,
   Futex,
   KEPT_BLOCKS,
+  M,
   MAX_FILES,
+  MAX_MEMORIES,
+  MAX_THREADS,
+  MEMORY_BASE,
   MODULE_BASE,
   MOST_PROCS,
   QUEUE_BASE,

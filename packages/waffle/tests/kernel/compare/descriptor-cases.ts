@@ -67,6 +67,7 @@ const FLAGS: Cases = {
     call: (p) => flagsOf(p, 0),
   },
   "flags of a file in a program with threads": {
+    needsThreads: true,
     prepare: (p) => [open(p, "/etc/passwd"), thread(p)],
     call: (p) => flagsOf(p, 0),
   },
@@ -86,13 +87,14 @@ const FLAGS: Cases = {
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_fdstat_get", 0, { at: FAR }),
   },
+  // Each writes 8 bytes, which are there at once, or a stop could leave a part of them.
   "write at the end from now on": {
     prepare: (p) => [open(p, "/home/u/file", { rights: READ_WRITE }), dup2(p, 0, 1)],
-    call: (p) => [setFlags(p, 0, FdFlag.APPEND), p.write(1, 10)].join(),
+    call: (p) => [setFlags(p, 0, FdFlag.APPEND), p.write(1, 8)].join(),
   },
   "write where the position is from now on": {
     prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.APPEND }),
-    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.write(0, 10)].join(),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.write(0, 8)].join(),
   },
   "a pipe that never waits": {
     prepare: (p) => pipe(p),
@@ -112,7 +114,6 @@ const RENUMBER: Cases = {
     call: (p) => p.call("fd_renumber", 0, 1),
   },
   "move one to where the last of an unlinked file is": {
-    notInRust: true,
     prepare: (p) => {
       open(p, "/etc")
       open(p, "/open/new", CREATE)
