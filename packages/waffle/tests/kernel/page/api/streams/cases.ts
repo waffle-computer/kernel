@@ -1,6 +1,6 @@
 /** Input and output of commands with the real programs, in a real browser. */
 import type { CommandOptions } from "../../../../../kernel/page/types/commands.ts"
-import { nextTurn } from "../../../../../kernel/page/own/turns.ts"
+import { nextTurn } from "../../../core.ts"
 import { DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 
 const MIB = 1024 * 1024

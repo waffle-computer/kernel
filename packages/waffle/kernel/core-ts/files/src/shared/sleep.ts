@@ -3,6 +3,7 @@
  * middle of its own garbage collection holds up every other Worker that has to collect, or makes an instance, until it
  * wakes. Main's steps wake it now and then to allocate, which lets the collection end.
  */
+import { MessageChannelConstructor } from "../../../../../proc/intrinsics/channels.ts"
 import { isJavaScriptCore, sleepInSteps } from "../../../../../proc/intrinsics/core.ts"
 
 /** Longest step. A page can stand still for that long, so main's 10 s are too much. In main this would be a parameter. */
@@ -21,4 +22,24 @@ const sleepHere = (isJavaScriptCore ? inSteps(nativeWait as Wait, () => performa
  */
 export function sleep(words: Int32Array, at: number, expected: number, limitMs = Infinity): void {
   sleepHere(words, at, expected, limitMs)
+}
+
+/** Longer than a message takes in a page that has nothing else to do. */
+const LATE_MS = 50
+/**
+ * A page can't sleep. This lets it do other things and comes back as soon as they are done. A message does it, not a timer: timers
+ * come some milliseconds late, and in a hidden page up to a second. When WebKit's network process ends, all channels fall silent.
+ */
+export function nextTurn(): Promise<void> {
+  const { port1, port2 } = new MessageChannelConstructor()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const late = setTimeout(goOn, LATE_MS)
+  function goOn(): void {
+    clearTimeout(late)
+    port1.close()
+    resolve()
+  }
+  port1.onmessage = goOn
+  port2.postMessage(null)
+  return promise
 }
