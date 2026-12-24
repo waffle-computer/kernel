@@ -23,6 +23,7 @@ mod reads;
 mod ready;
 mod signal_files;
 mod signals;
+mod sockets;
 mod stat;
 mod timers;
 mod waits;

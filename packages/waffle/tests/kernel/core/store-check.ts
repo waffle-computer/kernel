@@ -72,7 +72,7 @@ const FILLS: Reasons = {
 const FILLS_BYTES: Reasons = {
   "create::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write_from_stage": "room in a pipe that its row does not count yet",
+  "pipes::put_in": "room in a pipe that its row does not count yet",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
@@ -127,6 +127,12 @@ const ROWS: readonly Rows[] = [
     words: rows.Watch.WORDS,
     count: rows.MAX_WATCHES,
     state: rows.Watch.Epoll,
+  },
+  {
+    first: rows.SOCKET_BASE,
+    words: rows.Socket.WORDS,
+    count: rows.MAX_SOCKETS,
+    state: rows.Socket.State,
   },
 ]
 /** Where the row with this word says whether it is free. */

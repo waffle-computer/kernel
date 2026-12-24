@@ -11,6 +11,7 @@ use crate::rows::Cut;
 use crate::tables::files::mask_words;
 use crate::tables::global;
 use crate::tables::processes::Lives;
+use crate::tables::sockets::Network;
 use crate::tables::store::head;
 use crate::undo::{Notes, settle, undo};
 use crate::word::{Count, Named, Unnoted, Word};
@@ -243,6 +244,13 @@ impl<'held> Locked<'held> {
         area.wakes_system().put(true);
         area.has_wakes().put(true);
     }
+    /// The same for whoever watches which servers there are.
+    #[inline(always)]
+    pub fn wake_listeners(self) {
+        let area = self.worker.area();
+        area.wakes_listeners().put(true);
+        area.has_wakes().put(true);
+    }
 }
 /// The bit of a process in its word of a list.
 #[inline(always)]
@@ -269,6 +277,10 @@ fn wake_all(worker: WorkerId) {
     if area.wakes_system().get() {
         global::over_wake().wake();
         area.wakes_system().put(false);
+    }
+    if area.wakes_listeners().get() {
+        Network::listeners().wake();
+        area.wakes_listeners().put(false);
     }
     area.has_wakes().put(false);
 }

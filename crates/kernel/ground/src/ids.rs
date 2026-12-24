@@ -86,6 +86,7 @@ rows_of! {
     TimerId below feature::MAX_TIMERS;
     /// A `signalfd`.
     SignalFileId below feature::MAX_SIGNAL_FILES;
+    SocketId below feature::MAX_SOCKETS;
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.

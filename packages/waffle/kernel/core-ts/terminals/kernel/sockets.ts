@@ -6,7 +6,7 @@ import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
-import { MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
+import { Datagram, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
 
 export enum SocketState {
   FREE = 0,
@@ -88,12 +88,7 @@ export enum Option {
   GATEWAY = 1 << 10,
 }
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
-const FIRST_FREE_PORT = 32768
-const LAST_PORT = 65535
-/** With its head it fits in one block. */
-const LONGEST_DATAGRAM = 65507
-/** Before each datagram: its length, the domain and the port that it came from, and the process that sent it. */
-const RECORD_BYTES = 16
+const RECORD_BYTES = Datagram.WORDS * 4
 const EVEN = 3
 const LONGEST_NAME = 108
 
@@ -111,8 +106,6 @@ export interface Received {
 export const newReceived = (): Received => ({ length: 0, domain: Domain.INET4, port: 0, pid: 0 })
 
 export class Sockets implements FileType {
-  /** Where a search for a free port begins. */
-  private nextPort = FIRST_FREE_PORT + Math.floor(Math.random() * 1000)
   private readonly to = newAddress()
   constructor(readonly kernel: Kernel) {
     kernel.types[Kind.SOCKET] = this
@@ -268,10 +261,14 @@ export class Sockets implements FileType {
     this.put(socket, K.NameLength, Math.min(name.length, LONGEST_NAME))
   }
   private freePort(type: SocketType): number {
+    const next = NETWORK_BASE + Network.NextPort
+    let port = this.kernel.words[next] || FIRST_FREE_PORT
     for (let tries = FIRST_FREE_PORT; tries <= LAST_PORT; tries++) {
-      const port = this.nextPort++
-      if (this.nextPort > LAST_PORT) this.nextPort = FIRST_FREE_PORT
-      if (this.atPort(port, type) === NONE) return port
+      const found = port
+      port = found < LAST_PORT ? found + 1 : FIRST_FREE_PORT
+      if (this.atPort(found, type) !== NONE) continue
+      this.kernel.set(next, port)
+      return found
     }
     return 0
   }
@@ -586,10 +583,10 @@ export class Sockets implements FileType {
     // One that finds no room is lost, as on every network.
     if (words[row + I.Bytes]! - held < bytes) return
     const head = words[row + I.Head]!
-    record[0] = from.length
-    record[1] = this.get(source, K.Domain)
-    record[2] = this.get(source, K.Port)
-    record[3] = pid
+    record[Datagram.Length] = from.length
+    record[Datagram.Domain] = this.get(source, K.Domain)
+    record[Datagram.Port] = this.get(source, K.Port)
+    record[Datagram.Pid] = pid
     this.copyIn(pipe, head, new Uint8Array(record.buffer))
     this.copyIn(pipe, (head + RECORD_BYTES) | 0, from)
     kernel.set(row + I.Head, (head + bytes) | 0)

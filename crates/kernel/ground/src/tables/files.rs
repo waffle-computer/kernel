@@ -3,8 +3,8 @@ use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FileId, HandleId, PipeId, SignalFileId, Slot, TerminalId, TimerId,
-    WatchId,
+    BlockId, EpollId, EventId, FileId, HandleId, PipeId, SignalFileId, Slot, SocketId, TerminalId,
+    TimerId, WatchId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
@@ -28,6 +28,7 @@ row! {
         timer: Word<TimerId> = TARGET;
         signals: Word<SignalFileId> = TARGET;
         epoll: Word<EpollId> = TARGET;
+        socket: Word<SocketId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// How many want to hear of it as long as it is open.

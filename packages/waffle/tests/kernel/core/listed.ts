@@ -15,7 +15,8 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open: ["open a file", "make a file", "empty a file"],
-  close: ["close one of two", "close the last"],
+  close: ["close one of two", "close the last", "close a socket"],
+  socket_pair: ["make a pair of sockets"],
   dup: ["dup"],
   mask: ["block a signal"],
   stat: ["stat"],
@@ -33,6 +34,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read an eventfd that others wait to write",
     "read an eventfd in a thread that has to wait",
     "read a signalfd",
+    "read of a socket",
+    "read of a socket in a thread that has to wait",
   ],
   write: [
     "write a little",
@@ -42,6 +45,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write that an epoll of an epoll hears of",
     "write an eventfd that others wait to read",
     "write an eventfd that is full",
+    "write to a socket",
+    "write to a socket that is full, in a thread",
   ],
   poll: [
     "poll that has to wait for each kind of file",
@@ -68,7 +73,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
-  end: ["exit", "exit of the last that has a pipe", "end of a thread"],
+  end: [
+    "exit",
+    "exit of the last that has a pipe",
+    "exit of the last that has a pair of sockets",
+    "end of a thread",
+  ],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

@@ -1,11 +1,12 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
-use crate::calls::{Behind, Caller, begin};
+use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::epoll;
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::pipes::close_end;
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
 };
+use crate::sockets;
 use crate::waits::wait_alone;
 use crate::watches::drop_all_of;
 use abi::layout::{
@@ -13,7 +14,7 @@ use abi::layout::{
 };
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, Slot, TerminalId};
+use ground::ids::{BlockId, Fd, FileId, Slot, TerminalId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
@@ -94,6 +95,7 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     match Behind::of(row.kind().get()) {
         Behind::Pipe(_)
         | Behind::Terminal
+        | Behind::Socket
         | Behind::Event
         | Behind::Timer
         | Behind::Signals
@@ -129,15 +131,34 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Timer => me.set(row.timer().get().row().is_used(), false),
         Behind::Signals => me.set(row.signals().get().row().is_used(), false),
         Behind::Epoll => epoll::close(me, row.epoll().get()),
-        Behind::Pipe(_) | Behind::Terminal => {}
+        Behind::Pipe(_) | Behind::Terminal | Behind::Socket => {}
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
     }
     me.set(row.kind(), FileKind::Free);
     me.fill(global::file_hint(), file);
-    if let Behind::Pipe(end) = behind {
-        close_end(me, row.pipe().get(), end);
+    match behind {
+        Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
+        Behind::Socket => sockets::close(me, row.socket().get()),
+        _ => {}
     }
+}
+/// A descriptor that may be the last one of something that others wait for. `close` of `files.rs` has every other case, and has
+/// left files of the store alone for reasons that hold here too.
+#[inline(never)]
+pub fn close_last(outside: &mut Outside, caller: u32, fd: i32) -> Result<(), Refusal> {
+    let me = Caller::of(caller);
+    let place = me.place(Fd::from_program(fd).ok_or(Errno::EBADF)?);
+    lock::with(outside, me.worker, |locked| {
+        let file = place.get().ok_or(Errno::EBADF)?.file();
+        let is_for_here = !is_stored(file.row().kind().get()) && !global::locks().get();
+        if !is_for_here || !can_drop(locked.quiet(), Some(file)) {
+            return Err(Refusal::NotHere);
+        }
+        locked.set(place, None);
+        drop_file(locked, file);
+        Ok(())
+    })
 }
 /// As `close` does it. The words written down before it stay so.
 #[inline(always)]

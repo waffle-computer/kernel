@@ -30,6 +30,10 @@ impl Want {
     pub const fn writes(self) -> bool {
         self.0 & access::WRITE != 0
     }
+    #[inline(always)]
+    pub const fn ends(self) -> bool {
+        self.0 & wire::WANT_END != 0
+    }
 }
 
 /// What an open file is ready for, in the bits that programs know from `poll`.

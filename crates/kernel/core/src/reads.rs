@@ -11,7 +11,7 @@ use crate::calls::{Behind, Caller, begin};
 use crate::held::{Step, opened};
 use crate::pipes;
 use crate::waits::wait_on;
-use crate::{events, signal_files, timers};
+use crate::{events, signal_files, sockets, timers};
 use abi::layout::{FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
 use ground::Cut;
@@ -49,6 +49,7 @@ fn read_to_stage(
             Behind::Event => events::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Timer => timers::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Signals => signal_files::read(outside, caller, fd, bytes, step).unpack(),
+            Behind::Socket => sockets::read(outside, caller, fd, bytes, step).unpack(),
             _ => pipes::read(outside, me, fd, bytes, step),
         };
     }

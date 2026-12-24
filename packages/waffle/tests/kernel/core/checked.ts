@@ -28,6 +28,7 @@ export const CALLS = [
   "epoll_create1",
   "epoll_ctl",
   "epoll_pwait",
+  "socketpair",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

@@ -1,17 +1,18 @@
 //! Free rows. Nobody looks at what is in one, but for the word that says that it is free. So whoever takes one writes down only
 //! that word: an undo makes the row free again, and what was filled in doesn't matter then.
-use crate::abi::layout::{FileKind, ProcessState};
+use crate::abi::layout::{FileKind, ProcessState, SocketState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::change::Change;
 use crate::ids::{
-    EntryId, EpollId, EventId, FileId, HandleId, InodeId, PipeId, SignalFileId, Slot, TimerId,
-    WatchId,
+    EntryId, EpollId, EventId, FileId, HandleId, InodeId, PipeId, SignalFileId, Slot, SocketId,
+    TimerId, WatchId,
 };
 use crate::lock::Quiet;
 use crate::tables::events::{Epoll, Event, SignalFile, Timer, Watch};
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
+use crate::tables::sockets::Socket;
 use crate::tables::store::{Entry, Handle, Inode, head};
 use crate::undo::{Marked, Noted};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
@@ -40,6 +41,7 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    SocketId: Socket;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
@@ -87,6 +89,12 @@ macro_rules! used {
     )+};
 }
 used! { PipeId EventId TimerId SignalFileId EpollId }
+impl HasState for SocketId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().state().is(SocketState::Free)
+    }
+}
 
 /// A row that was free when this change began.
 #[derive(Clone, Copy)]
@@ -110,6 +118,13 @@ impl<Id: Table> Fresh<Id> {
         of: impl FnOnce(&'static Id::Row) -> &'static Word<T>,
     ) -> Unread<T> {
         Unread(of(self.0.row()))
+    }
+}
+impl Fresh<SocketId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_state().clear();
     }
 }
 impl Fresh<Slot> {

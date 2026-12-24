@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -2091615984;
+pub const VERSION: i32 = -1458656887;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -826,7 +826,15 @@ pub mod socket {
 pub mod network {
     pub const NUMBER: u32 = 0;
     pub const LISTENERS: u32 = 4;
-    pub const WORDS: u32 = 8;
+    pub const NEXT_PORT: u32 = 8;
+    pub const WORDS: u32 = 12;
+}
+pub mod datagram {
+    pub const LENGTH: u32 = 0;
+    pub const DOMAIN: u32 = 4;
+    pub const PORT: u32 = 8;
+    pub const PID: u32 = 12;
+    pub const WORDS: u32 = 16;
 }
 pub mod lock {
     pub const KIND: u32 = 0;
@@ -895,6 +903,22 @@ crate::numbered! { SocketType
     Stream = 1,
     Dgram = 2,
 }
+crate::numbered! { Domain
+    Inet4 = 1,
+    Inet6 = 2,
+    Unix = 3,
+}
+pub mod socket_mark {
+    pub const REUSEADDR: i32 = 1;
+    pub const KEEPALIVE: i32 = 2;
+    pub const NODELAY: i32 = 4;
+    pub const V6ONLY: i32 = 8;
+    pub const BROADCAST: i32 = 16;
+    pub const RESET: i32 = 32;
+    pub const ANY: i32 = 256;
+    pub const FRESH: i32 = 512;
+    pub const GATEWAY: i32 = 1024;
+}
 pub mod shut {
     pub const READ: i32 = 1;
     pub const WRITE: i32 = 2;
@@ -919,11 +943,14 @@ pub mod feature {
     pub const EPOLL_BASE: i32 = 205040;
     pub const EVENT_BASE: i32 = 191280;
     pub const FIFO_BASE: i32 = 327544;
+    pub const FIRST_FREE_PORT: i32 = 32768;
     pub const INOTIFY_BASE: i32 = 329784;
+    pub const LAST_PORT: i32 = 65535;
     pub const LINKS: i32 = 2;
     pub const LOCK_BASE: i32 = 321136;
     pub const LOCK_LISTS: i32 = 8;
     pub const LOCK_WAIT_BASE: i32 = 325232;
+    pub const LONGEST_DATAGRAM: i32 = 65507;
     pub const MAX_EPOLLS: i32 = 64;
     pub const MAX_EVENTS: i32 = 128;
     pub const MAX_FIFOS: i32 = 32;
@@ -1156,6 +1183,56 @@ pub mod record {
     pub const TIMER_BYTES: u32 = 32;
     pub const SIGINFO_BYTES: u32 = 24;
 }
+pub mod socket_flag {
+    pub const BASE: i32 = 255;
+    pub const CLOEXEC: i32 = 8192;
+    pub const NONBLOCK: i32 = 16384;
+}
+pub mod message {
+    pub const PEEK: i32 = 1;
+    pub const WAITALL: i32 = 2;
+    pub const CTRUNC: i32 = 8;
+    pub const TRUNC: i32 = 32;
+    pub const DONTWAIT: i32 = 64;
+    pub const NOSIGNAL: i32 = 16384;
+    pub const CLOEXEC: i32 = 1073741824;
+}
+crate::numbered! { Protocol
+    Any = 0,
+    Tcp = 6,
+    Udp = 17,
+}
+crate::numbered! { OptionLevel
+    Socket = 1,
+    Tcp = 6,
+    Ipv6 = 41,
+}
+crate::numbered! { SocketOption
+    Reuseaddr = 2,
+    Type = 3,
+    Error = 4,
+    Broadcast = 6,
+    Sndbuf = 7,
+    Rcvbuf = 8,
+    Keepalive = 9,
+    Linger = 13,
+    Peercred = 17,
+    Rcvtimeo = 20,
+    Sndtimeo = 21,
+    Acceptconn = 30,
+    Protocol = 38,
+    Domain = 39,
+}
+pub mod socket_wire {
+    pub const INET4_BYTES: i32 = 7;
+    pub const INET6_BYTES: i32 = 23;
+    pub const IPV6_V6ONLY: i32 = 26;
+    pub const LINGER_BYTES: i32 = 8;
+    pub const LONGEST_ADDRESS: i32 = 4097;
+    pub const RING_BYTES: i32 = 65536;
+    pub const TCP_NODELAY: i32 = 1;
+    pub const TIME_BYTES: i32 = 16;
+}
 pub mod wire {
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
@@ -1196,17 +1273,20 @@ pub mod step {
     pub const MORE: u32 = 4;
     pub const AGAIN: u32 = 8;
     pub const LATE: u32 = 16;
+    pub const PEEK: u32 = 32;
+    pub const ALL: u32 = 64;
 }
 pub mod area {
     pub const STAGE: u32 = 384;
     pub const STAGE_BYTES: u32 = 8192;
     pub const WAKES: u32 = 90624;
     pub const WAKES_SYSTEM: u32 = 90752;
-    pub const ANY_WAKES: u32 = 90756;
-    pub const POSITION: u32 = 90760;
-    pub const TEXT_END: u32 = 90768;
-    pub const LOOK_AT: u32 = 90776;
-    pub const LIMIT: u32 = 90784;
+    pub const WAKES_LISTENERS: u32 = 90756;
+    pub const ANY_WAKES: u32 = 90760;
+    pub const POSITION: u32 = 90768;
+    pub const TEXT_END: u32 = 90776;
+    pub const LOOK_AT: u32 = 90784;
+    pub const LIMIT: u32 = 90792;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;

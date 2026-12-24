@@ -50,4 +50,5 @@ export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/l
 export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
-export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export { MAX_SOCKETS, SOCKET_BASE } from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { type Address, SocketState } from "../../kernel/core-ts/terminals/kernel/sockets.ts"

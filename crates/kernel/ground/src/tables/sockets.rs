@@ -1,0 +1,172 @@
+//! Sockets between programs of this computer, and the words that all of them share.
+use crate::abi::layout::{
+    Domain, Errno, SocketState, SocketType, feature, network, shut, socket, socket_mark,
+};
+use crate::abi::stored::Stored;
+use crate::bytes::Bytes;
+use crate::ids::{PipeId, SocketId};
+use crate::rows::{piece, row, row_at};
+use crate::tables::files::WaitList;
+use crate::tables::processes::Pid;
+use crate::word::{Named, OrZero, Word};
+
+const WORD: u32 = 4;
+
+row! {
+    /// One side of a connection, a listener, or a socket for datagrams. A connection is two pipes, so its bytes need no code of
+    /// their own.
+    Socket at socket, socket::WORDS, aligned 4 {
+        state: Word<SocketState> = STATE;
+        domain: Word<Domain> = DOMAIN;
+        kind: Word<SocketType> = TYPE;
+        /// What it reads from. Of a socket for datagrams nobody else has the other end.
+        incoming: Word<OrZero<PipeId>> = IN;
+        /// What it writes to.
+        outgoing: Word<OrZero<PipeId>> = OUT;
+        shut: Word<Shut> = SHUT;
+        /// For the next call that asks.
+        error: Word<OrZero<Errno>> = ERROR;
+        /// Its own port and the one that it talks to, or 0.
+        port: Word<u32> = PORT;
+        peer_port: Word<u32> = PEER_PORT;
+        /// The process that made the other side.
+        peer_pid: Word<Pid> = PEER_PID;
+        /// The file that is its name, or for others that listen a number of their own.
+        inode: Word<i32> = INODE;
+        marks: Word<Marks> = OPTIONS;
+        name_length: Word<u32> = NAME_LENGTH;
+        /// Connections that nobody has accepted yet: the first and the last, each names the one after it, how many there are and
+        /// how many there may be.
+        first: Word<OrZero<SocketId>> = FIRST;
+        last: Word<OrZero<SocketId>> = LAST;
+        next: Word<OrZero<SocketId>> = NEXT;
+        queued: Word<u32> = QUEUED;
+        backlog: Word<u32> = BACKLOG;
+        /// The other side of a connection, as long as it is there.
+        peer: Word<OrZero<SocketId>> = PEER;
+        /// How many milliseconds a call waits at most, or 0 for as long as it takes.
+        receive_limit: Word<u32> = RECEIVE_LIMIT;
+        send_limit: Word<u32> = SEND_LIMIT;
+        /// Who waits for a connection, or for a place among those that wait for `accept`.
+        wait: WaitList = WAIT;
+    }
+}
+impl SocketId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Socket {
+        // SAFETY: every memory has `MAX_SOCKETS` rows there, and the number of a socket is below that.
+        unsafe { row_at(feature::SOCKET_BASE as u32 * WORD, self.index()) }
+    }
+}
+impl Socket {
+    /// Everything but the first word, which says whether anybody has it.
+    #[inline(always)]
+    pub(crate) fn all_but_state(&self) -> &Bytes {
+        const { assert!(socket::STATE == 0) };
+        piece(self, WORD, socket::WORDS - WORD)
+    }
+    /// The bytes of its name, of which `name_length` count.
+    #[inline(always)]
+    pub fn name(&self) -> &Bytes {
+        piece(self, socket::NAME, socket::WORDS - socket::NAME)
+    }
+}
+/// An errno that waits for somebody to ask.
+impl Named for Errno {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Errno> {
+        crate::abi::Numbered::from_number(word)
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        crate::abi::Numbered::number(self)
+    }
+}
+
+/// Which directions of a connection are over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Shut(i32);
+crate::abi::stored_as! { Shut: i32, Shut, |shut: Shut| shut.0; }
+impl Shut {
+    pub const NONE: Shut = Shut(0);
+    pub const READ: Shut = Shut(shut::READ);
+    pub const WRITE: Shut = Shut(shut::WRITE);
+    pub const BOTH: Shut = Shut(shut::BOTH);
+    /// What a program asks for. Nothing when it is none of these.
+    #[inline(always)]
+    pub fn from_program(how: i32) -> Option<Shut> {
+        if (shut::READ..=shut::BOTH).contains(&how) {
+            Some(Shut(how))
+        } else {
+            None
+        }
+    }
+    /// Whether it has any of those in `other`.
+    #[inline(always)]
+    pub fn has(self, other: Shut) -> bool {
+        self.0 & other.0 != 0
+    }
+    #[inline(always)]
+    pub fn and(self, other: Shut) -> Shut {
+        Shut(self.0 | other.0)
+    }
+}
+/// What a socket remembers, in the bits of `layout::socket_mark`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Marks(i32);
+crate::abi::stored_as! { Marks: i32, Marks, |marks: Marks| marks.0; }
+impl Marks {
+    /// Closing it is a reset, whatever is in its pipes.
+    pub const RESET: Marks = Marks(socket_mark::RESET);
+    /// It was bound to every address.
+    pub const ANY: Marks = Marks(socket_mark::ANY);
+    /// Its connection to another computer is made, and no `connect` has said so yet.
+    pub const FRESH: Marks = Marks(socket_mark::FRESH);
+    /// It listens for connections to other computers.
+    pub const GATEWAY: Marks = Marks(socket_mark::GATEWAY);
+    // What a program has asked for and can ask about.
+    pub const REUSEADDR: Marks = Marks(socket_mark::REUSEADDR);
+    pub const KEEPALIVE: Marks = Marks(socket_mark::KEEPALIVE);
+    pub const NODELAY: Marks = Marks(socket_mark::NODELAY);
+    pub const V6ONLY: Marks = Marks(socket_mark::V6ONLY);
+    pub const BROADCAST: Marks = Marks(socket_mark::BROADCAST);
+    #[inline(always)]
+    pub fn has(self, other: Marks) -> bool {
+        self.0 & other.0 != 0
+    }
+    #[inline(always)]
+    pub fn and(self, other: Marks) -> Marks {
+        Marks(self.0 | other.0)
+    }
+    #[inline(always)]
+    pub fn without(self, other: Marks) -> Marks {
+        Marks(self.0 & !other.0)
+    }
+}
+
+/// What all sockets share.
+pub struct Network;
+impl Network {
+    /// The number of the newest listener or gateway. None is used twice.
+    #[inline(always)]
+    pub fn number() -> &'static Word<i32> {
+        Network::word(network::NUMBER)
+    }
+    /// Counts up when a server begins or ends to listen, for the page.
+    #[inline(always)]
+    pub fn listeners() -> &'static Word<i32> {
+        Network::word(network::LISTENERS)
+    }
+    /// Where the next search for a free port begins, or 0 before the first.
+    #[inline(always)]
+    pub fn next_port() -> &'static Word<u32> {
+        Network::word(network::NEXT_PORT)
+    }
+    #[inline(always)]
+    fn word<T: Stored<Bits = i32>>(place: u32) -> &'static Word<T> {
+        // SAFETY: every memory has these words there, and `place` is one of them.
+        unsafe { row_at(feature::NETWORK_BASE as u32 * WORD + place, 0) }
+    }
+}
