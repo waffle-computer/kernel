@@ -13,8 +13,10 @@ export async function furnished(machine: Machine, life: Life): Promise<Started> 
   try {
     const opening = PageProcess.open(kernel, files, image, notices, life)
     const process = await unlessAborted(opening, life.signal)
-    const openWatches = (): PageWatches => new PageWatches(kernel, files, watches()!)
-    return { ...machine, notices, process, store: new PageStore(files), openWatches }
+    let opened: PageWatches | undefined
+    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, watches()!))
+    const tellWatchers = async (): Promise<void> => opened?.flush()
+    return { ...machine, notices, process, store: new PageStore(files), openWatches, tellWatchers }
   } catch (error) {
     notices.stop()
     throw error

@@ -1,0 +1,211 @@
+/**
+ * Files that a page puts into a folder before it has their contents. A program that opens one waits, and the page brings the
+ * contents then or earlier. The kernel knows such a file by its number, so it can be found under any name that it has by then.
+ */
+import {
+  type Files,
+  FileType,
+  FIRST_VOLUME,
+  Head,
+  StoreErrno,
+  type StoreStat,
+} from "../../../core.ts"
+import { isSameSource, sourceOf } from "../../../late/source.ts"
+import type { PendingIdentity } from "../../types/pending.ts"
+import type { Machine } from "../../api/page.ts"
+import { within } from "../files/paths.ts"
+import { ROOT } from "../files/rights.ts"
+import { failure, isErrno, must } from "../files/steps.ts"
+import { Errno } from "../../../../vfs/errno.ts"
+import { type Folder, type Look, stale } from "./folder.ts"
+import { Listing } from "./reading.ts"
+import type { Session } from "./session.ts"
+import type { Stage } from "./stage.ts"
+import { inodeVersion } from "./versions.ts"
+import { End } from "./walk.ts"
+
+const HERE = "."
+const PAGE_ENTRIES = 256
+const NO_HANDLE = 0
+/** The page waits for its own bytes to be there, and for nobody else. */
+const NEVER = new AbortController().signal
+
+export interface PendingOrder {
+  readonly mode: number
+  readonly size: number
+  readonly source: Int32Array
+}
+
+export async function createPending(
+  folder: Folder,
+  path: string,
+  { mode, size, source }: PendingOrder,
+): Promise<void> {
+  const { files } = folder
+  let directory = ""
+  let isOwn = false
+  const look: Look = (walk) => {
+    if (walk.hasSlash || walk.name === "") return -StoreErrno.INVAL
+    if (walk.isThere) return -StoreErrno.EXIST
+    const errno = walk.mayChangeNames()
+    if (errno < 0) return errno
+    const above = files.pathOf(walk.directory)
+    if (typeof above === "number") return above
+    directory = above
+    return walk.user
+  }
+  await folder.at(path, End.NAME, look, ({ name }) =>
+    files.pend(within(directory, name), source, size, mode),
+  )
+  // The store gives it to the owner of its directory. In a folder it belongs to whom the page acts for, like all that is made there.
+  const isOurs: Look = (walk) => {
+    const { found, isThere, user } = walk
+    if (!isThere || found.type !== FileType.FILE || !isSameSource(found.source, source)) return 0
+    isOwn = found.nlink === 1 && found.uid !== user
+    return ROOT
+  }
+  await folder.at(path, End.ITSELF, isOurs, ({ directory: row, name, user }) =>
+    isOwn ? files.chown(row, name, user, user) : 0,
+  )
+}
+
+export interface FillParts {
+  readonly session: Session
+  readonly bring: Machine["bring"]
+  readonly isPending: (stat: StoreStat) => boolean
+}
+/** A file that waits for its contents, open so that it stays. */
+interface Held {
+  readonly handle: number
+  readonly stat: StoreStat
+}
+
+/** Fills the file that the caller has seen, whatever its name is now. The stage stays as it is when that is refused. */
+export async function fillPending(
+  parts: FillParts,
+  folder: Folder,
+  file: PendingIdentity,
+  stage: Stage,
+  isDurable: boolean,
+): Promise<void> {
+  const { saving, steps } = parts.session
+  if (isDurable && !saving.keeps(folder.volume)) throw failure(StoreErrno.NOTSUP, HERE)
+  const { handle, stat } = await new Search(parts, folder, file).find()
+  await steps.using(handle, HERE, async () => {
+    if ((await stage.size()) !== stat.size) throw wrongContents()
+    const bytes = await stage.contents()
+    if (!isSameSource(await sourceOf(bytes), stat.source)) throw wrongContents()
+    must(-Math.abs(await parts.bring(stat.row, stat.source, NEVER, { bytes })), HERE)
+  })
+  if (isDurable) await saving.sync()
+}
+const wrongContents = (): Error => failure(StoreErrno.IO, "Another size or SHA-256 than expected")
+
+/** Finds a pending file by its number, if it still has a name below the folder. */
+class Search {
+  private readonly files: Files
+  private readonly ino: number
+  constructor(
+    private readonly parts: FillParts,
+    private readonly folder: Folder,
+    private readonly file: PendingIdentity,
+  ) {
+    this.files = folder.files
+    this.ino = Number(file.ino)
+  }
+  async find(): Promise<Held> {
+    // Also says when the folder is closed, or has moved.
+    await this.folder.find(HERE, true)
+    const held = (await this.inMemory()) ?? (await this.fromDisk())
+    if (held) return held
+    throw stale("The file is no longer pending in this folder")
+  }
+  /** Names that nobody has used for long are only on the disk. Looking through the folder brings them. */
+  private async fromDisk(): Promise<Held | undefined> {
+    const canBeAway = this.files.isDurable && this.folder.volume === FIRST_VOLUME
+    if (!canBeAway || !(await this.isBelow())) return undefined
+    return this.inMemory()
+  }
+  private async inMemory(): Promise<Held | undefined> {
+    const { files, folder, ino } = this
+    const number = folder.volume === FIRST_VOLUME ? ino : -ino
+    // A row that has become free still has the old number, so there may be more than one.
+    for (let row = 1; row < files.w[Head.INODE_HIGH]!; row++) {
+      if (files.identityOf(row) !== number) continue
+      const held = await this.hold(row)
+      if (held) return held
+    }
+    return undefined
+  }
+  private async hold(row: number): Promise<Held | undefined> {
+    const { files, steps } = this.folder
+    const handle = await steps.step(HERE, () => {
+      const source = files.sourceOf(row)
+      return source ? files.hold(row, source) : NO_HANDLE
+    })
+    if (handle === NO_HANDLE) return undefined
+    let isRight = false
+    try {
+      const stat = await steps.statOpen(handle, HERE)
+      isRight = this.isWanted(stat) && (await this.hasNameBelow(stat))
+      if (isRight) return { handle, stat }
+    } finally {
+      if (!isRight) await steps.step(HERE, () => files.close(handle))
+    }
+    return undefined
+  }
+  private isWanted(stat: StoreStat): boolean {
+    const { file, content } = inodeVersion(stat)
+    const { version } = this.file
+    return (
+      file === version.file &&
+      content === version.content &&
+      stat.ino === this.ino &&
+      stat.nlink > 0 &&
+      this.parts.isPending(stat)
+    )
+  }
+  private async hasNameBelow({ row }: StoreStat): Promise<boolean> {
+    const { files, steps } = this.folder
+    let isBelow = false
+    await steps.attempt(() => {
+      const top = files.pathOf(this.folder.row)
+      const path = files.pathNow(row)
+      if (typeof top === "string" && typeof path === "string")
+        isBelow = path.startsWith(within(top, ""))
+      return 0
+    })
+    // That was one of its names, and it may have others.
+    return isBelow || this.isBelow()
+  }
+  /** Looks through the whole folder. */
+  private async isBelow(): Promise<boolean> {
+    const left = [HERE]
+    for (let path = left.pop(); path !== undefined; path = left.pop())
+      if (await this.isIn(path, left)) return true
+    return false
+  }
+  /** Whether it has a name in this directory. The directories in there are still to come. */
+  private async isIn(path: string, left: string[]): Promise<boolean> {
+    let listing: Listing
+    try {
+      listing = await Listing.open(this.folder, path)
+    } catch (error) {
+      // It is gone by now, or another volume begins there.
+      if (isErrno(error, Errno.ENOENT, Errno.ENOTDIR, Errno.EXDEV)) return false
+      throw error
+    }
+    try {
+      for (let page = await listing.next(PAGE_ENTRIES); page.length > 0; ) {
+        for (const { name, ino, type } of page) {
+          if (type === FileType.FILE && ino === this.ino) return true
+          if (type === FileType.DIR) left.push(within(path, name))
+        }
+        page = await listing.next(PAGE_ENTRIES)
+      }
+      return false
+    } finally {
+      await listing.close()
+    }
+  }
+}

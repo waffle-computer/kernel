@@ -49,6 +49,16 @@ export class Stage implements Candidate {
     if (this.phase !== Phase.OPEN) throw wrong(this.phase)
     await writeAll(this.file, bytes, this.name)
   }
+  /** All of it, for one that is whole. */
+  async contents(): Promise<Uint8Array<ArrayBuffer>> {
+    const { size } = await this.file.stat()
+    const bytes = new Uint8Array(size)
+    await this.file.read(bytes, 0n)
+    return bytes
+  }
+  async size(): Promise<number> {
+    return (await this.file.stat()).size
+  }
   finish(): void {
     if (this.phase !== Phase.OPEN) throw wrong(this.phase)
     this.phase = Phase.WHOLE

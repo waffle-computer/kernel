@@ -1,5 +1,6 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { addedTo } from "../../../../../kernel/core-install.ts"
+import { Pending } from "../../../../../kernel/late/pending.ts"
 import {
   installImage,
   loadImage,
@@ -17,7 +18,6 @@ import {
   newMemory,
   PAGE_OWNER,
   SharedStore,
-  StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -75,19 +75,22 @@ export async function fileRuntime({
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { runtime, lastCalls, resolve } = startLater(options)
+  const { runtime, lastCalls, supplies, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
   const others = new Files(memory, at, PAGE_OWNER + 2)
   others.lock.mayPark = false
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
+    files.patient(() => files.fillContents(ino, source, bytes)),
+  )
   resolve({
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
-    bring: () => Promise.resolve(-StoreErrno.IO),
+    bring: (...file) => pending.bringContents(...file),
     stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
   })
   return {

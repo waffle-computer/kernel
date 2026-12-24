@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
+import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
@@ -19,7 +20,14 @@ export async function startMachine(
   supplies: Supplies,
 ): Promise<Machine> {
   const zones = new Zones(life.plan.timezone, supplies)
-  const supplier = { name: zones.name, contents: supplies.contents }
+  const supplier: Supplier = {
+    contents: supplies.contents,
+    name: async (path, signal) => {
+      await zones.name(path)
+      await supplies.name(path, signal)
+    },
+    look: supplies.look,
+  }
   const system = await boot({ supplier, sources: workers }, onError, life)
   const { kernel, files } = system
   await furnish(system, zones, onError, life)

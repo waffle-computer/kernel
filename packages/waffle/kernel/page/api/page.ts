@@ -21,8 +21,16 @@ export interface Machine {
   readonly files: PageFiles
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
-  /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
-  readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /**
+   * Puts the contents into a file that waits for them: `bytes`, or what the page finds. 0, also when it had them already, or
+   * -errno.
+   */
+  readonly bring: (
+    ino: number,
+    source: Int32Array,
+    signal: AbortSignal,
+    given?: { readonly bytes: Uint8Array },
+  ) => Promise<number>
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
@@ -51,6 +59,8 @@ export interface Started extends Machine {
   readonly notices: Notices
   /** Not before somebody watches a file: from then on, each change costs a little. */
   readonly openWatches: () => PageWatches
+  /** Settled when whoever watches files has heard of all that has happened to them before this call. */
+  readonly tellWatchers: () => Promise<void>
 }
 export interface Page {
   readonly options: RuntimeOptions

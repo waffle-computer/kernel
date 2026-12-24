@@ -91,6 +91,11 @@ export class PageWatches {
     )
   }
 
+  /** Settled when all that has happened before was handed over. */
+  async flush(): Promise<void> {
+    const isDone = (): boolean => this.isOver || this.inotify === undefined || this.handOver()
+    if (!isDone()) await this.kernel.mutex.again(() => isDone() || undefined)
+  }
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
     try {

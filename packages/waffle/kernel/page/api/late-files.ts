@@ -1,31 +1,89 @@
 /** Files whose names or contents come later, and watching files. */
+import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
 import type { PageWatches } from "../page-watch.ts"
 import { type WatchBatch, WatchBatchKind } from "../watch-batch.ts"
 import { tell } from "../own/callbacks.ts"
+import type { LateNames } from "../own/late/names.ts"
+import { Registration } from "../own/late/registration.ts"
+import type { Fetch } from "../own/supplies.ts"
 import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
   RuntimeFilesystem,
 } from "../types/files.ts"
-import { notBuilt } from "./not-built.ts"
 import type { Page, Started } from "./page.ts"
 
 export type LateFilesApi = Pick<RuntimeFilesystem, "registerLazyPaths" | "servePending" | "watch">
-/** The new kernel says what happened to which name, but not to which file. */
-const NO_ID = 0n
 
 export function lateFilesOf(page: Page): LateFilesApi {
-  let watches: PageWatches | undefined
+  let isWatching = false
   const watchesOf = ({ openWatches }: Started): PageWatches => {
-    if (watches) return watches
-    watches = openWatches()
-    page.ending.onClose(() => watches?.stop())
+    const watches = openWatches()
+    if (!isWatching) page.ending.onClose(() => watches.stop())
+    isWatching = true
     return watches
   }
   return {
-    registerLazyPaths: notBuilt("filesystem.registerLazyPaths"),
-    servePending: notBuilt("filesystem.servePending"),
+    registerLazyPaths: registering(page),
+    servePending: serving(page),
     watch: (path, options = {}) => new Watch(page, watchesOf, path, options),
+  }
+}
+
+/** One handler for all files. It is loaded with what it needs when a program first wants one. */
+const serving =
+  ({ ending, started, supplies }: Page): LateFilesApi["servePending"] =>
+  (handler) => {
+    if (typeof handler !== "function") throw new TypeError("Expected a pending file handler")
+    ending.mustGoOn()
+    if (supplies.fetch)
+      throw new VfsErrnoError(Errno.EBUSY, "A pending file handler is already installed")
+    const closed = new AbortController()
+    const fetch: Fetch = async (handle, signal) => {
+      const [{ files }, { serve }] = await Promise.all([started, import("../own/late/serving.ts")])
+      await serve(files, handler, handle, signal, closed.signal)
+    }
+    supplies.fetch = fetch
+    return {
+      dispose: () => {
+        if (supplies.fetch !== fetch) return
+        supplies.fetch = undefined
+        closed.abort()
+      },
+    }
+  }
+
+function registering(page: Page): LateFilesApi["registerLazyPaths"] {
+  const { ending, started, supplies } = page
+  const registrations = new Set<Registration>()
+  let names: Promise<LateNames> | undefined
+  const load = async (): Promise<LateNames> => {
+    const [{ files }, { LateNames: All }] = await Promise.all([
+      started,
+      import("../own/late/names.ts"),
+    ])
+    const all = new All(files, registrations)
+    supplies.names = all
+    return all
+  }
+  const ready = async (): Promise<void> => (await (names ??= load())).ready()
+  return (spec, materialize) => {
+    if (typeof materialize !== "function")
+      throw new TypeError("Lazy path materializer must be a function")
+    if (!Array.isArray(spec?.prefixes)) throw new TypeError("Expected directory prefixes")
+    ending.mustGoOn()
+    const registration = new Registration(spec.prefixes, materialize)
+    registrations.add(registration)
+    // The next command waits until programs ask for these names.
+    page.installed = Promise.all([page.installed, ready()])
+    page.installed.catch(() => {})
+    return {
+      markMaterialized: ({ prefixes = [] }) => registration.done(prefixes),
+      dispose: () => {
+        registrations.delete(registration)
+        registration.end()
+      },
+    }
   }
 }
 
@@ -34,6 +92,8 @@ class Watch implements FilesystemWatchHandle {
   private readonly settle: () => void
   private leave: (() => Promise<void>) | undefined
   private isClosed = false
+  /** Of the last event. */
+  private id = 0n
 
   constructor(
     page: Page,
@@ -54,7 +114,7 @@ class Watch implements FilesystemWatchHandle {
     watchesOf: (started: Started) => PageWatches,
     path: string,
   ): Promise<void> {
-    const { recursive = false } = this.options
+    const { recursive = true } = this.options
     try {
       const watches = watchesOf(await page.started)
       const leave = await watches.watch(path, { recursive, onBatch: (batch) => this.hear(batch) })
@@ -68,14 +128,14 @@ class Watch implements FilesystemWatchHandle {
   }
   private hear(batch: WatchBatch): void {
     if (this.isClosed) return
-    if (batch.kind === WatchBatchKind.closed) return this.close()
     const { onBatch, onEvent } = this.options
     const told =
       batch.kind === WatchBatchKind.events
-        ? { kind: batch.kind, events: batch.events.map((event) => ({ ...event, id: NO_ID })) }
+        ? { kind: batch.kind, events: batch.events.map((event) => ({ ...event, id: ++this.id })) }
         : batch
     if (onBatch) tell(onBatch, told)
     if (onEvent) tell(onEvent, told)
+    if (batch.kind === WatchBatchKind.closed) this.close()
   }
   readonly close = (): void => {
     if (this.isClosed) return

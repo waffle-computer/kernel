@@ -16,7 +16,7 @@ const KINDS: ReadonlyMap<number, Kind> = new Map([
 ])
 const kindOf = ({ type }: StoreStat): Kind => KINDS.get(type) ?? "file"
 
-export function statOf({ stat, target }: Found): PathStat {
+export function statOf({ stat, target }: Found, isPending: boolean): PathStat {
   const { ino, nlink, size, mode, times, volume } = stat
   return {
     kind: kindOf(stat),
@@ -30,6 +30,7 @@ export function statOf({ stat, target }: Found): PathStat {
     ctime: msAt(times, Time.CHANGED),
     mode,
     ...(target !== undefined && { target }),
+    ...(isPending && { pending: true }),
   }
 }
 function metadataOf({ stat, target = "" }: Found): EntryMetadata {
