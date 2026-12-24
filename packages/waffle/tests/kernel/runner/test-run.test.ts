@@ -1,6 +1,6 @@
 /** What the runner writes down when the page says that the kernel's lock was misused, which it says in an error that nobody waits for. */
 import { afterAll, expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { LOCK_MISUSED } from "../core.ts"
 import { scratchTemplate } from "../../../testing/browser-tmpdir.ts"
@@ -18,9 +18,15 @@ let runs = 0
 
 function newRun() {
   const at = join(root, String(runs++))
-  const plan = { rows: `${at}.jsonl`, log: `${at}.log`, wanted: [], done: [] }
+  const plan = {
+    rows: `${at}.jsonl`,
+    log: `${at}.log`,
+    browserLog: `${at}.browser.log`,
+    wanted: [],
+    done: [],
+  }
   const run = new TestRun(plan as unknown as Plan, undefined as never)
-  return { run, read: () => readRows(plan.rows) }
+  return { run, browserLog: plan.browserLog, read: () => readRows(plan.rows) }
 }
 /** The page says it, and then much else. */
 function misuse(run: TestRun): void {
@@ -116,4 +122,30 @@ test("a misuse in a case counts for that case alone", async () => {
   const { misuses, results } = read()
   expect(misuses).toEqual([])
   expect(results.map(({ problem }) => problem?.split("\n")[0])).toEqual([MISUSE, undefined])
+})
+
+const CLOSED = "evaluate: Target page, context or browser has been closed"
+test("a case that is wrong says that a page crashed in it, with the browser's last words", async () => {
+  const { run, browserLog, read } = newRun()
+  await writeFile(
+    browserLog,
+    "pw:browser <launched> +0ms\npw:browser [pid=7][err] ASSERTION FAILED +9ms\n",
+  )
+  await run.test("crashes", async () => {
+    run.pageCrashed()
+    throw new Error(CLOSED)
+  })
+  await run.test("next", async () => "expected 1, got 2")
+  const [crashed, next] = read().results
+  const lines = crashed!.problem!.split("\n")
+  expect(lines[0]).toBe(`Error: ${CLOSED}`)
+  expect(lines[1]).toStartWith("A page crashed at ")
+  expect(lines.slice(2)).toEqual(["pw:browser [pid=7][err] ASSERTION FAILED +9ms"])
+  expect(next!.problem).toBe("expected 1, got 2")
+})
+
+test("a case may end a page on purpose", async () => {
+  const { run, read } = newRun()
+  expect(await run.test("case", async () => run.pageCrashed())).toBe(true)
+  expect(read().results[0]!.problem).toBeUndefined()
 })

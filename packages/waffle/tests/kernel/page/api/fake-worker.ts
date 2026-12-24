@@ -247,6 +247,8 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 export interface Made {
   readonly runtime: Runtime
   readonly files: Files
+  /** The tables as the programs see them. */
+  readonly worker: Kernel
   /** What the Workers would know about programs. */
   readonly image: SystemImage
   /** Whom programs ask for files that come later. */
@@ -295,5 +297,5 @@ export function makeRuntime(
     },
   }
   Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
-  return { runtime, files, image, pending, started: worker.started }
+  return { runtime, files, worker: own, image, pending, started: worker.started }
 }
