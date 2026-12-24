@@ -7,16 +7,7 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import { MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import { type Image, PAGE } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import {
-  HEADER_BYTES,
-  I32,
-  Kind,
-  Op,
-  Section,
-  sections,
-  u32,
-  VOID,
-} from "../../../kernel/worker/wasm-code.ts"
+import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
 import { Kernel, kernelLayout, newMemory, OpenFlag, ROOT_INO } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
