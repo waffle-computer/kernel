@@ -7,7 +7,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{InodeId, Owner};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -15,7 +15,7 @@ use crate::word::{Named, OrZero, Own};
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
-const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == WorkerId::MOST);
+const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == Owner::MOST);
 // A whole step of the registers may begin at the last byte of the stage. What it writes over then is nobody's.
 const _: () = assert!(area::STAGE + STAGE_BYTES + REGISTERS <= area::KEPT);
 
@@ -39,11 +39,11 @@ row! {
         has_wakes: Own<bool> = ANY_WAKES;
     }
 }
-impl WorkerId {
+impl Owner {
     #[inline(always)]
     pub fn area(self) -> &'static Area {
-        // SAFETY: a page tells where it has put `COUNT` of these, and the number of a Worker is below that.
-        unsafe { row_at(at::areas(), self.index()) }
+        // SAFETY: a page tells where it has put `COUNT` of these, and the number of an owner is below that.
+        unsafe { row_at(at::areas(), self.number()) }
     }
 }
 impl Area {

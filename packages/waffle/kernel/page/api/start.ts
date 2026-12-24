@@ -90,7 +90,7 @@ async function begin(options: RuntimeOptions, start: StartMachine): Promise<Star
   const notices = new Notices(kernel.words)
   try {
     const process = await PageProcess.open(kernel, files, image, notices, prepare)
-    return { ...machine, notices, process, store: new PageStore(files) }
+    return { ...machine, notices, process, store: new PageStore(files, machine.filesInRust) }
   } catch (error) {
     notices.stop()
     await machine.stop()

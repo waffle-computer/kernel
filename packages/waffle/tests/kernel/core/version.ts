@@ -77,6 +77,7 @@ const NO_WAITS: Waits = {
   called: (() => 0) as WebAssembly.ImportValue,
   now: never,
   origin: never,
+  may_sleep: never,
   wait_for_lock: never,
   let_go: never,
   broken_pipe: never,

@@ -1,6 +1,6 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { Files, FileWatches, Kernel } from "../../core.ts"
+import type { Files, FileWatches, Kernel, PageFiles } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Notices } from "../own/notices.ts"
@@ -11,6 +11,8 @@ import type { PageStore } from "../own/store.ts"
 export interface Machine {
   readonly kernel: Kernel
   readonly files: Files
+  /** What the page asks the core in Rust about files, if there is one. */
+  readonly filesInRust: () => PageFiles | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   readonly prepare: Prepare

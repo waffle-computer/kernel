@@ -16,7 +16,7 @@ use abi::layout::{FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, PageId, Slot, WorkerId};
+use ground::ids::{FileId, InodeId, Owner, PageId, Slot};
 use ground::lock::{self, Ending, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
@@ -268,7 +268,7 @@ fn ask(
 #[inline(never)]
 fn ask_for(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     slot: Slot,
     inode: InodeId,
     first: u32,
@@ -279,7 +279,7 @@ fn ask_for(
 #[inline(always)]
 fn ask_and_wait(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     slot: Slot,
     inode: InodeId,
     first: u32,

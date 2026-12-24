@@ -2,21 +2,23 @@
 import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
-import { AREA } from "./area.ts"
+import { AREA, ROOM } from "./area.ts"
 
 const WORD_BYTES = 4
 const PAGE = 65536
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
-/** Behind the tables, the areas of the Workers' modules. */
+/** Behind the tables, the areas of the modules and the page's room. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
 export const newTables = (at: KernelLayout): WebAssembly.Memory => {
-  const pages = Math.ceil((areasOf(at) + AREA.COUNT * AREA.BYTES) / PAGE)
+  const pages = Math.ceil((areasOf(at) + ROOM.FROM + ROOM.BYTES) / PAGE)
   return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 }
-/** The bytes that belong to one Worker's module. */
+/** The bytes that belong to the module of one Worker or of the page. */
 export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array =>
   new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
+/** Where the page's room begins. */
+export const roomOf = (at: KernelLayout): number => areasOf(at) + ROOM.FROM
 
 /** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
 const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1

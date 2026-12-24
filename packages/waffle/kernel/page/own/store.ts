@@ -4,6 +4,7 @@ import {
   FileType,
   newStat,
   OpenFlag,
+  type PageFiles,
   ROOT_INO,
   StoreErrno as Errno,
 } from "../../core.ts"
@@ -14,7 +15,11 @@ const STEP = 256 * 1024
 const NEW_FILE = 0o644
 
 export class PageStore {
-  constructor(private readonly files: Files) {}
+  constructor(
+    private readonly files: Files,
+    /** The same calls in Rust, as far as they are there. */
+    private readonly inRust: () => PageFiles | undefined = () => undefined,
+  ) {}
 
   /** `work` is done again until it need not wait. Its errno is thrown, with `path` in the text. */
   private async act(path: string, work: (files: Files) => number): Promise<number> {
@@ -69,7 +74,8 @@ export class PageStore {
     const result = await this.files.patient(() => {
       const { files } = this
       files.actFor(0, 0)
-      const errno = files.stat(ROOT_INO, path, false, stat)
+      const errno =
+        this.inRust()?.stat(path, false, stat) ?? files.stat(ROOT_INO, path, false, stat)
       if (errno < 0) return errno
       return stat.type === FileType.DIR ? files.rmdir(ROOT_INO, path) : files.unlink(ROOT_INO, path)
     })

@@ -68,8 +68,8 @@ const equal = (what: string, got: unknown, want: unknown): void => {
 
 /** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
 let [undone, finished] = [0, 0]
-repair.with = (judge) => {
-  const count = checksOf(judge).take_over(OTHER, WORKER)
+repair.with = (judge, gone) => {
+  const count = checksOf(judge).take_over(OTHER, gone)
   equal("somebody else has the lock", count === NOT_THEIRS, false)
   if (count > 0) undone++
   if (count < 0) finished++

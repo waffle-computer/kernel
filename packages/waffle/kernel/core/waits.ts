@@ -16,6 +16,7 @@ export type Waits = Readonly<
     | "called"
     | "now"
     | "origin"
+    | "may_sleep"
     | "wait_for_lock"
     | "let_go"
     | "broken_pipe"
@@ -65,6 +66,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     }),
     now: (() => performance.now()) as WebAssembly.ImportValue,
     origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
+    may_sleep: (() => 1) as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.update(nothing)) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {

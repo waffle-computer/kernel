@@ -1603,7 +1603,7 @@ jobs:
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
       - name: Check that the build refuses a module with data of its own
         run: bun packages/waffle/tests/kernel/core/refused.ts
-      - name: Test the borders of the core, how its calls wait, and a second module on the same tables
+      - name: Test the borders of the core, how its calls wait, the page's calls, and a second module on the same tables
         run: |
           LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/borders.ts
@@ -1611,6 +1611,8 @@ jobs:
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/thrown.ts
           LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/waiting.ts
+          LAB_CORE=rust bun packages/waffle/tests/kernel/core/page.ts
+          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts
           bun packages/waffle/tests/kernel/core/times.ts
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.

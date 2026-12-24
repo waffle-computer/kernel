@@ -26,6 +26,7 @@ export const startMachine: StartMachine = async ({ filesystem = {} }, onError) =
     kernel,
     files,
     image: new SystemImage(system.image),
+    filesInRust: system.filesInRust,
     watches: () => addedTo(kernel).watches,
     prepare,
     stop: () => system.stop(),

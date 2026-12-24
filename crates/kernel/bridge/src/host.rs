@@ -15,6 +15,8 @@ unsafe extern "C" {
     pub safe fn now() -> f64;
     /// When that clock began, in milliseconds since 1970.
     pub safe fn origin() -> f64;
+    /// Whether the caller can sleep. The page cannot: there, a wait and `wait_for_lock` end the call at once.
+    pub safe fn may_sleep() -> bool;
     /// Wait until the lock was free once, and repair what an earlier call left. It does not return to a Worker that was told
     /// to stop.
     pub safe fn wait_for_lock();

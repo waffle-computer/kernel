@@ -9,7 +9,7 @@ use crate::abi::stored::Stored;
 use crate::abi::stored_as;
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{Fd, FileId, MemoryId, Slot, TerminalId, WorkerId};
+use crate::ids::{Fd, FileId, MemoryId, Owner, Slot, TerminalId, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 
@@ -153,6 +153,23 @@ pub enum Lives {
     /// With the page, or whoever else is no Worker for programs. It waits on its own wake word.
     Elsewhere(u32),
 }
+impl From<Owner> for Lives {
+    #[inline(always)]
+    fn from(owner: Owner) -> Lives {
+        Lives::with(owner.number())
+    }
+}
+impl Lives {
+    /// With whoever has this number.
+    #[inline(always)]
+    fn with(number: u32) -> Lives {
+        if number < WorkerId::MOST {
+            Lives::In(WorkerId::at(number))
+        } else {
+            Lives::Elsewhere(number)
+        }
+    }
+}
 impl Stored for Lives {
     type Bits = i32;
     type Read = Lives;
@@ -162,12 +179,7 @@ impl Stored for Lives {
         if bits == kernel::NONE {
             return Lives::Nowhere;
         }
-        let number = bits as u32;
-        if number < WorkerId::MOST {
-            Lives::In(WorkerId::at(number))
-        } else {
-            Lives::Elsewhere(number)
-        }
+        Lives::with(bits as u32)
     }
     #[inline(always)]
     fn bits(lives: Lives) -> i32 {

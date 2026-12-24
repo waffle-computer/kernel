@@ -4,7 +4,7 @@
 
 use abi::layout::{ProcessState, caller};
 use abi::{Answer, Refusal, Reply};
-use ground::ids::{Slot, WorkerId};
+use ground::ids::{Owner, Slot};
 use ground::lock::{self, Locked, Outside};
 use ground::say;
 use ground::tables::global;
@@ -18,8 +18,8 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 /// The start of a call that takes the lock.
 #[inline(always)]
 #[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
-fn begin(worker: u32) -> (WorkerId, Outside) {
-    (WorkerId::at(worker), Outside::at_the_start())
+fn begin(worker: u32) -> (Owner, Outside) {
+    (Owner::at(worker), Outside::at_the_start())
 }
 /// Repairs what the Worker `gone` left half done, and gives its lock back. Answers how many words were put back, or a number that
 /// is no count when the lock is somebody else's.
@@ -32,7 +32,7 @@ pub unsafe extern "C" fn take_over(worker: u32, gone: u32) -> i32 {
     const NOT_THEIRS: i32 = i32::MIN;
     let (worker, mut outside) = begin(worker);
     // SAFETY: by the contract of this function `gone` has stopped. `worker` is at the start of its call, so without the lock.
-    unsafe { lock::take_over(&mut outside, worker, WorkerId::at(gone)) }.unwrap_or(NOT_THEIRS)
+    unsafe { lock::take_over(&mut outside, worker, Owner::at(gone)) }.unwrap_or(NOT_THEIRS)
 }
 /// Changes a word that nothing else uses and stops before it is finished, with the lock taken: what a Worker leaves that is ended
 /// there.
@@ -60,7 +60,7 @@ pub extern "C" fn processes(caller: u32) -> Reply {
 /// A text whose two parts say that they are longer than any can be. Answers how long all of it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn endless_text(worker: u32, first: u32, second: u32) -> u32 {
-    let text = Text::begin(WorkerId::at(worker));
+    let text = Text::begin(Owner::at(worker));
     text.part(u64::MAX, first);
     text.part(u64::MAX, second);
     text.bytes()

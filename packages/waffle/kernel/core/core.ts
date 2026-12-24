@@ -1,4 +1,4 @@
-/** The Rust module in one Worker, and the small module beside each program that calls it. */
+/** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -40,7 +40,7 @@ interface Offered {
   readonly module: string
   readonly name: string
 }
-function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
+export function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
   const functions = WebAssembly.Module.exports(bridge).filter(({ kind }) => kind === "function")
   return functions.map(({ name: whole }) => {
     const dot = whole.indexOf(".")
@@ -68,6 +68,7 @@ export interface Around {
 interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number): number
+  file_over(caller: number): void
   version(): number
 }
 const nothing = (): void => {}
@@ -81,7 +82,7 @@ export class RustCore {
   private readonly stage: Uint8Array
   /** `sim` is what the build for tests imports too. */
   constructor(
-    private readonly modules: CoreModules,
+    readonly modules: CoreModules,
     public around: Around,
     sim: Imports = {},
   ) {
@@ -146,6 +147,10 @@ export class RustCore {
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {
     return this.onceFree(() => this.calls.end(this.caller(slot), status)) !== undefined
+  }
+  /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
+  fileOver(slot: number): void {
+    this.calls.file_over(this.caller(slot))
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the

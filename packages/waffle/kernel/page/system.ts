@@ -14,6 +14,8 @@ import {
   HOME,
   NONE,
   PAGE_OWNER,
+  type PageFiles,
+  rootFilesOf,
   type KernelLayout,
   kernelLayout,
   type BytesOf,
@@ -187,6 +189,8 @@ export class System {
   /** A program behind a lane that was killed, how often the page has seen it since, and when last. */
   private dying = { pid: NONE, looks: 0, at: 0 }
   private readonly ended = new AbortController()
+  /** The page's own calls to the file store in Rust, as root, if this system has that core. */
+  readonly filesInRust: () => PageFiles | undefined
 
   private constructor(
     readonly memory: SharedArrayBuffer,
@@ -202,6 +206,7 @@ export class System {
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.files = new Files(memory, at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
+    this.filesInRust = rootFilesOf(this.kernel, options.host?.core)
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(
       this.kernel,

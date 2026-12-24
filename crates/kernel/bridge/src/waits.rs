@@ -8,7 +8,7 @@
 //! ```
 use crate::turns::caller;
 use crate::{Here, host, once_free};
-use abi::layout::step;
+use abi::layout::{Errno, step};
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
 
@@ -115,6 +115,10 @@ impl Tries {
     pub fn after(&mut self, reply: Reply) -> Tried {
         let (seen, until) = match reply.result() {
             Ok(value) => return Tried::Done(value),
+            Err(StopOf::Refused(RefusalOf::NotHere)) => return Tried::NotHere,
+            Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Tried::Failed(failure),
+            // Everything below waits, for the lock too.
+            Err(_) if self.ends_here() => return Tried::Failed(Errno::EINTR.into()),
             Err(StopOf::NotYet(seen)) => (seen, self.until),
             Err(StopOf::FromDisk(seen)) => {
                 if !self.may_load() {
@@ -133,10 +137,14 @@ impl Tries {
                 host::wait_for_lock();
                 return Tried::Again;
             }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => return Tried::NotHere,
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Tried::Failed(failure),
         };
         self.wait(seen, until)
+    }
+    /// The page may not sleep, and a wait there ends the call without an answer. One that has done a part answers that instead, or
+    /// the page would do the part again.
+    #[inline(always)]
+    fn ends_here(&self) -> bool {
+        self.how & step::LATER != 0 && !host::may_sleep()
     }
     #[inline(always)]
     fn wait(&mut self, seen: Seen, until: f64) -> Tried {

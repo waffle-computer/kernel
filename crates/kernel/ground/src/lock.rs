@@ -5,7 +5,7 @@
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Stop};
 use crate::host;
-use crate::ids::{Slot, WorkerId};
+use crate::ids::{Owner, Slot};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::mask_words;
@@ -13,7 +13,7 @@ use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::store::head;
 use crate::undo::{Notes, settle, undo};
-use crate::word::{Count, Named, Unnoted, Word};
+use crate::word::{Count, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 
@@ -64,7 +64,7 @@ impl Ending for Stop {
 #[inline(always)]
 pub fn with<T, E: Ending>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     work: impl FnOnce(Locked<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let Some(held) = Held::take(outside, worker) else {
@@ -85,7 +85,7 @@ pub fn with<T, E: Ending>(
 ///
 /// The caller must ensure that the Worker `gone` has stopped for good, and that `worker` doesn't have the lock.
 #[inline(always)]
-pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Option<i32> {
+pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i32> {
     // Somebody may be asleep on the lock, and this makes sure that they are woken.
     let mine = owner_word(worker, life(worker)) | store::LOCK_WAITERS;
     if !replace(store::LOCK_NUMBER, gone.word(), mine) {
@@ -104,11 +104,11 @@ pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Op
 /// path forgets the lock, and then the build refuses the module.
 #[must_use]
 pub(crate) struct Held {
-    worker: WorkerId,
+    worker: Owner,
 }
 impl Held {
     #[inline(always)]
-    pub(crate) fn take(_: &mut Outside, worker: WorkerId) -> Option<Held> {
+    pub(crate) fn take(_: &mut Outside, worker: Owner) -> Option<Held> {
         if take(worker) {
             Some(Held { worker })
         } else {
@@ -174,12 +174,12 @@ pub struct Quiet<'held>(pub(crate) PhantomData<&'held Held>);
 /// only, so this is one register, and functions may pass it on.
 #[derive(Clone, Copy)]
 pub struct Locked<'held> {
-    worker: WorkerId,
+    worker: Owner,
     quiet: Quiet<'held>,
 }
 impl<'held> Locked<'held> {
     #[inline(always)]
-    pub fn worker(self) -> WorkerId {
+    pub fn worker(self) -> Owner {
         self.worker
     }
     #[inline(always)]
@@ -256,7 +256,7 @@ pub fn bit_of(slot: Slot) -> u32 {
 /// some, and a full stack may cut that short: then the marks are still there, and the next call that gives the lock back makes up
 /// for it. To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
 #[inline(never)]
-fn wake_all(worker: WorkerId) {
+fn wake_all(worker: Owner) {
     let area = worker.area();
     for part in 0..mask_words() {
         let word = area.wakes().at(part);
@@ -274,13 +274,13 @@ fn wake_all(worker: WorkerId) {
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
 #[inline(always)]
-fn wake_now(own: WorkerId, slot: Slot) {
+fn wake_now(own: Owner, slot: Slot) {
     let row = slot.row();
     row.wake().add_one();
     match row.worker().load() {
         Lives::Nowhere => {}
         Lives::Elsewhere(_) => row.wake().notify(u32::MAX),
-        Lives::In(worker) if worker == own => host::woken(slot),
+        Lives::In(worker) if Owner::from(worker) == own => host::woken(slot),
         Lives::In(worker) => {
             let there = worker.row();
             there
@@ -297,18 +297,18 @@ fn wake_now(own: WorkerId, slot: Slot) {
 /// How often this number was given to another Worker, and whether the one that has it now was told to stop. The count doesn't
 /// change as long as a Worker runs, so its own calls may read it again each time.
 #[inline(always)]
-fn life(worker: WorkerId) -> i32 {
-    head().retired().at(worker.index() + 1).get()
+fn life(worker: Owner) -> i32 {
+    head().retired().at(worker.word() as u32).get()
 }
 /// What the lock says when this Worker has it, as `ownerWord` in TypeScript. The next one with the same number has another word.
 /// So who has looked at the lock and swaps later doesn't take it from that one by mistake.
 #[inline(always)]
-fn owner_word(worker: WorkerId, life: i32) -> i32 {
+fn owner_word(worker: Owner, life: i32) -> i32 {
     let turns = (life as u32 >> 1).wrapping_mul(store::LOCK_NUMBER as u32 + 1);
     (turns as i32 | worker.word()) & store::LOCK_OWNER
 }
 #[inline(always)]
-fn take(worker: WorkerId) -> bool {
+fn take(worker: Owner) -> bool {
     let mine = owner_word(worker, life(worker));
     if !head().lock().exchange(0, mine) && !spin(mine) {
         return false;

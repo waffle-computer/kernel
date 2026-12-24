@@ -8,7 +8,7 @@ use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
 use abi::{Answer, Numbered, Refusal, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, InodeId, Slot, WorkerId};
+use ground::ids::{Fd, InodeId, Owner, Slot};
 use ground::lock::{self, Outside};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
@@ -39,7 +39,8 @@ pub struct Caller {
     pub process: &'static Process,
     /// Its own row, with its signal mask. For the first thread of a process both are the same.
     pub thread: &'static Process,
-    pub worker: WorkerId,
+    /// The Worker that runs its program, or the page, which calls for processes of its own.
+    pub worker: Owner,
 }
 impl Caller {
     #[inline(always)]
@@ -101,8 +102,8 @@ impl Caller {
     }
 }
 #[inline(always)]
-fn worker_of(caller: u32) -> WorkerId {
-    WorkerId::at(caller >> caller::SLOT_BITS)
+fn worker_of(caller: u32) -> Owner {
+    Owner::at(caller >> caller::SLOT_BITS)
 }
 /// What is behind an open file, and so what its end does.
 pub enum Behind {

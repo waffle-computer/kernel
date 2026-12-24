@@ -5,7 +5,7 @@
 //! A longer change that goes from table to table uses [`crate::lock::with`] instead, which writes each word down when it changes.
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Small};
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{InodeId, Owner};
 use crate::layout::DiskState;
 use crate::lock::{Held, Outside, Quiet};
 use crate::tables::store::{Inode, head, page_count};
@@ -25,7 +25,7 @@ pub struct Change<'held> {
 #[inline(always)]
 pub fn commit<P, T: Small>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
     make: impl FnOnce(&mut Change<'_>, P) -> T,
 ) -> Result<T, Refusal> {
