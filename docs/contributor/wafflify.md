@@ -153,7 +153,9 @@ They account for instrumentation when running `process`.
 - JavaScriptCore's optimizing tier has a 100,000-byte cutoff. Above 96,000
   bytes Wafflify splits a rewind copy into restore and resume code.
   It also moves runs of large normal and resume bodies into separate
-  functions and splits large restore prologues.
+  functions and splits large restore prologues. A body that stays over the cutoff is
+  refused. `wasm-opt` can build such a body when it inlines a large function into its only
+  caller, and `--one-caller-inline-max-function-size` limits that.
 
 For experiments, use `--compact-captures-up-to`, `--split-copies-above` or
 `--outline-above` with byte counts. Inspect `cutoffBreaches` before using
