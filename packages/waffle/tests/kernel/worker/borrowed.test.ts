@@ -14,9 +14,19 @@ const childs = Uint8Array.from({ length: PAGES * PAGE }, (_, at) => at % OF_PARE
 const taskOf = (slot: number): Task => new Task(slot, slot, slot, 0)
 
 test.each([
-  { about: "the child has more on the stack", parentFrom: PAGE, childFrom: PAGE - 500, spare: PAGE },
+  {
+    about: "the child has more on the stack",
+    parentFrom: PAGE,
+    childFrom: PAGE - 500,
+    spare: PAGE,
+  },
   { about: "the parent has more", parentFrom: PAGE - 500, childFrom: PAGE, spare: PAGE },
-  { about: "the parent has more than there is room for", parentFrom: 0, childFrom: PAGE, spare: 500 },
+  {
+    about: "the parent has more than there is room for",
+    parentFrom: 0,
+    childFrom: PAGE,
+    spare: 500,
+  },
 ])("$about", ({ parentFrom, childFrom, spare }) => {
   const bytes = new Uint8Array(childs.length - childFrom + spare)
   bytes.set(childs.subarray(childFrom))
