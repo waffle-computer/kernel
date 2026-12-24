@@ -131,6 +131,6 @@ pub fn depth_of(entry: ProcEntry) -> u32 {
 pub fn is_of_zombies(entry: ProcEntry) -> bool {
     !matches!(
         entry,
-        ProcEntry::Cmdline | ProcEntry::Cwd | ProcEntry::Exe | ProcEntry::Root | ProcEntry::Fd
+        ProcEntry::Cwd | ProcEntry::Exe | ProcEntry::Root | ProcEntry::Fd
     )
 }

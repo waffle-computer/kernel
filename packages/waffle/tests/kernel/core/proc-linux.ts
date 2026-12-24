@@ -70,6 +70,19 @@ class Look {
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  "a process that has ended has an empty cmdline"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const path = `/proc/${child.pid}/cmdline`
+    const before = look.open(path)
+    f.equal("before", look.text(path), asText(ARGUMENTS))
+    look.end(child)
+    f.equal("the path", look.text(path), "")
+    f.equal("a file that was open", look.read(before), "")
+    look.collect(child)
+    f.equal("stat afterwards", look.program.stat(path), Errno.NOENT)
+    f.isWhole(look.h)
+  },
   "a thread has a directory under its own number"(f) {
     const look = new Look(f)
     const child = look.child()

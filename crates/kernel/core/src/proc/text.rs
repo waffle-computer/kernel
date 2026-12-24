@@ -40,13 +40,7 @@ fn booted() -> f64 {
 pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks: Slot) {
     let home = row.row().home().get();
     match entry {
-        ProcEntry::Cmdline => {
-            let begun = text.bytes();
-            steady(text.area(), home, |command| {
-                text.back_to(begun);
-                text.copy(command.arguments());
-            });
-        }
+        ProcEntry::Cmdline => say_arguments(text, home),
         ProcEntry::Comm | ProcEntry::TaskComm => {
             say_name(text, name_of(text.area(), home), false);
             say!(text, "\n");
@@ -82,6 +76,18 @@ pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks:
         | ProcEntry::Task
         | ProcEntry::Fd => {}
     }
+}
+/// They go with the memory of the process, so one that has ended has none.
+#[inline(never)]
+fn say_arguments(text: Text, home: Slot) {
+    if has_ended(home) {
+        return;
+    }
+    // It is all that the file says, so a try begins at the start.
+    steady(text.area(), home, |command| {
+        text.back_to(0);
+        text.copy(command.arguments());
+    });
 }
 /// The name up to its first zero. In `status` it stays on its line.
 #[inline(always)]
