@@ -116,12 +116,16 @@ impl Small for Kind {
     }
 }
 /// Whether what `fd` stands for is a socket, and of which type. Another thread can put something else there at once, so nobody has
-/// more from this than a hint which call to make.
+/// more from the type than a hint which call to make.
 #[unsafe(no_mangle)]
 pub extern "C" fn socket_type(caller: u32, fd: i32) -> Answer {
-    socket_of(Caller::of(caller), fd, AT_ONCE)
-        .map(|(_, socket)| Kind(socket.row().kind().raw().get()))
-        .into()
+    let kind_of = |socket: SocketId| Kind(socket.row().kind().raw().get());
+    if let Ok((_, socket)) = socket_of(Caller::of(caller), fd, AT_ONCE) {
+        return Ok::<_, Refusal>(kind_of(socket)).into();
+    }
+    // An error is what the program hears. Another thread may have closed the file while this looked at it, and put another socket
+    // there, so it looks again when nobody can.
+    with_socket(caller, fd, |_, _, socket| Ok(kind_of(socket))).into()
 }
 
 // Making them
