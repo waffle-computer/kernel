@@ -306,12 +306,10 @@ function installedMeanwhile(act: (others: Files, ino: number) => void): Installe
   expect(broken(world)).toEqual([])
   return met
 }
-const [IS_OLD, IS_NEW, IS_THIRD, IS_WRITTEN]: Installed[] = [
-  { source: undefined, size: BROUGHT.length },
-  { source: NEW, size: NEW_SIZE },
-  { source: THIRD, size: THIRD_SIZE },
-  { source: undefined, size: WRITTEN_SIZE },
-]
+const IS_OLD: Installed = { source: undefined, size: BROUGHT.length }
+const IS_NEW: Installed = { source: NEW, size: NEW_SIZE }
+const IS_THIRD: Installed = { source: THIRD, size: THIRD_SIZE }
+const IS_WRITTEN: Installed = { source: undefined, size: WRITTEN_SIZE }
 /** The new version comes in this many steps. Before the first one it is still the old one, and after the last one nobody comes. */
 const INSTALL_STEPS = 3
 const always = (after: Installed): Installed[] =>
