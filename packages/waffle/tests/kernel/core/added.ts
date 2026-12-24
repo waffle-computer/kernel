@@ -38,13 +38,14 @@ export function auditAdded(kernel: World["kernel"]): readonly string[] {
 /**
  * Takes the notes that nobody reads any more out of a copy of the tables. Once a wait for a lock is over, only the first word of its
  * note says so. And TypeScript, which also ends the processes of a lost Worker, leaves the note of a process that ended while it
- * waited. Rust doesn't. No process has that number again.
+ * waited. Rust doesn't. The next process in the same row has another number, so the note is nothing to it.
  */
 export function dropOldNotes(words: Int32Array, processes: number): void {
   for (let slot = 0; slot < processes; slot++) {
     const note = LOCK_WAIT_BASE + slot * LockWait.WORDS
-    const isRunning = words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Running
-    const waits = isRunning && words[note + LockWait.Pid]! > 0
+    const row = PROC_BASE + slot * P.WORDS
+    const pid = words[PROC_BASE + words[row + P.Home]! * P.WORDS + P.Pid]
+    const waits = words[row + P.State] === ProcState.Running && words[note + LockWait.Pid] === pid
     if (!waits) words.fill(0, note, note + LockWait.WORDS)
   }
 }
