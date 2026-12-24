@@ -19,7 +19,9 @@ const LATE: Readonly<Record<string, string>> = {
   "how they replace files": "class Replacing ",
   "names that come later": "class LateNames",
   "where those may be": "directoriesIn(",
-  "directories it keeps open": "class DirectoryHandles",
+  "directories that are held open": "class Directories ",
+  "its end of connections": "class Outside ",
+  "its services for programs": "class LocalService ",
 }
 const AT_ONCE = "import-statement"
 

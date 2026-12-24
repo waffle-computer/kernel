@@ -1,7 +1,6 @@
 /** File systems beside the root. `kernel/late/` has those that are built. */
 import type { Runtime } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import type { DirectoryHandles } from "../own/late/directory-handles.ts"
 import { notBuilt, notBuiltLater } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
@@ -20,20 +19,14 @@ export function mountsOf(_page: Page): MountsApi {
     },
   }
 }
-export function foldersOf({ ending, started }: Page): FoldersApi {
-  let handles: Promise<DirectoryHandles> | undefined
-  const load = async (): Promise<DirectoryHandles> => {
-    const [{ files }, { DirectoryHandles: All }] = await Promise.all([
-      started,
-      import("../own/late/directory-handles.ts"),
-    ])
-    return new All(files)
-  }
-  ending.onDispose(async () => (await handles?.catch(() => undefined))?.end())
+export function foldersOf({ directories }: Page): FoldersApi {
   return {
     directoryHandle: async (path) => {
-      ending.mustHaveFiles()
-      return (await (handles ??= load())).lease(path)
+      const all = await directories()
+      const handle = await all.hold(path)
+      // It fails only when the runtime ends, which closes all of them.
+      const release = (): void => void all.release(handle).catch(() => {})
+      return Object.freeze({ handle, release })
     },
   }
 }
