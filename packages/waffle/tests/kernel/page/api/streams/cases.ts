@@ -18,9 +18,11 @@ const Y = 0x79
 const LINE_END = 0x0a
 const PATTERN = 251
 const COMMANDS = 20
-/** More than fit into the kernel's table of processes, which has so many rows. */
+/** More than fit into the kernel's table of processes, which has 128 rows. */
 const MANY = 300
-const ROWS = 128
+/** Not all rows are taken here: the requests to start need blocks, of which there are fewer, and the programs need memory of the browser. */
+const FEWEST = 64
+const NO_ROOM: readonly string[] = ["EAGAIN", "ENOMEM"]
 
 const encoder = new TextEncoder()
 const messageOf = (error: unknown): string => String((error as Error).message ?? error)
@@ -272,25 +274,23 @@ export const streamCases: readonly PageCase[] = [
     },
   },
   {
-    name: "of 300 commands at once, as many run as there is room for",
-    right: [true, ["EAGAIN"], ["exited 0"], {}],
+    name: "of 300 commands at once many run, the others say that there is no room, and nothing is left",
+    right: [true, [], ["exited 0"], {}],
     async got(place) {
       let ran = 0
-      let room = 0
-      const refused = new Set<unknown>()
+      const wrong = new Set<unknown>()
       const ends = new Set<string>()
       const one = async (): Promise<void> => {
         const { exit } = await place.runtime.run(CAT)
-        if (exit?.kind === "start-failed") return void refused.add(exit.error)
+        if (exit?.kind === "start-failed") {
+          if (!NO_ROOM.includes(exit.error)) wrong.add(exit.error)
+          return
+        }
         ran++
         ends.add(`${exit?.kind} ${exit?.code}`)
       }
-      const left = await place.left(async () => {
-        room = ROWS - place.counts().processes
-        await Promise.all(Array.from({ length: MANY }, one))
-      })
-      // One that ends early makes room for another.
-      return [ran >= room, Array.from(refused), Array.from(ends), left]
+      const left = await place.left(() => Promise.all(Array.from({ length: MANY }, one)))
+      return [ran >= FEWEST, Array.from(wrong), Array.from(ends), left]
     },
   },
 ]
