@@ -3,6 +3,7 @@ use crate::program::{Path, Span};
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, once_free_long};
+use abi::layout::Errno;
 
 mod kernel {
     use abi::LongAnswer;
@@ -90,15 +91,18 @@ pub extern "C" fn path_readlink(
 fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
     turns(bytes)?;
     let path = Path::of(path, bytes)?;
-    let mut to = Span::of(to, room)?;
-    let out = Span::of(out, COUNT_BYTES)?;
     let read = once_free(|| {
         path.send();
         registers::readlink(directory, 0, path)
     })?;
-    Some(read.map(|text| {
-        let count = text.min(room);
-        to.fill_next(count);
-        out.put_word::<0>(count);
-    }))
+    let count = match read {
+        Ok(text) => text.min(room),
+        Err(failure) => return Some(Err(failure)),
+    };
+    let (Some(mut to), Some(out)) = (Span::of(to, room), Span::of(out, COUNT_BYTES)) else {
+        return Some(Err(Errno::EFAULT.into()));
+    };
+    to.fill_next(count);
+    out.put_word::<0>(count);
+    Some(Ok(()))
 }

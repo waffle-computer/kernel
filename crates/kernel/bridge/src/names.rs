@@ -1,10 +1,10 @@
 //! Calls that change names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
-use crate::program::Path;
+use crate::program::{Path, Span};
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, with_path};
 use abi::Answer;
-use abi::layout::wire;
+use abi::layout::{Errno, wire};
 
 mod kernel {
     use abi::Answer;
@@ -132,6 +132,9 @@ pub extern "C" fn path_symlink(
     path: u32,
     bytes: u32,
 ) -> Done {
+    if Span::of(text, text_bytes).is_none() {
+        return finish(Call::Symlink, 0, Errno::EFAULT as i32);
+    }
     let made = with_both(path, bytes, text, text_bytes, |path, text| {
         registers::symlink(directory, path, 0, text)
     });

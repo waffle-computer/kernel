@@ -14,11 +14,14 @@ import {
   access,
   chmod,
   fchmod,
+  fill,
   fstat,
   link,
   list,
   mkdir,
   moved,
+  placeless,
+  read,
   rename,
   resize,
   rmdir,
@@ -238,6 +241,21 @@ const cases: Cases = {
     rmdir(h, "/open/gone")
     f.equal("readdir afterwards", list(h, fd), 0)
     f.equal("bytes", moved(h), 0)
+    f.isWhole(h)
+  },
+  // An exception ended the program, or the link was made.
+  "a call with a place outside the memory fails and changes nothing"(f) {
+    const h = new Hand(false)
+    const fd = h.open("/open/a", { write: true })
+    f.equal("write", fill(h, fd, 100), 0)
+    f.equal("seek", seek(h, fd, 10), 0)
+    f.equal("a read that works", read(h, fd, 5), 0)
+    const tables = copyOf(tablesOf(h.world))
+    for (const [what, call] of Object.entries(placeless)) {
+      f.equal(what, call(h, fd), Errno.FAULT)
+      const changes = differences(tables, tablesOf(h.world), true)
+      f.equal(`what is different after ${what}`, changes.join(), "")
+    }
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

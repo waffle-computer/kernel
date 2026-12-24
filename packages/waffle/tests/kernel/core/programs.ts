@@ -171,6 +171,28 @@ export const link = (h: Hand, from: string, to: string, flags = 0): number =>
 export const rename = (h: Hand, from: string, to: string): number =>
   made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
 
+// ---- With places that are not in the memory ----
+
+const OUTSIDE = 0xffff_fff0
+/** Behind the last byte. */
+const TOO_LATE = GUEST_PAGES * 65536 - 2
+export const placeless: Readonly<Record<string, (h: Hand, fd: number) => number>> = {
+  "a read without a place for its count": (h, fd) =>
+    made(h, WASI, "fd_read", fd, IOVS, 1, TOO_LATE),
+  "a read at a place without one": (h, fd) => made(h, WASI, "fd_pread", fd, IOVS, 1, 0n, TOO_LATE),
+  "a write without one": (h, fd) => made(h, WASI, "fd_write", fd, IOVS, 1, OUTSIDE),
+  "a write at a place without one": (h, fd) =>
+    made(h, WASI, "fd_pwrite", fd, IOVS, 1, 0n, TOO_LATE),
+  "readlink without one": (h) =>
+    made(h, WASI, "path_readlink", AT_CWD, ...text(h, 0, "/l1"), BUFFER, 100, TOO_LATE),
+  "readlink without a place for the text": (h) =>
+    made(h, WASI, "path_readlink", AT_CWD, ...text(h, 0, "/l1"), OUTSIDE, 100, OUT),
+  "a link to a text that ends too late": (h) =>
+    made(h, WASI, "path_symlink", TOO_LATE, 3, AT_CWD, ...text(h, 0, "/open/c")),
+  "a link to a text outside": (h) =>
+    made(h, WASI, "path_symlink", OUTSIDE, 5, AT_CWD, ...text(h, 0, "/open/c")),
+}
+
 // ---- What a file is ----
 
 export const fstat = (h: Hand, fd: number): number =>

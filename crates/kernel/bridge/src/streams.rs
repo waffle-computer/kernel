@@ -86,14 +86,16 @@ fn settle(
     finish(call, 0, errno)
 }
 /// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at, so that is
-/// for the import that was there before.
+/// for the import that was there before. So is a list that is not in the memory.
 #[inline(always)]
-fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
+fn begin(pieces: u32, count: u32, out: u32) -> Here<(Span, Pieces, u32)> {
     turns(0)?;
-    let out = Span::of(out, size_of::<u32>() as u32)?;
+    let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
+        return Some(Err(Errno::EFAULT.into()));
+    };
     let (pieces, total) = Pieces::of(pieces, count)?;
     if total > 0 {
-        Some((out, pieces, total))
+        Some(Ok((out, pieces, total)))
     } else {
         None
     }
@@ -102,8 +104,10 @@ fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_read")]
 pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let make = || slow::fd_read(fd, pieces, count, out);
-    let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        return elsewhere(Call::Read, 0, 0, make);
+    let (out_there, list, total) = match begin(pieces, count, out) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::Read, 0, failure.number()),
+        None => return elsewhere(Call::Read, 0, 0, make),
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
     let moved = read_pieces(&mut tries, list, total, |_, wanted, how| {
@@ -114,9 +118,10 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pread")]
 pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
     let make = || slow::fd_pread(fd, pieces, count, position, out);
-    let begun = begin(pieces, count, out).filter(|_| position >= 0);
-    let Some((out_there, list, total)) = begun else {
-        return elsewhere(Call::ReadAt, 0, 0, make);
+    let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::ReadAt, 0, failure.number()),
+        None => return elsewhere(Call::ReadAt, 0, 0, make),
     };
     let mut tries = tries_at_place(total);
     let from = position as f64;
@@ -172,8 +177,10 @@ fn read_pieces(
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
 pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let make = || slow::fd_write(fd, pieces, count, out);
-    let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        return elsewhere(Call::Write, 0, 0, make);
+    let (out_there, list, total) = match begin(pieces, count, out) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::Write, 0, failure.number()),
+        None => return elsewhere(Call::Write, 0, 0, make),
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE);
     let moved = write_pieces(&mut tries, list, total, |_, wanted, how| {
@@ -184,9 +191,10 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pwrite")]
 pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
     let make = || slow::fd_pwrite(fd, pieces, count, position, out);
-    let begun = begin(pieces, count, out).filter(|_| position >= 0);
-    let Some((out_there, list, total)) = begun else {
-        return elsewhere(Call::WriteAt, 0, 0, make);
+    let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
+        Some(Ok(begun)) => begun,
+        Some(Err(failure)) => return finish(Call::WriteAt, 0, failure.number()),
+        None => return elsewhere(Call::WriteAt, 0, 0, make),
     };
     let mut tries = tries_at_place(total);
     let from = position as f64;
