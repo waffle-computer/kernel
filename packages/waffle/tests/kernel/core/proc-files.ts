@@ -175,7 +175,7 @@ class Scene {
     const node = COMPUTED + pid * ENTRIES + entry
     const idle = words[G.Idle]!
     this.goTo(node, position)
-    files.actFor(h.task.slot)
+    h.world.calls.actFor(h.task.slot)
     const into = new Uint8Array(bytes)
     const count = new Proc(kernel, files).read(this.handle, into)
     const [wantedPosition, wantedIdle] = [this.position, words[G.Idle]!]
@@ -209,7 +209,8 @@ class Scene {
     program.bytes.set(bytes, BUFFER)
     program.list([BUFFER, bytes.length])
     const errno = program.write(this.fd)
-    this.equal(`${what}: calls that went on`, this.missed - missed, 0)
+    // Rust doesn't take a write of nothing.
+    this.equal(`${what}: calls that went on`, this.missed - missed, bytes.length === 0 ? 1 : 0)
     this.equal(`${what}: errno`, errno, count < 0 ? -count : 0)
     if (count >= 0) this.equal(`${what}: count`, program.moved, count)
     for (const text of differences(live, done)) wrong.push(`${what}: ${text}`)

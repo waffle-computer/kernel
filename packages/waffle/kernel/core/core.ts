@@ -1,5 +1,6 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { ring } from "../lane/layout.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
@@ -57,6 +58,8 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
+  /** What the Worker for programs without the tables sleeps on, in a system that has one. */
+  readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
   /**
@@ -79,6 +82,8 @@ export class RustCore {
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   private readonly stage: Uint8Array
+  /** How many more calls the programs of this Worker may make before one looks at the clock. */
+  private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
   constructor(
     private readonly modules: CoreModules,
@@ -95,8 +100,10 @@ export class RustCore {
       now: () => this.now(),
       moment: () => this.moment(),
       woken: (slot: number) => this.woken(slot),
+      ring: () => this.ring(),
       notes: () => this.notes(),
       measure: (slot: number) => this.measure(slot),
+      spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
@@ -118,6 +125,10 @@ export class RustCore {
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
   }
+  protected ring(): void {
+    const { bell } = this.around
+    if (bell) ring(bell.words)
+  }
   protected notes(): void {
     this.around.mutex.onDropped?.()
   }
@@ -125,6 +136,10 @@ export class RustCore {
   onMeasure: (slot: number) => void = nothing
   protected measure(slot: number): void {
     this.onMeasure(slot)
+  }
+  /** A call has done the work of so many more. */
+  private spend(calls: number): void {
+    if (this.budget) this.budget.value -= calls
   }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -186,6 +201,7 @@ export class RustCore {
     budget: WebAssembly.Global,
     waits: Waits,
   ): Beside {
+    this.budget = budget
     const own = imports as Imports
     const wanted = this.offered.map(({ whole, module, name }) => ({
       whole,

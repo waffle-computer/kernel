@@ -17,6 +17,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
+- In all suites but `speed` the kernel checks who has its lock. When a page says `lock misused`, the case that ran is wrong, whatever it answers. A misuse while no case ran, or in a case that never came to its end, is a wrong result of its own that says where it was, also when the run was stopped. In Safari the runner asks a page for its errors only at the end of a part. So there the place is always the last case, and what a page said before it was loaded again is lost.
 
 It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once, so the first run needs the network.
 
@@ -146,6 +147,17 @@ It isn't in this repository any more. `runner/today.ts` names the last commit th
 ## A new suite
 
 A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads.ts` is a short one. A page of the new kernel does what `KernelPage` offers, and `call` reaches every operation of the test page.
+
+## What one call costs
+
+The suite `costs` times the calls that programs make most, in both versions of the core, and prints nanoseconds. `core/two-builds.ts` does the same in Bun for two builds of the core in Rust. A new call is a line in `core/costs.ts`.
+
+```sh
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # TypeScript beside Rust
+bun tests/kernel/core/two-builds.ts /tmp/before /tmp/after                  # two folders of `build-kernel.ts`
+```
+
+A Wasm program makes the calls, as in a system. Don't time a call from JavaScript: turning its arguments into those of a program can take longer than the call. In a page the program is on a stack that the browser can put aside, and from there the way to JavaScript is longer, above all in Firefox.
 
 ## How fast it is
 

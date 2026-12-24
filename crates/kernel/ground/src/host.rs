@@ -13,10 +13,14 @@ unsafe extern "C" {
     safe fn host_moment() -> Moment;
     #[link_name = "woken"]
     safe fn host_woken(slot: u32);
+    #[link_name = "ring"]
+    safe fn host_ring();
     #[link_name = "notes"]
     safe fn host_notes();
     #[link_name = "measure"]
     safe fn host_measure(slot: u32);
+    #[link_name = "spend"]
+    safe fn host_spend(calls: u32);
 }
 /// Milliseconds since the epoch, for the times of files.
 #[inline(always)]
@@ -38,8 +42,17 @@ pub fn measure(_: &Outside, slot: Slot) {
 pub(crate) fn woken(slot: Slot) {
     host_woken(slot.index());
 }
+/// The Worker for programs without the tables sleeps on a bell in another memory, because those programs ring it too.
+pub(crate) fn ring() {
+    host_ring();
+}
 /// The page has left something to do.
 #[inline(never)]
 pub(crate) fn notes() {
     host_notes();
+}
+/// The program that calls has used up so many more of the calls that it may make before the next look at the clock.
+#[inline(never)]
+pub fn spend(_: &Outside, calls: u32) {
+    host_spend(calls);
 }

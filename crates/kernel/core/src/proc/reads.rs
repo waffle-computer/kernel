@@ -1,10 +1,10 @@
 //! Reading a file of `/proc`, and giving a process another name.
 use super::{Subject, is_there, text};
-use crate::calls::Caller;
+use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
 use abi::layout::{Errno, FileKind};
-use abi::{Refusal, Stop};
+use abi::{Refusal, Reply, Stop};
 use ground::host;
 use ground::ids::{FileId, Node};
 use ground::lock::{self, Locked, Outside, Quiet};
@@ -31,9 +31,14 @@ fn subject_of(
     Ok((handle, subject))
 }
 
-/// Up to `bytes` onto the stage, from the position on, which moves.
+/// Up to `bytes` onto the stage, from the position on, which moves. A function of its own, so that `read` stays small.
+#[inline(never)]
+pub fn read(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
+    let (me, mut outside) = begin(caller);
+    read_text(&mut outside, me, fd, bytes, step).into()
+}
 #[inline(always)]
-pub fn read(
+fn read_text(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
@@ -90,14 +95,17 @@ fn contents(
 }
 
 /// Only the name of a process can be written, by itself. It is the start of what is on the stage.
+#[inline(never)]
+pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        write_name(locked, me, fd, bytes, step)
+    })
+    .into()
+}
 #[inline(always)]
-pub fn write(
-    locked: Locked,
-    me: Caller,
-    file: FileId,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
+fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
+    let file = opened(me, fd, step)?;
     let (_, subject) = subject_of(file, |row| row.flags().get().may_write())?;
     let own = me.thread.home().get();
     if home_of(locked.quiet(), subject)? != own {

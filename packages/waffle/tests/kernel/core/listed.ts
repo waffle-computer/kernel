@@ -14,7 +14,7 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  open: ["open a file", "make a file", "empty a file"],
+  open: ["open a file", "make a file", "empty a file", "empty a file of some pages"],
   close: ["close one of two", "close the last"],
   dup: ["dup"],
   mask: ["block a signal"],
@@ -27,9 +27,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read everything",
     "read of several steps in a thread",
     "read in a thread that has to wait",
+    "read in a thread that waits for the disk",
     "read that an epoll hears of",
     "read of a timer that is due",
     "read of a timer that has to wait",
+    "read a file of /proc",
+    "read how long the machine runs",
   ],
   write: [
     "write a little",
@@ -37,6 +40,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
+    "give a process a name",
+    "write over several pages of a file",
   ],
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
   wait: ["wait for one that has ended"],

@@ -19,7 +19,17 @@ const MADE = "target"
 const PAUSES = "pauses"
 
 export const KERNEL: Allowed = {
-  imports: ["kernel.memory", "at.*", "host.now", "host.moment", "host.woken", "host.notes", "host.measure"],
+  imports: [
+    "kernel.memory",
+    "at.*",
+    "host.now",
+    "host.moment",
+    "host.woken",
+    "host.ring",
+    "host.notes",
+    "host.spend",
+    "host.measure",
+  ],
   variables: [],
 }
 const BRIDGE: Allowed = {

@@ -3,14 +3,10 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
-import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import {
-  COLD_MAP,
-  InodeField,
-  LoadField,
-  LoadState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { InodeField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
+import { LANES } from "../../../kernel/lane/runners.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
@@ -26,10 +22,10 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, clock, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 
@@ -370,6 +366,25 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its count", program.moved, room)
     f.isWhole(h)
   },
+  // As a whole it is longer than `PIPE_BUF`, so its end may go in parts as well.
+  "the end of a long write goes into less room than it needs"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    const reader = new Program(h)
+    reader.by = childOf(h, h.task, WORKER)
+    reader.list([BUFFER, 64])
+    const inPipe: number[] = []
+    program.onPark = () => {
+      inPipe.push(h.world.words[PIPE_BASE + Pipe.Head]! - h.world.words[PIPE_BASE + Pipe.Tail]!)
+      if (inPipe.length > 1) throw new Asleep("it waits again")
+      f.equal("read", reader.read(0), 0)
+    }
+    program.list([BUFFER, PIPE_BYTES + 300])
+    f.equal("write", program.write(1), undefined)
+    f.equal("in the pipe when it waits", inPipe.join(), [PIPE_BYTES, PIPE_BYTES].join())
+    f.isWhole(h)
+  },
   "a handler runs while a part of a write is out"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
@@ -594,6 +609,32 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the pipe behind 2", reader.read(2), undefined)
     f.isWhole(h)
   },
+  "another thread puts a file in the place of the one that a read of several steps is at"(f) {
+    const h = new Hand(false)
+    const { files } = h.world
+    const program = new Program(h)
+    const size = 20_000
+    program.list([BUFFER, size])
+    for (const [fd, byte] of [OWN, FOREIGN].entries()) {
+      f.equal("open", h.open(`/open/${byte}`, { flags: Open.CREAT, write: true }), fd)
+      program.fill(byte, size)
+      f.equal("write", program.write(fd), 0)
+      f.equal("seek", program.seekTo(fd, 0), 0)
+    }
+    thread(h, h.task, true)
+    let locks = 0
+    const swap = (): void => {
+      files.meanwhile = ++locks < 2 ? swap : undefined
+      if (locks === 2) h.other.dup(h.task, 1, 0, true, false)
+    }
+    files.meanwhile = swap
+    f.equal("read", program.read(0), 0)
+    files.meanwhile = undefined
+    f.equal("the descriptor changed", locks, 2)
+    const came = program.bytes.subarray(BUFFER, BUFFER + program.moved!)
+    f.equal("bytes of the first file", count(came, OWN), size)
+    f.isWhole(h)
+  },
   "stat sees what somebody else has changed in a file"(f) {
     const h = new Hand(false)
     const MODES = 0o777
@@ -603,32 +644,139 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("once more", h.look("/open/a").mode & MODES, before ^ 0o100)
     f.isWhole(h)
   },
+  "somebody changes a file for as long as stat looks without the lock"(f) {
+    const h = new Hand(false)
+    const { files } = h.world
+    const { ino, size } = h.look("/open/a")
+    // Odd is how a change in the middle looks.
+    const sequence = files.at.inode + ino * InodeField.WORDS + InodeField.SEQ
+    const { w } = files
+    w[sequence]!++
+    let locks = 0
+    files.meanwhile = () => {
+      locks++
+      w[sequence]!++
+    }
+    f.equal("the size of the file", h.look("/open/a").size, size)
+    f.equal("times that it took the lock", locks, 1)
+    f.isWhole(h)
+  },
+  "an open that empties a file tells the time, also of one that was empty"(f) {
+    const h = new Hand(true)
+    const { words, at } = h.world
+    const times = (path: string): readonly bigint[] => {
+      const row = at.base + at.inode + h.look(path).ino * InodeField.WORDS
+      const long = new BigInt64Array(words.buffer)
+      return [InodeField.MTIME, InodeField.CTIME].map((field) => long[(row + field) / 2]!)
+    }
+    for (const [path, size] of [
+      ["/open/empty", 0],
+      ["/open/a", 4096],
+    ] as const) {
+      h.world.five.close(h.open(path, { flags: Open.CREAT, write: true }))
+      f.equal(`${path}: its size`, h.look(path).size, size)
+      const before = times(path)
+      const changes = h.head(Head.CHANGES)
+      clock.now += 60_000
+      h.world.five.close(h.open(path, { flags: Open.TRUNC, write: true }))
+      const after = times(path)
+      f.isTrue(`${path}: when it was changed`, after[0]! > before[0]!)
+      f.isTrue(`${path}: when its inode was changed`, after[1]! > before[1]!)
+      f.isTrue(`${path}: the disk hears of it`, h.head(Head.CHANGES) > changes)
+      f.equal(`${path}: its size afterwards`, h.look(path).size, 0)
+    }
+    const before = times("/dev/null")
+    clock.now += 60_000
+    h.open("/dev/null", { flags: Open.TRUNC, write: true })
+    f.equal("a device keeps its time", times("/dev/null").join(), before.join())
+    f.isWhole(h)
+  },
+  "a new file has all bits of its mode that the mask leaves"(f) {
+    const h = new Hand(false)
+    const ALL = 0o7777
+    for (const [mask, mode, want] of [
+      [0o022, 0o1777, 0o1755],
+      [0o022, 0o4755, 0o4755],
+      [0o022, 0o2755, 0o2755],
+      [0o077, 0o7777, 0o7700],
+      [0o022, 0o170644, 0o644],
+    ] as const) {
+      h.world.calls.umask(h.task, mask)
+      const path = `/open/mode-${mode}-${mask}`
+      h.open(path, { flags: Open.CREAT, write: true, mode })
+      f.equal(path, h.look(path).mode & ALL, want)
+    }
+    f.isWhole(h)
+  },
+  // A reader sees all of a write or nothing. With a change for each piece it would see a part.
+  "a list of pieces goes into a file as one change"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    const file = h.open("/open/a", { write: true })
+    const changes = h.head(Head.CHANGES)
+    program.fill(OWN, 100)
+    program.list([BUFFER, 100], [BUFFER, 0], [BUFFER, 5000])
+    f.equal("write", program.write(file), 0)
+    f.equal("its count", program.moved, 5100)
+    f.equal("changes", h.head(Head.CHANGES) - changes, 1)
+    f.equal("the size of the file", h.look("/open/a").size, 5100)
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("seek", program.seekTo(file, 0), 0)
+    f.equal("read", program.read(file), 0)
+    const came = program.bytes.subarray(BUFFER, BUFFER + 5100)
+    f.equal("the bytes of the first piece, once for each", count(came, OWN), 200)
+    f.isWhole(h)
+  },
   "a read asks the disk for a page that is not here"(f) {
     const h = new Hand(true)
-    const { words, at, files } = h.world
     const reader = new Program(h)
     const fd = h.open("/etc/passwd")
-    const { ino } = h.look("/etc/passwd")
-    const w = words.subarray(at.base)
-    const page = at.inode + ino * InodeField.WORDS + InodeField.DIRECT
-    const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
-    const kept = w[page]!
-    w[page] = COLD_MAP
+    const file = new ColdFile(h, "/etc/passwd")
     let parks = 0
     reader.onPark = () => {
       parks++
-      f.equal("the question", w[question + LoadField.STATE], LoadState.ASKED)
-      f.equal("its first page", w[question + LoadField.FIRST], 0)
-      f.equal("the lock meanwhile", files.lock.holder, 0)
-      w[page] = kept
-      w[question + LoadField.STATE] = LoadState.DONE
+      f.isTrue("nobody has asked for the page", file.isAsked)
+      f.equal("the lock meanwhile", h.world.files.lock.holder, 0)
+      file.answer()
     }
     reader.list([BUFFER, PIPE_BUF])
     f.equal("read", reader.read(fd), 0)
     f.equal("its bytes", reader.moved, 100)
     f.equal("waits", parks, 1)
-    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
     f.isWhole(h)
+  },
+  "the disk answers before a read is on the list of those who wait"(f) {
+    for (const hasThreads of [false, true]) {
+      const h = new Hand(true)
+      const { kernel, at, tasks } = h.world
+      const fd = h.open("/etc/passwd")
+      if (hasThreads) {
+        thread(h, h.task, true)
+        h.task.threaded = true
+      }
+      const file = new ColdFile(h, "/etc/passwd")
+      let answers = 0
+      h.with(
+        newWorker(kernel.memory, at, WORKER, tasks, () => {
+          if (!file.isAsked) return
+          answers++
+          file.answer()
+        }),
+      )
+      const reader = new Program(h)
+      reader.onPark = () => {
+        const wake = h.world.kernel.proc(h.task.slot, P.Wake)
+        if (wake === h.world.kernel.parkedAt) throw new Asleep("nobody wakes it")
+      }
+      reader.list([BUFFER, PIPE_BUF])
+      f.equal("read", reader.read(fd), 0)
+      f.equal("its bytes", reader.moved, 100)
+      f.equal("answers", answers, 1)
+      f.equal("the question afterwards", file.state, LoadState.NONE)
+      f.equal("a file that is still kept", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+      f.isWhole(h)
+    }
   },
   "somebody may be sending a signal while a program blocks it"(f) {
     const h = new Hand(false)
@@ -651,28 +799,74 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the mask", h.mask(0, 0n), INT)
     f.isWhole(h)
   },
+  "a program without the tables hears of what it waits for"(f) {
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const bell = { worker: LANES, words: new Int32Array(makeBell()) }
+    h.with(newWorker(kernel.memory, at, WORKER, tasks, undefined, idle, bell))
+    const program = new Program(h)
+    program.pipe()
+    // The Worker that answers for the first one sleeps on the bell.
+    const [there, elsewhere] = [childOf(h, h.task, LANES), childOf(h, h.task, OTHER)]
+    const child = childOf(h, there)
+    const readBy = (task: Task): void => {
+      const reader = new Program(h)
+      reader.list([BUFFER, PIPE_BYTES])
+      as(h, task, () => reader.read(0))
+    }
+    const ringsOf = (act: () => void): number => {
+      const before = bell.words[Bell.Rings]!
+      act()
+      return bell.words[Bell.Rings]! - before
+    }
+    const write = (): void => {
+      program.list([BUFFER, 5])
+      f.equal("write", program.write(1), 0)
+    }
+    readBy(there)
+    f.equal("rings when bytes come", ringsOf(write), 1)
+    f.equal(
+      "rings when its child ends",
+      ringsOf(() => h.world.kernel.end(child.slot, 0)),
+      1,
+    )
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("what came is taken", program.read(0), 0)
+    readBy(elsewhere)
+    f.equal("rings for a program of another Worker", ringsOf(write), 0)
+    f.isWhole(h)
+  },
 }
 
 /** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
 const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "waitid that does not ask for ended children",
   "a list of which the pipe has room for a part",
+  "the end of a long write goes into less room than it needs",
   "a handler runs while a part of a write is out",
+  "a list of pieces goes into a file as one change",
+  "an open that empties a file tells the time, also of one that was empty",
+  "a new file has all bits of its mode that the mask leaves",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
+  "another thread puts a file in the place of the one that a read of several steps is at",
+  "somebody changes a file for as long as stat looks without the lock",
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "somebody has the lock when a long read goes on",
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "somebody has the lock when a read comes",
   "another thread changes the descriptor between two steps",
+  "another thread puts a file in the place of the one that a read of several steps is at",
 ])
 
 stopClock()

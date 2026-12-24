@@ -192,6 +192,48 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the program opens", h.world.calls.openProgram(h.task.slot, ROOT_INO, "/bin/tool"), 0)
     f.isWhole(h)
   },
+  "a write threw, and a call with two open directories follows"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    begin(h, program)
+    const [from, to] = [h.open("/open"), h.open("/open/d")]
+    program.list([BUFFER, LONG])
+    cutCopy(2)
+    f.equal(
+      "the write threw",
+      isThrown(() => void program.write(1)),
+      true,
+    )
+    f.equal("the rename", program.rename(from, "a", to, "moved"), 0)
+    f.equal("the file in its new place", h.stat("/open/d/moved"), 0)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
+  },
+  "a seek threw, and one in a new file with the same number follows"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    begin(h, program)
+    const { files, five } = h.world
+    const fd = h.open("/open/a", { write: true })
+    const { seek } = files
+    files.seek = () => {
+      files.seek = seek
+      throw new RangeError("Maximum call stack size exceeded.")
+    }
+    f.equal(
+      "the seek threw",
+      isThrown(() => void program.seekTo(fd, 1)),
+      true,
+    )
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    five.close(fd)
+    f.equal("the number of the new file", h.open("/open/b", { write: true }), fd)
+    f.equal("the next seek", program.seekTo(fd, 3), 0)
+    program.list([BUFFER, 5])
+    f.equal("the write", program.write(fd), 0)
+    f.equal("the size of the new file", h.look("/open/b").size, 8)
+    f.isWhole(h)
+  },
   "a write threw after it had waited, and one to another pipe follows"(f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
@@ -271,6 +313,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a write to a pipe threw, the other thread ended, and a read of a file follows",
   "a read of a pipe threw, and a read of another pipe follows",
   "a write threw, and the thread starts a program from a file",
+  "a write threw, and a call with two open directories follows",
   "a write threw after it had waited, and another process gets the row of its open file",
 ])
 stopClock()

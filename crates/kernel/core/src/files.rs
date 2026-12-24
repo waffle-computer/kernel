@@ -1,15 +1,18 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
 //! changed: full tables, terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
-use crate::calls::{Caller, is_stored};
+use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::path::*;
 use crate::stat::Question;
+use crate::writes::{empty, is_long};
 use abi::Refusal;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
+    store,
 };
 use ground::bytes::Bytes;
-use ground::change::{self, Change};
+use ground::change;
+use ground::edit::{Edit, edit};
 use ground::free::{Free, Fresh};
 use ground::host;
 use ground::ids::{Fd, FileId, HandleId, InodeId};
@@ -92,21 +95,23 @@ impl Wanted {
 pub fn open(
     outside: &mut Outside,
     me: Caller,
-    question: Question,
+    given: Given,
     wanted: Wanted,
 ) -> Result<Fd, Refusal> {
     let wanted = wanted.sane();
-    let ms = if wanted.has(flag::CREAT) {
+    let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
     } else {
         0.0
     };
-    change::commit(
-        outside,
-        me.worker,
-        |quiet| Opening::plan(quiet, me, question, wanted),
-        |change, opening| opening.make(change, me, question, wanted, ms),
-    )
+    let opened = edit(outside, me.worker, |edit| {
+        // Another thread changes the directory where the path starts only with the lock.
+        let question = given.by(me)?;
+        let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
+        Ok(opening.make(edit, me, question, wanted, ms))
+    });
+    charge_links(outside, me.area());
+    opened
 }
 /// Somebody wants to hear of changes.
 #[inline(always)]
@@ -137,9 +142,10 @@ impl Opening {
         if is_watched() {
             return Err(Refusal::NotHere);
         }
-        let fd = free_descriptor(quiet, me, 0).ok_or(Refusal::NotHere)?;
-        let file = free_file(quiet, me).ok_or(Refusal::NotHere)?;
-        let handle = Free::find(quiet).ok_or(Refusal::NotHere)?;
+        // A full table is told before a wrong path.
+        let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
+        let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
+        let handle = Free::find(quiet).ok_or(Errno::ENFILE)?;
         let target = if wanted.has(flag::CREAT) {
             find_or_plan(quiet, question, wanted)?
         } else {
@@ -157,15 +163,7 @@ impl Opening {
         })
     }
     #[inline(always)]
-    fn make(
-        self,
-        change: &mut Change,
-        me: Caller,
-        question: Question,
-        wanted: Wanted,
-        ms: f64,
-    ) -> Fd {
-        const PERMISSIONS: u32 = 0o777;
+    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> Fd {
         let Opening {
             fd,
             file,
@@ -173,11 +171,19 @@ impl Opening {
             target,
         } = self;
         let inode = match target {
-            Target::There(inode) => inode,
+            Target::There(inode) => {
+                // An empty one is written anew too: programs look at its time.
+                if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
+                    empty(edit, inode, ms);
+                }
+                inode
+            }
             Target::New(new) => {
-                let permissions = wanted.mode & !me.process.umask().get() & PERMISSIONS;
+                // Also the bits for the user, the group and the names in a directory, as on Linux.
+                let all = store::PERMISSIONS as u32;
+                let permissions = wanted.mode & all & !me.process.umask().get();
                 new.make(
-                    change,
+                    edit,
                     Maker {
                         who: question.who,
                         permissions,
@@ -193,13 +199,14 @@ impl Opening {
         } else {
             row.aux().get()
         };
-        let taking = handle.note(change);
-        let opened = change.note(behind.inode());
-        let opens = change.note(row.opens());
-        let file_kind = change.note(to.row().kind());
-        let descriptor = change.note(me.place(fd));
-        let high = change.note(me.process.fd_high());
-        let marked = change.mark();
+        let mut notes = edit.notes();
+        let taking = handle.note(&mut notes);
+        let opened = notes.note(behind.inode());
+        let opens = notes.note(row.opens());
+        let file_kind = notes.note(to.row().kind());
+        let descriptor = notes.note(me.place(fd));
+        let high = notes.note(me.process.fd_high());
+        let marked = notes.mark();
         taking.take(marked);
         let new = handle.fresh();
         marked.fill(new.field(Handle::flags), wanted.for_store(question.follow));
@@ -251,9 +258,10 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     let is_plain = match kind {
         Some(FileType::Dir) => true,
         Some(FileType::Char) => is_plain_device(row.aux().get()),
-        // One whose bytes are in the system image, or still with the page, says so here.
+        // One whose bytes are in the system image, or still with the page, says so here. Of a long one it takes several changes to
+        // free the pages.
         Some(FileType::File) => {
-            row.aux().is(0) && !(wanted.has(flag::TRUNC) && row.size().get() > 0.0)
+            row.aux().is(0) && !(wanted.has(flag::TRUNC) && is_long(row.size().get()))
         }
         Some(FileType::Link | FileType::Fifo | FileType::Unknown) | None => false,
     };
@@ -346,12 +354,9 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     loop {
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
-        // The walk uses both path buffers, so the last name is kept apart.
-        let length = end - from;
-        let is_too_long = length > LONGEST_NAME;
-        let name = area.keep_name(Side::First, from, length.min(LONGEST_NAME));
+        let name = path.part(from, end - from);
         let parent = parent_of(area, who, start, from)?;
-        if is_too_long {
+        if name.len() > LONGEST_NAME {
             return Err(Errno::ENAMETOOLONG.into());
         }
         // A slash at the end asks for a directory, and this makes files.
@@ -377,12 +382,12 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
         if links > LOOP_MAX {
             return Err(Errno::ELOOP.into());
         }
-        bytes = size_of_link(inode).ok_or(Refusal::NotHere)?;
+        bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
         linked += bytes;
         if linked > MOST_LINK_TEXT {
-            return Err(Refusal::NotHere);
+            return Err(Errno::ELOOP.into());
         }
-        link_text(inode, bytes, path);
+        lay_out_link(area, Side::First, inode, bytes);
         start = if path.byte(0) == SLASH {
             InodeId::ROOT
         } else {

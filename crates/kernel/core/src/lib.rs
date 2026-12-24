@@ -13,6 +13,9 @@ mod create;
 mod ends;
 mod files;
 mod held;
+mod inodes;
+mod loads;
+mod pages;
 mod path;
 mod pipes;
 mod proc;
@@ -22,6 +25,7 @@ mod signals;
 mod stat;
 mod timers;
 mod waits;
+mod writes;
 
 /// A panic is a trap. The host then treats this Worker as lost.
 #[panic_handler]

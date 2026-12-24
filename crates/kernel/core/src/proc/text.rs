@@ -80,21 +80,24 @@ pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks:
 /// The name up to its first zero. In `status` it stays on its line.
 #[inline(always)]
 fn say_name(text: Text, name: Name, is_on_a_line: bool) {
-    say_part(text, name.0, is_on_a_line);
-    if name.0 >> (u64::BITS - u8::BITS) != 0 {
+    if say_part(text, name.0, is_on_a_line) {
         say_part(text, name.1, is_on_a_line);
     }
 }
+/// Whether there was no zero in it, so that the name goes on.
 #[inline(never)]
-fn say_part(text: Text, mut packed: u64, is_on_a_line: bool) {
-    while packed as u8 != 0 {
-        match packed as u8 {
+fn say_part(text: Text, packed: u64, is_on_a_line: bool) -> bool {
+    let mut left = packed;
+    for _ in 0..u64::BITS / u8::BITS {
+        match left as u8 {
+            0 => return false,
             b'\\' if is_on_a_line => say!(text, "\\\\"),
             b'\n' if is_on_a_line => say!(text, "\\n"),
             byte => text.byte(byte),
         }
-        packed >>= u8::BITS;
+        left >>= u8::BITS;
     }
+    true
 }
 /// The size of its memory. One that has ended has none.
 #[inline(always)]

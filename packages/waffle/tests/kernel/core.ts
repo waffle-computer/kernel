@@ -39,6 +39,7 @@ export {
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
   PageField,
+  PageState,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
