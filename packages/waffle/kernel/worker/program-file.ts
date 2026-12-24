@@ -17,8 +17,10 @@ export const keyOf = ({ volume, ino, times }: Stat): string =>
   `${volume}:${ino}:${nsAt(times, Time.CONTENTS)}`
 
 export class ProgramFile {
-  /** Which contents it had when it was opened. */
+  /** Which contents it had when it was opened, or when they came. */
   readonly key: string
+  /** Its contents are still to come. Until then the page may not know which they are, or how many bytes. */
+  readonly isPending: boolean
   /** Where the store has it, for as long as it is open. */
   readonly row: number
   private readonly size: number
@@ -33,6 +35,7 @@ export class ProgramFile {
     stat: Stat,
   ) {
     this.key = keyOf(stat)
+    this.isPending = stat.aux !== 0
     this.row = stat.row
     this.size = stat.size
   }

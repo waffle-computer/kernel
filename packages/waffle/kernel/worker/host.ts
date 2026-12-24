@@ -1016,15 +1016,12 @@ export abstract class Host implements Lifecycle {
     // The name may lead to another file by now. From here on only the one that is open counts.
     files.fstat(handle, stat)
     start.opens(new ProgramFile(files, handle, stat))
-    if (!files.mayRun(stat)) return -EACCES
-    const known = this.inImage(stat)
-    return known === NONE ? 0 : start.finds(this.programOf(known))
+    return files.mayRun(stat) ? 0 : -EACCES
   }
   /** Find out what is in the file that is open. A script names another one, which is next. */
   private examine(p: Task, start: Starting, file: ProgramFile): number {
+    if (file.isPending) return this.arrived(p, start, file)
     const { slot } = this.calls.caller ?? p
-    const comes = this.whole(p, file.row)
-    if (comes < 0) return comes
     const head = file.read(SCRIPT_LINE, slot)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
@@ -1033,6 +1030,16 @@ export abstract class Host implements Lifecycle {
     const bytes = file.readAll(slot)
     if (typeof bytes === "number") return bytes
     return start.finds(this.known(this.programIn(file.key), bytes))
+  }
+  /** Looks at the open file again, until its contents are there or it is one of the image. */
+  private arrived(p: Task, start: Starting, { handle, row }: ProgramFile): number {
+    const { files, stat } = this
+    files.fstat(handle, stat)
+    const known = this.inImage(stat)
+    if (known !== NONE) return start.finds(this.programOf(known))
+    if (stat.aux !== 0) return this.whole(p, row)
+    start.opens(new ProgramFile(files, handle, stat))
+    return 0
   }
   /** Whether another Worker will read this program. It has no number by which that one could know it. */
   private needsFile(p: Task, program: Program): boolean {
