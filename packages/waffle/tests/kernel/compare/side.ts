@@ -160,12 +160,19 @@ export class Side {
       files.mend()
       // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
       kernel.onRecovered?.()
-      lock.drop()
-    }
+    } else lock.take()
+    // Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that.
+    lock.drop()
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
   }
+  /** The check takes the lock, and whoever gives it back looks after the terminals with a note. That is for the calls to do. */
   broken(): readonly string[] {
-    return broken(this.judge)
+    const { words } = this.program.world
+    const notes = words[G.Notes]!
+    words[G.Notes] = 0
+    const wrong = broken(this.judge)
+    words[G.Notes] = notes
+    return wrong
   }
   private wakeWords(): readonly number[] {
     const { kernel, at } = this.program.world

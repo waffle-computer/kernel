@@ -1055,7 +1055,7 @@ const SETTING: Cases = {
     prepare: (p) => {
       terminal(p)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
-      p.write(SLAVE, OUT_RING - 2)
+      print(p, "x".repeat(OUT_RING - 2))
     },
     call: (p) => type(p, "\x16a\x03c"),
   },
