@@ -16,7 +16,7 @@ import { Cc, defaultTermios, Flush, Ioctl, Lflag, TermiosWord } from "./termios.
  * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
  * without one that follows a value from another file would be undefined.
  */
-enum Y {
+export enum Y {
   /** The block of its rings. */
   Block = T.Rules + L.WORDS,
   /** The session that it controls, or 0. */

@@ -615,6 +615,14 @@ const cases: readonly Case[] = sent.concat([
     out: lines("read: 1", "poll: 1"),
   },
   {
+    name: "an epoll that watches one signalfd changes no others",
+    script: "signal-files neighbours",
+    out: lines(
+      "the others see their own signals: 7 of 7",
+      "a new mask of the first wakes whoever waits: 1",
+    ),
+  },
+  {
     name: "the mask of a signalfd changes while others look",
     script: "signal-files new-masks",
     out: lines("missed 0, wrong 0", "with another mask: 0", "with the old one: 1"),
@@ -822,6 +830,15 @@ const cases: readonly Case[] = sent.concat([
     name: "a new time for a timerfd wakes whoever waits for the old one",
     script: "timer-files sooner",
     out: lines("read: 1", "exited with 0", "poll: 1", "exited with 0", "epoll: 1", "exited with 0"),
+  },
+  {
+    name: "an epoll that watches one timerfd changes no others",
+    script: "timer-files neighbours",
+    out: lines(
+      "before: 12 of 12",
+      "one is watched: 12 of 12",
+      "all are watched: 12 of 12, and 0 ring",
+    ),
   },
   {
     name: "a new time for a timerfd",
