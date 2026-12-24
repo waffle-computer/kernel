@@ -30,6 +30,7 @@ import {
   type Task,
   sleep,
 } from "../core.ts"
+import { ofShared } from "../../store/clock.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -106,6 +107,8 @@ class Runner {
   seat: Seat<Task> | undefined
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
+  /** When a file that its program has only looked at gets ready by itself, such as a timer. */
+  readyAt = Infinity
   served: readonly (Served | undefined)[] = []
   constructor(
     readonly number: number,
@@ -145,7 +148,7 @@ export class LaneHost extends Host {
   private turnAt = 0
   private seenWake: number
   /**
-   * This Worker itself gave one of its processes a signal or a program. Only others change its wake word. True at first,
+   * This Worker itself woke one of its processes, or gave it a program. Only others change its wake word. True at first,
    * because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
@@ -201,9 +204,8 @@ export class LaneHost extends Host {
         throw new Error("the Worker of a program does this")
       },
     }
-    kernel.onWake = (slot) => {
-      if (this.waiting.has(slot)) this.woken(slot)
-      else this.isOwnWake = true
+    kernel.onWake = () => {
+      this.isOwnWake = true
     }
   }
   /**
@@ -269,12 +271,13 @@ export class LaneHost extends Host {
       found = true
       this.answer(runner)
     }
+    const now = performance.now()
+    this.lookAtClocks(now)
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
     }
-    const now = performance.now()
     for (const { p } of Array.from(this.waiting.values())) if (p.deadline <= now) this.woken(p.slot)
     // The calls whose waits are over go on in microtasks.
     while (this.runners.some(({ moving }) => moving)) {
@@ -282,6 +285,11 @@ export class LaneHost extends Host {
       await undefined
     }
     return this.place() || found
+  }
+  /** What comes with time wakes nobody. An alarm rings when somebody asks whether its process is gone. */
+  private lookAtClocks(now: number): void {
+    for (const p of this.tasks.values()) if (p.alarm <= now) this.calls.gone(p)
+    for (const runner of this.runners) if (runner.readyAt <= now) this.tellNews(runner)
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
@@ -291,14 +299,13 @@ export class LaneHost extends Host {
     return false
   }
   /**
-   * Somebody waits for a program that this Worker compiles, or that the page sends. The message can come a little after
-   * the ring that announces it, and only a turn of the event loop lets it in.
+   * Somebody waits for a program that this Worker compiles, whoever it is from, or for one that the page sends. That message
+   * can come a little after the ring that announces it. Only turns of the event loop let any of this in.
    */
   private get isLoading(): boolean {
-    if (this.starting.some(({ next }) => !next!.module && !next!.failure)) return true
     return (
-      this.waiting.size > 0 &&
-      Array.from(this.programs.values()).some(({ work }) => work !== undefined)
+      this.starting.some(({ next }) => !next!.module && !next!.failure) ||
+      Array.from(this.waiting.values()).some(({ p }) => p.awaited?.work !== undefined)
     )
   }
   private sleep(rings: number): void {
@@ -307,8 +314,10 @@ export class LaneHost extends Host {
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
         : Infinity
-    for (const { p } of this.waiting.values())
-      limit = Math.min(limit, p.deadline - performance.now())
+    const now = performance.now()
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - now)
+    for (const { alarm } of this.tasks.values()) limit = Math.min(limit, alarm - now)
+    for (const { readyAt } of this.runners) limit = Math.min(limit, readyAt - now)
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, Flag.Up)
@@ -317,12 +326,14 @@ export class LaneHost extends Host {
     kernel.doing(before)
   }
   private turn(): Promise<void> {
+    const { askTurn } = this.options
     return new Promise((resolve) => {
       this.turned = () => {
         this.turnAt = performance.now()
         resolve()
       }
-      this.turns.ask()
+      if (askTurn) askTurn(this.turned)
+      else this.turns.ask()
     })
   }
   /** Something woke processes of this Worker, or gave it one. */
@@ -344,12 +355,16 @@ export class LaneHost extends Host {
   private attend(runner: Runner): void {
     const { words, task, heard } = runner
     if (!task) return
-    const isUp = this.calls.gone(task) || this.calls.deliverable(task)
+    const isUp =
+      this.calls.gone(task) || this.calls.deliverable(task) || this.kernel.isStopped(task.slot)
     Atomics.store(words, L.Attention, isUp ? Flag.Up : Flag.Down)
     runner.heard = this.kernel.proc(task.slot, P.Wake)
-    if (runner.heard === heard) return
-    Atomics.add(words, L.News, 1)
-    Atomics.notify(words, L.News)
+    if (runner.heard !== heard) this.tellNews(runner)
+  }
+  private tellNews(runner: Runner): void {
+    runner.readyAt = Infinity
+    Atomics.add(runner.words, L.News, 1)
+    Atomics.notify(runner.words, L.News)
   }
 
   // Calls
@@ -375,8 +390,10 @@ export class LaneHost extends Host {
    * an `open` may only then come to its second half, and that waits too.
    */
   private serve(runner: Runner, served: Served, args: readonly (number | bigint)[]): void {
+    this.kernel.soonest = Infinity
     const now = served.call(...args) as number
     const late = this.takeLate()
+    runner.readyAt = Math.min(runner.readyAt, ofShared(this.kernel.soonest))
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
     late
@@ -385,10 +402,21 @@ export class LaneHost extends Host {
       )
       .catch((error: unknown) => this.leave(runner, error))
   }
-  /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
+  /**
+   * Whatever a call has noted on its seat ends with it, or the next one would take it for its own. A program that is stopped
+   * gets its answer when it goes on.
+   */
   private done(runner: Runner, result: number): void {
     clearSeat(runner.seat!)
+    if (this.kernel.isStopped(runner.task!.slot))
+      return void this.hold(runner, runner.task!, result)
     this.reply(runner, Reply.Done, result)
+  }
+  private async hold(runner: Runner, p: Task, result: number): Promise<void> {
+    this.kernel.blockWhileStopped(p.slot)
+    await this.wait(p)
+    if (this.calls.gone(p)) return this.leave(runner, LEAVE)
+    this.done(runner, result)
   }
   /** The answer that the call which has just returned will have later. */
   private takeLate(): Promise<number> | undefined {
@@ -468,15 +496,25 @@ export class LaneHost extends Host {
         resolve()
       }
       this.waiting.set(p.slot, { p, go })
+      this.standStill(p)
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })
   }
   private woken(slot: number): void {
     const waiter = this.waiting.get(slot)
+    if (!waiter) return
+    const { p, go } = waiter
+    if (!this.mayRun(p)) {
+      // It is stopped. What it waited for can wait until it goes on, and that is another wake-up.
+      p.seen = this.kernel.parkedAt
+      p.deadline = Infinity
+      return
+    }
     this.waiting.delete(slot)
-    waiter?.go()
+    go()
   }
   tick(p: Task): number {
+    if (this.kernel.isStopped(p.slot)) return this.kernel.blockWhileStopped(p.slot)
     return this.calls.gone(p) ? GONE : 0
   }
   /** Signal handlers run in the program, while its call waits here. */
@@ -520,7 +558,7 @@ export class LaneHost extends Host {
         p.next = undefined
         this.conclude(p, LEAVE)
         this.finish(p)
-      } else if (runner && p.next!.module) this.assign(runner, p, p.next!)
+      } else if (runner && p.next!.module && this.mayRun(p)) this.assign(runner, p, p.next!)
       else {
         this.starting.push(p)
         continue
