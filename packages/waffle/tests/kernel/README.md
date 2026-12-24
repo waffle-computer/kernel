@@ -23,7 +23,12 @@ It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `l
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
-The unit tests in the folders beside this file run with `bun test`. A few of them start real programs. They are left out until variables name the programs, see `places.ts`.
+The unit tests in the folders beside this file run with `bun test`. Some of them start real programs. They are left out until variables name the programs, and in CI that is an error. This gets the programs, for which it needs the network and `cargo`:
+
+```sh
+export $(bun tests/kernel/fetch-programs.ts)
+bun test tests/kernel
+```
 
 ## A new case
 
@@ -65,7 +70,7 @@ export default cases
 
 - Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
 - Print facts, not times, process numbers or addresses.
-- In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of a C program. For another program, such as Python, say `threads: true`.
+- In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of the C program that a command starts, also behind `command`, `exec`, `env` and `watch`. For another program, such as Python, or one that a program starts, say `threads: true`.
 - One program may check many small things and print a line for each. That is faster than many programs.
 - All fields are in `tests/programs/case.ts`.
 
