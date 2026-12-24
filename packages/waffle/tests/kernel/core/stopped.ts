@@ -862,6 +862,8 @@ interface End {
   prepare?(h: Hand): void
   /** The Worker is lost in this call, and not in the one that ends the process. */
   call?(h: Hand): unknown
+  /** Somebody else buries this Worker too, after the lost one, and its number goes to a new one. */
+  readonly gone?: number
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
@@ -889,8 +891,49 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
+/** The page has given up this Worker. */
+const GONE = OTHER + 1
+/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+function hasAnother(h: Hand): void {
+  const { kernel } = h.world
+  pipe(h)
+  h.open("/open/a")
+  const lost = child(h, GONE)
+  going(
+    h,
+    () => {
+      kernel.close(lost.slot, 0)
+      h.open("/open/b")
+      h.world.five.dup(2, 9, 0)
+      thread(h, true)
+      kernel.addMemory(lost.slot, 100)
+      child(h)
+    },
+    lost,
+  )
+  kernel.close(h.task.slot, 1)
+  going(h, () => waits(() => read(h, 0, 100)), h.task)
+}
 const ends: Readonly<Record<string, End>> = {
   exit: {},
+  "tell another Worker to stop, and be lost": {
+    prepare: hasAnother,
+    call: (h) => h.world.kernel.condemn(GONE),
+    gone: GONE,
+  },
+  "bury another Worker, and be lost": {
+    prepare: hasAnother,
+    call: (h) => h.world.kernel.recover(GONE),
+    gone: GONE,
+  },
+  "bury a Worker that was told to stop, and be lost": {
+    prepare(h) {
+      hasAnother(h)
+      h.world.kernel.condemn(GONE)
+    },
+    call: (h) => h.world.kernel.recover(GONE),
+    gone: GONE,
+  },
   "copy a file onto the last end of a pipe, and be lost": {
     prepare: (h) => {
       pipe(h)
@@ -1090,14 +1133,14 @@ function comparable(live: Tables): Tables {
   for (const worker of [WORKER, OTHER])
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
-  for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
+  for (const word of [G.OverWake, G.Demand, G.Deaths, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
     words[word] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -1127,7 +1170,7 @@ async function tryEnd(
     if (relics.length === 0) relics.push(copyOf(live))
     throw new Stopped()
   }
-  const run = (steps: number): boolean => {
+  const run = async (steps: number): Promise<boolean> => {
     restore(live, before)
     left = Infinity
     relics.length = 0
@@ -1136,7 +1179,7 @@ async function tryEnd(
     epollsOf(doomed.kernel)
     left = steps
     try {
-      if (call) call(as(hand.with(doomed), me))
+      if (call) await call(as(hand.with(doomed), me))
       else doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
@@ -1149,6 +1192,8 @@ async function tryEnd(
   }
   const lost = async (): Promise<Tables> => {
     await judge.kernel.recover(WORKER)
+    if (gone !== undefined) await judge.kernel.recover(gone)
+    if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
     for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
@@ -1157,11 +1202,11 @@ async function tryEnd(
   restore(live, before)
   const old = await lost()
   const bad: string[] = []
-  if (run(Infinity)) bad.push(`${name}: stopped too early`)
+  if (await run(Infinity)) bad.push(`${name}: stopped too early`)
   const done = await lost()
   const count = { old: 0, done: 0 }
   let steps = 0
-  for (; bad.length === 0 && run(steps); steps++) {
+  for (; bad.length === 0 && (await run(steps)); steps++) {
     const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge)) say(text)
