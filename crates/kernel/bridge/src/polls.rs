@@ -4,10 +4,11 @@ use crate::program::Span;
 use crate::sleeps::moment_of;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, host, or_negative};
-use abi::Numbered;
-use abi::layout::{Clock, Subscription, poll, step, wire};
+use crate::{Here, host, or_negative};
+use abi::layout;
+use abi::layout::{Clock, Subscription, answer, step, wire};
 use abi::questions::{Question, Ready, Want};
+use abi::{Answer, Numbered, RefusalOf};
 
 mod kernel {
     use abi::Reply;
@@ -31,16 +32,17 @@ mod slow {
     }
 }
 
-const ASKED_BYTES: u32 = poll::SUBSCRIPTION_BYTES as u32;
-const TOLD_BYTES: u32 = poll::EVENT_BYTES as u32;
+const ASKED_BYTES: u32 = layout::poll::SUBSCRIPTION_BYTES as u32;
+const TOLD_BYTES: u32 = layout::poll::EVENT_BYTES as u32;
 /// Eight questions take about as long as one call more.
 const COST: u32 = 16;
 
 #[unsafe(export_name = "wasi_snapshot_preview1.poll_oneoff")]
 pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Done {
-    match Poll::of(asked, told, count, out).and_then(Poll::make) {
-        Some(made) => finish(Call::Poll, count * COST, errno_of(made)),
-        None => elsewhere(Call::Poll, 0, 0, || {
+    match poll(asked, told, count, out).result() {
+        Ok(_) => finish(Call::Poll, count * COST, wire::SUCCESS),
+        Err(RefusalOf::Errno(failure)) => finish(Call::Poll, count * COST, failure.number()),
+        Err(RefusalOf::NotHere | RefusalOf::Busy) => elsewhere(Call::Poll, 0, 0, || {
             slow::poll_oneoff(asked, told, count, out)
         }),
     }
@@ -48,15 +50,27 @@ pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Do
 /// With another signal mask while it waits. The import that was there before does that.
 #[unsafe(export_name = "runtime_proc.ppoll")]
 pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) -> Done {
-    let poll = Poll::of(asked, told, count, out).filter(|_| mask == 0);
-    match poll.and_then(Poll::make) {
-        Some(made) => finish(Call::Poll, count * COST, or_negative(made)),
-        None => elsewhere(Call::Poll, 0, 0, || {
+    let made = if mask == 0 {
+        poll(asked, told, count, out)
+    } else {
+        Answer::from_number(answer::NOT_HERE)
+    };
+    match made.result() {
+        Ok(_) | Err(RefusalOf::Errno(_)) => finish(Call::Poll, count * COST, made.number()),
+        Err(RefusalOf::NotHere | RefusalOf::Busy) => elsewhere(Call::Poll, 0, 0, || {
             slow::ppoll(asked, told, count, out, mask)
         }),
     }
 }
 
+/// Not inlined, because both calls have it.
+#[inline(never)]
+fn poll(asked: u32, told: u32, count: u32, out: u32) -> Answer {
+    match Poll::of(asked, told, count, out).and_then(Poll::make) {
+        Some(made) => Answer::from_number(or_negative(made)),
+        None => Answer::from_number(answer::NOT_HERE),
+    }
+}
 /// The lists of a call. Both are in the memory of the program, and what goes into the second one is not read from the first
 /// afterwards.
 #[derive(Clone, Copy)]
@@ -248,9 +262,9 @@ fn marks_of(question: Question) -> u32 {
     }
     let ready = question.answer();
     let only_if = |bit: Ready, mark: i32| if ready.within(bit).is_any() { mark } else { 0 };
-    let marks = poll::REVENTS_MARK
-        | ready.within(MOVED).bits() << poll::REVENTS_SHIFT
-        | only_if(Ready::HANGUP, poll::HANGUP)
-        | only_if(Ready::END, poll::RDHUP_MARK);
+    let marks = layout::poll::REVENTS_MARK
+        | ready.within(MOVED).bits() << layout::poll::REVENTS_SHIFT
+        | only_if(Ready::HANGUP, layout::poll::HANGUP)
+        | only_if(Ready::END, layout::poll::RDHUP_MARK);
     marks as u32
 }
