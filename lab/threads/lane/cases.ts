@@ -49,10 +49,11 @@ export const LANE_CASES: Cases = [
       os.write(os.finish(pid, fd).out + (ticks > 3 ? "ticked\\n" : "stood still\\n")) })()`),
     "late\nticked\n",
   ],
-  // Nobody wakes it when a timer that it has looked at is due, and nothing else happens here.
+  // Nobody wakes it when a timer that it has looked at is due, and nothing else happens here for seconds.
   [
-    js(`const fd = os.timer(50); return (async () => {
-      for (let heard = os.heard(); !os.isReady(fd); heard = os.heard()) await os.news(heard)
+    js(`const fd = os.timer(50); const later = new Promise((done) => setTimeout(done, 4000, true)); return (async () => {
+      for (let heard = os.heard(); !os.isReady(fd); heard = os.heard())
+        if (await Promise.race([os.news(heard).then(() => false), later])) return void os.write("nobody said so\\n")
       os.write("due\\n") })()`),
     "due\n",
   ],
