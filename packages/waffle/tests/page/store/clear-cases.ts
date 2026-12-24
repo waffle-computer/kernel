@@ -57,6 +57,8 @@ async function startedOrCleared(
   t.check("a start after a second clear works", again === null, again)
   return next
 }
+const namesOf = async ({ call }: StorePage, volume: string): Promise<readonly string[]> =>
+  (await call("order", Deed.NAMES, volume)) as readonly string[]
 /** The volume is empty, and what is written now is there the next time. */
 async function expectUsable(t: Tabs, page: StorePage, volume: string): Promise<void> {
   const { call } = page
@@ -165,13 +167,17 @@ async function clearedDuring(
     t.check("a start that can notice the clear costs no files", COMPARED.has(place), lost)
     return expectCured(t, next, volume, lost)
   }
-  if (isFirst) return expectNew(t, volume)
+  if (isFirst) {
+    const names = await namesOf(next, volume)
+    t.check("the end of the new tab says when its files are gone", names.length === 1, names)
+    return expectNew(t, volume)
+  }
   await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
 }
 /** The tab couldn't save. Once it is closed and the site is cleared again, the volume works. */
 async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told): Promise<void> {
   t.check("only Chromium loses the files of the new tab", t.engine === Engine.Chromium, lost)
-  const names = (await tab.call("order", Deed.NAMES, volume)) as readonly string[]
+  const names = await namesOf(tab, volume)
   t.check("the browser has deleted them", names.length === 0, names)
   await tab.close()
   await clear(t)
@@ -181,11 +187,17 @@ async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told):
   t.check("a start after a second clear works", failed === null, failed)
   await expectUsable(t, page, volume)
 }
+const IN_SILENCE =
+  "the end of a runtime whose file takes long to close doesn't look whether it is gone"
 const during = PLACES.map((place): PageCase => ({
   name: `a clear during a start (${place}) ends it or gives it an empty volume, and no file of a new tab is lost in silence`,
+  known: COMPARED.has(place) ? IN_SILENCE : undefined,
+  knownIn: Engine.Chromium,
   work: (t, volume) => clearedDuring(t, volume, place, 1),
 })).concat({
   name: "two clears during one start end it or give it an empty volume, and no file of a new tab is lost in silence",
+  known: IN_SILENCE,
+  knownIn: Engine.Chromium,
   work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
 })
 
