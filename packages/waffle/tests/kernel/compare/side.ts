@@ -1,5 +1,16 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
-import { G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
+import {
+  BLOCK_BASE,
+  BLOCK_BYTES,
+  Futex,
+  G,
+  P,
+  PROC_BASE,
+  QUEUE_BASE,
+  W,
+  WORD_BYTES,
+  WORKER_BASE,
+} from "../core.ts"
 import {
   type Answering,
   answering,
@@ -28,15 +39,23 @@ const THEN = 1_700_000_000_000
 const NOW = THEN + 1_000_000_001
 /** No more than the cases need, because all tables are compared after each step. */
 const PAGES = 64
-const PROCESSES = 32
+const PROCESSES = 48
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
-/** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
+/**
+ * The tables without what the versions need not have in common: how often somebody was woken, the time of day, and where a thread
+ * has waited for a word that doesn't any more.
+ */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
   const { kernel: words, at } = tables
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    words[row + P.Wake] = 0
+    if (words[row + P.Futex] !== Futex.Waiting)
+      words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
+  }
   for (const worker of [WORKER, OTHER]) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
@@ -116,9 +135,16 @@ export class Side {
     )
     return moved.join() || "nobody"
   }
-  /** What is in the pipes. */
+  /** What is in the pipes, and in the blocks of programs that begin. Nobody reads what is left in a free block. */
   blocks(): Int32Array {
-    const { at, words } = this.program.world
-    return words.subarray(at.ringBytes / WORD_BYTES, at.base)
+    const { at, words, kernel } = this.program.world
+    const from = at.ringBytes / WORD_BYTES
+    const blocks = words.slice(from, at.base)
+    for (let block = 0; block < at.blocks; block++) {
+      if (words[BLOCK_BASE + block]) continue
+      const { byteOffset } = kernel.data(block, BLOCK_BYTES)
+      blocks.fill(0, byteOffset / WORD_BYTES - from, (byteOffset + BLOCK_BYTES) / WORD_BYTES - from)
+    }
+    return blocks
   }
 }

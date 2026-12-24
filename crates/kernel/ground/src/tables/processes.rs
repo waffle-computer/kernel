@@ -1,15 +1,16 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
 use super::files::Descriptor;
+use crate::abi::Small;
 use crate::abi::layout::{
-    ChildNews, Futex, Job, MemoryState, ProcessState, child_status, command, kernel, memory, proc,
-    signal, worker,
+    ChildNews, Futex, Job, MemoryState, ProcessState, WorkerState, child_status, command, kernel,
+    knows, memory, proc, signal, worker,
 };
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{AppId, Fd, FileId, MemoryId, Slot, TerminalId, WorkerId};
+use crate::ids::{AppId, BlockId, Fd, FileId, MemoryId, ProgramId, Slot, TerminalId, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 
@@ -37,6 +38,9 @@ row! {
         ignored: Word<SignalSet> = IGNORED;
         /// It is in the middle of something that no signal may cut short.
         critical: Word<i32> = CRITICAL;
+        /// It waits in `sigsuspend`, which puts back another mask at its end.
+        suspended: Word<bool> = SUSPENDED;
+        saved_mask: Word<SignalSet> = SAVED_MASK;
         /// The signal that has stopped it.
         stopped: Word<OrZero<Signal>> = STOPPED;
         /// What its parent has not been told yet.
@@ -53,9 +57,22 @@ row! {
         /// 0 for no limit.
         file_limit: Word<u32> = FILE_LIMIT;
         file_limit_hard: Word<u32> = FILE_LIMIT_HARD;
+        /// What a Worker has to do with it first. The words behind it say more of that.
         job: Word<Job> = JOB;
+        /// Nothing when the program is in the open file `program`.
+        job_program: Word<OrMinusOne<ProgramId>> = JOB_MODULE;
+        /// Where its arguments or its memory are, and how many bytes.
+        job_block: Word<BlockId> = JOB_BLOCK;
+        job_bytes: Word<u32> = JOB_BYTES;
+        /// The result of `fork`, or the argument of a thread.
+        job_value: Word<i32> = JOB_VALUE;
+        job_arena: Word<i32> = JOB_ARENA;
+        /// Where in its memory these bytes go, or for a thread the memory.
+        job_from: Word<i32> = JOB_FROM;
         /// What it goes on with when all of its threads have left.
         after: Word<Job> = AFTER;
+        /// The one Worker that can start that, or nothing for any that knows the program.
+        after_in: Word<OrZero<WorkerId>> = AFTER_IN;
         /// The signals that the program after it blocks.
         after_mask: Word<SignalSet> = AFTER_MASK;
         /// Moves with everything that this thread may wait for.
@@ -71,13 +88,20 @@ row! {
         /// How the process ends once all threads have left.
         exit: Word<OneMore<Status>> = EXIT;
         first_left: Word<bool> = FIRST_LEFT;
+        /// It runs a program of its own since it began as a copy of its parent.
+        executed: Word<bool> = EXECUTED;
         active: Word<bool> = ACTIVE;
-        /// Somebody waits until no thread runs.
-        still: Word<bool> = STILL;
+        /// The thread that waits until no other one runs.
+        still: Word<OrZero<Slot>> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
         pages: Word<u32> = PAGES;
+        /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
+        futex_at: Word<u32> = FUTEX_AT;
+        futex_turn: Word<u32> = FUTEX_TURN;
+        /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
+        turns: Word<u32> = TURNS;
         cpu: Word<u32> = CPU;
         cpu_past: Word<u32> = CPU_PAST;
         cpu_children: Word<u32> = CPU_CHILDREN;
@@ -85,6 +109,8 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
+        /// A file that no descriptor of the process has any more, and that is still to be closed.
+        closing: Word<OrZero<FileId>> = CLOSING;
         /// The program that it goes on with.
         program: Word<OrZero<FileId>> = PROGRAM;
         /// The Worker that was told to stop and may still write here.
@@ -132,6 +158,12 @@ impl Process {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Pid(pub i32);
+impl Small for Pid {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0 as u32
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Uid(pub i32);
@@ -286,14 +318,13 @@ impl SignalSet {
     pub const fn has(self, signal: Signal) -> bool {
         !self.within(SignalSet::of(signal)).is_empty()
     }
-    /// The one with the lowest number.
+    /// The one at the lowest bit.
     #[inline(always)]
     pub fn lowest(self) -> Option<Signal> {
         if self.is_empty() {
-            None
-        } else {
-            Signal::from_word(self.0.trailing_zeros() as i32)
+            return None;
         }
+        Some(Signal::from_word(self.0.trailing_zeros() as i32).unwrap_or(Signal::CANCEL))
     }
 }
 
@@ -332,6 +363,8 @@ impl Status {
     pub const THREAD_OVER: Status = Status(kernel::THREAD_OVER);
     pub const NONE: Status = Status(0);
     pub const CONTINUED: Status = Status(child_status::CONTINUED);
+    /// Nothing became of a child: somebody has sent SIGCHLD.
+    pub const SENT: Status = Status(child_status::SENT);
     #[inline(always)]
     pub const fn from_number(number: i32) -> Status {
         Status(number)
@@ -362,6 +395,7 @@ impl Status {
 row! {
     /// A Worker that runs programs.
     Worker at worker, worker::WORDS, aligned 4 {
+        state: Word<WorkerState> = STATE;
         wake: Word<i32> = WAKE;
         /// A bit for each process of its that may go on.
         woken: [Word<u32>; kernel::MASK_WORDS as usize] = WOKEN;
@@ -373,11 +407,58 @@ impl WorkerId {
         // SAFETY: every memory has `MAX_WORKERS` rows there, and the number of a Worker is below that.
         unsafe { row_at(kernel::WORKER_BASE as u32 * WORD, self.index()) }
     }
+    #[inline(always)]
+    pub fn knowledge(self) -> &'static Knowledge {
+        // SAFETY: every memory has `MAX_WORKERS` of these there, and the number of a Worker is below that.
+        unsafe { row_at(kernel::KNOWN_BASE as u32 * WORD, self.index()) }
+    }
+}
+mod knowledge {
+    use super::{kernel, knows};
+    const BYTES: u32 = kernel::PROGRAM_WORDS as u32 * super::WORD;
+    pub const START: u32 = knows::START as u32 * BYTES;
+    pub const FORKS: u32 = knows::FORKS as u32 * BYTES;
+    pub const ALL_FORKS: u32 = knows::ALL_FORKS as u32 * BYTES;
+}
+row! {
+    /// What a Worker can do with the programs of the system image, a bit for each.
+    Knowledge at knowledge, kernel::KNOWN_WORDS as u32 * WORD, aligned 4 {
+        /// Start it, or a thread of it.
+        start: Programs = START;
+        /// Go on with a process that `fork` has made of it.
+        forks: Programs = FORKS;
+        /// The same, also when that needs a copy of a function that is seldom needed.
+        all_forks: Programs = ALL_FORKS;
+    }
+}
+pub type Programs = [Word<u32>; kernel::PROGRAM_WORDS as usize];
+impl Slot {
+    /// When its job was last given to other Workers, in milliseconds. The number goes around.
+    #[inline(always)]
+    pub fn sent(self) -> &'static Word<i32> {
+        // SAFETY: every memory has `MOST_PROCS` of these there, and the number of a slot is below that.
+        unsafe { row_at(kernel::QUEUE_BASE as u32 * WORD, self.index()) }
+    }
 }
 row! {
     /// The memory of a program, which others can have after it.
     Memory at memory, memory::WORDS, aligned 4 {
         state: Word<MemoryState> = STATE;
+        /// How much of it the program has, and how much it may have, in pages.
+        pages: Word<u32> = PAGES;
+        maximum: Word<u32> = MAXIMUM;
+        /// The Workers that have it, a bit each.
+        known: Workers = KNOWN;
+        /// Workers that were told to stop and may still write into it.
+        lost: Workers = LOST;
+    }
+}
+type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
+impl Memory {
+    /// Everything but the first word, which says whether there is one.
+    #[inline(always)]
+    pub(crate) fn all_but_state(&self) -> &Bytes {
+        piece(self, WORD, memory::WORDS - WORD)
     }
 }
 impl MemoryId {
@@ -398,21 +479,30 @@ row! {
     }
 }
 impl Command {
+    pub const NAME_BYTES: u32 = command::PATH_BYTES - command::NAME;
+    /// The name and the two lengths behind it.
+    pub const HEAD_BYTES: u32 = command::TEXT - command::NAME;
+    /// There is so much room for the path and the arguments together.
+    pub const TEXT_BYTES: u32 = kernel::COMMAND_WORDS as u32 * WORD - command::TEXT;
     /// The name, the two lengths, and as much of the text as they say.
     #[inline(always)]
     pub fn used(&self) -> &Bytes {
-        const TEXT_BYTES: u32 = kernel::COMMAND_WORDS as u32 * WORD - command::TEXT;
         let text = self
             .path_bytes()
             .get()
             .wrapping_add(self.argument_bytes().get())
-            .min(TEXT_BYTES);
-        self.named(command::TEXT - command::NAME + text.next_multiple_of(WORD))
+            .min(Command::TEXT_BYTES);
+        self.named(Command::HEAD_BYTES + text.next_multiple_of(WORD))
     }
     /// So many bytes from the name on.
     #[inline(always)]
     pub fn named(&self, bytes: u32) -> &Bytes {
         piece(self, command::NAME, bytes)
+    }
+    /// So many bytes of the path and the arguments behind it.
+    #[inline(always)]
+    pub fn text(&self, bytes: u32) -> &Bytes {
+        piece(self, command::TEXT, bytes)
     }
 }
 impl Slot {

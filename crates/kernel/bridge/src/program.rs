@@ -131,6 +131,32 @@ loads! {
     word: u32, u32 = "i32.load";
     long: u64, u64 = "i64.load";
 }
+// The word at the start, as all threads of the program agree on it by now. It has to be aligned, or the program ends.
+#[cfg(feature = "shared")]
+macro_rules! shared_loads {
+    ($($name:ident: $Type:ty = $code:literal;)+) => {
+        impl Span {$(
+            #[inline(always)]
+            pub fn $name(self) -> $Type {
+                let at = self.place(size_of::<$Type>() as u32);
+                let value: $Type;
+                // SAFETY: as for the other loads.
+                unsafe {
+                    asm!(
+                        "local.get {at}", concat!($code, " 0"), "local.set {value}",
+                        at = in(local) at, value = out(local) value, options(nostack),
+                    )
+                };
+                value
+            }
+        )+}
+    };
+}
+#[cfg(feature = "shared")]
+shared_loads! {
+    shared_word: u32 = "i32.atomic.load";
+    shared_long: u64 = "i64.atomic.load";
+}
 macro_rules! stores {
     ($($name:ident: $Type:ty, $Stored:ty = $code:literal;)+) => {
         impl Span {$(
@@ -272,14 +298,22 @@ impl Path {
     /// Puts a long one onto the stage. A walk under the lock writes over it there, so it goes before each call of the kernel.
     #[inline(always)]
     pub fn send(self) {
+        self.send_to(0);
+    }
+    /// The same for the second one of a call, which goes behind the room for the first.
+    #[inline(always)]
+    pub fn send_second(self) {
+        self.send_to(area::PATH_BYTES);
+    }
+    #[inline(always)]
+    fn send_to(self, offset: u32) {
         if self.bytes > REGISTERS {
-            send_whole(self.room);
+            send_whole(self.room, offset);
         }
     }
 }
 #[inline(never)]
-fn send_whole(mut path: Span) {
-    let mut offset = 0;
+fn send_whole(mut path: Span, mut offset: u32) {
     while !path.is_empty() {
         put_whole(offset, path.split_off(REGISTERS));
         offset += REGISTERS;

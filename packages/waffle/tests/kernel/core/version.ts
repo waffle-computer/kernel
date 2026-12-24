@@ -74,6 +74,7 @@ const never = (): never => {
 const NO_WAITS: Waits = {
   wait: never,
   wait_once: never,
+  wait_on: never,
   called: (() => 0) as WebAssembly.ImportValue,
   now: never,
   origin: never,

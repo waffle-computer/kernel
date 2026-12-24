@@ -18,6 +18,7 @@
 mod at;
 pub mod bytes;
 pub mod change;
+pub mod edit;
 pub mod free;
 pub mod host;
 pub mod ids;

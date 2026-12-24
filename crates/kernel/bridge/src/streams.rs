@@ -193,11 +193,17 @@ pub fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) 
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
-        let staged = ahead.gather((total - done).min(area::STAGE_BYTES));
+        let left = total - done;
+        let staged = ahead.gather(left.min(area::STAGE_BYTES));
         if staged == 0 && total > 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
-        let gone = match tries.after(kernel::write(caller(), fd, staged, tries.how())) {
+        let wanted = if staged == area::STAGE_BYTES {
+            left
+        } else {
+            staged
+        };
+        let gone = match tries.after(kernel::write(caller(), fd, wanted, tries.how())) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),

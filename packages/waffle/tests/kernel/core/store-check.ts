@@ -16,9 +16,13 @@ import {
   PROC_BASE,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  InodeField,
+  LOCK_NUMBER,
+  UNDO_PAIRS,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
-import { type CombinedCalls, Head } from "../core.ts"
+import { type CombinedCalls, Head, type KernelLayout } from "../core.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { watch } from "./version.ts"
@@ -37,25 +41,24 @@ export interface Site {
 type Reasons = Readonly<Record<string, string>>
 /** Functions of the source that change something without the lock, each with its file. */
 const WITHOUT_LOCK: Reasons = {
-  "calls::change_mask": "the mask of the calling thread, which only it changes",
+  "masks::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
   "reads::mark_used": "a hint for the disk Worker",
-  "reads::ask_and_wait": "the word on which the disk Worker sleeps",
-  "reads::put_question": "the question for the disk Worker, which is the process's own",
-  "reads::file_over": "the same",
+  "loads::ask_and_wait": "the word on which the disk Worker sleeps",
+  "loads::file_over": "the question for the disk Worker, which is the thread's own",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
   "lock::wake_all": "words that only wake others",
-  "change::tell_disk": "the word on which the disk Worker sleeps",
+  "edit::wake_disk": "the word on which the disk Worker sleeps",
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
-  "undo::settle": "the same for somebody who is gone",
-  "change::let_readers_in": "sequence words, once the change is done",
-  "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
-  "change::count_change": "one change too many for the disk does no harm",
+  "undo::undo_with_readers": "the same",
+  "edit::let_readers_in": "sequence words, once the change is done",
+  "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
+  "edit::count_change": "one change too many for the disk does no harm",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -66,18 +69,28 @@ const CONFIRMS = "lock::confirm"
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
+  "exec::name_program":
+    "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
+  "loads::put_question": "the question for the disk Worker, which is the thread's own",
+  "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
+  "inodes::take": "a time that nobody may get again, even if the change is undone",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
-  "create::put_words": "a part of a name that is free until its last word",
+  "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::put_in": "room in a pipe that its row does not count yet",
+  "pipes::write": "room in a pipe that its row does not count yet",
+  "pages::made_within": "a page that no file names yet",
+  "pages::find_page_to_write": "the same",
+  "writes::copy_in":
+    "a page that no file named before, or the only one of a write, which may be cut short",
+  "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
   "sockets::datagrams::put_down": "the same",
   "sockets::datagrams::put_word": "the same",
   "sockets::names::set_name": "the name of a socket that has none until its length says so",
 }
-const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
+const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
 export const ownerOf = ({ within }: Site): string =>
   within.find((name) => !OF_GROUND.test(name)) ?? ""
@@ -142,15 +155,44 @@ function stateOf(word: number): number | undefined {
   return first + Math.floor((word - first) / words) * words + state
 }
 
+/** The savepoint that knows nothing of readers. */
+const SAVEPOINT = "lock::savepoint"
+/**
+ * Whether a savepoint comes while a file or the names are still closed to readers. If the change were refused after that, or its
+ * Worker gone, nobody would let them in again. `list` is where the first word that is written down has its place.
+ */
+export function forgetsReaders(
+  words: Int32Array,
+  { base, inode, dentry }: KernelLayout,
+  list: number,
+  { within }: Site,
+): boolean {
+  if (!within.includes(SAVEPOINT)) return false
+  const inodes = base + inode
+  /** It is odd while a change runs. */
+  const isSequence = (word: number): boolean =>
+    word === base + Head.NAMES ||
+    word === base + Head.MOVED ||
+    (word >= inodes &&
+      word < base + dentry &&
+      (word - inodes) % InodeField.WORDS === InodeField.SEQ)
+  const entries = Math.abs(words[base + Head.UNDO]!)
+  for (let entry = 0; entry < entries; entry++) {
+    const word = words[list + entry * 2]!
+    if (isSequence(word) && (words[word]! & 1) !== 0) return true
+  }
+  return false
+}
+
 /** What stores and may not. */
 export const strayStores = new Set<string>()
 const reached = new Set<number>()
 
 export const isStore = ({ kind, op }: Site): boolean =>
   kind === "store" || kind === "bulk" || (kind === "atomic" && !/Load|Fence|Notify|Wait/.test(op))
-export const readSites = async (): Promise<readonly Site[]> =>
+export const readSites = async (module = "kernel"): Promise<readonly Site[]> =>
   JSON.parse(
-    new TextDecoder().decode(await coreFile("checked/kernel-sites.json")),
+    new TextDecoder().decode(await coreFile(`checked/${module}-sites.json`)),
   ) as readonly Site[]
 
 /** Only the build for tests can be asked. */
@@ -191,6 +233,8 @@ export async function checkStores(core: string | undefined): Promise<void> {
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return
       }
+      if (word === count && forgetsReaders(words, at, list, site))
+        return say("a savepoint while readers wait, which only `Edit::savepoint` lets in")
       if (isOwn(word) || before(word) !== undefined || isIn(NOT_WRITTEN_DOWN, site)) return
       if (!isFill(site)) say("something that is not written down")
       else if (isLost(word, site)) say("into a row that the same change has freed")

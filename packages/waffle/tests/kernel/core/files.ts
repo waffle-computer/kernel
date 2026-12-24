@@ -8,9 +8,9 @@ import { buildOf, Core, coreNamed, FILES } from "./builds.ts"
 /** A file by its path below the build. */
 export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =>
   Bun.file(`${CORE_MODULES}/${path}`).bytes()
-/** The part beside a program, for tests that play the kernel themselves. */
-export const bridgeAlone = async (): Promise<WebAssembly.Module> =>
-  (await compileCore(buildOf(Core.RUST, coreFile))).bridge
+/** The parts beside programs, for tests that play the kernel or the host themselves. */
+export const bridgesAlone = (): ReturnType<typeof compileCore> =>
+  compileCore(buildOf(Core.RUST, coreFile))
 /** What a test offers to `module`. Everything else that it wants does nothing. */
 export function withTheRest(module: WebAssembly.Module, offered: Imports): Imports {
   const all: Imports = {}

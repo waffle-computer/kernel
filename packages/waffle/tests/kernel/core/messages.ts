@@ -4,7 +4,7 @@
  */
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { bridgeAlone, withTheRest } from "./files.ts"
+import { bridgesAlone, withTheRest } from "./files.ts"
 
 const FD = 3
 const STAGE_BYTES = 8192
@@ -112,7 +112,7 @@ const scenes: Readonly<Record<string, Scene>> = {
   },
 }
 
-const module = await bridgeAlone()
+const { bridge: module } = await bridgesAlone()
 type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 function played({ call, steps, errno, count, byte, port }: Scene): readonly string[] {

@@ -1,16 +1,18 @@
 //! What a signal does to a process, as far as the end of another one can send it: SIGCHLD to a parent, and SIGHUP and SIGCONT
 //! to stopped groups that nobody looks after any more. Everything here runs with the lock held.
 use crate::ends::{dismiss, finish_when_left};
+use crate::groups::{Group, is_orphaned};
 use abi::layout::{ChildNews, Job, Over, ProcessState};
 use ground::ids::Slot;
 use ground::lock::{Locked, Quiet};
 use ground::tables::global;
-use ground::tables::processes::{Pid, Process, Reason, Signal, SignalSet, Status};
+use ground::tables::processes::{Process, Reason, Signal, SignalSet, Status};
 use ground::word::Word;
 
 const STOPS: SignalSet =
     SignalSet::all_of(&[Signal::STOP, Signal::TSTP, Signal::TTIN, Signal::TTOU]);
-const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
+/// No program can handle, ignore or hold back these.
+pub const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 /// Signals without effect unless handled.
 const DISCARDED: SignalSet = SignalSet::all_of(&[
     Signal::CHLD,
@@ -106,11 +108,17 @@ fn forget(me: Locked, home: Slot, signals: SignalSet) {
     }
 }
 #[inline(always)]
-fn drop(me: Locked, waiting: &Word<SignalSet>, signals: SignalSet) {
+pub fn drop(me: Locked, waiting: &Word<SignalSet>, signals: SignalSet) {
     let before = waiting.get();
     if !before.within(signals).is_empty() {
         me.set(waiting, before.without(signals));
     }
+}
+/// Send a signal to one thread, for which no other of its process takes it.
+pub fn send_to_thread(me: Locked, slot: Slot, signal: Signal) {
+    let row = slot.row();
+    replaces(me, row.home().get(), signal);
+    send_to(me, slot, signal, row.pending());
 }
 /// Send a signal through one thread, to be kept in `keeps` if it cannot be handled now.
 fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
@@ -140,6 +148,12 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
         settle(me, thread.row());
     }
     if row.blocked().load().has(signal) {
+        wake_threads(me, home);
+    }
+}
+/// A thread takes these signals no more. As on Linux: what waits for the process is then for another thread, which may sleep.
+pub fn pass_on(me: Locked, home: Slot, signals: SignalSet) {
+    if !home.row().shared().get().within(signals).is_empty() {
         wake_threads(me, home);
     }
 }
@@ -179,7 +193,7 @@ pub fn comes_first(row: &Process, first: Signal, signal: Signal) -> bool {
     signal == Signal::KILL || !row.stopped().is(None) && taken_first(both) == Some(signal)
 }
 /// A pending signal may now be fatal.
-fn settle(me: Locked, row: &Process) {
+pub fn settle(me: Locked, row: &Process) {
     let home = row.home().get();
     let process = home.row();
     // What waits now is for the next program, which has a mask of its own.
@@ -290,90 +304,5 @@ pub fn status_of(news: ChildNews, signal: Signal) -> Status {
     match news {
         ChildNews::Stopped => Status::stopped_by(signal),
         ChildNews::Continued | ChildNews::Stopping | ChildNews::None => Status::CONTINUED,
-    }
-}
-
-// Groups
-
-/// A group of processes, and the session that it belongs to.
-#[derive(Clone, Copy)]
-struct Group {
-    group: Pid,
-    session: Pid,
-}
-impl Group {
-    #[inline(always)]
-    fn of(row: &Process) -> Group {
-        Group {
-            group: row.group().get(),
-            session: row.session().get(),
-        }
-    }
-    /// Another group of the same session.
-    #[inline(always)]
-    fn is_beside(self, other: Group) -> bool {
-        self.session == other.session && self.group != other.group
-    }
-}
-fn is_alive(row: &Process) -> bool {
-    matches!(
-        row.state().get(),
-        Some(ProcessState::Running | ProcessState::Ready)
-    )
-}
-/// Whether no member's parent is in the same session but another group: then no shell there looks after the group. `without`
-/// is a process that is about to end.
-fn is_orphaned(quiet: Quiet, group: Group, without: Option<Slot>) -> bool {
-    !rows_in_use(quiet).any(|slot| is_looked_after(slot, group, without))
-}
-fn is_looked_after(slot: Slot, group: Group, without: Option<Slot>) -> bool {
-    let row = slot.row();
-    if Some(slot) == without || !is_alive(row) || !row.group().is(group.group) {
-        return false;
-    }
-    let Some(parent) = row.parent().get() else {
-        return false;
-    };
-    // As on Linux: process number 1 looks after nobody's jobs.
-    let is_there =
-        Some(parent) != without && is_alive(parent.row()) && !global::first().is(Some(parent));
-    is_there && Group::of(parent.row()).is_beside(group)
-}
-fn has_stopped(quiet: Quiet, group: Pid) -> bool {
-    rows_in_use(quiet)
-        .map(Slot::row)
-        .any(|row| row.group().is(group) && !row.stopped().is(None))
-}
-/// `slot` ends. Groups that it looked after, or that it was the last link of, may hold stopped processes that nobody would
-/// continue. A group that comes twice has nobody stopped the second time.
-pub fn leave_groups(me: Locked, slot: Slot) {
-    if global::stopped().is(0) {
-        return;
-    }
-    let own = Group::of(slot.row());
-    let parent = slot.row().parent().get();
-    if parent.is_some_and(|parent| Group::of(parent.row()).is_beside(own)) {
-        let_go(me, own, slot);
-    }
-    for child in rows_in_use(me.quiet()).map(Slot::row) {
-        if is_alive(child) && child.parent().is(Some(slot)) && Group::of(child).is_beside(own) {
-            let_go(me, Group::of(child), slot);
-        }
-    }
-}
-fn let_go(me: Locked, group: Group, without: Slot) {
-    if !has_stopped(me.quiet(), group.group) || !is_orphaned(me.quiet(), group, Some(without)) {
-        return;
-    }
-    signal_group(me, group.group, Signal::HUP, without);
-    signal_group(me, group.group, Signal::CONT, without);
-}
-fn signal_group(me: Locked, group: Pid, signal: Signal, without: Slot) {
-    for slot in rows_in_use(me.quiet()) {
-        let row = slot.row();
-        let is_process = !row.state().is(ProcessState::Free) && row.home().is(slot);
-        if slot != without && is_process && row.group().is(group) {
-            send(me, slot, signal);
-        }
     }
 }

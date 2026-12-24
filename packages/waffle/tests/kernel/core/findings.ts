@@ -1,6 +1,13 @@
-/** What the scripts of this folder share: a list of what is wrong, other processes and threads, and how the cases run. */
+/** What the scripts of this folder share: a list of what is wrong, and how the cases run. */
+import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import {
+  COLD_MAP,
+  InodeField,
+  LoadField,
+  LoadState,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, Job, P, Task } from "../core.ts"
+import { Head } from "../core.ts"
 import { broken } from "../world.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
@@ -22,22 +29,37 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
-export const childOf = (h: Hand, task: Task, worker?: number): Task => {
-  const { kernel } = h.world
-  const slot = kernel.fork(task.slot)
-  if (slot < 0) throw new Error(`fork: ${slot}`)
-  if (worker !== undefined) kernel.setProc(slot, P.Worker, worker)
-  return new Task(slot, kernel.proc(slot, P.Pid))
-}
-/** Another thread of a process, which has begun when it `runs`. Answers its row. */
-export function thread(h: Hand, task: Task, runs: boolean): number {
-  const { kernel } = h.world
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
-  if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
-  if (runs) kernel.finishJob(kernel.nextJob())
-  return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
+/** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
+export class ColdFile {
+  private readonly w: Int32Array
+  private readonly page: number
+  private readonly question: number
+  private readonly kept: number
+  constructor(
+    private readonly h: Hand,
+    path: string,
+    private readonly index = 0,
+  ) {
+    const { words, at } = h.world
+    this.w = words.subarray(at.base)
+    this.page = at.inode + h.look(path).ino * InodeField.WORDS + InodeField.DIRECT + index
+    this.question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
+    this.kept = this.w[this.page]!
+    this.w[this.page] = COLD_MAP
+  }
+  /** What became of the question for the page. */
+  get state(): number {
+    return this.w[this.question + LoadField.STATE]!
+  }
+  get isAsked(): boolean {
+    return this.state === LoadState.ASKED && this.w[this.question + LoadField.FIRST] === this.index
+  }
+  /** The disk brings the page, and wakes whoever is on the list by then. */
+  answer(): void {
+    this.w[this.page] = this.kept
+    this.w[this.question + LoadField.STATE] = LoadState.DONE
+    this.h.world.kernel.wakeDiskWaiters()
+  }
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

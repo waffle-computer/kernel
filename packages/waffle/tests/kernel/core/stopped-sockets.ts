@@ -3,7 +3,7 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK_BYTES, type Task } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { childOf, thread } from "./findings.ts"
+import { childOf, thread } from "./relatives.ts"
 import {
   Message,
   NO_DOMAIN,

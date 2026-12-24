@@ -4,7 +4,8 @@ import { OptionLevel, type SocketOption, TIME_BYTES } from "../../../kernel/abi/
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, P, Signal, Task } from "../core.ts"
 import { CheckedCore } from "./checked.ts"
-import { type Findings, thread } from "./findings.ts"
+import type { Findings } from "./findings.ts"
+import { thread } from "./relatives.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import {
   ADDRESS,

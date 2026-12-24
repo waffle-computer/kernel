@@ -9,9 +9,15 @@
  *
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
+import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
-import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import { Answer, Caller, Claimed, JobFor, Step, WaitHow } from "../kernel/core/shared-numbers.ts"
+import {
+  EVERYBODY,
+  LIBC_CANCEL,
+  SPACE_CHILD_STOP,
+  SPACE_CHILD_WAIT,
+} from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -60,7 +66,7 @@ import {
   SocketType,
 } from "../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
@@ -182,12 +188,13 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
+  unsigned("reboot_command", RebootCommand),
   states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), INIT_PID, LANES, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, LANES, MODULE_TAG }),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
@@ -219,6 +226,8 @@ const files: readonly Numbers[] = [
   values("store", {
     ...constantsOf(store),
     PAGE_BYTES: store.PAGE,
+    /** All files in memory together may have one of so many parts of the pages. */
+    MEMORY_PARTS: 1 / store.MEMORY_SHARE,
     ROOT_INO,
     FIRST_PROCESS_LOAD,
   }),
@@ -261,6 +270,7 @@ const features: readonly Numbers[] = [
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
+  values("terminal_device", { PTY_MAJOR }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */
@@ -276,7 +286,11 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
-  values("signal_mode", wire.SignalMode),
+  values("signal_mode", {
+    ...wire.SignalMode,
+    NO_CHILD_STOP: SPACE_CHILD_STOP,
+    NO_CHILD_WAIT: SPACE_CHILD_WAIT,
+  }),
   states("Subscription", subscriptions()),
   values("poll", {
     SUBSCRIPTION_BYTES: Sub.BYTES,
@@ -305,6 +319,9 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  values("job_for", JobFor),
+  unsigned("claimed", Claimed),
+  values("wait_how", WaitHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

@@ -13,8 +13,13 @@
 
 mod children;
 mod descriptors;
+#[cfg(feature = "shared")]
+mod futexes;
+mod groups;
 mod host;
+mod kill;
 mod messages;
+mod names;
 mod paths;
 mod polls;
 mod program;
@@ -23,6 +28,7 @@ mod signals;
 mod sleeps;
 mod sockets;
 mod streams;
+mod threads;
 mod turns;
 mod waits;
 

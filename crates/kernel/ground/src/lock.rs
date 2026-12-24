@@ -1,7 +1,7 @@
 //! The lock on the tables, and what can be done while it is taken. It is the one that TypeScript uses.
 //!
-//! [`with`] takes it for the time of a closure, and [`crate::change::commit`] for a change that is made as a whole. Nobody else
-//! gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
+//! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
+//! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Stop};
 use crate::host;
@@ -13,7 +13,7 @@ use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::sockets::Network;
 use crate::tables::store::head;
-use crate::undo::{Notes, settle, undo};
+use crate::undo::{Notes, settle, undo, undo_with_readers};
 use crate::word::{Count, Named, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -121,7 +121,7 @@ impl Held {
         Quiet(PhantomData)
     }
     #[inline(always)]
-    fn changes(&self) -> Locked<'_> {
+    pub(crate) fn changes(&self) -> Locked<'_> {
         Locked {
             worker: self.worker,
             quiet: self.quiet(),
@@ -139,10 +139,16 @@ impl Held {
     }
     /// The change failed. What it has written down since the last savepoint is taken back.
     #[inline(always)]
-    fn give_up(self) {
+    pub(crate) fn give_up(self) {
         if !head().undo().is(0) {
             undo();
         }
+        self.release();
+    }
+    /// The same for a change that readers wait for. Their sequence words move on.
+    #[inline(always)]
+    pub(crate) fn give_up_with_readers(self) {
+        undo_with_readers();
         self.release();
     }
     #[inline(always)]

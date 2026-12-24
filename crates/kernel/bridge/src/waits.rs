@@ -122,12 +122,10 @@ impl Tries {
                 self.has_waited = true;
                 (seen, self.until)
             }
-            Err(StopOf::FromDisk(seen)) => {
-                if !self.may_load() {
-                    return Tried::NotHere;
-                }
+            Err(StopOf::FromDisk(seen)) if self.may_load() => {
                 return self.wait_for_disk(seen);
             }
+            Err(StopOf::FromDisk(_)) => return Tried::NotHere,
             Err(StopOf::LookAt(seen)) => (seen, sooner(self.until)),
             Err(stop @ (StopOf::Limited(seen) | StopOf::LimitedOnce(seen))) => {
                 if !self.has_waited && matches!(stop, StopOf::LimitedOnce(_)) {
@@ -142,13 +140,13 @@ impl Tries {
             Err(StopOf::Refused(RefusalOf::NotHere)) => return Tried::NotHere,
             Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Tried::Failed(failure),
         };
-        self.wait(seen, until)
+        self.wait(seen, until, self.handled)
     }
     #[inline(always)]
-    fn wait(&mut self, seen: Seen, until: f64) -> Tried {
+    fn wait(&mut self, seen: Seen, until: f64, handled: Handled) -> Tried {
         self.how |= step::AGAIN;
         self.left |= left::FILE;
-        match host::wait(seen, until, self.is_for_child, self.handled) {
+        match host::wait(seen, until, self.is_for_child, handled) {
             Ok(()) => {
                 self.how |= late(self.until);
                 Tried::Again
@@ -161,7 +159,7 @@ impl Tries {
     #[inline(always)]
     fn wait_for_disk(&mut self, seen: Seen) -> Tried {
         let position = kernel::left_at(caller());
-        let tried = self.wait(seen, self.until);
+        let tried = self.wait(seen, self.until, Handled::GoesOn);
         kernel::go_on_from(caller(), position);
         tried
     }

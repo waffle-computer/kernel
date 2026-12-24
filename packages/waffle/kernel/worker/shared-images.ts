@@ -71,9 +71,10 @@ export class SharedImages {
     const { kernel } = this
     const own = kernel.memoryOf(home)
     if (own !== NONE) return this.get(own)
-    const free = kernel.takeMemory(home, (number) =>
-      this.idle.some((image) => image.number === number && image.program === program),
-    )
+    const preferred = this.idle
+      .filter((image) => image.program === program)
+      .reduce((all, image) => all | (1 << image.number), 0)
+    const free = kernel.takeMemory(home, preferred)
     if (free !== NONE) return this.get(free)
     const memory = makeMemory(program.first.pages, this.maximum)
     const number = kernel.addMemory(home, this.maximum)
