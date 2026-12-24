@@ -40,6 +40,13 @@ import { Lookout } from "../events/lookout.ts"
 const CHUNK = 65536
 /** So much news is taken with the lock held once. */
 const MOST_NEWS = 64
+/** So long a listener waits after a table was full, and each time twice as long. */
+const FIRST_PAUSE_MS = 5
+const LAST_PAUSE_MS = 1_000
+/** A table is full. The connection waits until somebody has closed something. */
+const FULL: ReadonlySet<number> = new Set([Errno.MFILE, Errno.NFILE, Errno.NOMEM, Errno.NOSPC])
+/** The user that Linux names when it doesn't know one. */
+const NOBODY = 65_534
 const ignore = (): void => {}
 
 export class SocketError extends Error {
@@ -69,14 +76,15 @@ export class Connection {
     if (!this.isNew) await new Promise<void>((resolve) => (this.resume = resolve))
     this.isNew = false
   }
-  /** The next bytes, or nothing when the other side has sent its last ones. */
-  async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  /** The next bytes, at most so many, or nothing when the other side has sent its last ones. */
+  async read(most = CHUNK): Promise<Uint8Array<ArrayBuffer> | undefined> {
     const { outside } = this
-    const { sockets, slot, buffer } = outside
+    const { sockets, slot } = outside
+    const into = outside.buffer.subarray(0, most)
     for (;;) {
       const [count, bytes] = await outside.on(this, (file) => {
-        const count = sockets.read(slot, file, false, buffer, false)
-        return [count, count > 0 ? buffer.slice(0, count) : undefined]
+        const count = sockets.read(slot, file, false, into, false)
+        return [count, count > 0 ? into.slice(0, count) : undefined]
       })
       if (count >= 0) return bytes
       if (count !== -Errno.AGAIN) throw new SocketError(-count)
@@ -85,11 +93,12 @@ export class Connection {
   }
   /** Until all of it has found room. */
   async write(bytes: Uint8Array): Promise<void> {
+    for (let sent = 0; sent < bytes.length;) sent += await this.send(bytes.subarray(sent))
+  }
+  /** Until some of it has found room. Answers how many bytes that were. */
+  send(bytes: Uint8Array): Promise<number> {
     const { sockets, slot } = this.outside
-    for (let sent = 0; sent < bytes.length;)
-      sent += await this.outside.wait(this, (file) =>
-        sockets.write(slot, file, true, bytes.subarray(sent)),
-      )
+    return this.outside.wait(this, (file) => sockets.write(slot, file, true, bytes))
   }
   /** The other side finds the end after what was written. */
   async finish(): Promise<void> {
@@ -114,6 +123,13 @@ export interface Datagram extends Sender {
   readonly isWhole: boolean
 }
 export type Sender = Pick<ReturnType<typeof newAddress>, "domain" | "port">
+
+/** The process at the other end, as it is now. */
+export interface Peer {
+  readonly pid: number
+  readonly uid: number
+  readonly gid: number
+}
 
 /** Where the addresses came from that programs connect to. */
 export interface KnownNames {
@@ -250,7 +266,8 @@ export class Outside {
 
   async watch(connection: Connection, how: Ctl, events: number): Promise<void> {
     const { fd } = connection
-    await this.on(connection, () =>
+    // Nobody would ever hear of one that found no room in there.
+    await this.must(connection, () =>
       this.epolls.control(this.slot, this.epoll, how, fd, events | EpollBit.ET, fd, 0),
     )
     this.look()
@@ -258,17 +275,24 @@ export class Outside {
   private async hold(fd: number): Promise<Connection> {
     const connection = new Connection(this, fd)
     this.open.set(fd, connection)
-    await this.watch(connection, Ctl.ADD, Ready.In | Ready.End)
-    return connection
+    try {
+      await this.watch(connection, Ctl.ADD, Ready.In | Ready.End)
+      return connection
+    } catch (error) {
+      await connection.close()
+      throw error
+    }
   }
   async close(connection: Connection): Promise<void> {
     if (this.open.get(connection.fd) !== connection) return
     this.open.delete(connection.fd)
     await this.call(() => this.kernel.close(this.slot, connection.fd))
     connection.tell()
+    // Whoever waited for room there hears that it is closed.
+    this.goOn()
   }
-  async socket(type = SocketType.STREAM): Promise<Connection> {
-    const fd = await this.call(() => this.sockets.open(this.slot, Domain.INET4, type, true, true))
+  async socket(type = SocketType.STREAM, domain = Domain.INET4): Promise<Connection> {
+    const fd = await this.call(() => this.sockets.open(this.slot, domain, type, true, true))
     if (fd < 0) throw new SocketError(-fd)
     return this.hold(fd)
   }
@@ -289,10 +313,48 @@ export class Outside {
       await listener.news()
     }
   }
+  /**
+   * Hands every connection that a listener gets to `take`. With a full table it waits and tries again, because those who
+   * wait there still want an answer. Rejects when the listener is closed.
+   */
+  async acceptAll(listener: Connection, take: (connection: Connection) => void): Promise<never> {
+    for (let pause = FIRST_PAUSE_MS; ;) {
+      const connection = await this.accept(listener).catch(unlessFull)
+      if (connection) {
+        pause = FIRST_PAUSE_MS
+        take(connection)
+        continue
+      }
+      await new Promise((resolve) => setTimeout(resolve, pause))
+      pause = Math.min(2 * pause, LAST_PAUSE_MS)
+    }
+  }
   /** A server in here. `most` connections wait until it accepts them. */
   async listen(port: number, most: number): Promise<Connection> {
     const listener = await this.bound(SocketType.STREAM, port)
     return this.kept(listener, (file) => this.sockets.listen(file, most))
+  }
+  /**
+   * The same behind the name of a file, which `place` makes: it writes the number that it is given into the file, and answers
+   * the file's own. Whoever finds the file before this one listens is refused, as on Linux between `bind` and `listen`.
+   */
+  async listenAt(
+    name: Uint8Array,
+    most: number,
+    place: (socket: number) => Promise<number>,
+  ): Promise<Connection> {
+    const { sockets } = this
+    const listener = await this.socket(SocketType.STREAM, Domain.UNIX)
+    try {
+      const inode = await place(1 + (await this.on(listener, (file) => sockets.socketOf(file))))
+      const address = { ...newAddress(), domain: Domain.UNIX, name, inode }
+      await this.must(listener, (file) => sockets.bind(file, address))
+      await this.must(listener, (file) => sockets.listen(file, most))
+      return listener
+    } catch (error) {
+      await listener.close()
+      throw error
+    }
   }
   /** What programs in here send to this port without a connection. */
   datagrams(port: number): Promise<Connection> {
@@ -360,23 +422,32 @@ export class Outside {
     const listener = await this.socket()
     const number = await this.on(listener, (file) => this.sockets.openGateway(file))
     this.ways.set(number, way)
-    void this.serve(listener, way).catch(ignore)
+    void this.acceptAll(listener, (inner) => void this.carry(inner, way).catch(ignore)).catch(
+      ignore,
+    )
     return number
   }
   /** The way of the program at the other end. */
   async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
-    const { sockets } = this
-    return this.wayOf(
-      await this.on(connection, (file) => sockets.get(sockets.socketOf(file), K.PeerPid)),
-    )
+    return this.wayOf(await this.on(connection, (file) => this.peerPid(file)))
+  }
+  /** Who has connected. The kernel remembers only the number, so of one that has ended already nobody knows the user. */
+  peerOf(connection: Connection): Promise<Peer> {
+    const { kernel } = this
+    return this.on(connection, (file) => {
+      const pid = this.peerPid(file)
+      const slot = kernel.find(pid)
+      if (slot === NONE) return { pid, uid: NOBODY, gid: NOBODY }
+      return { pid, uid: kernel.proc(slot, P.Uid), gid: kernel.proc(slot, P.Gid) }
+    })
+  }
+  private peerPid(file: number): number {
+    return this.sockets.get(this.sockets.socketOf(file), K.PeerPid)
   }
   /** The way of a process, if it has one and is still there. */
   private wayOf(pid: number): NetworkEgress | undefined {
     const slot = this.kernel.find(pid)
     return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))
-  }
-  private async serve(listener: Connection, way: NetworkEgress): Promise<void> {
-    for (;;) void this.carry(await this.accept(listener), way).catch(ignore)
   }
   /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
   private async carry(inner: Connection, way: NetworkEgress): Promise<void> {
@@ -424,6 +495,10 @@ export class Outside {
   }
 }
 
+/** Nothing in place of a connection when a table was full. */
+function unlessFull(error: unknown): undefined {
+  if (!(error instanceof SocketError) || !FULL.has(error.errno)) throw error
+}
 function letGo({ readable, writable }: NetOutboundStream): void {
   void readable.cancel().catch(ignore)
   void writable.abort().catch(ignore)
