@@ -29,6 +29,7 @@ import { navigateTestPage } from "../testing/browser-navigation.ts"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.ts"
 import { ESRCH, ProcessHandle } from "../testing/pidfd.ts"
 import { exitingAmong, inExit, type ProcReader } from "../testing/process-exit.ts"
+import { EXITED_STATES } from "./support/exited-states.ts"
 import { ThreadHold } from "./support/thread-hold.ts"
 import { testCap } from "./subprocess-caps.ts"
 
@@ -52,7 +53,10 @@ function stat(pid: number): { state: string; parent: number } | undefined {
     return undefined
   }
 }
-const alive = (pid: number): boolean => (stat(pid)?.state ?? "Z") !== "Z"
+const alive = (pid: number): boolean => {
+  const found = stat(pid)
+  return found !== undefined && !EXITED_STATES.has(found.state)
+}
 /** The `stat` of every thread of `pid`; a thread that exits before its read is undefined. */
 function threadStats(pid: number): (string | undefined)[] {
   const read = (task: string): string | undefined => {

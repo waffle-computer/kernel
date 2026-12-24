@@ -89,6 +89,7 @@ export class Terminals implements FileType {
     kernel.mutex.onDropped = () => this.serveNotes()
     kernel.onRecovered = () => this.noteAll()
     kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)
+    kernel.giveTerminal = (slot, terminal) => (this.isOpen(terminal) ? this.takeControl(slot, terminal, false) : -Errno.NOTTY)
     kernel.onAway = (slot) => this.writerLeft(slot)
   }
 

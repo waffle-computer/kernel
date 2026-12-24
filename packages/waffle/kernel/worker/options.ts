@@ -19,6 +19,8 @@ export enum Spread {
 }
 export interface HostOptions {
   readonly sliceMs?: number
+  /** The same for a program that has used up one already, while one that has not could go on. */
+  readonly sharedSliceMs?: number
   /** The same while its parent waits to get the shared instance back. */
   readonly lentSliceMs?: number
   /** The same once another Worker has woken a program that waits here. */
