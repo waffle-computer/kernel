@@ -1,43 +1,20 @@
-//! A new file under a name: its inode and its entry in the directory. The lock is held, and every change goes to the list.
-//! Everything that takes `&mut Change` is inlined, so that the change stays in registers.
+//! A new file under a name: its inode and its entry in the directory.
+use crate::inodes::{Times, dirty, is_kept, lacks_room, no_room};
 use crate::path::{Name, Who, missing};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, store};
 use ground::bytes::Bytes;
-use ground::change::Change;
+use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh, has_free};
 use ground::ids::{EntryId, InodeId};
 use ground::lock::Quiet;
 use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, head};
 use ground::undo::{Marked, Noted};
-use ground::word::{Named, OrZero, Word};
+use ground::word::{OrZero, Word};
 
 /// To add names to a directory and take them away.
 const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
 const WORD: u32 = 4;
-
-/// The time that programs are told, and the one that no other change has. The same, unless the clock was put back.
-#[derive(Clone, Copy)]
-struct Times {
-    now: i64,
-    latest: i64,
-}
-/// Take the time for a change. Each one is later than all before it in this volume, if only by a nanosecond. It is not undone:
-/// nobody minds a time that was not used.
-#[inline(always)]
-fn take_time(change: &Change, ms: f64) -> Times {
-    const NS_PER_MS: i64 = 1_000_000;
-    let clock = ms as i64 * NS_PER_MS;
-    let last = head().latest().get();
-    let latest = if clock > last { clock } else { last + 1 };
-    // Many changes in one millisecond keep their order in what programs see. A clock that was put back shows.
-    let is_put_back = (last >> 32) - (clock >> 32) > 1;
-    change.fill(head().latest(), latest);
-    Times {
-        now: if is_put_back { clock } else { latest },
-        latest,
-    }
-}
 
 /// The number that programs see. No file of the volume ever had it. All volumes in memory count together, and begin anew.
 #[derive(Clone, Copy)]
@@ -86,8 +63,7 @@ pub struct NewFile {
     number: Number,
 }
 impl NewFile {
-    /// Looks whether there can be one with this name in `parent`, where none has it. `NotHere` when there is no room for it:
-    /// TypeScript may make some, or says why.
+    /// Looks whether there can be one with this name in `parent`, where none has it.
     #[inline(always)]
     pub fn plan(
         quiet: Quiet,
@@ -106,28 +82,31 @@ impl NewFile {
             return Err(Errno::ENOENT.into());
         }
         if has_zero(name.text) {
-            return Err(Refusal::NotHere);
+            return Err(Errno::EINVAL.into());
         }
         if !who.may(directory, mode, MAY_CHANGE) {
             return Err(Errno::EACCES.into());
         }
-        let has_room = !head().is_full().load()
-            && directory.cookie().get() <= store::LAST_COOKIE
-            && has_free::<EntryId>(quiet, 1 + pieces(name.text.len()))
-            && !is_crowded(bucket(parent, name.hash));
-        if !has_room {
-            return Err(Refusal::NotHere);
+        let volume = directory.volume().get();
+        if lacks_room(volume) {
+            return Err(no_room());
+        }
+        if directory.cookie().get() > store::LAST_COOKIE || is_crowded(bucket(parent, name.hash)) {
+            return Err(Errno::ENOSPC.into());
+        }
+        if !has_free::<EntryId>(quiet, 1 + pieces(name.text.len())) {
+            return Err(no_room());
         }
         Ok(NewFile {
             name,
             parent,
-            inode: Free::find(quiet).ok_or(Refusal::NotHere)?,
-            entry: Free::find(quiet).ok_or(Refusal::NotHere)?,
-            number: Number::next(directory.volume().get()).ok_or(Refusal::NotHere)?,
+            inode: Free::find(quiet).ok_or(no_room())?,
+            entry: Free::find(quiet).ok_or(no_room())?,
+            number: Number::next(volume).ok_or(Errno::ENOSPC)?,
         })
     }
     #[inline(always)]
-    pub fn make(self, change: &mut Change, maker: Maker) -> InodeId {
+    pub fn make(self, edit: Edit, maker: Maker) -> InodeId {
         let NewFile {
             name,
             parent,
@@ -135,57 +114,42 @@ impl NewFile {
             entry,
             number,
         } = self;
-        let times = take_time(change, maker.ms);
+        let times = Times::take(edit.quiet(), maker.ms);
         let directory = parent.row();
-        let bucket = bucket(parent, name.hash);
         let volume = directory.volume().get();
-        let is_kept = volume == store::FIRST_VOLUME && head().is_durable().get();
+        let is_kept = is_kept(volume);
         let cookie = directory.cookie().get();
         let last = directory.last().get();
         let link = last.map_or(directory.first(), |last| last.row().next());
         let (row, name_row) = (inode.id.row(), entry.id.row());
+        edit.open_names(Names::Come, inode.id, parent);
+
         // Of a free row, only the words that say it is free, or lead to the next one.
-        let next_file = change.note(number.from);
-        let taking_inode = inode.note(change);
+        let mut notes = edit.notes();
+        let next_file = notes.note(number.from);
+        let taking_inode = inode.note(&mut notes);
         let says = Says {
-            mode: change.note(row.mode()),
-            dirty: change.note(row.dirty()),
+            mode: notes.note(row.mode()),
+            dirty: notes.note(row.dirty()),
         };
-        let taking_entry = entry.note(change);
-        let above = change.note(name_row.parent());
-        let next = change.note(name_row.next());
-        let bucket = change.note(bucket);
-        let link = change.note(link);
-        let last_name = change.note(directory.last());
-        let next_cookie = change.note(directory.cookie());
-        let count = change.note(directory.count());
-        let modified = change.note(directory.modified());
-        let changed = change.note(directory.changed());
-        let marked = change.open(inode.id, parent);
+        let taking_entry = entry.note(&mut notes);
+        let above = notes.note(name_row.parent());
+        let next = notes.note(name_row.next());
+        let bucket = notes.note(bucket(parent, name.hash));
+        let link = notes.note(link);
+        let last_name = notes.note(directory.last());
+        let next_cookie = notes.note(directory.cookie());
+        let count = notes.note(directory.count());
+        let modified = notes.note(directory.modified());
+        let changed = notes.note(directory.changed());
+        let marked = notes.mark();
 
         marked.put(next_file, number.next);
         taking_inode.take(marked);
-        fill(
-            marked,
-            inode.fresh(),
-            says,
-            maker,
-            times,
-            volume,
-            number.file,
-        );
-        dirty(
-            change,
-            is_kept,
-            row.dirty(),
-            head().dirty_inodes(),
-            inode.id,
-        );
-
-        taking_entry.take(change.mark());
+        let new = inode.fresh();
+        fill(marked, new, says, maker, times, volume, number.file);
+        taking_entry.take(marked);
         let new = entry.fresh();
-        put_name(change, new, name.text);
-        let marked = change.mark();
         marked.put(above, Some(parent));
         marked.fill(new.field(Entry::child), Some(inode.id));
         marked.fill(new.field(Entry::hash), name.hash);
@@ -197,25 +161,27 @@ impl NewFile {
         marked.fill(new.field(Entry::bucket_next), bucket.get());
         marked.put(bucket, Some(entry.id));
         marked.put(link, Some(entry.id));
-        dirty(
-            change,
-            is_kept,
-            name_row.dirty(),
-            head().dirty_entries(),
-            entry.id,
-        );
-
-        let marked = change.mark();
         marked.put(last_name, Some(entry.id));
         marked.put(next_cookie, cookie + 1);
         marked.put(count, count.get() + 1);
         marked.put(modified, times.now);
         marked.put(changed, times.latest);
+
+        put_name(edit, new, name.text);
+        let head = head();
+        dirty(edit, is_kept, row.dirty(), head.dirty_inodes(), inode.id);
         dirty(
-            change,
+            edit,
+            is_kept,
+            name_row.dirty(),
+            head.dirty_entries(),
+            entry.id,
+        );
+        dirty(
+            edit,
             is_kept,
             directory.dirty(),
-            head().dirty_inodes(),
+            head.dirty_inodes(),
             parent,
         );
         inode.id
@@ -283,7 +249,7 @@ fn pieces(bytes: u32) -> u32 {
     }
 }
 #[inline(always)]
-fn put_name(change: &mut Change, new: Fresh<EntryId>, name: &Bytes) {
+fn put_name(edit: Edit, new: Fresh<EntryId>, name: &Bytes) {
     if name.len() <= Entry::NAME_BYTES {
         put_words(new.id().row().name(), name);
         return;
@@ -292,14 +258,16 @@ fn put_name(change: &mut Change, new: Fresh<EntryId>, name: &Bytes) {
     let mut done = 0;
     while done < name.len() {
         // `NewFile::plan` has looked that there are enough.
-        let Some(piece) = Free::<EntryId>::find(change.quiet()) else {
+        let Some(piece) = Free::<EntryId>::find(edit.quiet()) else {
             ground::trap();
         };
-        let taking = piece.note(change);
-        // A part of the name goes over this one.
-        change.note(piece.id.row().next());
-        let marked = change.mark();
+        let mut notes = edit.notes();
+        let taking = piece.note(&mut notes);
+        // A part of the name goes over this one, if it is so long.
+        let next = notes.note(piece.id.row().next());
+        let marked = notes.mark();
         taking.take(marked);
+        marked.put(next, None);
         marked.fill(link, Some(piece.id));
         link = piece.fresh().field(|row| row.as_piece().next());
         marked.fill(link, None);
@@ -318,27 +286,5 @@ fn put_words(to: &Bytes, from: &Bytes) {
     }
     if done < from.len() {
         to.put_word(done, from.last_word(done));
-    }
-}
-
-/// Tells the disk Worker to save a row. Only what is in its volume.
-#[inline(always)]
-fn dirty<Id: Named>(
-    change: &mut Change,
-    is_kept: bool,
-    link: &Word<i32>,
-    list: &Word<i32>,
-    id: Id,
-) {
-    if !is_kept {
-        return;
-    }
-    change.is_for_disk();
-    if link.is(0) {
-        let link = change.note(link);
-        let list = change.note(list);
-        let marked = change.mark();
-        marked.put(link, list.get());
-        marked.put(list, id.word());
     }
 }

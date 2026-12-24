@@ -9,7 +9,8 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
 };
 use ground::bytes::Bytes;
-use ground::change::{self, Change};
+use ground::change;
+use ground::edit::{Edit, edit};
 use ground::free::{Free, Fresh};
 use ground::host;
 use ground::ids::{Fd, FileId, HandleId, InodeId};
@@ -101,12 +102,10 @@ pub fn open(
     } else {
         0.0
     };
-    let opened = change::commit(
-        outside,
-        me.worker,
-        |quiet| Opening::plan(quiet, me, question, wanted),
-        |change, opening| opening.make(change, me, question, wanted, ms),
-    );
+    let opened = edit(outside, me.worker, |edit| {
+        let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
+        Ok(opening.make(edit, me, question, wanted, ms))
+    });
     charge_links(outside, question.area);
     opened
 }
@@ -139,9 +138,10 @@ impl Opening {
         if is_watched() {
             return Err(Refusal::NotHere);
         }
-        let fd = free_descriptor(quiet, me, 0).ok_or(Refusal::NotHere)?;
-        let file = free_file(quiet, me).ok_or(Refusal::NotHere)?;
-        let handle = Free::find(quiet).ok_or(Refusal::NotHere)?;
+        // A full table is told before a wrong path.
+        let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
+        let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
+        let handle = Free::find(quiet).ok_or(Errno::ENFILE)?;
         let target = if wanted.has(flag::CREAT) {
             find_or_plan(quiet, question, wanted)?
         } else {
@@ -159,14 +159,7 @@ impl Opening {
         })
     }
     #[inline(always)]
-    fn make(
-        self,
-        change: &mut Change,
-        me: Caller,
-        question: Question,
-        wanted: Wanted,
-        ms: f64,
-    ) -> Fd {
+    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> Fd {
         const PERMISSIONS: u32 = 0o777;
         let Opening {
             fd,
@@ -179,7 +172,7 @@ impl Opening {
             Target::New(new) => {
                 let permissions = wanted.mode & !me.process.umask().get() & PERMISSIONS;
                 new.make(
-                    change,
+                    edit,
                     Maker {
                         who: question.who,
                         permissions,
@@ -195,13 +188,14 @@ impl Opening {
         } else {
             row.aux().get()
         };
-        let taking = handle.note(change);
-        let opened = change.note(behind.inode());
-        let opens = change.note(row.opens());
-        let file_kind = change.note(to.row().kind());
-        let descriptor = change.note(me.place(fd));
-        let high = change.note(me.process.fd_high());
-        let marked = change.mark();
+        let mut notes = edit.notes();
+        let taking = handle.note(&mut notes);
+        let opened = notes.note(behind.inode());
+        let opens = notes.note(row.opens());
+        let file_kind = notes.note(to.row().kind());
+        let descriptor = notes.note(me.place(fd));
+        let high = notes.note(me.process.fd_high());
+        let marked = notes.mark();
         taking.take(marked);
         let new = handle.fresh();
         marked.fill(new.field(Handle::flags), wanted.for_store(question.follow));

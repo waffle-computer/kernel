@@ -12,6 +12,7 @@ mod create;
 mod ends;
 mod files;
 mod held;
+mod inodes;
 mod path;
 mod pipes;
 mod processes;

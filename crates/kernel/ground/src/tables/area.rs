@@ -16,6 +16,8 @@ pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
 pub const PATH_ROOM: u32 = area::PATH_ROOM;
 /// So many texts can wait.
 pub const TRAIL: u32 = area::TRAIL_ROOM;
+/// One change lets the readers of so many inodes wait at most.
+pub const MOST_OPENED: u32 = area::OPENED_ROOM;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
 const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == WorkerId::MOST);
@@ -37,6 +39,14 @@ row! {
         linked: Own<u32> = LINKED;
         /// The texts that a walk goes on with later, the last one first.
         trail: [Waiting; TRAIL as usize] = TRAIL;
+        /// The inodes whose readers wait for the change that this Worker makes, and how many, see `edit`.
+        opened: [Own<OrZero<InodeId>>; MOST_OPENED as usize] = OPENED;
+        opened_count: Own<u32> = OPENED_COUNT;
+        /// What the end of that change has to do, as bits.
+        at_end: Own<u32> = AT_END;
+        /// How many pages this Worker has taken since the disk Worker has saved everything for the time that is said here.
+        taken: Own<u32> = TAKEN;
+        taken_since: Own<i32> = TAKEN_SINCE;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;

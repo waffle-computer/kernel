@@ -1,15 +1,15 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, FileType, LoadState, dentry, handle, head, inode, load, name_hash, overflow, page,
-    store,
+    DiskState, FileType, LoadState, dentry, handle, head, inode, load, mount, name_hash, overflow,
+    page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
-use crate::rows::{piece, row, row_at};
+use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
 
@@ -63,6 +63,8 @@ row! {
         direct: [Word<Place>; DIRECT_ROOM] = DIRECT;
         indirect: Word<Place> = INDIRECT;
         double: Word<Place> = DOUBLE;
+        /// How many of its pages on disk still count, since it was cut.
+        cut: Word<u32> = CUT;
         /// The text of a link, in pieces as a long name has them.
         text: Word<OrZero<EntryId>> = DIRECT;
     }
@@ -200,7 +202,20 @@ impl HandleId {
 row! {
     /// What is known of a page of bytes.
     PageRow at page, page::WORDS, aligned 4 {
-        used: Word<i32> = USED;
+        /// The next free page. For one that has to be saved the next such one, see `Head::dirty_pages`.
+        next: Word<OrZero<PageId>> = NEXT;
+        next_dirty: Word<i32> = NEXT;
+        /// Of the bits in `layout::page_state`. 0 when the disk has it or never will.
+        state: Word<i32> = STATE;
+        /// Whose it is, and which one, or a number of `layout::map_page` for one that says where others are.
+        inode: Word<OrZero<InodeId>> = INODE;
+        index: Word<i32> = INDEX;
+        /// Where it is on disk.
+        place: Word<i32> = PLACE;
+        /// How often it was used, for the disk Worker, which chooses the pages that leave memory.
+        used: Hint<i32> = USED;
+        /// The next one that can be taken again, see `Head::page_again`.
+        again: Word<OrZero<PageId>> = AGAIN;
     }
 }
 impl PageId {
@@ -238,6 +253,19 @@ pub fn page_count() -> u32 {
 }
 
 row! {
+    /// A volume, and how many pages its files may have. The first one counts for all volumes in memory together.
+    Mount at mount, mount::WORDS, aligned 4 {
+        pages: Word<i32> = PAGES;
+        limit: Word<i32> = LIMIT;
+        /// How many of them say where others are. Only in the first row.
+        maps: Word<i32> = MAPS;
+    }
+}
+#[inline(always)]
+pub fn mount(volume: i32) -> &'static Mount {
+    head().mounts().at(volume as u32)
+}
+row! {
     /// The words that there is one of for the whole store.
     Head at head, head::LOADS, aligned 8 {
         /// Who has the lock, see `lock`.
@@ -257,9 +285,16 @@ row! {
         entry_high: Word<u32> = DENTRY_HIGH;
         handle_free: Word<OrZero<HandleId>> = HANDLE_FREE;
         handle_high: Word<u32> = HANDLE_HIGH;
+        page_free: Word<OrZero<PageId>> = PAGE_FREE;
+        page_high: Word<u32> = PAGE_HIGH;
+        /// How many pages are free.
+        pages_left: Word<i32> = PAGES_LEFT;
+        /// Replaced pages that are still on the list for the disk. Whoever needs one for a file on disk takes these first.
+        page_again: Word<OrZero<PageId>> = PAGE_AGAIN;
         /// The first row that has to be saved.
         dirty_inodes: Word<i32> = DIRTY_INODES;
         dirty_entries: Word<i32> = DIRTY_DENTRIES;
+        dirty_pages: Word<i32> = DIRTY_PAGES;
         dirty_page_count: Word<u32> = DIRTY_PAGE_COUNT;
         /// There is a disk.
         is_durable: Word<bool> = DURABLE;
@@ -268,6 +303,11 @@ row! {
         is_disk_gone: Word<bool> = DISK_GONE;
         is_full: Word<bool> = FULL;
         changes: Word<i32> = CHANGES;
+        /// How often the disk Worker has saved everything.
+        commits: Word<i32> = COMMITS;
+        /// How many pages of files in memory it still keeps although nobody needs them.
+        places_lost: Word<i32> = PLACES_LOST;
+        mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
         /// What somebody wants to hear of, as bits of `layout::told`.
@@ -333,5 +373,9 @@ impl Mode {
     #[inline(always)]
     pub fn has(self, flag: i32) -> bool {
         self.0 & flag as u32 != 0
+    }
+    #[inline(always)]
+    pub fn without(self, flag: i32) -> Mode {
+        Mode(self.0 & !(flag as u32))
     }
 }

@@ -35,15 +35,15 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
   "lock::wake_all": "words that only wake others",
-  "change::tell_disk": "the word on which the disk Worker sleeps",
+  "edit::wake_disk": "the word on which the disk Worker sleeps",
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
   "undo::settle": "the same for somebody who is gone",
-  "change::let_readers_in": "sequence words, once the change is done",
-  "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
-  "change::count_change": "one change too many for the disk does no harm",
+  "edit::let_readers_in": "sequence words, once the change is done",
+  "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
+  "edit::count_change": "one change too many for the disk does no harm",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -53,6 +53,7 @@ const NEEDS_NO_NOTE = /^((lock|undo|change)::fill|lock::fill_from|free::clear|lo
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
   "reads::mark_used": "a hint for the disk Worker",
+  "inodes::take": "a time that nobody may get again, even if the change is undone",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
@@ -60,7 +61,7 @@ const FILLS_BYTES: Reasons = {
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::write_from_stage": "room in a pipe that its row does not count yet",
 }
-const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
+const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
 export const ownerOf = ({ within }: Site): string =>
   within.find((name) => !OF_GROUND.test(name)) ?? ""

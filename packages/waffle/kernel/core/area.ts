@@ -48,7 +48,15 @@ const LINKED = TEXT_END + 4
 const TRAIL = LINKED + 4
 const TRAIL_ROOM = 64
 const TRAIL_BYTES = 8
-const BYTES = Math.ceil((TRAIL + TRAIL_ROOM * TRAIL_BYTES) / ALIGNED) * ALIGNED
+/** The inodes whose readers wait for a change of this Worker, how many these are, and what the end of the change has to do. */
+const OPENED = TRAIL + TRAIL_ROOM * TRAIL_BYTES
+const OPENED_ROOM = 8
+const OPENED_COUNT = OPENED + OPENED_ROOM * 4
+const AT_END = OPENED_COUNT + 4
+/** How many pages of the cache this Worker has taken since the disk Worker has saved everything, and which time that was. */
+const TAKEN = AT_END + 4
+const TAKEN_SINCE = TAKEN + 4
+const BYTES = Math.ceil((TAKEN_SINCE + 4) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
@@ -62,6 +70,12 @@ export const AREA = {
   TRAIL,
   TRAIL_ROOM,
   TRAIL_BYTES,
+  OPENED,
+  OPENED_ROOM,
+  OPENED_COUNT,
+  AT_END,
+  TAKEN,
+  TAKEN_SINCE,
   COUNT,
   PATH_BYTES,
   LONGEST_PATH,

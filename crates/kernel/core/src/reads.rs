@@ -237,7 +237,7 @@ fn mark_used(page: PageId) {
     let used = page.row().used();
     let before = used.get();
     if before <= 0 {
-        used.without_lock().put(before + 1);
+        used.put(before + 1);
     }
 }
 

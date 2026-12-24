@@ -136,6 +136,11 @@ impl<T: Stored> Hint<T> {
     pub fn get(&self) -> T::Read {
         self.0.get()
     }
+    /// Anybody may change it at any time.
+    #[inline(always)]
+    pub fn put(&self, value: T::Written) {
+        self.0.put(value);
+    }
 }
 impl<T: Stored> sealed::Sealed for &'static Hint<T> {}
 impl<T: Stored> Unnoted for &'static Hint<T> {
