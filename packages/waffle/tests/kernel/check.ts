@@ -51,6 +51,8 @@ type Options = Partial<
       readonly bell: BellOf
       /** How many pages of 4 KiB the files may take. */
       readonly pages: number
+      /** How many files there may be, because none can leave the memory without a disk. */
+      readonly fileRows: number
     }
 >
 
@@ -98,12 +100,12 @@ export async function bootWith(
 export async function bootImage(
   image: SystemImage,
   trace?: (line: string) => void,
-  { away, bell, pages, ...more }: Options = {},
+  { away, bell, pages, fileRows, ...more }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
-    rows: chosen("LAB_ROWS"),
+    rows: chosen("LAB_ROWS") ?? fileRows,
     processes: chosen("LAB_PROCESSES"),
   })
   const memory = newMemory(at)
