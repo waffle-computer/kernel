@@ -1,5 +1,11 @@
 /** What a program asks `poll_oneoff`, and what it hears, as both lie in its memory. */
-import { PollBit, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../../../kernel/abi/imports.ts"
+import {
+  PollBit,
+  RDHUP_MARK,
+  REVENTS_MARK,
+  REVENTS_SHIFT,
+  Sub,
+} from "../../../kernel/abi/imports.ts"
 import type { Clock } from "../../../kernel/abi/wire.ts"
 
 const NS_PER_MS = 1e6
@@ -17,6 +23,8 @@ export interface Asked {
 export const toRead = (about: number): Asked => ({ tag: Sub.FD_READ, about })
 export const toWrite = (about: number): Asked => ({ tag: Sub.FD_WRITE, about })
 export const forErrors = (about: number): Asked => ({ tag: Sub.FD_STATE, about })
+/** Whether nobody sends any more. */
+export const forEnd = (about: number): Asked => ({ tag: Sub.FD_RDHUP, about })
 export const inTime = (about: Clock, ms: number): Asked => ({ tag: Sub.CLOCK, about, ms })
 export const atMoment = (about: Clock, ms: number): Asked => ({
   ...inTime(about, ms),
@@ -41,13 +49,18 @@ const BITS = [
   [PollBit.HUP, "hup"],
   [PollBit.NVAL, "invalid"],
 ] as const
-/** Each answer as a text: the place of its question, and what is ready or `time`. An errno comes behind that. */
+/**
+ * Each answer as a text: the place of its question, and what is ready or `time`. An errno comes behind that. A read hears of the end
+ * too, but only the answer to a question for that says so here.
+ */
 export function answersAt(view: DataView, at: number, count: number): readonly string[] {
   return Array.from({ length: count }, (_, index) => {
     const from = at + index * Sub.EVENT_BYTES
     const marks = view.getUint16(from + 24, true)
     const bits = (marks >> REVENTS_SHIFT) & MOVED
-    const ready = BITS.filter(([bit]) => bits & bit).map(([, name]) => name)
+    const ready: string[] = BITS.filter(([bit]) => bits & bit).map(([, name]) => name)
+    if (view.getUint8(from + 10) === (Sub.FD_RDHUP as number) && marks & RDHUP_MARK)
+      ready.push("end")
     const what = marks & REVENTS_MARK ? ready.join("+") : "time"
     const errno = view.getUint16(from + 8, true)
     return `${view.getBigUint64(from, true)} ${what}${errno === 0 ? "" : ` errno ${errno}`}`

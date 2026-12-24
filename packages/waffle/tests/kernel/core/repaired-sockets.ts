@@ -16,9 +16,9 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, P } from "../core.ts"
+import { Errno, P, Signal } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
-import { forErrors, toRead, toWrite } from "./polling.ts"
+import { forEnd, forErrors, toRead, toWrite } from "./polling.ts"
 import {
   ADDRESS,
   ADDRESS_ROOM,
@@ -31,7 +31,7 @@ import {
   VALUE,
 } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
-import { onWakes, Talker, two } from "./talker.ts"
+import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 import { Watching } from "./watching.ts"
 
 const PORT = 5000
@@ -39,6 +39,9 @@ const HERE = inet(PORT)
 /** On another computer. */
 const FAR = inet(PORT, [10, 0, 0, 1])
 const ONE = 0x4f
+/** What a handler with `SA_RESTART` answers. */
+const RAN_AND_RESTARTS = 1 | 2
+const LONG_MS = 7000
 /** More than a connection has room for. */
 const TOO_MUCH = 100_000
 const KINDS = [
@@ -234,6 +237,20 @@ export const socketCases: Cases = {
     f.equal("what poll says", writer.program.heard, "1 out")
     f.isWhole(h)
   },
+  "a time limit that comes while a receive waits doesn't let every handler end it"(f) {
+    const [h, reader, writer] = two(f)
+    const [one, other] = reader.pair()
+    const handled = handles(reader, Signal.INT, RAN_AND_RESTARTS)
+    onWaits(
+      reader,
+      () => writer.limit(one, SocketOption.RCVTIMEO, LONG_MS),
+      () => interrupt(h),
+      () => f.equal("send", writer.send(other, ONE), 0),
+    )
+    reader.receives(one, ONE, 100)
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
+  },
   "a datagram that nobody takes ends a receive and a poll of another thread"(f) {
     const [h, waiter, other] = two(f)
     const fd = waiter.socket(Domain.INET4, SocketType.DGRAM)
@@ -290,6 +307,8 @@ export const socketCases: Cases = {
     talker.must("listen", quick, 4)
     talker.must("shutdown", quick, Shut.READ)
     f.equal("accept", talker.accept(quick), Errno.AGAIN)
+    f.equal("poll for its end", talker.program.poll(forEnd(quick)), 0)
+    f.equal("what that says", talker.program.heard, "1 end")
     f.isWhole(h)
   },
   "a listener of this computer that was shut down keeps those who wait"(f) {
