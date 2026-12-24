@@ -14,7 +14,7 @@ import {
   watchPath,
 } from "../core.ts"
 import { Lookout } from "../events/lookout.ts"
-import { reportLater } from "./own/callbacks.ts"
+import { reportLater, tell } from "./own/callbacks.ts"
 
 export const WatchBatchKind = { events: "events", overflow: "overflow", closed: "closed" } as const
 export const WatchEventType = { change: "change", rename: "rename" } as const
@@ -100,10 +100,15 @@ export class PageWatches {
 
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
-    if (this.handOver() || this.isAsking) return
+    try {
+      if (this.handOver() || this.isAsking) return
+    } catch (error) {
+      // Whoever calls this looks again later.
+      return reportLater(error)
+    }
     this.isAsking = true
     const again = this.kernel.mutex.again(() => {
-      // Before the work, because who watches may throw.
+      // Before the work, because that may throw.
       this.isAsking = false
       if (this.handOver()) return true
       this.isAsking = true
@@ -144,7 +149,7 @@ export class PageWatches {
     if (mask & Bit.IGNORED) {
       this.deliver()
       this.watchers.delete(number)
-      for (const { onBatch } of all) onBatch({ kind: WatchBatchKind.closed, events: [] })
+      for (const { onBatch } of all) tell(onBatch, { kind: WatchBatchKind.closed, events: [] })
       return
     }
     const event: WatchEvent = {
@@ -156,12 +161,13 @@ export class PageWatches {
   }
   private tellAll(batch: WatchBatch): void {
     this.deliver()
-    for (const all of this.watchers.values()) for (const { onBatch } of all) onBatch(batch)
+    for (const all of this.watchers.values()) for (const { onBatch } of all) tell(onBatch, batch)
   }
   private deliver(): void {
     for (const all of this.watchers.values())
       for (const { events, onBatch } of all)
-        if (events.length > 0) onBatch({ kind: WatchBatchKind.events, events: events.splice(0) })
+        if (events.length > 0)
+          tell(onBatch, { kind: WatchBatchKind.events, events: events.splice(0) })
   }
   stop(): void {
     this.lookout?.stop()
