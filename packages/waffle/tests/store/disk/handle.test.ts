@@ -899,8 +899,10 @@ test("while the page has no time, a sync is answered also when programs may add 
     yield* untilBusy(system, file)
     for (let i = 0; w[Head.FULL] === 0; i++)
       expect(yield* isAnswered(system, () => put(store, `/more ${i}`, 1, LARGE))).toBe(true)
-    const move = (): void => expect(store.rename(ROOT_INO, "/more 0", ROOT_INO, "/moved")).toBe(0)
-    expect(yield* isAnswered(system, move)).toBe(true)
+    expect(store.rename(ROOT_INO, "/more 0", ROOT_INO, "/moved")).toBe(0)
+    // The disk has seen the change and rests when the sync comes, so the sync alone has to make it save.
+    yield
+    expect(yield* isAnswered(system, () => {})).toBe(true)
     expect(file.isBusy).toBe(true)
     expect(valueOf(afterCrash(file.memory), "/moved", LARGE)).toBe(1)
   }
