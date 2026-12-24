@@ -14,6 +14,7 @@ import {
   watchPath,
 } from "../core.ts"
 import { Lookout } from "../events/lookout.ts"
+import { reportLater } from "./own/callbacks.ts"
 
 export const WatchBatchKind = { events: "events", overflow: "overflow", closed: "closed" } as const
 export const WatchEventType = { change: "change", rename: "rename" } as const
@@ -101,10 +102,14 @@ export class PageWatches {
   private look(): void {
     if (this.handOver() || this.isAsking) return
     this.isAsking = true
-    void this.kernel.mutex.again(() => {
-      this.isAsking = !this.handOver()
-      return this.isAsking ? undefined : true
+    const again = this.kernel.mutex.again(() => {
+      // Before the work, because who watches may throw.
+      this.isAsking = false
+      if (this.handOver()) return true
+      this.isAsking = true
+      return undefined
     })
+    void again.catch(reportLater)
   }
   /** Hands over what has happened. False when somebody else has the lock, and there may be more. */
   private handOver(): boolean {

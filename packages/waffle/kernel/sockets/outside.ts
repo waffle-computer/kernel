@@ -219,8 +219,11 @@ export class Outside {
     if (this.handOut() || this.isAsking) return
     this.isAsking = true
     void this.kernel.mutex.again(() => {
-      this.isAsking = !this.handOut()
-      return this.isAsking ? undefined : true
+      // Before the work, which may throw.
+      this.isAsking = false
+      if (this.handOut()) return true
+      this.isAsking = true
+      return undefined
     })
   }
   /** Hands out what has happened. False when somebody else has the lock. */

@@ -1,5 +1,5 @@
 /** A long write takes the lock again and again. Whoever waits for the lock has it in between, however long they take to come. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import {
   Files,
   Head,
@@ -15,7 +15,7 @@ import {
   newMemory,
 } from "../core.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
-import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import { PageWatches, type WatchBatch } from "../../../kernel/page/page-watch.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
 
@@ -59,7 +59,10 @@ function pageStore() {
   files.lock.mayPark = page.mutex.mayPark = false
   page.handles = files
   const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  return { page, files, words, worker: new Kernel(memory, at, 0) }
+  const worker = new Kernel(memory, at, 0)
+  const theirs = new Files(memory, at, worker.worker + 1)
+  worker.handles = theirs
+  return { page, files, words, worker, theirs }
 }
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0
@@ -153,4 +156,36 @@ test.each<[what: string, listen: (page: Kernel, files: Files) => Promise<Stop>]>
   worker.commit()
   while (pageWaits(words)) await Bun.sleep(1)
   await stop()
+})
+test("a page whose watcher has thrown asks for the lock again when it is taken the next time", async () => {
+  const { page, files, words, worker, theirs } = pageStore()
+  watchesFor(worker, theirs)
+  const thrown = Promise.withResolvers<unknown>()
+  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
+  const watches = new PageWatches(page, files, watchesFor(page, files))
+  const heard: (string | null)[] = []
+  let isFirst = true
+  const onBatch = ({ events }: WatchBatch): void => {
+    heard.push(...events.map(({ name }) => name))
+    if (!isFirst) return
+    isFirst = false
+    throw new Error("the watcher's own")
+  }
+  const leave = await watches.watch("/", { onBatch })
+  /** The page finds the lock taken when it looks for this change. */
+  const change = async (name: string): Promise<void> => {
+    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+    worker.lock()
+    while (!pageWaits(words)) await Bun.sleep(1)
+    expect(heard).not.toContain(name)
+    worker.commit()
+  }
+  await change("one")
+  expect(String(await thrown.promise)).toContain("the watcher's own")
+  report.mockRestore()
+  expect(heard).toContain("one")
+  await change("two")
+  while (!heard.includes("two")) await Bun.sleep(1)
+  await leave()
+  watches.stop()
 })
