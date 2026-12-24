@@ -114,7 +114,7 @@ export class Server {
 
 /** The server's side of a connection. */
 export class Peer {
-  private readonly file: number
+  readonly file: number
   constructor(
     private readonly process: Process,
     private readonly fd: number,

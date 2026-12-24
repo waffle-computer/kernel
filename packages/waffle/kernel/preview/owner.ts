@@ -22,6 +22,7 @@ interface Holder {
   readonly slot: number
   readonly pid: number
   readonly parent: number
+  readonly owner: RuntimeNetworkListenerOwner
 }
 const MANUAL: RuntimeNetworkListenerOwner = Object.freeze({ kind: "manual" })
 
@@ -36,17 +37,19 @@ export function ownersOf(kernel: Kernel): ReadonlyMap<number, RuntimeNetworkList
   if (wanted.size === 0) return new Map()
   for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
     if (!isProcess(kernel, slot)) continue
+    const pid = kernel.proc(slot, P.Pid)
     const holder = {
       slot,
-      pid: kernel.proc(slot, P.Pid),
+      pid,
       parent: kernel.proc(slot, P.Parent),
+      owner: ownerIn(kernel, slot, pid),
     }
     const held = listenersIn(kernel, sockets, slot)
-    // Its row can have gone to another process meanwhile.
-    if (kernel.proc(slot, P.Pid) !== holder.pid) continue
+    // Its row can have gone to another process meanwhile. Nothing is read from it after this.
+    if (kernel.proc(slot, P.Pid) !== pid) continue
     for (const number of held) if (wanted.has(number)) addTo(holders, number, holder)
   }
-  return new Map(Array.from(holders, ([number, all]) => [number, ownerAmong(kernel, all)]))
+  return new Map(Array.from(holders, ([number, all]) => [number, ownerAmong(all)]))
 }
 
 const isProcess = (kernel: Kernel, slot: number): boolean =>
@@ -71,10 +74,17 @@ function addTo(holders: Map<number, Holder[]>, number: number, holder: Holder): 
   else holders.set(number, [holder])
 }
 
-/** A server and the children that it has forked all hold the listener. The one that the others come from is its owner. */
-function ownerAmong(kernel: Kernel, holders: readonly Holder[]): RuntimeNetworkListenerOwner {
+/**
+ * A server and the children that it has forked all hold the listener. The one that the others come from is its owner. The
+ * parent of a grandchild can have ended, and then the grandchild looks like another first one, but it is younger.
+ */
+function ownerAmong(holders: readonly Holder[]): RuntimeNetworkListenerOwner {
   const slots = new Set(holders.map(({ slot }) => slot))
-  const { slot, pid } = holders.find(({ parent }) => !slots.has(parent)) ?? holders[0]!
+  const first = holders.filter(({ parent }) => !slots.has(parent))
+  const among = first.length > 0 ? first : holders
+  return among.reduce((one, two) => (one.pid < two.pid ? one : two)).owner
+}
+function ownerIn(kernel: Kernel, slot: number, pid: number): RuntimeNetworkListenerOwner {
   if (kernel.proc(slot, P.IsPage) !== 0) return MANUAL
   return Object.freeze({ kind: "process", pid, job: jobOf(kernel, slot) ?? pid })
 }

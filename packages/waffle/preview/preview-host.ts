@@ -108,7 +108,8 @@ function rootOrigin(input: string): string {
     url.hash
   )
     throw new TypeError("Preview host requires an HTTP(S) root origin")
-  if (url.origin === globalThis.location?.origin)
+  // The address of a document from a text, or of an empty one, has no origin. The document has that of its creator.
+  if (url.origin === globalThis.origin || url.origin === globalThis.location?.origin)
     throw new TypeError("A preview cannot have the origin of the page that owns the runtime")
   return url.origin
 }

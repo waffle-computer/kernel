@@ -10,7 +10,7 @@ export interface Listener {
 }
 enum State {
   Open,
-  /** What was written still goes out. Nobody hears of more bytes or the end, only when some of it was lost. */
+  /** What was written still goes out. The sink hears only of a write that has failed. */
   Draining,
   Closed,
 }
@@ -18,16 +18,23 @@ const GONE = "no server listens on this port any more"
 const MESSAGES: Readonly<Record<number, string>> = {
   [NetErrno.CONNREFUSED]: GONE,
   [NetErrno.CONNRESET]: "the server reset the connection",
+  [Errno.PIPE]: "the server has closed the connection",
   [Errno.BADF]: "the runtime has ended",
 }
 const messageOf = (error: unknown): string =>
   error instanceof SocketError ? (MESSAGES[error.errno] ?? error.message) : String(error)
 
-/** Whether it still listens. Without the lock this is only true for the moment. */
+/**
+ * Whether whoever connects to this port gets this listener. Two can have the same port, and then the first one gets all
+ * connections. Without the lock this is only true for the moment.
+ */
 export const isThere = ({ sockets }: Outside, { port, number }: Listener): boolean =>
-  sockets.listeners().some((one) => one.port === port && one.number === number)
+  sockets.listeners().find((one) => one.port === port)?.number === number
 
-/** `sink` hears of its end once, by `end` or by `error`. */
+/**
+ * `sink` hears at most once how it ended, by `end` or by `error`. After `close` it hears only of a write that has failed, and
+ * after `cancel` and `release` nothing. As with TCP, bytes for a server that has just closed can be lost without a word.
+ */
 export class Line {
   private state = State.Open
   private connection: Connection | undefined
@@ -55,7 +62,7 @@ export class Line {
     // The one who reads gets all that the server has still said, and then hears the same.
     this.sending.catch(() => {})
   }
-  /** Ends it after what was written. */
+  /** Ends it after what was written. The sink gets no more bytes. */
   close(): void {
     if (this.state !== State.Open) return
     this.state = State.Draining

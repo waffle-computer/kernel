@@ -100,6 +100,8 @@ function send(
     async data(chunk) {
       parser.push(chunk)
       await taken
+      // Else each piece would keep the one before it.
+      taken = undefined
     },
     end: () => parser.end(),
     error(message) {
