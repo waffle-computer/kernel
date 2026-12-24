@@ -8,6 +8,7 @@ use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::ids::InotifyId;
 use ground::lock;
+use ground::tables::notices::Heard;
 
 /// The number of the watch on what the path leads to, as for `stat` with the flags in `mask`.
 #[unsafe(no_mangle)]
@@ -41,7 +42,7 @@ pub extern "C" fn watch_file(
 #[inline(always)]
 pub fn inotify_of(me: Caller, fd: i32, mask: i32) -> Result<InotifyId, Refusal> {
     const BOTH: i32 = watch_bit::MASK_ADD | watch_bit::MASK_CREATE;
-    if mask & watch_bit::CHANGES == 0 {
+    if !Heard::takes(mask) {
         return Err(Errno::EINVAL.into());
     }
     let row = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();

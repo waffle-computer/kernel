@@ -8,7 +8,11 @@ import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kerne
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import { Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -30,6 +34,7 @@ import { OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
+import { WatchProgram } from "./watching-program.ts"
 
 const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root. */
@@ -55,6 +60,12 @@ function twoThreads(h: Hand, ...held: readonly number[]): Task {
   h.world.kernel.changeMask(child.slot, MaskChange.Block, maskOf(...held))
   thread(h, child, true)
   return child
+}
+/** A process that watches files. */
+function watching(): readonly [h: Hand, program: WatchProgram] {
+  const h = new Hand(false)
+  eventsOf(h.world)
+  return [h, new WatchProgram(h)]
 }
 /** Does something as another process. */
 function as(h: Hand, task: Task, act: () => void): void {
@@ -248,6 +259,33 @@ const cases: Cases = {
     const own = `${Signal.TERM} ${FROM_THREAD} ${task.pid} 0`
     f.equal("room for one", program.takeSignals(fd, SIGNAL_RECORD), own)
     f.equal("the one of the process", program.takeSignals(fd), `${Signal.INT} 0 0 0`)
+    f.isWhole(h)
+  },
+  "a watch may name no change at all, but no bit that nobody knows"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const [UNMOUNT, UNKNOWN] = [0x2000, 0x1000]
+    const asks = (what: string, mask: number, want: number): void =>
+      f.equal(what, program.observe(fd, "/open", mask), want)
+    asks("a bit that nobody knows", UNKNOWN, -Errno.INVAL)
+    asks("the same with a change", UNKNOWN | Change.CREATED, -Errno.INVAL)
+    asks("nothing", 0, -Errno.INVAL)
+    asks("only once", Bit.ONESHOT, 1)
+    asks("only of directories", Bit.ISDIR, 1)
+    asks("only that nothing is mounted any more", UNMOUNT, 1)
+    asks("only a directory", Bit.ONLYDIR, 1)
+    asks("only all below", Bit.RECURSIVE, 1)
+    f.equal(
+      "only a directory, of a file",
+      program.observe(fd, "/open/a", Bit.ONLYDIR),
+      -Errno.NOTDIR,
+    )
+    const { files } = h.world
+    f.equal("a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    f.equal("a change that nobody asked for", program.news(fd), Errno.AGAIN)
+    f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
+    f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
+    f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
     f.isWhole(h)
   },
   "a limit belongs to the process, and a child begins with it"(f) {

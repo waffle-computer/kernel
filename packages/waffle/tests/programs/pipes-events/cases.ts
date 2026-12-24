@@ -1142,6 +1142,23 @@ const cases: readonly Case[] = sent.concat([
     ),
   },
   {
+    name: "a watch may name no change at all, but no bit that nobody knows",
+    script: "watches masks",
+    out: lines(
+      "only once: it works",
+      "only of directories: it works",
+      "only that nothing is mounted any more: it works",
+      "only a directory: it works",
+      "a bit that nobody knows: EINVAL",
+      "the same with a change: EINVAL",
+      "nothing, with no descriptor: EINVAL",
+      "add and create, with no descriptor: EBADF",
+      "changes that nobody asked for: nothing",
+      "the directory goes: 1 end;",
+    ),
+    fails: { new: "a mask without a change is refused, and a bit that nobody knows is taken" },
+  },
+  {
     name: "a change is told to each watch that it is about, and to no other",
     script: "watches who-hears",
     out: lines(

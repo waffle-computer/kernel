@@ -71,10 +71,21 @@ pub struct Heard(i32);
 stored_as! { Heard: i32, Heard, |heard: Heard| heard.0; }
 impl Heard {
     /// Of what a program asks, this stays with the watch.
-    const KEPT: i32 = watch_bit::CHANGES | watch_bit::RECURSIVE | watch_bit::ONESHOT;
+    const KEPT: i32 =
+        watch_bit::CHANGES | watch_bit::RECURSIVE | watch_bit::ONESHOT | watch_bit::EXCL_UNLINK;
+    /// What a program only hears, and may ask for all the same. The last one is `IN_UNMOUNT`, and nothing is ever unmounted here.
+    const TOLD: i32 = watch_bit::OVERFLOW | watch_bit::IGNORED | watch_bit::ISDIR | 0x2000;
+    /// How a program asks.
+    const HOW: i32 =
+        watch_bit::ONLYDIR | watch_bit::DONT_FOLLOW | watch_bit::MASK_CREATE | watch_bit::MASK_ADD;
     #[inline(always)]
     pub fn from_program(mask: i32) -> Heard {
         Heard(mask & Heard::KEPT)
+    }
+    /// Whether a program may say this mask. As on Linux it may name no change at all, but not nothing, and no bit that nobody knows.
+    #[inline(always)]
+    pub fn takes(mask: i32) -> bool {
+        mask != 0 && mask & !(Heard::KEPT | Heard::TOLD | Heard::HOW) == 0
     }
     #[inline(always)]
     pub fn and(self, more: Heard) -> Heard {

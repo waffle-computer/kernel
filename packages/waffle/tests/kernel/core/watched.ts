@@ -107,7 +107,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { READ, OPENED } = Change
     const fd = program.inotify(Flag.NONBLOCK)!
     const file = h.open("/open/a")
-    f.equal("nothing to hear", program.observe(fd, "/open", Bit.ONLYDIR), -Errno.INVAL)
+    f.equal("nothing to hear", program.observe(fd, "/open", 0), -Errno.INVAL)
     f.equal("nothing to hear, of nobody", program.observe(NO_SUCH_FD, "/open", 0), -Errno.INVAL)
     f.equal("no descriptor", program.observe(NO_SUCH_FD, "/open", READ), -Errno.BADF)
     f.equal("a file", program.observe(file, "/open", READ), -Errno.INVAL)

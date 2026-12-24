@@ -269,6 +269,26 @@ static void refused(void) {
   heard("the watch", fd);
 }
 
+/* A watch may name no change at all, but not nothing, and no bit that nobody knows. */
+static void masks(void) {
+  enum { UNKNOWN = 0x1000 };
+  mkdir("in", 0755);
+  int fd = new_watcher();
+  refuse("only once", inotify_add_watch(fd, "in", IN_ONESHOT));
+  refuse("only of directories", inotify_add_watch(fd, "in", IN_ISDIR));
+  refuse("only that nothing is mounted any more", inotify_add_watch(fd, "in", IN_UNMOUNT));
+  refuse("only a directory", inotify_add_watch(fd, "in", IN_ONLYDIR));
+  refuse("a bit that nobody knows", inotify_add_watch(fd, "in", UNKNOWN));
+  refuse("the same with a change", inotify_add_watch(fd, "in", UNKNOWN | IN_CREATE));
+  refuse("nothing, with no descriptor", inotify_add_watch(77, "in", 0));
+  refuse("add and create, with no descriptor", inotify_add_watch(77, "in", CHANGES | IN_MASK_ADD | IN_MASK_CREATE));
+  append("in/file", "x");
+  unlink("in/file");
+  heard("changes that nobody asked for", fd);
+  rmdir("in");
+  heard("the directory goes", fd);
+}
+
 /* A change reaches each watch that it is about, once, and no other one. */
 static void who_hears(void) {
   enum { DIRECTORIES = 3 };
@@ -457,6 +477,7 @@ int main(int count_, char **args) {
       {"whole-tree", whole_tree},
       {"moved-tree", moved_tree},
       {"refused", refused},
+      {"masks", masks},
   };
   begin();
   return PLAY(scenes, args[1]);
