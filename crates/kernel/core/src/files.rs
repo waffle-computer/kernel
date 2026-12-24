@@ -2,7 +2,6 @@
 //! changed: full tables, terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
-use crate::inodes::has_contents;
 use crate::path::*;
 use crate::stat::Question;
 use crate::writes::{empty, is_long};
@@ -173,7 +172,8 @@ impl Opening {
         } = self;
         let inode = match target {
             Target::There(inode) => {
-                if wanted.has(flag::TRUNC) && has_contents(inode.row()) {
+                // An empty one is written anew too: programs look at its time.
+                if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     empty(edit, inode, ms);
                 }
                 inode

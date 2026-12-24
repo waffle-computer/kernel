@@ -1,6 +1,6 @@
 //! What every change of a file does to its inode: its times, and that the disk Worker has to save it.
 use abi::Refusal;
-use abi::layout::{Errno, FileType, mode_flag, store};
+use abi::layout::{Errno, mode_flag, store};
 use ground::edit::Edit;
 use ground::ids::InodeId;
 use ground::lock::Quiet;
@@ -89,9 +89,4 @@ pub fn touch_file(edit: Edit, inode: InodeId, size: f64, times: Times) {
         edit.set(row.mode(), mode.without(mode_flag::OF_IMAGE));
     }
     dirty_inode(edit, inode);
-}
-/// Whether it is a file with bytes, or one whose bytes are elsewhere.
-#[inline(always)]
-pub fn has_contents(row: &Inode) -> bool {
-    row.size().get() > 0.0 || row.mode().get().is(FileType::File) && !row.aux().is(0)
 }

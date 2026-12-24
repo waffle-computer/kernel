@@ -22,7 +22,7 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, clock, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
@@ -661,6 +661,36 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("times that it took the lock", locks, 1)
     f.isWhole(h)
   },
+  "an open that empties a file tells the time, also of one that was empty"(f) {
+    const h = new Hand(true)
+    const { words, at } = h.world
+    const times = (path: string): readonly bigint[] => {
+      const row = at.base + at.inode + h.look(path).ino * InodeField.WORDS
+      const long = new BigInt64Array(words.buffer)
+      return [InodeField.MTIME, InodeField.CTIME].map((field) => long[(row + field) / 2]!)
+    }
+    for (const [path, size] of [
+      ["/open/empty", 0],
+      ["/open/a", 4096],
+    ] as const) {
+      h.world.five.close(h.open(path, { flags: Open.CREAT, write: true }))
+      f.equal(`${path}: its size`, h.look(path).size, size)
+      const before = times(path)
+      const changes = h.head(Head.CHANGES)
+      clock.now += 60_000
+      h.world.five.close(h.open(path, { flags: Open.TRUNC, write: true }))
+      const after = times(path)
+      f.isTrue(`${path}: when it was changed`, after[0]! > before[0]!)
+      f.isTrue(`${path}: when its inode was changed`, after[1]! > before[1]!)
+      f.isTrue(`${path}: the disk hears of it`, h.head(Head.CHANGES) > changes)
+      f.equal(`${path}: its size afterwards`, h.look(path).size, 0)
+    }
+    const before = times("/dev/null")
+    clock.now += 60_000
+    h.open("/dev/null", { flags: Open.TRUNC, write: true })
+    f.equal("a device keeps its time", times("/dev/null").join(), before.join())
+    f.isWhole(h)
+  },
   // A reader sees all of a write or nothing. With a change for each piece it would see a part.
   "a list of pieces goes into a file as one change"(f) {
     const h = new Hand(true)
@@ -798,6 +828,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "the end of a long write goes into less room than it needs",
   "a handler runs while a part of a write is out",
   "a list of pieces goes into a file as one change",
+  "an open that empties a file tells the time, also of one that was empty",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
