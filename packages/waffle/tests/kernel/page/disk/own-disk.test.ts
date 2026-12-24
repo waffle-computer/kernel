@@ -79,9 +79,13 @@ test.each([
   expect(error.message).toStartWith(`volume work: ${name}: the disk`)
 })
 test("an error that has no word for itself in its stack still says what it is", () => {
-  const error = new DOMException("the disk", "NotReadableError")
-  Object.defineProperty(error, "stack", { value: "read@worker.js:1:2" })
-  expect(troubleOf(error).message).toBe("NotReadableError: the disk\nread@worker.js:1:2")
+  class NotReadable extends Error {
+    override readonly name = "NotReadableError"
+    override readonly stack = "read@worker.js:1:2"
+  }
+  expect(troubleOf(new NotReadable("the disk")).message).toBe(
+    "NotReadableError: the disk\nread@worker.js:1:2",
+  )
 })
 test("a start that fails ends its Worker, whatever was wrong", async () => {
   const failed = async (fail: (worker: QuietWorker) => void): Promise<unknown> => {
