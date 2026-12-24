@@ -3,6 +3,7 @@ import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import {
   failForGood,
+  isDirty,
   isSaved,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
@@ -106,10 +107,19 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async killDisk() {
     tab!.system!.disk!.terminate()
   },
-  /** As if a program's Worker stood still for good in the middle of a change. */
-  async standStill() {
+  /**
+   * As if a program's Worker stood still for good in the middle of a change, so the disk Worker can't save any more. It saves
+   * soon after every change, so `script` changes something again until that is not saved yet.
+   */
+  async standStill(script: string) {
     const { kernel, files } = tab!.system!
-    await kernel.whenTaken(() => Atomics.store(files.w, Head.LOCK, LAST_WORKER))
+    const stopIfUnsaved = (): boolean => {
+      const isUnsaved = isDirty(files.w)
+      if (isUnsaved) Atomics.store(files.w, Head.LOCK, LAST_WORKER)
+      return isUnsaved
+    }
+    do await tab!.sh(script)
+    while (!(await kernel.whenTaken(stopIfUnsaved)))
   },
   async numbers() {
     return tab!.system!.diskNumbers()

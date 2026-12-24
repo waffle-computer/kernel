@@ -45,6 +45,7 @@ async function lane(...answers: ScriptedAnswer[]) {
     { module: PROC, name: "not_yet" },
     { module: WASI, name: "fd_write" },
     { module: WASI, name: "fd_fdstat_get" },
+    { module: WASI, name: "poll_oneoff" },
   ])
   const imports = caller.imports(wanted, NO_STRINGS, NO_STRINGS)
   const asked = new Int32Array(
@@ -91,11 +92,13 @@ test("an address that is longer than its room is cut, and its whole length is to
   expect([filled(ADDRESS, 4), guest.bytes[ADDRESS + 4]]).toEqual([4, UNTOUCHED])
 })
 test("the kernel finds a pointer that leads out of the memory, and nothing of the window is behind it", async () => {
-  const { call, askedOf } = await lane({ result: EFAULT }, { result: EFAULT })
+  const { call, askedOf } = await lane({ result: EFAULT }, { result: EFAULT }, { result: EFAULT })
   expect(call(NET, "send", FD, OUTSIDE, 8, 0, MOVED)).toBe(EFAULT)
   expect(call(NET, "accept4", FD, ADDRESS, OUTSIDE + 2, 0, MOVED)).toBe(EFAULT)
   expect(askedOf(0).slice(0, 3)).toEqual([FD, -1, 8])
   expect(askedOf(1).slice(0, 3)).toEqual([FD, -1, -1])
+  expect(call(WASI, "poll_oneoff", OUTSIDE, OUTSIDE, 1, OUTSIDE + 1)).toBe(EFAULT)
+  expect(askedOf(2).slice(0, 4)).toEqual([-1, -1, 1, -1])
 })
 test("a large message goes in pieces, and only the first may raise a signal", async () => {
   const moved = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 4, value } })
@@ -150,6 +153,11 @@ for (const [name, kind, isWhole] of [
     expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
     expect(guest.view.getUint32(MOVED, true)).toBe(isWhole ? largest + rest : largest)
   })
+test("a large message whose count has no place is not sent at all", async () => {
+  const { call, askedOf } = await lane({ result: 0 })
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, OUTSIDE + 1)).toBe(EFAULT)
+  expect(askedOf(0)).toEqual(Array(ASKED_WORDS - 1).fill(0))
+})
 test("an error after the first piece is for the next call", async () => {
   const { guest, call } = await lane(
     { result: 0, number: { argument: 4, value: PIECE_BYTES } },

@@ -1,5 +1,5 @@
 /** Messages that are larger than the window. The lane takes `PIECE_BYTES` of them at a time. */
-import type { Guest } from "../abi/wire.ts"
+import { EFAULT, type GuestMemory } from "../abi/wire.ts"
 import { PIECE_BYTES } from "./layout.ts"
 
 type Call = (...args: number[]) => number
@@ -9,6 +9,8 @@ enum Argument {
   Length = 2,
   Flags = 3,
 }
+/** How much was moved is a number of this size. */
+const COUNT_BYTES = 4
 /** How `runtime_net` has these flags. */
 enum Message {
   PEEK = 1,
@@ -46,7 +48,7 @@ const isWhole = ({ isSend }: Transfer, length: number, flags: number): boolean =
   (!isSend && (flags & (Message.WAITALL | Message.PEEK)) !== Message.WAITALL)
 
 /** `call` as it is, or made as often as a large message needs. */
-export function inPieces(guest: Guest, cut: Cut, key: string, call: Call): Call {
+export function inPieces(guest: GuestMemory, cut: Cut, key: string, call: Call): Call {
   const transfer = TRANSFERS[key]
   if (!transfer) return call
   return (...args) => {
@@ -59,9 +61,16 @@ export function inPieces(guest: Guest, cut: Cut, key: string, call: Call): Call 
     return moveAll(guest, cut, transfer, call, args)
   }
 }
-function moveAll(guest: Guest, cut: Cut, transfer: Transfer, call: Call, args: number[]): number {
+function moveAll(
+  guest: GuestMemory,
+  cut: Cut,
+  transfer: Transfer,
+  call: Call,
+  args: number[],
+): number {
   const [from, length] = [args[Argument.Bytes]! >>> 0, args[Argument.Length]! >>> 0]
   const at = args[transfer.moved]! >>> 0
+  if (!guest.holds(at, COUNT_BYTES)) return EFAULT
   let done = 0
   while (done < length) {
     const bytes = Math.min(length - done, PIECE_BYTES)
@@ -70,7 +79,7 @@ function moveAll(guest: Guest, cut: Cut, transfer: Transfer, call: Call, args: n
     const errno = call(...args)
     // As for every call that has moved something, the error is for the next one.
     if (errno !== 0 && done === 0) return errno
-    const moved = errno === 0 ? guest.view.getUint32(at, true) : 0
+    const moved = errno === 0 ? guest.take(at, COUNT_BYTES)!.getUint32(0, true) : 0
     done += moved
     if (moved < bytes) break
     if (transfer.isSend) args[Argument.Flags]! |= Message.NOSIGNAL

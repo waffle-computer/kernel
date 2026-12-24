@@ -5,6 +5,7 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
+import { EAGAIN } from "../abi/wire.ts"
 import {
   type BlockingImport,
   clearSeat,
@@ -18,7 +19,10 @@ import {
   type Kernel,
   Doing,
   exited,
+  hasBegun,
+  isBeginning,
   NONE,
+  notStarted,
   P,
   signaled,
   type Task,
@@ -223,10 +227,14 @@ export class LaneHost extends Host {
       hasOther ? [] : this.starting.splice(0),
     )) {
       p.next = undefined
-      if (!this.calls.gone(p)) p.over = exited(CANNOT_START)
+      if (!this.calls.gone(p)) p.over = this.notBegun(p)
       this.conclude(p, LEAVE)
       this.finish(p)
     }
+  }
+
+  private notBegun({ slot }: Task): number {
+    return isBeginning(this.kernel, slot) ? notStarted(EAGAIN) : exited(CANNOT_START)
   }
 
   // The loop
@@ -342,6 +350,7 @@ export class LaneHost extends Host {
     const { words, wide } = runner
     const index = words[L.Import]!
     runner.busy = true
+    if (!runner.began) hasBegun(this.kernel, runner.task!.slot)
     runner.began = true
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
@@ -560,6 +569,9 @@ export class LaneHost extends Host {
     return this.enter()
   }
   protected compileFor(): never {
+    return this.enter()
+  }
+  protected startCommand(): never {
     return this.enter()
   }
   protected enter(): never {
