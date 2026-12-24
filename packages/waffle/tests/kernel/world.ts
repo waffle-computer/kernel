@@ -175,9 +175,26 @@ export class SteppedFiles extends Files {
   }
 }
 /** Those that run `step` make one call and end, so they share this. To make a memory takes longer than the call. */
-const forOneCall = new WebAssembly.Memory({ initial: GUEST_PAGES })
+const forOneCall = newProgramMemory()
 /** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
 export function newWorker(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  worker: number,
+  tasks: Task[],
+  step?: () => void,
+  lifecycle: Lifecycle = idle,
+  bell?: BellOf,
+): World {
+  const own = step ? forOneCall : newProgramMemory()
+  return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
+}
+export function newProgramMemory(): WebAssembly.Memory {
+  return new WebAssembly.Memory({ initial: GUEST_PAGES })
+}
+/** A Worker whose program has the memory `own`, for a test that makes a new Worker again and again. */
+export function newWorkerWith(
+  own: WebAssembly.Memory,
   memory: SharedArrayBuffer,
   at: KernelLayout,
   worker: number,
@@ -196,7 +213,7 @@ export function newWorker(
   }
   const calls = new CombinedCalls(kernel, files, image, lifecycle, step)
   const guest = new Guest()
-  guest.bind(step ? forOneCall : new WebAssembly.Memory({ initial: GUEST_PAGES }))
+  guest.bind(own)
   const seat = newSeat(tasks[0]!)
   return {
     seat,
