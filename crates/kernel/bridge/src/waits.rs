@@ -98,10 +98,12 @@ impl Tries {
         }
         self
     }
-    /// The call has done a part. It ends with that now instead of waiting, and when a handler has run.
+    /// The call has done a part. It ends with that now instead of waiting, and when a handler has run. What it has begun with that
+    /// part is over with the call.
     #[inline(always)]
     pub fn has_done_a_part(&mut self) {
         self.how |= step::LATER;
+        self.left |= left::FILE;
         self.handled = Handled::Ends;
     }
 

@@ -1,6 +1,7 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
 use super::files::Descriptor;
+use super::terminals::AtTerminal;
 use crate::abi::layout::{
     ChildNews, Futex, Job, MemoryState, ProcessState, child_status, command, kernel, memory, proc,
     signal, worker,
@@ -11,7 +12,7 @@ use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{Fd, FileId, MemoryId, Slot, TerminalId, WorkerId};
 use crate::rows::{piece, row, row_at};
-use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
+use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
 
@@ -85,6 +86,9 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
+        /// What a call of the thread at a terminal has begun, and when a `read` there gives up.
+        at_terminal: Word<AtTerminal> = TTY_CALL;
+        reads_until: Word<OrNever> = TTY_UNTIL;
         /// The program that it goes on with.
         program: Word<OrZero<FileId>> = PROGRAM;
         /// The Worker that was told to stop and may still write here.
@@ -234,7 +238,7 @@ macro_rules! signals {
         )+}
     };
 }
-signals! { HUP ILL TRAP BUS FPE KILL SEGV CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
+signals! { HUP INT QUIT ILL TRAP BUS FPE KILL SEGV CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
 
 /// Some signals, each at the bit of its number. `CANCEL` is at bit 0.
 #[derive(Clone, Copy, PartialEq, Eq)]

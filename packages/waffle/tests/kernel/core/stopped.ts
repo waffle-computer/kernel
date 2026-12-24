@@ -41,6 +41,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { pipe, read, wait, waits, write } from "./programs.ts"
+import { TERMINAL_STOPS } from "./terminals.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -354,6 +355,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  ...TERMINAL_STOPS,
 }
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
@@ -533,7 +535,9 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const word of [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall])
+      words[PROC_BASE + slot * P.WORDS + word] = 0
   for (const worker of [WORKER, OTHER])
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0

@@ -18,6 +18,7 @@ mod processes;
 mod reads;
 mod signals;
 mod stat;
+mod terminals;
 mod timers;
 mod waits;
 

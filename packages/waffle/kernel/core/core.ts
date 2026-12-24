@@ -1,6 +1,7 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
-import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
+import { G } from "../core-ts/combined/kernel/layout.ts"
+import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -68,9 +69,15 @@ export interface Around {
 interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number): number
+  let_go(caller: number): number
+  look_after(caller: number): number
   version(): number
 }
 const nothing = (): void => {}
+/** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
+const isOutOfStack = (error: unknown): boolean =>
+  /call stack|too much recursion/.test(String(error))
+const ALL_TERMINALS = -1
 
 export class RustCore {
   /** What the module offers. Programs reach only what the part beside them passes on. */
@@ -79,6 +86,9 @@ export class RustCore {
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   private readonly stage: Uint8Array
+  /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
+  private isServing = false
+  private isNoted = false
   /** `sim` is what the build for tests imports too. */
   constructor(
     private readonly modules: CoreModules,
@@ -117,8 +127,27 @@ export class RustCore {
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
   }
+  /**
+   * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
+   * after giving it back.
+   */
   protected notes(): void {
-    this.around.mutex.onDropped?.()
+    this.isNoted = true
+    if (this.isServing) return
+    this.isServing = true
+    try {
+      while (this.isNoted) {
+        this.isNoted = false
+        if (this.calls.look_after(this.caller(0)) !== Answer.DONE) return
+      }
+    } catch (error) {
+      // It was cut off somewhere, so whoever has the lock next looks after all of them.
+      Atomics.or(new Int32Array(this.modules.tables.buffer), G.Notes, ALL_TERMINALS)
+      // The call before this one is over, and must not fail because its program's stack has no room for more.
+      if (!isOutOfStack(error)) throw error
+    } finally {
+      this.isServing = false
+    }
   }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -146,6 +175,10 @@ export class RustCore {
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {
     return this.onceFree(() => this.calls.end(this.caller(slot), status)) !== undefined
+  }
+  /** The call of this thread is over, or a handler runs in the middle of it. False when TypeScript has to let go of its files. */
+  letGo(slot: number): boolean {
+    return this.onceFree(() => this.calls.let_go(this.caller(slot))) !== undefined
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the

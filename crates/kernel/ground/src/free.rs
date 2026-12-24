@@ -4,11 +4,12 @@ use crate::abi::layout::{FileKind, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::change::Change;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot, WatchId};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot, TerminalId, WatchId};
 use crate::lock::Quiet;
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
 use crate::tables::store::{Entry, Handle, Inode, head};
+use crate::tables::terminals::Terminal;
 use crate::undo::{Marked, Noted};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
 
@@ -36,6 +37,7 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    TerminalId: Terminal;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
@@ -54,6 +56,12 @@ impl HasState for FileId {
     }
 }
 impl HasState for PipeId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        !self.row().is_used().get()
+    }
+}
+impl HasState for TerminalId {
     #[inline(always)]
     fn is_free(self) -> bool {
         !self.row().is_used().get()
@@ -85,6 +93,13 @@ impl<Id: Table> Fresh<Id> {
     }
 }
 impl Fresh<PipeId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_used().clear();
+    }
+}
+impl Fresh<TerminalId> {
     /// Makes everything zero but what says that it is free.
     #[inline(always)]
     pub fn clear(self, _: Quiet) {

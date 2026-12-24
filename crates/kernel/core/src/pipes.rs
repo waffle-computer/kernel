@@ -4,6 +4,7 @@
 use crate::calls::{Caller, begin};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
+use crate::terminals;
 use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
 use abi::{Answer, Refusal, Reply, Small, Stop};
@@ -102,7 +103,13 @@ pub fn read(
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
+    let (bytes, step) = (bytes.min(STAGE_BYTES), Step(how));
+    if terminals::is_side(me, fd, step) {
+        terminals::write(&mut outside, me, fd, bytes, step)
+    } else {
+        write_from_stage(&mut outside, me, fd, bytes, step)
+    }
+    .into()
 }
 #[inline(always)]
 fn write_from_stage(
@@ -186,7 +193,7 @@ fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
 }
 /// One of the first `count` blocks.
-fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
+pub fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
     let first = free_block(me.quiet(), count);
     let block = first.or_else(|| {
         if take_back(me) {
@@ -202,7 +209,7 @@ fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
 fn free_block(_: Quiet, count: u32) -> Option<BlockId> {
     BlockId::first(count).find(|block| block.owner().is(None))
 }
-fn free(me: Locked, block: BlockId) {
+pub fn free(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
     me.add(global::blocks(), -1);
 }
@@ -304,7 +311,7 @@ fn new_file(
 }
 /// The first free descriptor gets this open file.
 #[inline(always)]
-fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
+pub fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
     let fd = free_descriptor(me.quiet(), caller, 0).ok_or(Errno::EMFILE)?;
     let high = caller.process.fd_high();
     if fd.index() >= high.get() {

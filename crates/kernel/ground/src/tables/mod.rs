@@ -5,3 +5,4 @@ pub mod files;
 pub mod global;
 pub mod processes;
 pub mod store;
+pub mod terminals;

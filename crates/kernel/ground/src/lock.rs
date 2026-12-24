@@ -243,6 +243,13 @@ impl<'held> Locked<'held> {
         area.wakes_system().put(true);
         area.has_wakes().put(true);
     }
+    /// The same for whoever draws the terminals.
+    #[inline(always)]
+    pub fn wake_screen(self) {
+        let area = self.worker.area();
+        area.wakes_screen().put(true);
+        area.has_wakes().put(true);
+    }
 }
 /// The bit of a process in its word of a list.
 #[inline(always)]
@@ -269,6 +276,10 @@ fn wake_all(worker: WorkerId) {
     if area.wakes_system().get() {
         global::over_wake().wake();
         area.wakes_system().put(false);
+    }
+    if area.wakes_screen().get() {
+        global::screen_wake().wake();
+        area.wakes_screen().put(false);
     }
     area.has_wakes().put(false);
 }
@@ -360,7 +371,7 @@ fn unlock() {
     if lock.swap(0) & store::LOCK_WAITERS != 0 {
         lock.notify(1);
     }
-    if global::notes().load() {
+    if global::notes().load() != 0 {
         host::notes();
     }
 }

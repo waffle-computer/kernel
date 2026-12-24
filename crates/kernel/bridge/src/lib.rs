@@ -20,6 +20,7 @@ mod registers;
 mod signals;
 mod sleeps;
 mod streams;
+mod terminals;
 mod turns;
 mod waits;
 

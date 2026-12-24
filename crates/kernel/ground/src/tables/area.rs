@@ -36,6 +36,7 @@ row! {
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
+        wakes_screen: Own<bool> = WAKES_SCREEN;
         has_wakes: Own<bool> = ANY_WAKES;
     }
 }

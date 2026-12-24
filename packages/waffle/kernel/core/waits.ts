@@ -26,11 +26,14 @@ export type Waits = Readonly<
 
 const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
-  const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
+  const { kernel } = calls
+  const letGo = (): void => kernel.releaseFiles(seat.proc.slot)
   seat.notes.push({
     // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux.
     putAside() {
-      if (calls.kernel.proc(seat.proc.slot, P.Uses) !== 0) letGo()
+      const { slot } = seat.proc
+      const keepsNothing = kernel.proc(slot, P.Uses) === 0 && kernel.proc(slot, P.TtyCall) === 0
+      if (!keepsNothing && !kernel.core?.letGo(slot)) letGo()
       return nothing
     },
     forget: nothing,

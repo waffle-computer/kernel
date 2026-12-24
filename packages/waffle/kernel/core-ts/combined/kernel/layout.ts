@@ -216,6 +216,10 @@ export enum P {
   Pages = 66,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 67,
+  /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
+  TtyUntil = 74,
+  /** How far its `read` or `write` on a terminal has come, or 0 for none. Only Rust knows what it says. */
+  TtyCall = 76,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,
@@ -481,6 +485,7 @@ export enum Errno {
 export enum Signal {
   HUP = 1,
   INT = 2,
+  QUIT = 3,
   ILL = 4,
   TRAP = 5,
   BUS = 7,

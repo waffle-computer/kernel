@@ -1,0 +1,240 @@
+//! Whose terminal it is. A session has one or none, and one group of the session is in its foreground: only that may read, and
+//! hears of the keys that send signals.
+use super::line;
+use super::open::free_if_unused;
+use crate::calls::Caller;
+use crate::held::hold;
+use crate::signals::{Group, is_orphaned, rows_in_use, send, signal_group};
+use crate::waits::{wait_alone, wake_waiters};
+use abi::Stop;
+use abi::layout::{Errno, Master, ProcessState};
+use ground::ids::{FileId, Slot, TerminalId};
+use ground::lock::{Locked, Quiet};
+use ground::packed::Packed;
+use ground::tables::processes::{Controls, Pid, Process, Signal};
+
+pub const NOBODY: Pid = Pid(0);
+
+/// Whether a process leads its session.
+#[inline(always)]
+pub fn leads(process: &Process) -> bool {
+    process.session().get() == process.pid().get()
+}
+/// The terminal of its session.
+#[inline(always)]
+pub fn own(process: &Process) -> Option<TerminalId> {
+    match process.terminal().get() {
+        Controls::Has(terminal) => Some(terminal),
+        Controls::Nothing | Controls::Lost(_) => None,
+    }
+}
+/// Makes it the terminal of the session that `leader` leads.
+#[inline(always)]
+pub fn control(locked: Locked, leader: &Process, terminal: TerminalId) {
+    let row = terminal.row();
+    locked.set(row.session(), leader.session().get());
+    locked.set(row.foreground(), leader.group().get());
+    locked.set(leader.terminal(), Controls::Has(terminal));
+}
+/// The session has no terminal any more.
+#[inline(never)]
+pub fn release(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    let had_session = !row.session().is(NOBODY);
+    locked.set(row.session(), NOBODY);
+    locked.set(row.foreground(), NOBODY);
+    if !had_session {
+        return;
+    }
+    for slot in rows_in_use(locked.quiet()) {
+        let process = slot.row();
+        let is_free = process.state().is(ProcessState::Free);
+        if !is_free && process.terminal().is(Controls::Has(terminal)) {
+            locked.set(process.terminal(), Controls::Nothing);
+        }
+    }
+}
+
+/// The leader of a session is about to end. Its terminal is free for another session, and the group in the foreground hears of it.
+pub fn leader_ends(locked: Locked, leader: Slot) {
+    let process = leader.row();
+    if !leads(process) {
+        return;
+    }
+    let terminal = match process.terminal().get() {
+        Controls::Nothing => return,
+        Controls::Lost(group) => {
+            signal_group(locked, group, Signal::HUP, None);
+            return signal_group(locked, group, Signal::CONT, None);
+        }
+        Controls::Has(terminal) => terminal,
+    };
+    let row = terminal.row();
+    if !row.is_used().get() || row.session().get() != process.session().get() {
+        return;
+    }
+    let group = row.foreground().get();
+    release(locked, terminal);
+    if group != NOBODY {
+        signal_group(locked, group, Signal::HUP, None);
+    }
+}
+/// Whoever types has gone.
+///
+/// It may be the end of a process that closes the last master, and the signals here may be for that very process. So whoever ends a
+/// process has made sure before that nothing which is sent to it ends it once more.
+#[inline(never)]
+pub fn hang_up(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    line::close(locked, row);
+    locked.set(row.master(), Master::Nobody);
+    let leader = process_called(locked.quiet(), row.session().get());
+    let group = row.foreground().get();
+    release(locked, terminal);
+    if let Some(leader) = leader {
+        // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it.
+        locked.set(leader.row().terminal(), Controls::Lost(group));
+        send(locked, leader, Signal::HUP);
+        send(locked, leader, Signal::CONT);
+    }
+    wake_waiters(locked, row.read_wait());
+    wake_waiters(locked, row.room_wait());
+    free_if_unused(locked, terminal);
+}
+#[inline(always)]
+fn process_called(quiet: Quiet, pid: Pid) -> Option<Slot> {
+    rows_in_use(quiet).find(|slot| {
+        let row = slot.row();
+        row.pid().is(pid) && row.home().is(*slot) && !row.state().is(ProcessState::Free)
+    })
+}
+
+/// What becomes of a call from the background when its program does not hear the signal for that.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WhenDeaf {
+    GoesOn,
+    Fails,
+}
+/// Whether a call may go on that only the group in the foreground should make. If not, all of the caller's group get `signal`, and
+/// the call is made again when the program goes on. `file` is what the call is on.
+#[inline(always)]
+pub fn in_foreground(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    signal: Signal,
+    when_deaf: WhenDeaf,
+) -> Result<(), Stop> {
+    let terminal = file.row().terminal().get();
+    let foreground = terminal.row().foreground().get();
+    let is_in_background = me.process.terminal().is(Controls::Has(terminal))
+        && foreground != NOBODY
+        && !me.process.group().is(foreground);
+    if !is_in_background {
+        return Ok(());
+    }
+    if me.process.ignored().get().has(signal) || me.thread.blocked().get().has(signal) {
+        return match when_deaf {
+            WhenDeaf::GoesOn => Ok(()),
+            WhenDeaf::Fails => Err(Errno::EIO.into()),
+        };
+    }
+    hold(locked, me, file);
+    stop_group(locked, me.slot, signal).unpack()
+}
+#[inline(never)]
+fn stop_group(locked: Locked, slot: Slot, signal: Signal) -> Packed<Result<(), Stop>> {
+    let group = Group::of(slot.row().home().get().row());
+    if is_orphaned(locked.quiet(), group, None) {
+        return Packed::new(Err(Errno::EIO.into()));
+    }
+    // Before the signal, which moves the wake word.
+    let seen = wait_alone(slot);
+    signal_group(locked, group.group, signal, None);
+    Packed::new(Err(Stop::NotYet(seen)))
+}
+
+/// A new size. Programs in the foreground hear of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub rows: u32,
+    pub columns: u32,
+    /// In points of the screen.
+    pub width: u32,
+    pub height: u32,
+}
+pub fn resize(locked: Locked, terminal: TerminalId, size: Size) {
+    let row = terminal.row();
+    let before = Size {
+        rows: row.rows().get(),
+        columns: row.columns().get(),
+        width: row.width().get(),
+        height: row.height().get(),
+    };
+    if before == size {
+        return;
+    }
+    locked.set(row.rows(), size.rows);
+    locked.set(row.columns(), size.columns);
+    locked.set(row.width(), size.width);
+    locked.set(row.height(), size.height);
+    let group = row.foreground().get();
+    if group != NOBODY {
+        signal_group(locked, group, Signal::WINCH, None);
+    }
+}
+/// Puts another group into the foreground.
+#[inline(always)]
+pub fn set_foreground(locked: Locked, me: Caller, file: FileId, group: Pid) -> Result<(), Stop> {
+    if group.0 <= 0 {
+        return Err(Errno::EINVAL.into());
+    }
+    in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;
+    let row = file.row().terminal().get().row();
+    let session = me.process.session().get();
+    if !row.session().is(session) || !is_group_in(locked.quiet(), group, session) {
+        return Err(Errno::EPERM.into());
+    }
+    locked.set(row.foreground(), group);
+    // Somebody may have waited for a line that is theirs only now, or no longer.
+    wake_waiters(locked, row.read_wait());
+    Ok(())
+}
+#[inline(always)]
+fn is_group_in(quiet: Quiet, group: Pid, session: Pid) -> bool {
+    rows_in_use(quiet).any(|slot| {
+        let row = slot.row();
+        let is_process = row.home().is(slot) && !row.state().is(ProcessState::Free);
+        is_process && row.group().is(group) && row.session().is(session)
+    })
+}
+/// `TIOCSCTTY`.
+#[inline(always)]
+pub fn take(locked: Locked, process: &Process, terminal: TerminalId) -> Result<(), Errno> {
+    if !leads(process) {
+        return Err(Errno::EPERM);
+    }
+    match own(process) {
+        Some(own) if own == terminal => return Ok(()),
+        Some(_) => return Err(Errno::EPERM),
+        None => {}
+    }
+    if !terminal.row().session().is(NOBODY) {
+        return Err(Errno::EPERM);
+    }
+    control(locked, process, terminal);
+    Ok(())
+}
+/// `TIOCNOTTY`. When the leader gives its terminal away, the whole session loses it.
+#[inline(always)]
+pub fn give_up(locked: Locked, process: &Process, terminal: TerminalId) {
+    if !leads(process) {
+        return locked.set(process.terminal(), Controls::Nothing);
+    }
+    let group = terminal.row().foreground().get();
+    release(locked, terminal);
+    if group != NOBODY {
+        signal_group(locked, group, Signal::HUP, None);
+        signal_group(locked, group, Signal::CONT, None);
+    }
+}

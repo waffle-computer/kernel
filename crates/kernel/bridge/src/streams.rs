@@ -152,7 +152,12 @@ fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> M
         if staged == 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
-        let gone = match tries.after(kernel::write(caller(), fd, staged, tries.how())) {
+        let how = if done + staged == total {
+            tries.how() & !step::MORE
+        } else {
+            tries.how()
+        };
+        let gone = match tries.after(kernel::write(caller(), fd, staged, how)) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) if failure.is(Errno::EPIPE) => {

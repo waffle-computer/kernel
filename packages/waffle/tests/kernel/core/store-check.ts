@@ -9,11 +9,14 @@ import {
   FILE_BASE,
   I as Pipe,
   MAX_FILES,
+  MAX_TERMINALS,
   MOST_PIPES,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
+  T,
+  TERMINAL_BASE,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
@@ -55,6 +58,12 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "change::let_readers_in": "sequence words, once the change is done",
   "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
   "change::count_change": "one change too many for the disk does no harm",
+  "tables::terminals::note": "whoever has the lock next looks at a terminal once more than it must",
+  "tables::terminals::noted": "whoever takes the lock from somebody who is gone looks at every terminal",
+  "tables::terminals::show": "the page draws once more than it must",
+  "tables::terminals::save": "what can be seen, once the change is done",
+  "notes::serve": "the size that the page has asked for, once the terminal has it",
+  "line::flush": "the page may look at the output at any time, and what it has seen is gone",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -72,6 +81,10 @@ const FILLS_BYTES: Reasons = {
   "create::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::write_from_stage": "room in a pipe that its row does not count yet",
+  "screen::put": "room in the output of a terminal that nobody can see yet",
+  "line::append": "room behind the line that is being typed",
+  "line::finish_line": "where a line ends that nobody knows of yet",
+  "master::write": "room for typed bytes that the row does not count yet",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
@@ -97,6 +110,7 @@ const ROWS: readonly Rows[] = [
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
+  { first: TERMINAL_BASE, words: T.WORDS, count: MAX_TERMINALS, state: T.State },
 ]
 /** Where the row with this word says whether it is free. */
 function stateOf(word: number): number | undefined {

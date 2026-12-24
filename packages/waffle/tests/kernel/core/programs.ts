@@ -17,6 +17,9 @@ const WANTED = [
   [WASI, "fd_write"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
 ] as const
@@ -59,6 +62,17 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
     view.setUint32(IOVS + i * 8 + 4, length, true)
   })
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
+}
+/** The word at an address of the program. With `value` it becomes that first. */
+export function wordAt(h: Hand, address: number, value?: number): number {
+  const { view } = placeOf(h.world).guest
+  if (value !== undefined) view.setInt32(address, value, true)
+  return view.getInt32(address, true)
+}
+/** Where the next `write` takes its first piece from. Answers its length. */
+export function putText(h: Hand, text: string): number {
+  const { bytes } = placeOf(h.world).guest
+  return new TextEncoder().encodeInto(text, bytes.subarray(BUFFER)).written
 }
 /** What the last read brought, of one piece. */
 export function bytesOf(h: Hand): Uint8Array {

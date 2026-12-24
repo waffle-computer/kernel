@@ -1,0 +1,96 @@
+//! What follows from a change of a terminal, and the notes that the page leaves.
+use super::line::{has_input, is_through};
+use super::screen::{is_stopped, room, shown_end, visible};
+use super::sessions::{Size, hang_up, resize};
+use crate::calls::begin;
+use crate::waits::wake_waiters;
+use abi::layout::Master;
+use abi::{Answer, Refusal};
+use ground::ids::TerminalId;
+use ground::lock::{self, Locked};
+use ground::tables::terminals::noted;
+
+/// Input was read or thrown away, or output was, or somebody has typed. More typed bytes may fit now.
+#[inline(never)]
+pub fn go_on(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    let arrived = row.line().arrived().get();
+    if !is_through(locked, row) {
+        terminal.note(locked);
+    }
+    if !row.line().arrived().is(arrived) || has_input(row) {
+        wake_waiters(locked, row.read_wait());
+    }
+    if row.master().is(Master::Program) {
+        wake_waiters(locked, row.master_wait());
+    }
+    show(locked, terminal);
+}
+/// Tells whoever looks that there is output, and writers that there is room.
+pub fn show(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    let wanted = row.wanted().get();
+    if wanted > 0 && room(row) >= wanted && !is_stopped(row) {
+        locked.set(row.wanted(), 0);
+        wake_waiters(locked, row.room_wait());
+    }
+    if visible(row) == 0 {
+        return;
+    }
+    wake_waiters(locked, row.master_wait());
+    show_page(locked, terminal);
+}
+#[inline(always)]
+pub fn show_page(locked: Locked, terminal: TerminalId) {
+    if terminal.row().master().is(Master::Page) && terminal.show(locked) {
+        locked.wake_screen();
+    }
+}
+
+/// Looks after the terminals that somebody has left a note about: the page, or a call that had done enough. Whoever gives the lock
+/// back makes this call until there are no more. `BUSY` when somebody else has the lock by then, who does it after that.
+#[unsafe(no_mangle)]
+pub extern "C" fn look_after(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let noted = noted(locked);
+        for terminal in TerminalId::first(TerminalId::MOST) {
+            if noted.has(terminal) && terminal.row().is_used().get() {
+                serve(locked, terminal);
+            }
+        }
+        Ok::<(), Refusal>(())
+    })
+    .into()
+}
+#[inline(always)]
+fn serve(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    let asked = row.asked_size().load();
+    if let Some(size) = size_of(asked) {
+        resize(locked, terminal, size);
+        // Only a size that is there for good is forgotten. Whoever ends before that leaves it to the next one.
+        locked.savepoint();
+        row.asked_size().without_lock().replace(asked, 0);
+    }
+    // Somebody may have ended before they could say up to where the output may be read.
+    row.save(locked, shown_end(row));
+    go_on(locked, terminal);
+    if row.asked_end().load() && !row.master().is(Master::Nobody) {
+        hang_up(locked, terminal);
+    }
+}
+/// The rows, and the columns plus one.
+#[inline(always)]
+fn size_of(asked: u32) -> Option<Size> {
+    const HALF: u32 = 16;
+    if asked == 0 {
+        return None;
+    }
+    Some(Size {
+        rows: asked >> HALF,
+        columns: (asked & 0xffff).wrapping_sub(1),
+        width: 0,
+        height: 0,
+    })
+}

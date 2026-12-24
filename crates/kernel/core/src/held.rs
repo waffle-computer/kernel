@@ -3,11 +3,13 @@
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_file};
+use crate::terminals;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
 use ground::lock::{self, Locked};
 use ground::tables::files::Descriptor;
+use ground::tables::terminals::AtTerminal;
 
 /// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
@@ -19,11 +21,11 @@ impl Step {
     }
     /// The call has begun already, so the file that its thread keeps is its own.
     #[inline(always)]
-    fn goes_on(self) -> bool {
+    pub fn goes_on(self) -> bool {
         self.0 & (step::LATER | step::AGAIN) != 0
     }
     #[inline(always)]
-    fn has_more(self) -> bool {
+    pub fn has_more(self) -> bool {
         self.0 & step::MORE != 0
     }
     /// The time of the call is over. When it cannot be done now, it says so and does not wait.
@@ -70,14 +72,21 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// The call is over. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
+/// The call is over, or a handler runs in the middle of it. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let Some(kept) = me.thread.uses().get() else {
+    let kept = me.thread.uses().get();
+    if kept.is_none() && me.thread.at_terminal().is(AtTerminal::Nothing) {
         return Answer::DONE;
-    };
+    }
     lock::with(&mut outside, me.worker, |locked| {
+        terminals::end_call(locked, me.slot);
+        // That is done, also when the file is for TypeScript.
+        locked.savepoint();
+        let Some(kept) = kept else {
+            return Ok(());
+        };
         if !can_drop(locked.quiet(), Some(kept)) {
             return Err(Refusal::NotHere);
         }

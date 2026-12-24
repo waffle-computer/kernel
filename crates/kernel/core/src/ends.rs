@@ -5,18 +5,19 @@ use crate::pipes::close_end;
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
 };
+use crate::terminals;
 use crate::waits::wait_alone;
 use abi::layout::{
     ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
 };
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, Slot, TerminalId};
+use ground::ids::{BlockId, FileId, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
 use ground::tables::global;
-use ground::tables::processes::{Controls, Lives, Pid, Process, Reason, Signal, SignalSet, Status};
+use ground::tables::processes::{Lives, Pid, Process, Reason, Signal, SignalSet, Status};
 use ground::word::{OrZero, Word};
 
 /// The program of a thread is over. With `THREAD_OVER` only the thread is, or else its whole process. `NotHere` when something
@@ -36,27 +37,20 @@ pub extern "C" fn end(caller: u32, status: i32) -> Answer {
 
 // What may end with it. All of that is asked before the first change, because nothing may fail after it.
 
-/// What this module does not do yet: another program that follows, a Worker that was told to stop and may still write, the end of
-/// a terminal's session, a write to a terminal that was cut off, and open files of kinds that JavaScript looks after.
+/// What this module does not do yet: another program that follows, a Worker that was told to stop and may still write, and open
+/// files of kinds that JavaScript looks after.
 #[inline(always)]
 fn can_leave(quiet: Quiet, me: Caller) -> bool {
     let is_plain = me.process.after().is(Job::None)
         && me.process.held_by().is(None)
         && me.thread.held_by().is(None);
-    let leads = me.process.session().get() == me.process.pid().get()
-        && !me.process.terminal().is(Controls::Nothing);
-    if !is_plain || leads || global::locks().get() || is_watched() || is_anybody_writing() {
+    if !is_plain || global::locks().get() || is_watched() {
         return false;
     }
     can_drop(quiet, me.thread.uses().get())
         && can_drop(quiet, me.thread.uses_too().get())
         && can_close_all(quiet, me.process)
         && can_others_end(quiet, me)
-}
-/// A terminal goes on with others when its writer stops or leaves.
-#[inline(always)]
-fn is_anybody_writing() -> bool {
-    TerminalId::first(TerminalId::MOST).any(|terminal| !terminal.row().writer().is(0))
 }
 fn can_close_all(quiet: Quiet, process: &Process) -> bool {
     let fds = 0..process.fd_high().get();
@@ -93,7 +87,7 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         return false;
     }
     match Behind::of(row.kind().get()) {
-        Behind::Pipe(_) | Behind::Terminal => return true,
+        Behind::Pipe(_) | Behind::Terminal | Behind::Tty | Behind::Master => return true,
         Behind::Store => {}
         Behind::Elsewhere => return false,
     }
@@ -121,6 +115,8 @@ pub fn drop_file(me: Locked, file: FileId) {
     match behind {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
         Behind::Terminal => {}
+        Behind::Tty => terminals::close_slave(me, row.terminal().get()),
+        Behind::Master => terminals::close_master(me, row.terminal().get()),
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
     }
@@ -141,6 +137,7 @@ fn leave(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    terminals::thread_left(me, slot);
     drop_from(me, row.uses());
     drop_from(me, row.uses_too());
     let is_over = slot == home && row.threads().is(0);
@@ -175,6 +172,11 @@ fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), Lives::In(me.worker()));
+    // Closing its files may send it a signal, when it has both sides of its terminal. That must not end it once more in the
+    // middle of this.
+    if row.first_left().get() {
+        me.set(row.first_left(), false);
+    }
     end_process(me, home, told.unwrap_or(status));
 }
 /// The row stays, because it is also the one of the process.
@@ -286,6 +288,7 @@ fn end_process(me: Locked, slot: Slot, status: Status) {
     me.set(row.status(), status);
     leave_groups(me, slot);
     release(me, row);
+    terminals::leader_ends(me, slot);
     me.savepoint();
     let heir = heir_of(slot);
     for other in rows_in_use(me.quiet()) {

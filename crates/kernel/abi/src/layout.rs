@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1165222011;
+pub const VERSION: i32 = 1911762851;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -102,6 +102,8 @@ pub mod proc {
     pub const CPU_CHILDREN: u32 = 260;
     pub const PAGES: u32 = 264;
     pub const AFTER_MASK: u32 = 268;
+    pub const TTY_UNTIL: u32 = 296;
+    pub const TTY_CALL: u32 = 304;
     pub const FDS: u32 = 320;
     pub const WORDS: u32 = 4416;
 }
@@ -274,6 +276,7 @@ pub mod ready {
 pub mod signal {
     pub const HUP: i32 = 1;
     pub const INT: i32 = 2;
+    pub const QUIT: i32 = 3;
     pub const ILL: i32 = 4;
     pub const TRAP: i32 = 5;
     pub const BUS: i32 = 7;
@@ -708,6 +711,81 @@ pub mod control_character {
     pub const DISCARD: i32 = 13;
     pub const WERASE: i32 = 14;
     pub const LNEXT: i32 = 15;
+}
+pub mod input_flag {
+    pub const ISTRIP: i32 = 32;
+    pub const INLCR: i32 = 64;
+    pub const IGNCR: i32 = 128;
+    pub const ICRNL: i32 = 256;
+    pub const IXON: i32 = 1024;
+    pub const IXANY: i32 = 2048;
+    pub const IMAXBEL: i32 = 8192;
+    pub const IUTF8: i32 = 16384;
+}
+pub mod output_flag {
+    pub const OPOST: i32 = 1;
+    pub const ONLCR: i32 = 4;
+    pub const OCRNL: i32 = 8;
+    pub const ONOCR: i32 = 16;
+    pub const ONLRET: i32 = 32;
+}
+pub mod local_flag {
+    pub const ISIG: i32 = 1;
+    pub const ICANON: i32 = 2;
+    pub const ECHO: i32 = 8;
+    pub const ECHOE: i32 = 16;
+    pub const ECHOK: i32 = 32;
+    pub const ECHONL: i32 = 64;
+    pub const NOFLSH: i32 = 128;
+    pub const TOSTOP: i32 = 256;
+    pub const ECHOCTL: i32 = 512;
+    pub const IEXTEN: i32 = 32768;
+}
+pub mod new_termios {
+    pub const WORD_0: i32 = 24832;
+    pub const WORD_1: i32 = 5;
+    pub const WORD_2: i32 = 191;
+    pub const WORD_3: i32 = 33339;
+    pub const WORD_4: i32 = 2132542208;
+    pub const WORD_5: i32 = 16778261;
+    pub const WORD_6: i32 = 437457152;
+    pub const WORD_7: i32 = 386863616;
+    pub const WORD_8: i32 = 22;
+    pub const WORD_9: i32 = 0;
+    pub const WORD_10: i32 = 0;
+    pub const WORD_11: i32 = 0;
+    pub const WORD_12: i32 = 0;
+    pub const WORD_13: i32 = 38400;
+    pub const WORD_14: i32 = 38400;
+}
+crate::numbered! { Flush
+    Input = 0,
+    Output = 1,
+    Both = 2,
+}
+crate::numbered! { Flow
+    Running = 0,
+    Stopped = 1,
+    Muted = 2,
+}
+pub mod ring {
+    pub const RAW: u32 = 8192;
+    pub const READ: u32 = 16384;
+    pub const OUT: u32 = 32768;
+    pub const LINES: u32 = 1024;
+    pub const READABLE: u32 = 12288;
+    pub const LINE: u32 = 4096;
+}
+pub mod pty_flag {
+    pub const CLOEXEC: i32 = 1;
+    pub const NONBLOCK: i32 = 2;
+    pub const NOCTTY: i32 = 4;
+}
+pub mod pty {
+    pub const PTMX: i32 = 1282;
+    pub const PTY_MAJOR: i32 = 34816;
+    pub const CC_BYTE: i32 = 17;
+    pub const DISABLED: i32 = 0;
 }
 pub mod ioctl {
     pub const TCGETS: u32 = 21505;
@@ -1155,11 +1233,12 @@ pub mod area {
     pub const STAGE_BYTES: u32 = 8192;
     pub const WAKES: u32 = 90624;
     pub const WAKES_SYSTEM: u32 = 90752;
-    pub const ANY_WAKES: u32 = 90756;
-    pub const POSITION: u32 = 90760;
-    pub const TEXT_END: u32 = 90768;
-    pub const LOOK_AT: u32 = 90776;
-    pub const LIMIT: u32 = 90784;
+    pub const WAKES_SCREEN: u32 = 90756;
+    pub const ANY_WAKES: u32 = 90760;
+    pub const POSITION: u32 = 90768;
+    pub const TEXT_END: u32 = 90776;
+    pub const LOOK_AT: u32 = 90784;
+    pub const LIMIT: u32 = 90792;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;

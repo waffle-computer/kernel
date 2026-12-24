@@ -1,10 +1,9 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId};
 use crate::rows::{Field, piece, row, row_at};
-use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
 
@@ -17,10 +16,11 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe or a timer.
+        /// What it is open on: a handle of the store, a pipe, a timer or a terminal.
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
         timer: Word<TimerId> = TARGET;
+        terminal: Word<TerminalId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// How many want to hear of it as long as it is open.
@@ -195,7 +195,7 @@ impl BlockId {
         }
     }
 }
-/// One number for each process and for each pipe.
+/// One number for each process, for each pipe and for each terminal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlockOwner(NonZeroU32);
@@ -211,6 +211,12 @@ impl From<PipeId> for BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
     }
 }
+impl From<TerminalId> for BlockOwner {
+    #[inline(always)]
+    fn from(terminal: TerminalId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MODULE_TAG as u32 - 1 + terminal.index()))
+    }
+}
 impl Named for BlockOwner {
     #[inline(always)]
     fn from_word(word: i32) -> Option<BlockOwner> {
@@ -219,22 +225,5 @@ impl Named for BlockOwner {
     #[inline(always)]
     fn word(self) -> i32 {
         self.0.get() as i32
-    }
-}
-
-row! {
-    Terminal at terminal, terminal::WORDS, aligned 4 {
-        is_used: Word<bool> = STATE;
-        /// The group that may read from it.
-        foreground: Word<Pid> = FOREGROUND;
-        /// Who is in the middle of a write, or 0.
-        writer: Word<i32> = WRITER;
-    }
-}
-impl TerminalId {
-    #[inline(always)]
-    pub fn row(self) -> &'static Terminal {
-        // SAFETY: every memory has `MAX_TERMINALS` rows there, and the number of a terminal is below that.
-        unsafe { row_at(kernel::TERMINAL_BASE as u32 * WORD, self.index()) }
     }
 }

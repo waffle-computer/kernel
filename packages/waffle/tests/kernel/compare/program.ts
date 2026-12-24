@@ -35,9 +35,16 @@ const START = 64
 const BUFFER = 32768
 const ALIGNED = 8
 const PIECE_BYTES = 8
+const number = (): Part => ({ kind: Kind.I32, bytes: 0 })
+const pointer = (bytes: number): Part => ({ kind: Kind.Fixed, bytes })
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
+/** The shapes of calls that a program in a Worker of its own cannot make, so `lane/shapes.ts` has none. */
+const MORE_SHAPES: ReadonlyMap<string, readonly Part[]> = new Map([
+  ["runtime_proc.tty_openpt", [number(), pointer(4)]],
+  ["runtime_proc.tty_open_peer", [number(), number(), pointer(4)]],
+])
 const encoder = new TextEncoder()
 
 class MustWait extends Error {}
@@ -45,9 +52,11 @@ class MustWait extends Error {}
 const isPointer = (given: Given): given is At =>
   typeof given === "object" && given !== null && "at" in given
 function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
-  const module = SPACES.find((space) => SHAPES.has(`${space}.${name}`))
-  if (!module) throw new Error(`lane/shapes.ts knows no call ${name}`)
-  return { module, parts: SHAPES.get(`${module}.${name}`)! }
+  for (const module of SPACES) {
+    const parts = SHAPES.get(`${module}.${name}`) ?? MORE_SHAPES.get(`${module}.${name}`)
+    if (parts) return { module, parts }
+  }
+  throw new Error(`lane/shapes.ts knows no call ${name}`)
 }
 
 export class Program {
@@ -122,6 +131,11 @@ export class Program {
     const { bytes } = this
     for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
     return this.move("fd_write", fd, lengths)
+  }
+  writeText(fd: number, text: string): Answer {
+    const bytes = encoder.encode(text)
+    this.bytes.set(bytes, BUFFER)
+    return this.move("fd_write", fd, [bytes.length])
   }
   /** A word of the last call's first result. */
   word(index = 0): number {

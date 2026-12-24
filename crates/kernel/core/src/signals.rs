@@ -1,6 +1,7 @@
 //! What a signal does to a process, as far as the end of another one can send it: SIGCHLD to a parent, and SIGHUP and SIGCONT
 //! to stopped groups that nobody looks after any more. Everything here runs with the lock held.
 use crate::ends::{dismiss, finish_when_left};
+use crate::terminals::thread_left;
 use abi::layout::{ChildNews, Job, Over, ProcessState};
 use ground::ids::Slot;
 use ground::lock::{Locked, Quiet};
@@ -210,8 +211,7 @@ fn is_spared(home: Slot) -> bool {
 
 // Stopping and going on
 
-/// The default action of a stop signal. The program itself stops at its next check, and its waits stay where they are. No
-/// terminal waits for it, see `can_leave`.
+/// The default action of a stop signal. The program itself stops at its next check, and its waits stay where they are.
 fn stop(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
     if !row.stopped().is(None) {
@@ -230,6 +230,9 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
     }
     me.set(row.stopped(), Some(signal));
     me.add(global::stopped(), 1);
+    for thread in threads_of(me.quiet(), home) {
+        thread_left(me, thread);
+    }
     tell_parent(me, row, ChildNews::Stopped, signal);
 }
 /// SIGCONT continues a process even if it blocks or ignores the signal.
@@ -278,13 +281,13 @@ pub fn status_of(news: ChildNews, signal: Signal) -> Status {
 
 /// A group of processes, and the session that it belongs to.
 #[derive(Clone, Copy)]
-struct Group {
-    group: Pid,
+pub struct Group {
+    pub group: Pid,
     session: Pid,
 }
 impl Group {
     #[inline(always)]
-    fn of(row: &Process) -> Group {
+    pub fn of(row: &Process) -> Group {
         Group {
             group: row.group().get(),
             session: row.session().get(),
@@ -304,7 +307,7 @@ fn is_alive(row: &Process) -> bool {
 }
 /// Whether no member's parent is in the same session but another group: then no shell there looks after the group. `without`
 /// is a process that is about to end.
-fn is_orphaned(quiet: Quiet, group: Group, without: Option<Slot>) -> bool {
+pub fn is_orphaned(quiet: Quiet, group: Group, without: Option<Slot>) -> bool {
     !rows_in_use(quiet).any(|slot| is_looked_after(slot, group, without))
 }
 fn is_looked_after(slot: Slot, group: Group, without: Option<Slot>) -> bool {
@@ -346,14 +349,15 @@ fn let_go(me: Locked, group: Group, without: Slot) {
     if !has_stopped(me.quiet(), group.group) || !is_orphaned(me.quiet(), group, Some(without)) {
         return;
     }
-    signal_group(me, group.group, Signal::HUP, without);
-    signal_group(me, group.group, Signal::CONT, without);
+    signal_group(me, group.group, Signal::HUP, Some(without));
+    signal_group(me, group.group, Signal::CONT, Some(without));
 }
-fn signal_group(me: Locked, group: Pid, signal: Signal, without: Slot) {
+/// All processes of a group get a signal, but for one that is about to end.
+pub fn signal_group(me: Locked, group: Pid, signal: Signal, without: Option<Slot>) {
     for slot in rows_in_use(me.quiet()) {
         let row = slot.row();
         let is_process = !row.state().is(ProcessState::Free) && row.home().is(slot);
-        if slot != without && is_process && row.group().is(group) {
+        if Some(slot) != without && is_process && row.group().is(group) {
             send(me, slot, signal);
         }
     }

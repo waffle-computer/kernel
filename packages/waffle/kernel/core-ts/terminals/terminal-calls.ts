@@ -19,7 +19,7 @@ const TTY_GROUP = 5
 /** The file store never gets so far. */
 const TTY_INODES = 2 ** 32
 /** Flags of `tty_openpt` and `tty_open_peer`. */
-enum PtyFlag {
+export enum PtyFlag {
   CLOEXEC = 1,
   NONBLOCK = 2,
   NOCTTY = 4,

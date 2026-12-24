@@ -4,6 +4,7 @@ use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
+use crate::terminals;
 use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
 use abi::{Answer, Numbered, Refusal, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
@@ -112,6 +113,9 @@ pub enum Behind {
     Pipe(End),
     /// A terminal, which stays when nobody has it open.
     Terminal,
+    /// The side of a terminal for the programs that run in it, and the one that types and looks.
+    Tty,
+    Master,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
 }
@@ -132,9 +136,9 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Tty => Behind::Tty,
+            FileKind::Master => Behind::Master,
             FileKind::Free
-            | FileKind::Tty
-            | FileKind::Master
             | FileKind::Socket
             | FileKind::Event
             | FileKind::Timer
@@ -248,9 +252,14 @@ pub extern "C" fn open(
         mode: mode as u32,
     };
     let path = Head64(a, b, c, d);
-    question(me, directory, how & FOLLOW != 0, bytes, path)
-        .and_then(|asked| files::open(&mut outside, me, asked, wanted))
-        .into()
+    let opened =
+        question(me, directory, how & FOLLOW != 0, bytes, path).and_then(
+            |asked| match files::open(&mut outside, me, asked, wanted) {
+                Err(Refusal::NotHere) => terminals::open_named(&mut outside, me, asked, wanted),
+                opened => opened,
+            },
+        );
+    opened.into()
 }
 
 #[unsafe(no_mangle)]

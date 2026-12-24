@@ -53,6 +53,15 @@ impl Wanted {
         self.flags & flag != 0
     }
     #[inline(always)]
+    pub fn closes_with_exec(self) -> bool {
+        self.has(open::CLOEXEC)
+    }
+    /// A terminal may become the one of the caller's session.
+    #[inline(always)]
+    pub fn takes_terminal(self) -> bool {
+        !self.has(open::NOCTTY)
+    }
+    #[inline(always)]
     fn reads(self) -> bool {
         self.access & access::READ != 0
     }
@@ -259,6 +268,31 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     };
     if is_plain {
         Ok(())
+    } else {
+        Err(Refusal::NotHere)
+    }
+}
+/// The number of the device that a path leads to, for one that is more than its number. `NotHere` for every other file.
+#[inline(always)]
+pub fn device_of(quiet: Quiet, question: Question, wanted: Wanted) -> Result<i32, Refusal> {
+    let wanted = wanted.sane();
+    let target = if wanted.has(flag::CREAT) {
+        find_or_plan(quiet, question, wanted)?
+    } else {
+        Target::There(find(quiet, question)?)
+    };
+    let Target::There(inode) = target else {
+        return Err(Refusal::NotHere);
+    };
+    let row = inode.row();
+    match may_open(question.who, row, wanted) {
+        Err(Refusal::NotHere) => {}
+        Err(refusal) => return Err(refusal),
+        Ok(()) => return Err(Refusal::NotHere),
+    }
+    let is_device = row.mode().get().is(FileType::Char) && !wanted.has(flag::PATH);
+    if is_device {
+        Ok(row.aux().get())
     } else {
         Err(Refusal::NotHere)
     }

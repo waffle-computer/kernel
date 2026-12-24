@@ -1,0 +1,196 @@
+//! Opening both sides of a terminal, and what is left of it when they close.
+use super::notes::show_page;
+use super::sessions::{NOBODY, control, leads, own};
+use crate::calls::{Caller, begin};
+use crate::files::{Wanted, device_of, free_file};
+use crate::held::{Step, opened};
+use crate::pipes::{allocate, bind, free};
+use crate::stat::Question;
+use crate::waits::wake_waiters;
+use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
+use abi::{Answer, Numbered, Refusal};
+use ground::Cut;
+use ground::free::Fresh;
+use ground::ids::{BlockId, Fd, FileId, TerminalId};
+use ground::lock::{self, Locked, Outside};
+use ground::tables::files::{File, FileFlags};
+use ground::tables::global;
+use ground::tables::terminals::{Settings, Terminal};
+
+/// How a side is opened.
+#[derive(Clone, Copy)]
+struct How {
+    flags: FileFlags,
+    closes_with_exec: bool,
+    /// It may become the terminal of a session that has none.
+    takes: bool,
+}
+impl How {
+    /// As `posix_openpt` and `TIOCGPTPEER` say it, in the bits of `layout::pty_flag`.
+    #[inline(always)]
+    fn from_number(flags: i32) -> How {
+        let nonblock = if flags & pty_flag::NONBLOCK != 0 {
+            fd_flag::NONBLOCK
+        } else {
+            0
+        };
+        How {
+            flags: FileFlags::new(nonblock, access::READ | access::WRITE, false),
+            closes_with_exec: flags & pty_flag::CLOEXEC != 0,
+            takes: flags & pty_flag::NOCTTY == 0,
+        }
+    }
+}
+
+/// `open` for a name that leads to a terminal. `NotHere` for every other file.
+#[inline(always)]
+pub fn open_named(
+    outside: &mut Outside,
+    me: Caller,
+    question: Question,
+    wanted: Wanted,
+) -> Result<Fd, Refusal> {
+    lock::with(outside, me.worker, |locked| {
+        let device = device_of(locked.quiet(), question, wanted)?;
+        let how = How {
+            flags: FileFlags::new(wanted.fd_flags, wanted.access, false),
+            closes_with_exec: wanted.closes_with_exec(),
+            takes: wanted.takes_terminal(),
+        };
+        if device == Device::Tty.number() {
+            let terminal = own(me.process).ok_or(Errno::ENXIO)?;
+            return Ok(open_slave(
+                locked,
+                me,
+                terminal,
+                How {
+                    takes: false,
+                    ..how
+                },
+            )?);
+        }
+        if device == pty::PTMX {
+            return Ok(make(locked, me, how)?);
+        }
+        let number = device.wrapping_sub(pty::PTY_MAJOR) as u32;
+        if number >= TerminalId::MOST {
+            return Err(Refusal::NotHere);
+        }
+        Ok(open_slave(locked, me, TerminalId::at(number), how)?)
+    })
+}
+/// `posix_openpt`: a new terminal, and its master.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_master(caller: u32, flags: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        Ok::<Fd, Refusal>(make(locked, me, How::from_number(flags))?)
+    })
+    .into()
+}
+/// The other side of a master, without a name.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_peer(caller: u32, fd: i32, flags: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let file = opened(me, fd, Step(0))?;
+        if !file.row().kind().is(FileKind::Master) {
+            return Err(Errno::ENOTTY.into());
+        }
+        Ok::<Fd, Refusal>(open_other_side(locked, me, file, flags)?)
+    })
+    .into()
+}
+#[inline(always)]
+pub fn open_other_side(
+    locked: Locked,
+    me: Caller,
+    master: FileId,
+    flags: i32,
+) -> Result<Fd, Errno> {
+    let terminal = master.row().terminal().get();
+    open_slave(locked, me, terminal, How::from_number(flags))
+}
+
+#[inline(always)]
+fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Result<Fd, Errno> {
+    let row = terminal.row();
+    if !row.is_used().get() || row.master().is(Master::Nobody) || row.is_locked().get() {
+        return Err(Errno::EIO);
+    }
+    let fd = new_file(locked, me, FileKind::Tty, terminal, how)?;
+    locked.add(row.slaves(), 1);
+    if !row.had_slave().get() {
+        locked.set(row.had_slave(), true);
+    }
+    let is_wanted = how.takes && leads(me.process) && own(me.process).is_none();
+    if is_wanted && row.session().is(NOBODY) {
+        control(locked, me.process, terminal);
+    }
+    Ok(fd)
+}
+#[inline(always)]
+fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
+    let count = TerminalId::MOST - kept_rows::TERMINALS as u32;
+    let new = TerminalId::first(count)
+        .find_map(|terminal| Fresh::of(locked.quiet(), terminal))
+        .ok_or(Errno::ENOSPC)?;
+    let terminal = new.id();
+    let blocks = BlockId::count() - kept_rows::BLOCKS as u32;
+    let block = allocate(locked, terminal.into(), blocks).ok_or(Errno::ENOSPC)?;
+    new.clear(locked.quiet());
+    for index in 0..Settings::WORDS {
+        let word = new.field(|row| row.settings().words().at(index));
+        locked.fill(word, Settings::at_first(index));
+    }
+    locked.fill(new.field(Terminal::block), block);
+    locked.fill(new.field(Terminal::master), Master::Program);
+    locked.fill(new.field(Terminal::owner), me.process.uid().get());
+    locked.fill(new.field(Terminal::is_locked), true);
+    locked.set(terminal.row().is_used(), true);
+    new_file(locked, me, FileKind::Master, terminal, how)
+}
+/// The descriptor of a new open file.
+#[inline(always)]
+fn new_file(
+    locked: Locked,
+    me: Caller,
+    side: FileKind,
+    terminal: TerminalId,
+    how: How,
+) -> Result<Fd, Errno> {
+    let new = free_file(locked.quiet(), me).ok_or(Errno::EMFILE)?;
+    let file = new.id();
+    locked.fill(new.field(File::refs), 0);
+    locked.fill(new.field(File::flags), how.flags);
+    locked.fill(new.field(File::terminal), terminal);
+    locked.fill(new.field(File::aux), 0);
+    locked.fill(new.field(File::mark), 0);
+    locked.set(file.row().kind(), side);
+    locked.fill(global::file_hint(), file.next());
+    bind(locked, me, file, how.closes_with_exec)
+}
+
+// Closing. The open file has gone already.
+
+/// Whoever looks finds out that nobody prints any more.
+pub fn close_slave(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    locked.add(row.slaves(), -1);
+    if !row.slaves().is(0) {
+        return;
+    }
+    wake_waiters(locked, row.master_wait());
+    show_page(locked, terminal);
+    free_if_unused(locked, terminal);
+}
+/// Nobody types, and nobody has it open.
+#[inline(always)]
+pub fn free_if_unused(locked: Locked, terminal: TerminalId) {
+    let row = terminal.row();
+    if !row.master().is(Master::Nobody) || !row.slaves().is(0) {
+        return;
+    }
+    free(locked, row.block().get());
+    locked.set(row.is_used(), false);
+}

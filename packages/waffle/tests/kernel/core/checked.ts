@@ -18,6 +18,9 @@ export const CALLS = [
   "pipe2",
   "waitid",
   "clock_nanosleep",
+  "poll_oneoff",
+  "tty_ioctl",
+  "tty_openpt",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

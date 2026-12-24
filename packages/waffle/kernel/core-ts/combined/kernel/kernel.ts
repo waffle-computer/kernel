@@ -245,7 +245,9 @@ export class Kernel {
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
   /** The core in Rust: it makes these changes, or answers `undefined` or false when TypeScript has to. */
-  core: { fork(caller: number): number | undefined; end(slot: number, status: number): boolean } | undefined
+  core:
+    | { fork(caller: number): number | undefined; end(slot: number, status: number): boolean; letGo(slot: number): boolean }
+    | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */

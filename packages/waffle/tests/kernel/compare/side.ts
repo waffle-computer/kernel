@@ -32,11 +32,15 @@ const PROCESSES = 32
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
+/** How often a thread was woken, and what its call on a terminal keeps for the next step. TypeScript keeps that in the Worker. */
+const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
+
 /** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
   const { kernel: words, at } = tables
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const word of OF_A_THREAD) words[PROC_BASE + slot * P.WORDS + word] = 0
   for (const worker of [WORKER, OTHER]) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
