@@ -19,6 +19,7 @@ import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { fileState, setFileState } from "./disk-hold.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
+import type { SpareRoom } from "./spare-room.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -53,6 +54,8 @@ export interface OpenFile extends DiskFile {
   reopen(): Promise<boolean>
   /** How much more the site may store, or `undefined` when nobody knows. */
   bytesLeft?(): Promise<number | undefined>
+  /** Given back before the page learns that it can go. */
+  readonly spare?: SpareRoom | undefined
 }
 export interface DiskJob {
   readonly w: Int32Array
@@ -160,6 +163,7 @@ class DiskLoop {
     const { disk, file } = this.job
     const answer = file.bytesLeft?.().then((bytes) => {
       if (bytes !== undefined) disk.learnRoom(bytes)
+      return file.spare?.take()
     })
     if (!answer) return
     const asking = Promise.race([answer, after(ROOM_MS)]).then(() => {
@@ -299,6 +303,7 @@ class DiskLoop {
     const { w, file, giveLockBack } = this.job
     await this.commit(true)
     if (file.isLost) return
+    file.spare?.giveBack()
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     file.close()
