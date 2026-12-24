@@ -264,7 +264,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
-  for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
+  for (const path of ["/bin", "/dev", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
   kernel.mutex.mayPark = false

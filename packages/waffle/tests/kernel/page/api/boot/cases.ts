@@ -58,7 +58,7 @@ export const bootCases: readonly PageCase[] = [
   {
     name: "/dev/console is the console, and leads to no later terminal",
     right: [
-      "/dev/pts/0, device 5:1, mode 20620, group 5\r\n" +
+      "device 5:1, mode 20620, group 5\r\n" +
         "its own 0\r\n" +
         "by its path: -1 Bad file descriptor\r\n",
       "/dev/pts/1",

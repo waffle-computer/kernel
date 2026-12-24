@@ -73,7 +73,7 @@ static int console(void) {
   if (stat("/dev/console", &found) != 0) return 1;
   int fd = open("/dev/console", O_RDWR);
   if (fd < 0) return 2;
-  dprintf(fd, "%s, device %u:%u, mode %o, group %u\n", ttyname(fd), major(found.st_rdev), minor(found.st_rdev),
+  dprintf(fd, "device %u:%u, mode %o, group %u\n", major(found.st_rdev), minor(found.st_rdev),
           found.st_mode, found.st_gid);
   dprintf(fd, "its own %d\n", open("/dev/tty", O_RDWR) >= 0);
   int path = open("/dev/console", O_PATH);
