@@ -439,6 +439,9 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => resize(p, 1),
   },
   "cut a file by its name in several steps": {
+    // The thread keeps the file in its own row meanwhile. TypeScript has a handle for that, which belongs to the Worker. Whoever
+    // clears up after a thread or a process lets go of what it keeps, see "open that empties a file" in `core/stopped.ts`.
+    isInPieces: true,
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
   },
