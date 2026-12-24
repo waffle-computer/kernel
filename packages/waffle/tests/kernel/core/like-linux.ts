@@ -8,6 +8,7 @@ import {
   IPV6_V6ONLY,
   LINGER_BYTES,
   Message,
+  NO_DOMAIN,
   OptionLevel,
   SocketOption,
   TCP_NODELAY,
@@ -362,6 +363,30 @@ const cases: Cases = {
     }
     f.isWhole(h)
     isInRust(f, h, "sendto", "recvfrom", "getpeername", "getsockname")
+  },
+  "a datagram socket lets go of its peer when it connects to nobody"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [here, other] = [PORT, OTHER_PORT].map((port) => {
+      const fd = talker.socket(Domain.INET4, SocketType.DGRAM)
+      talker.bind(fd, inet(port))
+      return fd
+    }) as [number, number]
+    f.equal("connect", talker.connect(here, inet(PORT + 5)), 0)
+    f.equal("while it has a peer", talker.sendTo(other, HERE, ONE), 0)
+    f.equal("connect to nobody", talker.connect(here, Uint8Array.of(NO_DOMAIN)), 0)
+    f.equal("its peer", talker.name(here, "getpeername"), NetErrno.NOTCONN)
+    f.equal("its own port", talker.name(here, "getsockname"), HERE.join())
+    f.equal("a send to the peer", talker.send(here, ONE), NetErrno.DESTADDRREQ)
+    f.equal("a send from another", talker.sendTo(other, HERE, 0x54), 0)
+    talker.receives(here, 0x54, 100)
+    f.equal(
+      "a stream",
+      talker.connect(talker.socket(), Uint8Array.of(NO_DOMAIN)),
+      NetErrno.AFNOSUPPORT,
+    )
+    f.isWhole(h)
+    isInRust(f, h, "connect", "sendto", "recvfrom")
   },
 }
 

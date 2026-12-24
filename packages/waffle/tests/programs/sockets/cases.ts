@@ -577,7 +577,7 @@ const alone: readonly Case[] = [
     name: "a connect to AF_UNSPEC lets a datagram socket hear everybody again",
     script: "udp disconnected",
     out: lines("no peer any more: 0, ENOTCONN, send: EDESTADDRREQ, the same port: 1, from another"),
-    fails: { new: "connect doesn't know AF_UNSPEC" },
+    fails: { typescript: "connect doesn't know AF_UNSPEC" },
   },
   {
     name: "a refused datagram is an error of the next call, for the peer alone",

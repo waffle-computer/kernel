@@ -6,7 +6,7 @@ use crate::calls::{Caller, begin};
 use crate::held::Step;
 use crate::pipes::{End, close_end, new_pipe_within};
 use crate::waits::wake_waiters;
-use abi::layout::{Domain, Errno, SocketState, SocketType};
+use abi::layout::{Domain, Errno, SocketState, SocketType, socket_wire};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, SocketId};
 use ground::lock::{self, Locked};
@@ -83,7 +83,15 @@ impl Try {
     #[inline(always)]
     fn connect(self, me: Locked, socket: SocketId) -> Result<(), Stop> {
         let row = socket.row();
-        let address = parse(me.worker(), self.bytes).unpack()?;
+        let address = match parse(me.worker(), self.bytes).unpack() {
+            Err(Errno::EAFNOSUPPORT) if row.kind().is(SocketType::Dgram) && self.is_to_nobody() => {
+                let marks = row.marks().get().without(Marks::PEER_IPV4);
+                me.set(row.marks(), marks);
+                me.set(row.peer_port(), 0);
+                return Ok(());
+            }
+            address => address?,
+        };
         if is_path(me.worker(), address, self.bytes) {
             return Err(Refusal::NotHere.into());
         }
@@ -128,6 +136,11 @@ impl Try {
             return Err(Refusal::NotHere.into());
         }
         self.reach(me, socket, listener, address)
+    }
+    /// The address on the stage is none, so a datagram socket hears everybody again.
+    #[inline(always)]
+    fn is_to_nobody(self) -> bool {
+        self.me.area().staged(0).byte(0) as i32 == socket_wire::NO_DOMAIN
     }
     /// There is a listener with room.
     #[inline(always)]
