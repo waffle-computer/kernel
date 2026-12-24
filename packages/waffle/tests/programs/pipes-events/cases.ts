@@ -824,6 +824,18 @@ const cases: readonly Case[] = sent.concat([
     ),
     fails: { new: "sockets can't carry descriptors yet" },
   },
+  {
+    name: "lseek leaves a descriptor of events at its start",
+    script: "event-files at-the-start",
+    out: lines(
+      "eventfd: taken 0",
+      "timerfd: taken 0",
+      "signalfd: taken 0",
+      "epoll: taken 0",
+      "inotify: taken 0",
+    ),
+    fails: { new: "lseek of a descriptor of events is refused" },
+  },
   // Descriptors that stand for a process
   {
     name: "a descriptor of a process says that it has ended, and then that it is gone",
