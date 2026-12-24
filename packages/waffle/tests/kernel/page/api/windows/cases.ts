@@ -14,6 +14,7 @@ import { count, type Counting } from "../files/leftovers.ts"
 
 const CARD = "/usr/bin/card"
 const SIDE = 4
+const REOPENS = 40
 const PIXEL_BYTES = 4
 const RED = [255, 0, 0, 255]
 const LOOKS = 250
@@ -61,6 +62,13 @@ function counted(): number {
   return pageSharedMemoryLedger(platform).snapshot().reservedBytes
 }
 
+/** True once no more than `before` is there again, or how many bytes more. What is less than a connection may wait for the collector. */
+async function freedTo(before: number): Promise<true | number> {
+  await until(() => counted() - before < CONNECTION_BYTES)
+  const more = counted() - before
+  return more < CONNECTION_BYTES || more
+}
+
 /** A runtime whose programs may use the card, and what the page has heard of them. */
 interface Desk {
   readonly place: Place
@@ -76,6 +84,8 @@ async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>)
   const place = new Place(CARD_DISPLAY)
   try {
     const display = await place.runtime.display()
+    // The memory of the system itself comes with the start.
+    await place.runtime.filesystem.ready()
     const clients: DisplayGpuClient[] = []
     const session = display.createGraphicsSession((client) => void clients.push(client))
     const start: Desk["start"] = (...steps) =>
@@ -130,6 +140,10 @@ async function heldLocks(): Promise<string[]> {
 }
 const displays = async (): Promise<number> =>
   (await heldLocks()).filter((name) => name.startsWith("display:")).length
+async function displayBegins(): Promise<boolean> {
+  for (let look = 0; look < LOOKS && (await displays()) === 0; look++) await sleep(LOOK_MS)
+  return (await displays()) === 1
+}
 
 export const windowsCases: readonly PageCase[] = [
   {
@@ -178,6 +192,14 @@ export const windowsCases: readonly PageCase[] = [
       }),
   },
   {
+    name: "a program opens the card again at once, however often",
+    right: [["open 0"].concat(...Array.from({ length: REOPENS }, () => ["close 0", "open 0"])), 0],
+    got: (place) =>
+      withCard(place, ({ card }) =>
+        card("open", ...Array.from({ length: REOPENS }, () => ["close", "open"]).flat()),
+      ),
+  },
+  {
     name: "each of many questions gets its answer, and their rings begin again",
     right: [["open 0", "often 0"], 0],
     got: (place) => withCard(place, ({ card }) => card("open", "often")),
@@ -191,7 +213,10 @@ export const windowsCases: readonly PageCase[] = [
         const found: unknown[] = [[textOf(stdout.bytes).trim()], await displays()]
         for (const step of ["flags", "open"]) {
           const [lines] = await card(step)
-          found.push(lines, await displays())
+          found.push(lines)
+          // Its Worker says so soon after it has begun.
+          if (step === "open") await displayBegins()
+          found.push(await displays())
         }
         return found
       }),
@@ -229,16 +254,14 @@ export const windowsCases: readonly PageCase[] = [
     name: "a killed program leaves no connection and no memory, and its session goes on",
     right: [true, true, true, ["open 0", "ask 0"]],
     got: (place) =>
-      withCard(place, async ({ place: own, card, start, clients }) => {
-        // The memory of the system itself comes with the start.
-        await own.runtime.filesystem.ready()
+      withCard(place, async ({ card, start, clients }) => {
         const before = counted()
         const program = start("open", "wait")
         await until(() => clients.length === 1)
         const hasMemory = counted() - before > CONNECTION_BYTES
         await program.kill()
         const isOver = await until(() => clients[0]!.signal.aborted)
-        const isFree = await until(() => counted() - before < CONNECTION_BYTES)
+        const isFree = await freedTo(before)
         const [lines] = await card("open", "ask")
         return [hasMemory, isOver, isFree, lines]
       }),
@@ -281,7 +304,7 @@ export const windowsCases: readonly PageCase[] = [
         own.runtime.spawn(CARD, ["open", "wait"], { env: ENV, graphics }).result.catch(() => {})
         await opened.promise
         await own.runtime.dispose()
-        return [await settled(counts), await until(() => counted() <= before)]
+        return [await settled(counts), await freedTo(before)]
       })
     },
   },
@@ -307,7 +330,7 @@ export const windowsCases: readonly PageCase[] = [
         frameElement!.setAttribute("style", "display: none")
         await program.kill()
         const isOver = await until(() => clients[0]!.signal.aborted)
-        return [isShown, isOver, await until(() => counted() <= before)]
+        return [isShown, isOver, await freedTo(before)]
       })
       return seenByEnd.concat(await until(isClear(canvas)))
     },
@@ -327,7 +350,7 @@ export const windowsCases: readonly PageCase[] = [
       }
       await place.runtime.dispose()
       const { frame } = await beside(LEFT)
-      const lived = (await displays()) === 1
+      const lived = await displayBegins()
       frame.remove()
       for (let look = 0; look < LOOKS && (await heldLocks()).length > 0; look++)
         await sleep(LOOK_MS)
