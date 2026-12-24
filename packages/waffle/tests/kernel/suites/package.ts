@@ -20,9 +20,14 @@ const GUESTS = {
 const SHELL = "/usr/bin/dash"
 const SCRIPT = "seq 1 100000 | head -n 2; (exit 3); echo $?; echo text >note; cat note | wc -c"
 const PRINTED = "1\n2\n3\n5\n"
-const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "package" } }
+const savedIn = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
+const SAVED = savedIn("package")
+const SLOW = savedIn("slow")
 const FILE = "/work/kept"
+const LATE_FILE = "/work/late"
 const TEXT = "still here"
+/** What an app hears from `dispose()` when it has waited long enough for the disk. */
+const NOT_SAVED = "before all files were saved"
 const LIMIT_MS = 60_000
 
 type Op = keyof PackageOps
@@ -49,12 +54,41 @@ async function prints(
   const { out, err, status } = await ask(page, "run", path, ...args)
   return out === wanted && status === 0 ? undefined : `status ${status}: ${out}${err}`
 }
-/** The files of one runtime are there for the next one, on another page. */
+/** Ends the runtime and starts the next one, on another page. Answers what the first one said at its end. */
+async function startAgain(page: TestPage, options: RuntimeOptions): Promise<string | undefined> {
+  const said = await ask(page, "stop")
+  await page.reload()
+  const why = await ask(page, "start", options)
+  if (why !== undefined) throw new Error(`the next runtime does not start: ${why}`)
+  return said
+}
+/** The files of one runtime are there for the next one, or the app has heard that the disk took too long. */
 async function keeps(page: TestPage): Promise<string | undefined> {
   await ask(page, "write", FILE, TEXT)
-  await ask(page, "stop")
+  const said = await startAgain(page, SAVED)
+  const got = await ask(page, "read", FILE)
+  // The next case is not to wait for this disk.
   await page.reload()
-  return (await ask(page, "start", SAVED)) ?? unlike(await ask(page, "read", FILE), TEXT)
+  // A save that was cut short can have made the file before its text.
+  if (said?.includes(NOT_SAVED) && TEXT.startsWith(got ?? "")) return undefined
+  return unlike(said, undefined) ?? unlike(got, TEXT)
+}
+/** What is lost was never on the disk, and the app hears that. */
+async function tellsLoss(page: TestPage): Promise<string | undefined> {
+  await page.reload()
+  await ask(page, "playDisk")
+  const why = await ask(page, "start", SLOW)
+  if (why !== undefined) return why
+  await ask(page, "write", FILE, TEXT)
+  const early = await ask(page, "run", SHELL, "-c", "sync")
+  await ask(page, "holdDisk")
+  await ask(page, "write", LATE_FILE, TEXT)
+  const said = await startAgain(page, SLOW)
+  const files = [await ask(page, "read", FILE), await ask(page, "read", LATE_FILE)]
+  await page.reload()
+  return said?.includes(NOT_SAVED)
+    ? unlike(JSON.stringify([early.status, files]), JSON.stringify([0, [TEXT, undefined]]))
+    : `nobody said that it was not saved: ${JSON.stringify({ said, files })}`
 }
 interface Case {
   readonly name: string
@@ -72,6 +106,7 @@ const CASES: readonly Case[] = [
     options: {},
     work: (page) => prints(page, `${name}: right\n`, `/usr/bin/${name}`),
   })),
+  { name: "a disk that is too slow", options: {}, work: tellsLoss },
   { name: "files are kept", options: SAVED, work: keeps },
 ]
 async function shipped(run: TestRun): Promise<void> {

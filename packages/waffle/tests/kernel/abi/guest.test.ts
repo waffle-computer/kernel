@@ -1,6 +1,13 @@
 /** What a call gets of a program's memory. That it cannot look twice is for the compiler: each line it must refuse is marked. */
 import { expect, test } from "bun:test"
-import { E2BIG, EFAULT, Gathered, Guest, type GuestMemory } from "../../../kernel/abi/wire.ts"
+import {
+  E2BIG,
+  EFAULT,
+  Gathered,
+  Guest,
+  type GuestMemory,
+  PATH_MAX,
+} from "../../../kernel/abi/wire.ts"
 
 const SIZE = 65536
 const LAST = SIZE - 1
@@ -54,6 +61,25 @@ test("a copy stays as it was, and there is none of what is not all in memory", (
     expect(guest.copyTo(new Uint8Array(8), 0, ptr, length)).toBe(false)
   }
   expect(guest.take(SIZE, 0)?.byteLength).toBe(0)
+})
+test("a path is read when all of it is in memory, and otherwise not even the part that is", () => {
+  const { guest, own } = memory()
+  own.set(new TextEncoder().encode("name"), SIZE - 4)
+  expect([guest.path(SIZE - 4, 4), guest.path(SIZE - 4, 2), guest.path(SIZE, 0)]).toEqual([
+    "name",
+    "na",
+    "",
+  ])
+  for (const [ptr, length] of [
+    [SIZE - 4, 5],
+    [SIZE - 4, TOP - 1],
+    [SIZE, 1],
+    [-1, 1],
+    [0, -1],
+  ] as const)
+    expect(guest.path(ptr, length)).toBeUndefined()
+  // More than the limit is only seen to be too long.
+  expect(guest.path(0, SIZE)?.length).toBe(PATH_MAX)
 })
 test("a list of pieces is copied before anybody uses it, from any address", () => {
   const { guest, own } = memory()

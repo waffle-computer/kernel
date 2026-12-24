@@ -8,8 +8,13 @@ import { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
 const GLOBAL = "tabs"
-const HANG_MS = 30_000
+/** Longer than a tab gives its disk Worker to start and then its programs' Workers, 20 seconds each. */
+const HANG_MS = 60_000
 const STATE_MS = 2000
+/** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
+const PATIENCE_MS = 200
+/** Forget what the page before has heard. */
+const FORGET = `localStorage.removeItem("left")`
 /** A program that goes on saves many records in this time. */
 const MORE_MS = 10_000
 const LOOK_MS = 20
@@ -32,17 +37,24 @@ export interface State {
   /** What happened to its programs, for whoever comes back to it. */
   readonly story: readonly string[]
 }
+/** What a page has heard when it was left. */
+export interface Left {
+  readonly ms: number
+  readonly isSaved: boolean
+}
 export interface Tab {
   readonly page: Page
   call<T>(op: string, ...args: readonly unknown[]): Promise<T>
 }
 export type OpenOptions = {
-  /** That page opens the tab, which may then close itself. */
-  readonly opener?: Page
   readonly checkpointAt?: number
   readonly keepsWhenHidden?: boolean
 }
 
+interface Kept {
+  readonly out: string
+  readonly left: Left | null
+}
 type Asked = [name: string, op: string, args: unknown[]]
 export class Tabs {
   private wrong: string[] = []
@@ -75,8 +87,8 @@ export class Tabs {
   }
   ready = (page: Page): Promise<void> => this.tab.whenReady(page)
   /** A tab that has no workspace yet. */
-  async bare(opener?: Page): Promise<Tab> {
-    const page = opener ? await this.openedBy(opener) : await this.visit()
+  async bare(): Promise<Tab> {
+    const page = await this.visit()
     await this.ready(page)
     const work = ([name, op, args]: Asked): unknown =>
       (globalThis as unknown as Record<string, (...args: unknown[]) => unknown>)[name]!(op, ...args)
@@ -84,18 +96,13 @@ export class Tabs {
       (await page.evaluate<unknown, Asked>(work, [GLOBAL, op, Array.from(args)])) as never
     return { page, call }
   }
-  private async openedBy(opener: Page): Promise<Page> {
-    const opened = this.context.waitForEvent("page")
-    await opener.evaluate("void window.open('/')")
-    return opened
-  }
-  async open(volume: string, { opener, ...options }: OpenOptions = {}): Promise<Tab> {
-    const tab = await this.bare(opener)
+  async open(volume: string, options: OpenOptions = {}): Promise<Tab> {
+    const tab = await this.bare()
     await this.inTime("open", tab.call("open", volume, options))
     return tab
   }
-  async inTime<T>(what: string, work: Promise<T>, limitMs = HANG_MS): Promise<T> {
-    const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(limitMs)])
+  async inTime<T>(what: string, work: Promise<T>): Promise<T> {
+    const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
     if (!done) throw new Error(`it hangs: ${what}. ${await this.states()}`)
     return done.value
   }
@@ -116,6 +123,29 @@ export class Tabs {
   until = (tab: Tab, ...states: readonly string[]): Promise<string> =>
     this.inTime(`until ${states.join(" or ")}`, tab.call<string>("until", ...states))
   state = (tab: Tab): Promise<State> => tab.call<State>("state")
+
+  /** The page hears that it is left. In WebKit one that calls `window.close()` does too, but can't write down any more what it hears. */
+  async close(tab: Tab): Promise<void> {
+    await tab.page.evaluate(FORGET)
+    await tab.page.close()
+  }
+  async reload(tab: Tab): Promise<void> {
+    await tab.page.evaluate(FORGET)
+    await tab.page.reload()
+    await this.ready(tab.page)
+  }
+  /** What the page heard that was left last, or null if it heard nothing. */
+  left = (tab: Tab): Promise<Left | null> => tab.call<Left | null>("left")
+  /**
+   * What nobody synced is there after `close` or `reload`, or the page before has heard that the disk took too long. `script`
+   * prints it.
+   */
+  async keeps(tab: Tab, script: string, expected: string): Promise<[isRight: boolean, seen: Kept]> {
+    const { out } = await this.sh(tab, script)
+    const left = await this.left(tab)
+    const gaveUp = left?.isSaved === false && left.ms >= PATIENCE_MS
+    return [out === expected || gaveUp, { out, left }]
+  }
 
   /** What the next page in this tab would hear. */
   note = async (tab: Tab): Promise<string> => (await tab.call<string[]>("note")).join()
