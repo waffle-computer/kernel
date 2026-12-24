@@ -225,6 +225,11 @@ export enum P {
   App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 68,
+  /** The alarm of the process, see `alarms.ts`: the thread that sees to it, as a row number plus one, or 0 if none is set. */
+  AlarmBy = 69,
+  /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
+  AlarmAt = 70,
+  AlarmEvery = 72,
   /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
   Closing = 77,
   /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
@@ -517,6 +522,7 @@ export enum Signal {
   KILL = 9,
   SEGV = 11,
   PIPE = 13,
+  ALRM = 14,
   CHLD = 17,
   CONT = 18,
   STOP = 19,

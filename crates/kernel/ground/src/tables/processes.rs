@@ -122,6 +122,8 @@ row! {
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
         is_page: Word<bool> = IS_PAGE;
+        /// The thread that sees to the alarm of this process, while one is set.
+        alarm_by: Word<OrZero<Slot>> = ALARM_BY;
         /// All descriptors from here on are free.
         fd_high: Word<u32> = FD_HIGH;
         fds: [Word<OrZero<Descriptor>>; Fd::MOST as usize] = FDS;

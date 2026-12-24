@@ -1,6 +1,7 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
+export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
 export {
   type ChildStart,
@@ -36,7 +37,7 @@ export {
   WORKER_BASE,
   WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
-export { beganIn, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
+export { beganIn, begin, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   COLD_MAP,
