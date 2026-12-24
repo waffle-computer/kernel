@@ -149,6 +149,7 @@ export class SharedDisk {
     if (this.isTight) this.growAhead()
     this.tellClean()
     this.tellLoss()
+    this.tellRoom()
   }
 
   // ---- What the disk has lost ----
@@ -258,6 +259,7 @@ export class SharedDisk {
   private settle(): void {
     this.planRetry()
     this.tellClean()
+    this.tellRoom()
     this.cache.makeRoom()
     this.names.tidy()
     this.note()
@@ -481,6 +483,24 @@ export class SharedDisk {
   growAhead(): void {
     const errno = this.space.growAhead(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
     if (errno !== 0) this.growAt = performance.now() + RETRY_MS
+  }
+
+  /** The browser gives this site so many bytes more than it has. */
+  learnRoom(bytesLeft: number): void {
+    this.space.learnMost(bytesLeft)
+    this.tellRoom()
+  }
+  /**
+   * What programs hear about their disk. Blocks that were given up count as free, although they still wait for some flushes.
+   * What deletions need, and pages that are changed in memory, stays in reserve, as root's share does on Linux.
+   */
+  private tellRoom(): void {
+    const { w, space } = this
+    const free = space.unused + this.held.count
+    Atomics.store(w, Head.DISK_BLOCKS, space.most * SEGMENT_BLOCKS)
+    Atomics.store(w, Head.DISK_FREE, free)
+    const kept = space.reserve * SEGMENT_BLOCKS + this.promised
+    Atomics.store(w, Head.DISK_AVAILABLE, Math.max(0, free - kept))
   }
 
   /** Let calls that add something fail with `errno`, or go on. */

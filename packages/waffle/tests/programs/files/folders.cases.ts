@@ -262,7 +262,15 @@ const cases: readonly ScriptCase[] = [
       "still there: 1",
       "fstatfs(-1, &open_file): EBADF",
     ),
-    fails: { new: "fstatfs is ENOSYS" },
+  },
+  {
+    name: "a pipe, a socket and an event are on no disk",
+    script: "devices no-volumes",
+    out: lines(
+      "a pipe has its own type: 1, by name too: 1, 0 blocks",
+      "a socket has its own type: 1, by name too: 1, 0 blocks",
+      "an event has its own type: 1, by name too: 1, 0 blocks",
+    ),
   },
   {
     name: "asking for the room of nothing says why",

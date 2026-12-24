@@ -11,7 +11,6 @@ const cases: readonly ScriptCase[] = [
       "an open file is on the same disk: 1",
       "a deleted one gives it back: 1",
     ),
-    fails: { new: "statfs always answers with the same numbers" },
     limitMs: 120_000,
   },
   {
@@ -23,6 +22,16 @@ const cases: readonly ScriptCase[] = [
     name: "a file opened with O_DSYNC",
     script: "sync-flags data",
     out: lines("O_DSYNC: wrote 5 and 1, read 5 Saved, the flag is kept 1"),
+  },
+  {
+    name: "O_SYNC stays on a file, and no signal ends its writes",
+    script: "$(command -v sync-rules)",
+    out: lines(
+      "append is set 1 and gone 1, sync stays 1 1",
+      "100 of 100 writes are whole, the file has 500000 bytes",
+      "a write of nothing: 0",
+      "spawn works, the child has the flag 1",
+    ),
   },
 ]
 export default cases
