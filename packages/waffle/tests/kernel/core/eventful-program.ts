@@ -128,6 +128,12 @@ export class EventProgram extends Program {
     return words.map((at) => view.getInt32(at, true)).join(" ")
   }
 
+  // Processes
+
+  pidfd(pid: number, flags = 0): number | undefined {
+    return this.call(PROC, "pidfd_open", pid, flags)
+  }
+
   // `epoll`
 
   epoll(flags = 0): number | undefined {

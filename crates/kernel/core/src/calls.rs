@@ -123,6 +123,8 @@ pub enum Behind {
     Socket,
     /// A descriptor of `inotify`.
     Watching,
+    /// What `pidfd_open` makes.
+    Process,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
 }
@@ -149,6 +151,7 @@ impl Behind {
             FileKind::Epoll => Behind::Epoll,
             FileKind::Socket => Behind::Socket,
             FileKind::Inotify => Behind::Watching,
+            FileKind::Process => Behind::Process,
             FileKind::Free | FileKind::Tty | FileKind::Master | FileKind::Fifo => Behind::Elsewhere,
         }
     }

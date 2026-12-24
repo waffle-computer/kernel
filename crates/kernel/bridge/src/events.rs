@@ -1,4 +1,4 @@
-//! `eventfd`, `timerfd`, `signalfd` and `sigtimedwait`.
+//! `eventfd`, `timerfd`, `signalfd`, `sigtimedwait` and `pidfd_open`.
 use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
@@ -36,6 +36,8 @@ mod slow {
         pub safe fn signalfd(fd: i32, mask: u32, flags: i32) -> i32;
         #[link_name = "runtime_proc.sigtimedwait"]
         pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
+        #[link_name = "runtime_proc.pidfd_open"]
+        pub safe fn pidfd_open(pid: i32, flags: i32) -> i32;
     }
 }
 
@@ -53,6 +55,11 @@ pub fn make(call: Call, kind: FileKind, about: u32, flags: i32, slow: impl Fn() 
 pub extern "C" fn eventfd(count: u32, flags: i32) -> Done {
     let slow = || slow::eventfd(count, flags);
     make(Call::Eventfd, FileKind::Event, count, flags, slow)
+}
+#[unsafe(export_name = "runtime_proc.pidfd_open")]
+pub extern "C" fn pidfd_open(pid: i32, flags: i32) -> Done {
+    let slow = || slow::pidfd_open(pid, flags);
+    make(Call::PidfdOpen, FileKind::Process, pid as u32, flags, slow)
 }
 
 // `timerfd`

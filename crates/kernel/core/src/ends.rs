@@ -4,6 +4,7 @@ use crate::epoll;
 use crate::files::{Dropped, fd_limit, is_leaving, is_watched};
 use crate::notices;
 use crate::pipes::close_end;
+use crate::process_files::{self, tell_of_life};
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, stands_still, status_of, threads_of,
     wake_threads,
@@ -12,7 +13,8 @@ use crate::sockets;
 use crate::waits::wait_alone;
 use crate::watches::drop_all_of;
 use abi::layout::{
-    ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
+    ChildNews, Errno, FileKind, Futex, Job, Life, MemoryState, Over, ProcessState, WaitFor,
+    wait_event,
 };
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
@@ -102,6 +104,7 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         | Behind::Timer
         | Behind::Signals
         | Behind::Watching
+        | Behind::Process
         | Behind::Epoll => return true,
         Behind::Store => {}
         Behind::Elsewhere => return false,
@@ -135,6 +138,7 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Signals => me.set(row.signals().get().row().is_used(), false),
         Behind::Epoll => epoll::close(me, row.epoll().get()),
         Behind::Watching => notices::close(me, row.inotify().get()),
+        Behind::Process => process_files::close(me, row.process().get()),
         Behind::Pipe(_) | Behind::Terminal | Behind::Socket => {}
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
@@ -419,6 +423,7 @@ fn tell_parent_of_end(me: Locked, slot: Slot) {
         vacate(me, slot);
     } else {
         me.set(row.state(), ProcessState::Zombie);
+        tell_of_life(me, row.pid().get(), Life::Ended);
     }
     send(me, parent, Signal::CHLD);
     wake_threads(me, parent);
@@ -475,7 +480,11 @@ fn free_blocks(me: Locked, slot: Slot) {
 }
 /// Nobody has this row any more.
 fn vacate(me: Locked, slot: Slot) {
-    me.set(slot.row().state(), ProcessState::Free);
+    let row = slot.row();
+    me.set(row.state(), ProcessState::Free);
+    if row.home().is(slot) {
+        tell_of_life(me, row.pid().get(), Life::Gone);
+    }
     if !global::over().is(Over::No) {
         me.wake_system();
     }

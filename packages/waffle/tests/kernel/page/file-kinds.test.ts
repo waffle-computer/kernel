@@ -18,6 +18,7 @@ import {
   Master,
   MAX_FILES,
   NO_END,
+  P,
   Ready,
   ROOT_INO,
   SocketType,
@@ -114,6 +115,8 @@ const WAYS: Readonly<Record<keyof typeof Kind, (worker: World, slot: number) => 
     return open(worker, slot, PATH, Access.Read)
   },
   INOTIFY: (worker, slot) => watch(worker, slot, FOLDER),
+  PROCESS: ({ kernel }, slot) =>
+    addedTo(kernel).processes.create(slot, kernel.proc(slot, P.Pid), false),
 }
 
 /** Everything is as if the program had never been. */

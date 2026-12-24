@@ -90,6 +90,8 @@ rows_of! {
     TimerId below feature::MAX_TIMERS;
     /// A `signalfd`.
     SignalFileId below feature::MAX_SIGNAL_FILES;
+    /// An open file that stands for a process.
+    ProcessFileId below feature::MAX_PROCESS_FILES;
     SocketId below feature::MAX_SOCKETS;
     /// Somebody who hears of changes to files.
     InotifyId below feature::MAX_INOTIFY;

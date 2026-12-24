@@ -13,7 +13,7 @@ const HIGH = 2 ** 32
 /** The counter may be one less than all bits set. */
 const HIGHEST = 0xffff_ffff
 
-const flagsOf = (nonblock: boolean): number => READ_WRITE | (nonblock ? NONBLOCK : 0)
+export const flagsOf = (nonblock: boolean): number => READ_WRITE | (nonblock ? NONBLOCK : 0)
 /** The first free row of a table. */
 function freeRow(kernel: Kernel, base: number, size: number, count: number): number {
   for (let object = 0; object < count; object++) if (!kernel.words[base + object * size]) return object

@@ -505,6 +505,7 @@ export function commandProcessImports(
     timerfd_settime: noSystem,
     timerfd_gettime: noSystem,
     signalfd: noSystem,
+    pidfd_open: noSystem,
     epoll_create1: noSystem,
     epoll_ctl: noSystem,
     epoll_pwait: noSystem,

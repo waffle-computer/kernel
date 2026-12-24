@@ -123,6 +123,12 @@ const ROWS: readonly Rows[] = [
     state: rows.SignalFile.State,
   },
   {
+    first: rows.PROCESS_FILE_BASE,
+    words: rows.ProcessFile.WORDS,
+    count: rows.MAX_PROCESS_FILES,
+    state: rows.ProcessFile.Life,
+  },
+  {
     first: rows.EPOLL_BASE,
     words: rows.Epoll.WORDS,
     count: rows.MAX_EPOLLS,

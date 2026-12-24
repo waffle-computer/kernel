@@ -8,7 +8,7 @@
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
-use crate::{epoll, events, notices, signal_files, sockets, timers};
+use crate::{epoll, events, notices, process_files, signal_files, sockets, timers};
 use abi::layout::Errno;
 use abi::questions::{Ready, Want};
 use abi::times::Moment;
@@ -178,6 +178,7 @@ fn readiness_of(
         }
         Behind::Socket => sockets::readiness(locked, row.socket().get(), want),
         Behind::Watching => reads.only_if(notices::can_read(row.inotify().get())),
+        Behind::Process => process_files::readiness(row.process().get(), reads),
         Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }
@@ -210,6 +211,7 @@ pub fn lists_of(locked: Locked, file: FileId, want: Want) -> Result<Lists, Unsai
         Behind::Epoll => only(row.epoll().get().row().wait()),
         Behind::Socket => sockets::lists_of(locked, row.socket().get(), want),
         Behind::Watching => only(row.inotify().get().row().wait()),
+        Behind::Process => only(row.process().get().row().wait()),
         Behind::Elsewhere => return Err(Unsaid::Elsewhere),
     })
 }

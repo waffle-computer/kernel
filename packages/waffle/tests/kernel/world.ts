@@ -435,6 +435,13 @@ const FEATURES = [
     count: features.MAX_INOTIFY,
     state: features.Inotify.State,
   },
+  {
+    name: "process file",
+    first: features.PROCESS_FILE_BASE,
+    words: features.ProcessFile.WORDS,
+    count: features.MAX_PROCESS_FILES,
+    state: features.ProcessFile.Life,
+  },
 ] as const
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
 const IDLE_INODE = [
@@ -599,7 +606,14 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       of: "kernel",
       from: features.WATCHING_BASE,
       rows: 1,
-      words: PROC_BASE - features.WATCHING_BASE,
+      words: features.PROCESS_FILE_BASE - features.WATCHING_BASE,
+    },
+    {
+      name: "after the process files",
+      of: "kernel",
+      from: features.PROCESS_FILES_OPEN,
+      rows: 1,
+      words: PROC_BASE - features.PROCESS_FILES_OPEN,
     },
     {
       name: "watch on a file",

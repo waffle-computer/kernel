@@ -94,6 +94,7 @@ const IMPORTS = {
   inotify: ["runtime_fs", "inotify_init1", "i"],
   observe: ["runtime_fs", "inotify_add_watch", "iiii"],
   forget: ["runtime_fs", "inotify_rm_watch", "ii"],
+  follow: [PROC, "pidfd_open", "ii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
@@ -114,6 +115,7 @@ const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
   "inotify",
   "observe",
   "forget",
+  "follow",
 ])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
@@ -580,12 +582,12 @@ export type Given = (
   args: readonly number[],
   put?: (view: DataView) => void,
 ) => Step
-/** `eventfd`, `timerfd`, `signalfd`, `epoll` and `inotify`. */
-function eventStep(dice: Dice, fd: number, given: Given): Step {
+/** `eventfd`, `timerfd`, `signalfd`, `pidfd_open`, `epoll` and `inotify`. */
+function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
   const MOST_EVENTS = 8
   const flags = dice.of([0, 0, Flag.CLOEXEC, Flag.NONBLOCK])
   const epoll = dice.below(9)
-  switch (dice.below(15)) {
+  switch (dice.below(16)) {
     case 0:
       return given("eventfd", `${flags}`, [dice.below(3), flags | dice.of([0, Flag.SEMAPHORE])])
     case 1:
@@ -631,6 +633,8 @@ function eventStep(dice: Dice, fd: number, given: Given): Step {
     case 10:
     case 11:
       return watchStep(dice, given, PATH)
+    case 12:
+      return given("follow", `${pid} ${flags}`, [pid, flags & Flag.NONBLOCK])
     default: {
       const time = dice.rarely(2) ? 0 : -1
       return given("news", `${epoll} ${time}`, [
@@ -844,7 +848,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       }
     }
     default:
-      return eventStep(dice, fd, given)
+      return eventStep(dice, fd, pidOf(dice.of(Array.from(side.runners.values()))), given)
   }
 }
 

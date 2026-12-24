@@ -1,5 +1,5 @@
 /** The calls of `eventfd`, `timerfd`, `signalfd` and `epoll` for `stopped.ts`, which ends the Worker at each of their steps. */
-import { Clock } from "../../../kernel/abi/wire.ts"
+import { Clock, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
@@ -12,6 +12,7 @@ import { F, P, Signal } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { childOf, thread } from "./findings.ts"
+import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 
 /** Long over on the clock of the timers, and so far away that no test gets there. */
@@ -63,6 +64,16 @@ export function watchAll(h: Hand, count: number): EventProgram {
   works(program.epoll())
   for (const fd of [FIRST, ...files]) works(program.watch(ALL, fd))
   return program
+}
+/** Two descriptors stand for a child, and an `epoll` hears of each change of one. Somebody waits for either. This is its row. */
+export function followed(h: Hand): number {
+  const child = childOf(h, h.task)
+  const program = programOf(h)
+  works(program.pidfd(child.pid), program.pidfd(child.pid), program.epoll())
+  works(program.watch(THIRD, SECOND, Ready.In | EDGE))
+  sleeps(programOf(h, true).poll(toRead(FIRST)))
+  sleeps(programOf(h, true).wait(THIRD, -1))
+  return child.slot
 }
 function holdBack(h: Hand, signal: Signal): void {
   h.world.kernel.changeMask(h.task.slot, MaskChange.Block, 1 << signal)
@@ -265,6 +276,24 @@ export const eventStops: Readonly<Record<string, Stop>> = {
       h.task.threaded = true
     },
     call: (h) => sleeps(programOf(h).wait(ALL, -1)),
+  },
+
+  // Processes
+
+  "make a descriptor of a process": { call: (h) => works(programOf(h).pidfd(h.task.pid)) },
+  "close one of two descriptors of a process": {
+    prepare: (h) => works(programOf(h).pidfd(h.task.pid), programOf(h).pidfd(h.task.pid)),
+    call: (h) => works(programOf(h).close(FIRST)),
+  },
+  "collect a child that descriptors stand for": {
+    prepare: (h) => {
+      h.world.kernel.end(followed(h), 0)
+      const program = programOf(h)
+      works(program.wait(THIRD, 0))
+      sleeps(programOf(h, true).wait(THIRD, -1))
+    },
+    call: (h) => works(programOf(h).waitid(WaitId.ALL, 0, WaitOption.EXITED)),
+    wakes: true,
   },
 
   // The end of a file

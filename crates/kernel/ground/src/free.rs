@@ -1,15 +1,15 @@
 //! Free rows. Nobody looks at what is in one, but for the word that says that it is free. So whoever takes one writes down only
 //! that word: an undo makes the row free again, and what was filled in doesn't matter then.
-use crate::abi::layout::{FileKind, InotifyState, ProcessState, SocketState};
+use crate::abi::layout::{FileKind, InotifyState, Life, ProcessState, SocketState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::change::Change;
 use crate::ids::{
     EntryId, EpollId, EventId, FileId, FileWatchId, HandleId, InodeId, InotifyId, PipeId,
-    SignalFileId, Slot, SocketId, TimerId, WatchId,
+    ProcessFileId, SignalFileId, Slot, SocketId, TimerId, WatchId,
 };
 use crate::lock::Quiet;
-use crate::tables::events::{Epoll, Event, SignalFile, Timer, Watch};
+use crate::tables::events::{Epoll, Event, ProcessFile, SignalFile, Timer, Watch};
 use crate::tables::files::{File, Pipe};
 use crate::tables::notices::{FileWatch, Inotify};
 use crate::tables::processes::Process;
@@ -49,6 +49,7 @@ tables! {
     EventId: Event;
     TimerId: Timer;
     SignalFileId: SignalFile;
+    ProcessFileId: ProcessFile;
     EpollId: Epoll;
     WatchId: Watch;
     InotifyId: Inotify;
@@ -127,6 +128,19 @@ impl HasState for InotifyId {
     #[inline(always)]
     fn is_free(self) -> bool {
         self.row().state().is(InotifyState::Free)
+    }
+}
+impl HasState for ProcessFileId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().life().is(Life::None)
+    }
+}
+impl Fresh<ProcessFileId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_used().clear();
     }
 }
 impl Fresh<InotifyId> {

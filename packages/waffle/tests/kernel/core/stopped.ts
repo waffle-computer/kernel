@@ -42,7 +42,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { toRead, toWrite } from "./polling.ts"
-import { eventStops, watchAll } from "./event-stops.ts"
+import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets.ts"
 import { joinApp, pipe, poll, read, wait, waits, write } from "./programs.ts"
@@ -463,6 +463,12 @@ const ends: Readonly<Record<string, End>> = {
       pipe(h)
       write(h, 3, 60_000)
     },
+  },
+  "exit of one that descriptors stand for": {
+    prepare: (h) => {
+      LAST.at = followed(h)
+    },
+    slot: () => LAST.at,
   },
   "exit with open files": {
     prepare: (h) => {

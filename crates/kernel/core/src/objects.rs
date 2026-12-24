@@ -1,15 +1,16 @@
-//! `eventfd`, `timerfd_create`, `signalfd`, `epoll_create1` and `inotify_init1`: a new object, and the descriptor that leads to it.
+//! `eventfd`, `timerfd_create`, `signalfd`, `epoll_create1`, `inotify_init1` and `pidfd_open`: a new object, and the descriptor that leads to it.
 use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
-use crate::{epoll, events, notices, signal_files, timers};
+use crate::{epoll, events, notices, process_files, signal_files, timers};
 use abi::layout::{Errno, FileKind, access, fd_flag, object_flag};
 use abi::{Answer, Numbered, Refusal};
 use ground::ids::Fd;
 use ground::lock::{self, Locked};
 use ground::tables::files::{File, FileFlags};
+use ground::tables::processes::Pid;
 
 /// The descriptor of a new object. What `about` says depends on the kind: the number that an `eventfd` begins with, the clock of
-/// a timer, or the signals of a `signalfd`.
+/// a timer, the signals of a `signalfd`, or the number of a process.
 #[unsafe(no_mangle)]
 pub extern "C" fn make(caller: u32, kind: i32, about: u32, flags: i32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -60,6 +61,10 @@ fn make_object(
             allowed = access::READ;
             notices::make(locked)?.index()
         }
+        FileKind::Process => {
+            knows(object_flag::NONBLOCK)?;
+            process_files::make(locked, Pid(about as i32))?.index()
+        }
         _ => return Err(Refusal::NotHere),
     };
     let nonblocking = if flags & object_flag::NONBLOCK != 0 {
@@ -71,5 +76,7 @@ fn make_object(
     let file = new_file(locked, me, kind, flags_of_file, |file| {
         locked.fill(file.field(File::target), target);
     })?;
-    Ok(bind(locked, me, file, flags & object_flag::CLOEXEC != 0)?)
+    // As on Linux, the program that an `exec` starts never gets what stands for a process.
+    let closes = flags & object_flag::CLOEXEC != 0 || matches!(kind, FileKind::Process);
+    Ok(bind(locked, me, file, closes)?)
 }

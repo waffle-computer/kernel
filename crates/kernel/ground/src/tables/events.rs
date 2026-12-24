@@ -1,16 +1,17 @@
 //! What programs wait for like files: `eventfd`, `timerfd`, `signalfd` and `epoll`. The first word of each row says whether
 //! somebody has it.
 use crate::abi::layout::{
-    access, epoll, epoll_bit, event, feature, link, ready, signal_file, timer, watch, wire,
+    Life, access, epoll, epoll_bit, event, feature, link, process_file, ready, signal_file, timer,
+    watch, wire,
 };
 use crate::abi::questions::{Ready, Want};
 use crate::abi::times::Milliseconds;
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EpollId, EventId, FileId, SignalFileId, TimerId, WatchId};
+use crate::ids::{EpollId, EventId, FileId, ProcessFileId, SignalFileId, TimerId, WatchId};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::files::WaitList;
-use crate::tables::processes::SignalSet;
+use crate::tables::processes::{Pid, SignalSet};
 use crate::word::{OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
@@ -270,6 +271,31 @@ impl SignalFileId {
     }
 }
 
+// `pidfd_open`
+
+row! {
+    /// A process, whatever becomes of its number.
+    ProcessFile at process_file, process_file::WORDS, aligned 4 {
+        /// What this file has heard of the process. The process itself says it, when it ends.
+        life: Word<Life> = LIFE;
+        pid: Word<Pid> = PID;
+        wait: WaitList = WAIT;
+    }
+}
+impl ProcessFileId {
+    #[inline(always)]
+    pub fn row(self) -> &'static ProcessFile {
+        // SAFETY: every memory has `MAX_PROCESS_FILES` rows there, and the number of such a file is below that.
+        unsafe { row_at(feature::PROCESS_FILE_BASE as u32 * WORD, self.index()) }
+    }
+}
+/// How many files stand for a process.
+#[inline(always)]
+pub fn process_files_open() -> &'static Word<u32> {
+    // SAFETY: every memory has this word there.
+    unsafe { row_at(feature::PROCESS_FILES_OPEN as u32 * WORD, 0) }
+}
+
 // Free rows
 
 macro_rules! all_but_used {
@@ -287,5 +313,6 @@ all_but_used! {
     Event: event;
     Timer: timer;
     SignalFile: signal_file;
+    ProcessFile: process_file;
     Epoll: epoll;
 }

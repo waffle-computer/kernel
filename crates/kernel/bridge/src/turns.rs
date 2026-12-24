@@ -161,6 +161,7 @@ pub enum Call {
     InotifyInit = 23,
     InotifyAddWatch = 24,
     InotifyRmWatch = 25,
+    PidfdOpen = 26,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

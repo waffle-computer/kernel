@@ -819,6 +819,47 @@ const cases: readonly Case[] = sent.concat([
     ),
     fails: { new: "sockets can't carry descriptors yet" },
   },
+  // Descriptors that stand for a process
+  {
+    name: "a descriptor of a process says that it has ended, and then that it is gone",
+    script: "process-files life",
+    out: lines(
+      "it runs: nothing",
+      "read EINVAL, write EINVAL",
+      "it ends: in",
+      "exited with 3",
+      "then: in and hup",
+      "again: ESRCH",
+      "this one: nothing",
+    ),
+  },
+  {
+    name: "pidfd_open refuses what is no process, and flags that it doesn't know",
+    script: "process-files refused",
+    out: lines("process 0: EINVAL", "process -1: EINVAL", "another flag: EINVAL"),
+  },
+  {
+    name: "one epoll waits for the ends of several children",
+    script: "process-files many",
+    out: lines(
+      "1: child 4 exited with 5",
+      "1: child 3 exited with 4",
+      "1: child 2 exited with 3",
+      "1: child 1 exited with 2",
+      "1: child 0 exited with 1",
+      "nothing is left: 0",
+    ),
+  },
+  {
+    name: "a process waits for the end of one that isn't its child",
+    script: "process-files sister",
+    out: lines("the sister: exited with 7"),
+  },
+  {
+    name: "a descriptor of a process ends with an exec",
+    script: "process-files after-exec",
+    out: lines("it is EBADF"),
+  },
   // Timers
   {
     name: "a sleep ends in time although a stop came between",

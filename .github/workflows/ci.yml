@@ -1633,6 +1633,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/epolls.ts
           bun packages/waffle/tests/kernel/core/events.ts
           bun packages/waffle/tests/kernel/core/watched.ts
+          bun packages/waffle/tests/kernel/core/process-files.ts
       # Each test leaves in a folder which lines of the core it came to. The last one names every line that changes the tables
       # and that none of them came to.
       - name: Test the same on the build with checks, stop it at each store, and name the stores without a test
@@ -1650,6 +1651,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/epolls.ts
           bun packages/waffle/tests/kernel/core/events.ts
           bun packages/waffle/tests/kernel/core/watched.ts
+          bun packages/waffle/tests/kernel/core/process-files.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
           bun packages/waffle/tests/kernel/core/listed.ts

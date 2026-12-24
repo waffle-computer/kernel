@@ -10,6 +10,7 @@ import type { Task } from "../combined/task.ts"
 import { Ctl, Epolls } from "./kernel/epoll.ts"
 import { Events, SignalFiles, takeSignal, TimerClock, Timers, type TimerSetting } from "./kernel/events.ts"
 import { Kind } from "./kernel/kinds.ts"
+import { ProcessFiles } from "./kernel/process-files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 
 /** How `eventfd`, `timerfd_create`, `signalfd` and `epoll_create1` make a descriptor. */
@@ -49,8 +50,9 @@ export interface EventTables {
   readonly timers: Timers
   readonly signals: SignalFiles
   readonly epolls: Epolls
+  readonly processes: ProcessFiles
 }
-export const eventTables = (kernel: Kernel): EventTables => ({ events: new Events(kernel), timers: new Timers(kernel), signals: new SignalFiles(kernel), epolls: new Epolls(kernel) })
+export const eventTables = (kernel: Kernel): EventTables => ({ events: new Events(kernel), timers: new Timers(kernel), signals: new SignalFiles(kernel), epolls: new Epolls(kernel), processes: new ProcessFiles(kernel) })
 
 export function addEventCalls(calls: CombinedCalls, { events, timers, signals }: EventTables): void {
   calls.added[Kind.EVENT] = {
@@ -64,7 +66,7 @@ export function addEventCalls(calls: CombinedCalls, { events, timers, signals }:
     write: () => -EINVAL,
   }
   calls.added[Kind.SIGNAL] = { type: FT_UNKNOWN, read: (p, file, into, nonblock) => signals.read(p.slot, file, nonblock, into), write: () => -EINVAL }
-  calls.added[Kind.EPOLL] = { type: FT_UNKNOWN, read: () => -EINVAL, write: () => -EINVAL }
+  for (const kind of [Kind.EPOLL, Kind.PROCESS]) calls.added[kind] = { type: FT_UNKNOWN, read: () => -EINVAL, write: () => -EINVAL }
 }
 
 /** Milliseconds, or -1 when it is no time. */
@@ -80,7 +82,7 @@ function writeSpec(view: DataView, at: number, ms: number): void {
   view.setInt32(at + 12, 0, true)
 }
 
-export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, { events, timers, signals, epolls }: EventTables): Record<string, AddedImport> {
+export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, { events, timers, signals, epolls, processes }: EventTables): Record<string, AddedImport> {
   const { kernel } = calls
   const setting: TimerSetting = { left: 0, period: 0 }
   /** The open file behind a descriptor, if it is of this kind. */
@@ -221,6 +223,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       signals.change(file, bits)
       return fd
     },
+    "runtime_proc.pidfd_open": (pid: number, flags: number) => (flags & ~Flag.NONBLOCK ? -EINVAL : processes.create(seat.proc.home, pid, flags !== 0)),
     "runtime_proc.epoll_create1": (flags: number) => (flags & ~Flag.CLOEXEC ? -EINVAL : epolls.create(seat.proc.home, (flags & Flag.CLOEXEC) !== 0)),
     "runtime_proc.epoll_ctl": (epoll: number, op: number, fd: number, event: number) => {
       event >>>= 0

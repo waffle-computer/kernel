@@ -80,6 +80,8 @@ import {
   WOULD_BLOCK,
 } from "./layout.ts"
 import type { KernelLayout } from "./memory.ts"
+import { tellOfLife } from "./process-files.ts"
+import { Life } from "../../terminals/kernel/rows.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
 const WORD_BITS = 32
@@ -805,6 +807,7 @@ export class Kernel {
   private vacate(slot: number): void {
     const { words } = this
     this.set(rowOf(slot) + P.State, ProcState.Free)
+    if (words[rowOf(slot) + P.Home] === slot) tellOfLife(this, words[rowOf(slot) + P.Pid]!, Life.Gone)
     if (words[G.Over]) this.wakes.push(G.OverWake)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
@@ -1368,7 +1371,10 @@ export class Kernel {
     this.set(row + P.Worker, NONE)
     const unwanted = words[parentRow + P.NoChildWait] !== 0 || (words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0
     if (unwanted) this.vacate(slot)
-    else this.set(row + P.State, ProcState.Zombie)
+    else {
+      this.set(row + P.State, ProcState.Zombie)
+      tellOfLife(this, words[row + P.Pid]!, Life.Ended)
+    }
     this.sendLocked(parent, Signal.CHLD)
     this.wakeThreads(parent)
   }

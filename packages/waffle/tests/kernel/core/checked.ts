@@ -32,6 +32,7 @@ export const CALLS = [
   "inotify_init1",
   "inotify_add_watch",
   "inotify_rm_watch",
+  "pidfd_open",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

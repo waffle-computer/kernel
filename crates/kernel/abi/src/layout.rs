@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 2058788288;
+pub const VERSION: i32 = -1208400880;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -261,6 +261,7 @@ crate::numbered! { FileKind
     Epoll = 22,
     Fifo = 23,
     Inotify = 24,
+    Process = 25,
 }
 pub mod access {
     pub const READ: i32 = 1;
@@ -937,6 +938,12 @@ pub mod app {
     pub const BEGINS: u32 = 12;
     pub const WORDS: u32 = 64;
 }
+pub mod process_file {
+    pub const LIFE: u32 = 0;
+    pub const PID: u32 = 4;
+    pub const WAIT: u32 = 8;
+    pub const WORDS: u32 = 140;
+}
 crate::numbered! { SocketState
     Free = 0,
     New = 1,
@@ -986,6 +993,12 @@ crate::numbered! { InotifyState
     Descriptor = 1,
     Page = 2,
 }
+crate::numbered! { Life
+    None = 0,
+    Runs = 1,
+    Ended = 2,
+    Gone = 3,
+}
 pub mod feature {
     pub const APP_BASE: i32 = 332880;
     pub const EPOLL_BASE: i32 = 205040;
@@ -1005,12 +1018,15 @@ pub mod feature {
     pub const MAX_FIFOS: i32 = 32;
     pub const MAX_INOTIFY: i32 = 64;
     pub const MAX_LOCKS: i32 = 512;
+    pub const MAX_PROCESS_FILES: i32 = 64;
     pub const MAX_SIGNAL_FILES: i32 = 64;
     pub const MAX_SOCKETS: i32 = 1024;
     pub const MAX_TIMERS: i32 = 64;
     pub const MAX_WATCHES: i32 = 2048;
     pub const MAX_WATCH_BLOCKS: i32 = 8;
     pub const NETWORK_BASE: i32 = 332867;
+    pub const PROCESS_FILES_OPEN: i32 = 339216;
+    pub const PROCESS_FILE_BASE: i32 = 336976;
     pub const SIGNAL_BASE: i32 = 202800;
     pub const SOCKET_BASE: i32 = 238192;
     pub const TIMER_BASE: i32 = 200240;
@@ -1026,19 +1042,19 @@ pub mod region {
     pub const MAX_PROCESS_TIMERS: i32 = 128;
     pub const MAX_QUEUED_SIGNALS: i32 = 512;
     pub const MAX_SEMAPHORES: i32 = 256;
-    pub const MEMORY_MAP_BASE: i32 = 365648;
+    pub const MEMORY_MAP_BASE: i32 = 367904;
     pub const MEMORY_MAP_WORDS: i32 = 16;
-    pub const MEMORY_OBJECT_BASE: i32 = 349264;
+    pub const MEMORY_OBJECT_BASE: i32 = 351520;
     pub const MEMORY_OBJECT_WORDS: i32 = 16;
-    pub const PORT_BASE: i32 = 388176;
+    pub const PORT_BASE: i32 = 390432;
     pub const PORT_WORDS: i32 = 8;
-    pub const PROCESS_TIMER_BASE: i32 = 386128;
+    pub const PROCESS_TIMER_BASE: i32 = 388384;
     pub const PROCESS_TIMER_WORDS: i32 = 16;
-    pub const QUEUED_SIGNAL_BASE: i32 = 382032;
+    pub const QUEUED_SIGNAL_BASE: i32 = 384288;
     pub const QUEUED_SIGNAL_WORDS: i32 = 8;
-    pub const SEMAPHORE_BASE: i32 = 336976;
+    pub const SEMAPHORE_BASE: i32 = 339232;
     pub const SEMAPHORE_WORDS: i32 = 48;
-    pub const UNUSED_BASE: i32 = 390224;
+    pub const UNUSED_BASE: i32 = 392480;
 }
 crate::numbered! { Device
     Null = 259,

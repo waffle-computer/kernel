@@ -21,6 +21,7 @@ const EVENTFUL = [
   "timerfd_gettime",
   "signalfd",
   "sigtimedwait",
+  "pidfd_open",
   "epoll_create1",
   "epoll_ctl",
   "epoll_pwait",

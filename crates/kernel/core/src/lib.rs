@@ -19,6 +19,7 @@ mod objects;
 mod path;
 mod pipes;
 mod polls;
+mod process_files;
 mod processes;
 mod reads;
 mod ready;
