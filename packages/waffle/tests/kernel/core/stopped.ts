@@ -14,6 +14,7 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import {
@@ -29,7 +30,6 @@ import {
   BLOCK_BYTES,
   Device,
   Disposition,
-  F,
   G,
   Head,
   Job,
@@ -88,6 +88,7 @@ import {
   write,
 } from "./programs.ts"
 import { HOST_STOPS } from "./stopped-hosts.ts"
+import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -129,7 +130,7 @@ function locksAll(h: Hand, fd: number): void {
   const { files, kernel, seat } = h.world
   const { slot } = seat.proc
   const file = kernel.file(slot, fd)
-  const inode = files.inoOf(kernel.fileWord(file, F.Target))
+  const inode = files.inoOf(kernel.handleOf(file))
   for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
     const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
     if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
@@ -900,9 +901,13 @@ const ends: Readonly<Record<string, End>> = {
     },
     call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
   },
-  "copy a file onto one that has locks and a watch, and be lost": {
+  // Of all files with a name only a FIFO can be watched.
+  "copy a file onto a FIFO that has locks and a watch, and be lost": {
     prepare: (h) => {
-      h.open("/open/a")
+      const { files } = h.world
+      addFifos(h.world)
+      files.waited(files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0))
+      h.open("/open/fifo", { write: true })
       h.open("/etc")
       locksAll(h, 0)
       const watching = new Watching(h)
@@ -1113,6 +1118,7 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
+  addFifos(judge)
   epollsOf(judge.kernel)
   let left = Infinity
   const relics: Tables[] = []
@@ -1126,6 +1132,7 @@ async function tryEnd(
     left = Infinity
     relics.length = 0
     const doomed = newWorker(memory, at, WORKER, tasks, step)
+    addFifos(doomed)
     epollsOf(doomed.kernel)
     left = steps
     try {

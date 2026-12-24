@@ -2535,8 +2535,8 @@ export class Kernel {
     if (!exact) return this.bind(slot, target, file, flags)
     if (target === fd) return -Errno.INVAL
     this.addRef(file)
-    if (this.fdWord(slot, target) !== 0) this.closeLocked(slot, target)
-    this.setFd(slot, target, (file + 1) | flags)
+    if (this.fdWord(slot, target) === 0) this.setFd(slot, target, (file + 1) | flags)
+    else this.closeLocked(slot, target, (file + 1) | flags)
     return target
   }
 
@@ -2601,11 +2601,17 @@ export class Kernel {
     return 0
   }
 
-  private closeLocked(slot: number, fd: number): void {
-    const at = PROC_BASE + slot * P.WORDS + P.Fds + fd
+  /** `next` is in its place from the first step on. Until the file loses its holder, the row says that it is still to be closed. */
+  private closeLocked(slot: number, fd: number, next = 0): void {
+    const row = rowOf(slot)
+    const at = row + P.Fds + fd
     const file = (this.words[at]! & FD_FILE) - 1
-    this.set(at, 0)
-    if (this.words[G.Locks] !== 0) this.locks!.descriptorClosed(slot, file, this.inodeOf(file))
+    this.set(at, next)
+    if (this.words[G.Locks] !== 0) {
+      this.set(row + P.Closing, file + 1)
+      this.locks!.descriptorClosed(slot, file, this.inodeOf(file))
+      this.set(row + P.Closing, 0)
+    }
     this.dropFile(file)
   }
   /** The handle in the file store, or 0 for what is not there. */

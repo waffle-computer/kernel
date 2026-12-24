@@ -306,6 +306,7 @@ function replaced(p: Program, more: () => void = () => {}, only = NONE): void {
 const goesOn = (p: Program): void => p.kernel.end(p.task.slot, p.kernel.exitOf(p.task.slot))
 const EXEC: Cases = {
   "begin a program": {
+    isInPieces: true,
     prepare: (p) => {
       files(p)
       for (const signal of [Signal.INT, Signal.CHLD]) isOwn(p, signal, SignalMode.HANDLE)
@@ -362,16 +363,23 @@ const EXEC: Cases = {
     },
     call: (p) => p.kernel.replace(p.task.slot, START, NEXT),
   },
-  "the last thread leaves for the next program": { prepare: replaced, call: goesOn },
+  "the last thread leaves for the next program": {
+    isInPieces: true,
+    prepare: replaced,
+    call: goesOn,
+  },
   "the last thread leaves for a program that somebody can start": {
+    isInPieces: true,
     prepare: (p) => replaced(p, () => comes(p, Job.Exec)),
     call: goesOn,
   },
   "the last thread leaves for a program that one Worker can start": {
+    isInPieces: true,
     prepare: (p) => replaced(p, undefined, OTHER),
     call: goesOn,
   },
   "the last thread leaves for a program that gets signals": {
+    isInPieces: true,
     prepare: (p) => {
       replaced(p, () => {
         mask(p, MaskChange.Block, Signal.INT)
@@ -383,6 +391,7 @@ const EXEC: Cases = {
     call: goesOn,
   },
   "the last thread leaves for a program that was ended before": {
+    isInPieces: true,
     prepare: (p) => {
       replaced(p)
       p.kernel.kill(p.task.pid, Signal.TERM)

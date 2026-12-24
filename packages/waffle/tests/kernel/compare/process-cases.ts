@@ -245,6 +245,7 @@ const KILLS: Cases = {
     call: send(Signal.TERM),
   },
   "end a program whose last thread has not begun": {
+    isInPieces: true,
     prepare: (p) => almostOver(p),
     call: send(Signal.TERM),
   },
