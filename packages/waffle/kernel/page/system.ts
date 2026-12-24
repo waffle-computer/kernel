@@ -8,6 +8,8 @@ import {
   DISK_OWNER,
   G,
   HOME,
+  LANES,
+  NO_BIRTH,
   NONE,
   PAGE_OWNER,
   type KernelLayout,
@@ -23,7 +25,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
-import { LANES, Runners } from "../lane/runners.ts"
+import { Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
@@ -167,8 +169,6 @@ export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwa
 /** What a memory of a program with threads may grow to. The released programs ask for that. */
 const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
-/** No start of a Worker, see `W.Birth`. */
-const NO_BIRTH = 0
 
 async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
   const { programs } = (await load(fetchJson, "/programs/manifest.json")) as {
@@ -429,10 +429,11 @@ export class System {
       memories: this.memories,
       bell: this.bell,
     }
-    if (number === LANES) this.runners!.begin(worker, setup)
-    else this.send(remote, { setup })
     let isReady = false
     try {
+      // Without memory for the message this throws.
+      if (number === LANES) this.runners!.begin(worker, setup)
+      else this.send(remote, { setup })
       isReady = await this.whenReady(remote, limit)
       if (isReady) {
         remote.works = this.remotes.get(number) === remote
@@ -485,7 +486,10 @@ export class System {
   private drop(remote: Remote): void {
     remote.worker.terminate()
     this.forkTool.forget(remote.worker)
-    if (this.remotes.get(remote.number) === remote) this.remotes.delete(remote.number)
+    if (this.remotes.get(remote.number) !== remote) return
+    this.remotes.delete(remote.number)
+    // Programs no longer wait for it.
+    this.kernel.allow(remote.number, NO_BIRTH)
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
@@ -743,25 +747,31 @@ export class System {
   }
   /** Ends all that could still change something. Answers whether everything is saved after that. */
   private async saveLast(): Promise<boolean> {
-    const { kernel, undertaker, remotes } = this
+    const { kernel, undertaker } = this
     this.stopped = undertaker.isOver = true
     this.pending.stop()
     this.ended.abort()
     // Else `watch` finds out with its next look, and has a timer until then.
     Atomics.notify(kernel.words, G.Demand)
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
-    const isWhole =
-      (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
-    // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
-    this.isCutShort = !isWhole
-    for (const { worker, number, settle } of remotes.values()) {
+    let isWhole = false
+    try {
+      isWhole = (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
+    } finally {
+      // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
+      this.isCutShort = !isWhole
+      this.endWorkers()
+    }
+    return isWhole && (await this.closeVolume())
+  }
+  private endWorkers(): void {
+    for (const { worker, number, settle } of this.remotes.values()) {
       worker.terminate()
       settle(true)
       this.forkTool.forget(worker)
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()
-    return isWhole && (await this.closeVolume())
   }
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {
@@ -806,7 +816,8 @@ async function endMemory(
   names: Iterable<string>,
 ): Promise<void> {
   if (!counted) return
-  await Promise.all(Array.from(names, (name) => whenReleased(locks, name)))
+  // Where the browser refuses these locks, no Worker has got one either.
+  await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end()
 }
 interface OpenFiles {
