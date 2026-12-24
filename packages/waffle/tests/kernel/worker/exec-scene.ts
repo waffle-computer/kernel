@@ -14,6 +14,7 @@ import {
   PAGE_OWNER,
   ProcState,
   SharedStore,
+  begin as beginSystem,
   kernelLayout,
   newMemory,
   signaled,
@@ -36,10 +37,20 @@ export interface Thread {
   readonly kernel: Kernel
 }
 
-/** A process with three threads, each in a Worker of its own. */
+const at = kernelLayout({ pages: 256, processes: 64 })
+/**
+ * Every scene of a file is in this memory, so a new one ends the one before it. It has 14 MB, and a test that ends a Worker at
+ * each of its steps makes a scene for every step. A memory for each would be gigabytes of garbage.
+ */
+const memory = newMemory(at)
+const allWords = new Int32Array(memory)
+/** The tables as an ended Worker left them, see `endedAt`. */
+const wordsThen = new Int32Array(allWords.length)
+
+/** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
-  const at = kernelLayout({ pages: 256, processes: 64 })
-  const memory = newMemory(at)
+  allWords.fill(0)
+  beginSystem(memory)
   SharedStore.format(memory, at, false)
   const page = new Kernel(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
@@ -187,10 +198,11 @@ class Ended extends Error {}
 /** A Worker is ended at one step of what it does. False when it was through before. */
 export function endedAt({ words }: Kernel, worker: Kernel, step: number, act: () => void): boolean {
   let left = step
-  let then: Int32Array | undefined
+  let isEnded = false
   worker.chaos = () => {
     if (--left !== 0) return
-    then = words.slice()
+    isEnded = true
+    wordsThen.set(words)
     throw new Ended()
   }
   try {
@@ -200,7 +212,7 @@ export function endedAt({ words }: Kernel, worker: Kernel, step: number, act: ()
   }
   worker.chaos = undefined
   // It would tidy up after an error. One that is ended doesn't.
-  if (then) words.set(then)
-  return then !== undefined
+  if (isEnded) words.set(wordsThen)
+  return isEnded
 }
 export const WORKERS = { [Who.First]: FIRST, [Who.Second]: SECOND, [Who.Third]: THIRD } as const
