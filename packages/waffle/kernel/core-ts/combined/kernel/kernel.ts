@@ -184,6 +184,8 @@ export interface Handles {
   reap(): void
   /** The same for a page, which may not sleep. */
   reapLater(): Promise<void>
+  /** Frees what a lost Worker has left of files that nobody names or has open any more. */
+  reapLeft(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
 }
@@ -582,7 +584,7 @@ export class Kernel {
       await this.whenTaken(() => this.clearAfter(worker, 0))
       this.wakeEveryone()
     }
-    if (this.handles?.mayReap) await this.handles.reapLater()
+    await this.handles?.reapLeft()
     return { heldLock: undone !== undefined, undone: undone ?? 0 }
   }
   private clearAfter(worker: number, undone: number): void {
