@@ -96,10 +96,10 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
-  fileOf: (id: string) => string,
+  fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
   {
     away,
@@ -114,7 +114,10 @@ export async function bootWith(
 ): Promise<SuspendHost> {
   const openStore = disk ? openNear : openInMemory
   const image = new SystemImage(
-    await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
+    await loadImage(rows, async (id) => {
+      const file = fileOf(id)
+      return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
+    }),
   )
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,

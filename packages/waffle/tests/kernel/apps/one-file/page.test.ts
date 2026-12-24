@@ -1,14 +1,12 @@
 /** Programs that the page loads when somebody wants them. */
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { Pending } from "../../../../kernel/late/pending.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
 import { Errno, Files, newStat, NONE, PAGE_OWNER, ROOT_INO, SOURCE_WORDS } from "../../core.ts"
 import { clear, put } from "./changes.ts"
 import { ending, LOOKED_AT, ONE, OTHER, SYSTEM, TWO } from "./programs.ts"
-import { COMMAND, EXECS, HANG_MS, NOTHING, SPAWNS, useSystem, type World, world } from "./world.ts"
-
-await useSystem(afterAll)
+import { COMMAND, EXECS, HANG_MS, NOTHING, SPAWNS, type World, world } from "./world.ts"
 
 const SYSTEM_BYTES = ending(SYSTEM)
 /** What the page says of a program before it has loaded it. */
