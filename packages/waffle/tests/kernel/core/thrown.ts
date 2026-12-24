@@ -1,11 +1,13 @@
 /**
- * An exception ends a long `read` or `write` of a thread, such as the one of a full stack, and the program catches it. The next
- * calls must not go on in the open file of that one, and not behind what it had moved. In a process of its own:
- * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
+ * Calls that an exception ends. One of the program itself, such as `siglongjmp` throws, leaves a long `write` out of a signal
+ * handler, and the thread goes on: its next calls must not go on in the open file of that one, and not behind what it had moved.
+ * Any other, such as that of a full stack, ends the program, and the next one of the Worker finds nothing of it. In a process of
+ * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { OpenFlag, P, ROOT_INO, THREAD_OVER } from "../core.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { Disposition, OpenFlag, P, ROOT_INO, Signal, type Task, THREAD_OVER } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -21,20 +23,26 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
-const [OWN, FOREIGN, THIRD] = [0x41, 0x53, 0x7a]
+const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
 const { set } = Uint8Array.prototype
-/** From now on the copy of much that comes as number `which` throws, as it does when the stack is full. */
-function cutCopy(which: number): void {
+/** Calls `act` before the second copy of much from now on. A call in Rust makes it between two of its steps, without the lock. */
+function atSecondCopy(act: () => void): void {
   const MUCH = 256
   let copies = 0
   Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
-    if (args[0].length < MUCH || ++copies < which) return set.apply(this, args)
+    if (args[0].length < MUCH || ++copies < 2) return set.apply(this, args)
     Uint8Array.prototype.set = set
-    throw new RangeError("Maximum call stack size exceeded.")
+    act()
+    return set.apply(this, args)
   }
 }
+/** That copy throws, as it does when the stack is full. */
+const cutCopy = (): void =>
+  atSecondCopy(() => {
+    throw new RangeError("Maximum call stack size exceeded.")
+  })
 /** Whether `act` ended with that exception. */
 function isThrown(act: () => void): boolean {
   try {
@@ -52,6 +60,31 @@ const countOf = (program: Program, byte: number): number =>
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
+/** What `siglongjmp` throws. */
+const JUMP = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
+/** Whether `act` ended with that. */
+function isLeft(act: () => void): boolean {
+  try {
+    act()
+    return false
+  } catch (error) {
+    if (error !== JUMP) throw error
+    return true
+  }
+}
+/** Runs `handler` for each signal that comes. */
+function handles(
+  { task: { slot }, world: { kernel } }: Hand,
+  program: Program,
+  handler: () => void,
+): void {
+  kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+  program.place.seat.dispatch = () => {
+    for (const field of [P.Pending, P.Shared]) kernel.setProc(slot, field, 0)
+    handler()
+    return 1
+  }
+}
 /** A process with two threads and the pipe 0 and 1. Answers the row of the other thread. */
 function begin(h: Hand, program: Program): number {
   program.pipe()
@@ -68,24 +101,35 @@ function fileOf(h: Hand, program: Program, byte: number): number {
   program.seekTo(fd, 0)
   return fd
 }
-/**
- * A write of `LONG` bytes to the pipe 1 moves `ROOM` of them, waits, goes on in TypeScript and throws there. The child reads
- * all that was in the pipe.
- */
-function throwAfterWait(f: Findings, h: Hand, writer: Program, reader: Program): void {
+/** Fills the pipe 1 but for `ROOM`, and begins a write of `LONG` bytes to it. When that waits, everything is read and a signal comes. */
+function interrupt(h: Hand, writer: Program, reader: Program, begins = (): void => {}): void {
   writer.list([BUFFER, PIPE_BYTES - ROOM])
   writer.write(1)
   writer.list([BUFFER, LONG])
   writer.onPark = () => {
     reader.list([BUFFER, PIPE_BYTES])
     reader.read(0)
-    cutCopy(1)
+    h.world.kernel.kill(h.task.pid, Signal.INT)
   }
-  f.equal(
-    "the write threw",
-    isThrown(() => void writer.write(1)),
-    true,
+  begins()
+  writer.write(1)
+}
+/** The handler of that signal jumps out of the write, which has moved `ROOM` bytes. */
+function jumpOut(
+  f: Findings,
+  h: Hand,
+  writer: Program,
+  reader: Program,
+  begins?: () => void,
+): void {
+  handles(h, writer, () => {
+    throw JUMP
+  })
+  f.isTrue(
+    "the handler jumped",
+    isLeft(() => interrupt(h, writer, reader, begins)),
   )
+  writer.place.seat.dispatch = undefined
   writer.onPark = () => {
     throw new Error("it waits")
   }
@@ -112,120 +156,155 @@ function writesOn(
   f.isWhole(h)
 }
 
-/** A write of `bytes` throws in its second step, and one of `PARTED` bytes to another pipe goes out in two parts. */
-function throwBeforeParts(f: Findings, bytes: number): void {
+/** In which call a program breaks down, and how. Only Rust copies in such a way that `cutCopy` ends it. */
+interface Broken {
+  readonly needsRust: boolean
+  readonly call: (h: Hand, program: Program, file: number) => void
+}
+const BROKEN: Readonly<Record<string, Broken>> = {
+  "a long read": {
+    needsRust: true,
+    call: (_, program) => {
+      cutCopy()
+      program.read(0)
+    },
+  },
+  "a long write": {
+    needsRust: true,
+    call: (_, program) => {
+      cutCopy()
+      program.write(1)
+    },
+  },
+  "a seek": {
+    needsRust: false,
+    call: ({ world: { files } }, program, file) => {
+      const { seek } = files
+      files.seek = () => {
+        files.seek = seek
+        throw new RangeError("Maximum call stack size exceeded.")
+      }
+      program.seekTo(file, 1)
+    },
+  },
+}
+/** A process with two threads breaks down in `call`. The host ends it, and another one of this Worker makes its calls. */
+function breakDown(f: Findings, call: Broken["call"]): void {
   const h = new Hand(false)
-  const [writer, reader] = [new Program(h), new Program(h)]
-  begin(h, writer)
-  writer.pipe()
-  reader.by = childOf(h, h.task, WORKER)
-  writer.list([BUFFER, PIPE_BYTES - LITTLE])
-  for (const fd of [1, 3]) f.equal(`${bytes} bytes: the pipe ${fd} is filled`, writer.write(fd), 0)
-  for (const fd of [0, 2]) h.world.calls.setFlags(reader.by, fd, FdFlag.NONBLOCK)
-  const drain = (fd: number): number => {
-    reader.list([BUFFER, PIPE_BYTES])
-    return reader.read(fd) === 0 ? reader.moved! : 0
-  }
-  writer.list([BUFFER, bytes])
-  cutCopy(2)
-  f.equal(
-    `${bytes} bytes: the write threw`,
-    isThrown(() => void writer.write(1)),
-    true,
+  const { kernel } = h.world
+  const [doomed, next] = [new Program(h), new Program(h)]
+  next.pipe()
+  const file = fileOf(h, next, OWN)
+  const victim: Task = childOf(h, h.task, WORKER)
+  const other = thread(h, victim, true)
+  victim.threaded = true
+  doomed.by = victim
+  doomed.list([BUFFER, 40_000])
+  f.equal("the pipe is filled", doomed.write(1), 0)
+  doomed.list([BUFFER, LONG])
+  f.isTrue(
+    "it broke down",
+    isThrown(() => call(h, doomed, file)),
   )
-  f.equal(`${bytes} bytes: what the first pipe got`, drain(0), PIPE_BYTES)
-  let came = 0
-  writer.onPark = () => void (came += drain(2))
-  writer.list([BUFFER, PARTED])
-  f.equal(`${bytes} bytes: the next write`, writer.write(3), 0)
-  f.equal(`${bytes} bytes: its count`, writer.moved, PARTED)
-  f.equal(`${bytes} bytes: what came later into the first pipe`, drain(0), 0)
-  f.equal(`${bytes} bytes: what the other pipe got`, came + drain(2), PIPE_BYTES - LITTLE + PARTED)
-  f.equal(`${bytes} bytes: a file that the thread still keeps`, kept(h), 0)
+  ;(kernel.core as RustCore | undefined)?.abandon()
+  kernel.abandon()
+  f.equal("the lock", kernel.mutex.holder, 0)
+  kernel.end(other, THREAD_OVER)
+  kernel.end(victim.slot, 0)
+  f.isWhole(h)
+  next.fill(0)
+  next.list([BUFFER, LONG])
+  f.equal("a read of the file", next.read(file), 0)
+  f.equal("its count", next.moved, LONG)
+  f.equal("bytes of the file", countOf(next, OWN), LONG)
   f.isWhole(h)
 }
 
+/** Only then does a call in Rust wait while it keeps its file. Otherwise it leaves the wait to TypeScript. */
+const ALONE = "the other thread ends in the middle of a long write"
+
 const cases: Readonly<Record<string, Case>> = {
-  "a read of a pipe threw, the other thread ended, and a read of a file follows"(f) {
+  ...Object.fromEntries(
+    Object.entries(BROKEN).map(([name, { call }]): [string, Case] => [
+      `${name} broke down, and another program follows`,
+      (f) => breakDown(f, call),
+    ]),
+  ),
+  [`${ALONE}: it is left, and a reader hears of the end of its pipe`](f) {
     const h = new Hand(false)
-    const program = new Program(h)
-    const other = begin(h, program)
-    program.fill(FOREIGN)
-    program.list([BUFFER, 40_000])
-    f.equal("the pipe gets", program.write(1) === 0 ? program.moved : 0, 40_000)
-    const fd = fileOf(h, program, OWN)
-    program.list([BUFFER, LONG])
-    cutCopy(2)
-    f.equal(
-      "the read threw",
-      isThrown(() => void program.read(0)),
-      true,
+    const [writer, reader] = [new Program(h), new Program(h)]
+    const other = begin(h, writer)
+    reader.by = childOf(h, h.task, WORKER)
+    jumpOut(f, h, writer, reader, () => atSecondCopy(() => h.world.kernel.end(other, THREAD_OVER)))
+    h.world.kernel.end(reader.by.slot, 0)
+    reader.by = undefined
+    h.world.five.close(1)
+    reader.list([BUFFER, LONG])
+    f.equal("the read", reader.read(0), 0)
+    f.equal("its count", reader.moved, 0)
+    f.isWhole(h)
+  },
+  [`${ALONE}: its handler makes a long write of its own`](f) {
+    const h = new Hand(false)
+    const [writer, reader] = [new Program(h), new Program(h)]
+    const other = begin(h, writer)
+    writer.pipe()
+    reader.by = childOf(h, h.task, WORKER)
+    handles(h, writer, () => {
+      writer.list([BUFFER, LONG])
+      f.equal("the write of the handler", writer.write(3), 0)
+      f.equal("its count", writer.moved, LONG)
+    })
+    interrupt(h, writer, reader, () =>
+      atSecondCopy(() => h.world.kernel.end(other, THREAD_OVER)),
     )
+    f.equal("what the first write says", writer.moved, ROOM)
+    reader.list([BUFFER, PIPE_BYTES])
+    f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
+  },
+  "a write was left, the other thread ended, and a read of a file follows"(f) {
+    const h = new Hand(false)
+    const [program, reader] = [new Program(h), new Program(h)]
+    const other = begin(h, program)
+    const fd = fileOf(h, program, OWN)
+    jumpOut(f, h, program, reader)
     h.world.kernel.end(other, THREAD_OVER)
     f.equal("threads are left", h.world.kernel.hasThreads(h.task.slot), false)
     program.fill(0)
     f.equal("the read of the file", program.read(fd), 0)
     f.equal("its count", program.moved, LONG)
     f.equal("bytes of the file", countOf(program, OWN), LONG)
-    f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
-  "a write to a pipe threw, the other thread ended, and a read of a file follows"(f) {
+  "a write was left, and one that goes out in parts to another pipe follows"(f) {
     const h = new Hand(false)
-    const program = new Program(h)
-    const other = begin(h, program)
-    const fd = fileOf(h, program, OWN)
-    program.list([BUFFER, LONG])
-    cutCopy(2)
-    f.equal(
-      "the write threw",
-      isThrown(() => void program.write(1)),
-      true,
-    )
-    h.world.kernel.end(other, THREAD_OVER)
-    program.fill(0)
-    f.equal("the read of the file", program.read(fd), 0)
-    f.equal("its count", program.moved, LONG)
+    const [writer, reader] = [new Program(h), new Program(h)]
+    begin(h, writer)
+    writer.pipe()
+    jumpOut(f, h, writer, reader)
+    const drain = (fd: number): number => {
+      h.world.calls.setFlags(h.task, fd, FdFlag.NONBLOCK)
+      reader.list([BUFFER, PIPE_BYTES])
+      return reader.read(fd) === 0 ? reader.moved! : 0
+    }
+    writer.list([BUFFER, PIPE_BYTES - LITTLE])
+    f.equal("the other pipe is filled", writer.write(3), 0)
+    let came = 0
+    writer.onPark = () => void (came += drain(2))
+    writer.list([BUFFER, PARTED])
+    f.equal("the next write", writer.write(3), 0)
+    f.equal("its count", writer.moved, PARTED)
+    f.equal("what came later into the first pipe", drain(0), 0)
+    f.equal("what the other pipe got", came + drain(2), PIPE_BYTES - LITTLE + PARTED)
     f.isWhole(h)
   },
-  "a read of a pipe threw, and a read of another pipe follows"(f) {
+  "a write was left, and the thread starts a program from a file"(f) {
     const h = new Hand(false)
-    const program = new Program(h)
+    const [program, reader] = [new Program(h), new Program(h)]
     begin(h, program)
-    program.pipe()
-    program.fill(FOREIGN)
-    program.list([BUFFER, 40_000])
-    program.write(1)
-    program.fill(OWN)
-    program.list([BUFFER, LONG])
-    program.write(3)
-    cutCopy(2)
-    f.equal(
-      "the read threw",
-      isThrown(() => void program.read(0)),
-      true,
-    )
-    program.fill(0)
-    f.equal("the read of the other pipe", program.read(2), 0)
-    f.equal("its count", program.moved, LONG)
-    f.equal("bytes of the other pipe", countOf(program, OWN), LONG)
-    f.equal("a file that the thread still keeps", kept(h), 0)
-    f.isWhole(h)
-  },
-  "a write threw, and one that goes out in parts to another pipe follows"(f) {
-    for (const bytes of [LONG, PARTED]) throwBeforeParts(f, bytes)
-  },
-  "a write threw, and the thread starts a program from a file"(f) {
-    const h = new Hand(false)
-    const program = new Program(h)
-    begin(h, program)
-    program.list([BUFFER, LONG])
-    cutCopy(2)
-    f.equal(
-      "the write threw",
-      isThrown(() => void program.write(1)),
-      true,
-    )
+    jumpOut(f, h, program, reader)
     const { calls, files } = h.world
     calls.actFor(h.task.slot)
     const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
@@ -233,75 +312,44 @@ const cases: Readonly<Record<string, Case>> = {
     files.close(opened)
     f.isWhole(h)
   },
-  "a write threw, and a call with two open directories follows"(f) {
+  "a write was left, and a call with two open directories follows"(f) {
     const h = new Hand(false)
-    const program = new Program(h)
+    const [program, reader] = [new Program(h), new Program(h)]
     begin(h, program)
     const [from, to] = [h.open("/open"), h.open("/open/d")]
-    program.list([BUFFER, LONG])
-    cutCopy(2)
-    f.equal(
-      "the write threw",
-      isThrown(() => void program.write(1)),
-      true,
-    )
+    jumpOut(f, h, program, reader)
     f.equal("the rename", program.rename(from, "a", to, "moved"), 0)
     f.equal("the file in its new place", h.stat("/open/d/moved"), 0)
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
-  "a seek threw, and one in a new file with the same number follows"(f) {
-    const h = new Hand(false)
-    const program = new Program(h)
-    begin(h, program)
-    const { files, five } = h.world
-    const fd = h.open("/open/a", { write: true })
-    const { seek } = files
-    files.seek = () => {
-      files.seek = seek
-      throw new RangeError("Maximum call stack size exceeded.")
-    }
-    f.equal(
-      "the seek threw",
-      isThrown(() => void program.seekTo(fd, 1)),
-      true,
-    )
-    f.equal("a file that the thread still keeps", kept(h), 0)
-    five.close(fd)
-    f.equal("the number of the new file", h.open("/open/b", { write: true }), fd)
-    f.equal("the next seek", program.seekTo(fd, 3), 0)
-    program.list([BUFFER, 5])
-    f.equal("the write", program.write(fd), 0)
-    f.equal("the size of the new file", h.look("/open/b").size, 8)
-    f.isWhole(h)
-  },
-  "a write threw after it had waited, and one to another pipe follows"(f) {
+  "a write was left, and one to another pipe follows"(f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
     begin(h, writer)
     writer.pipe()
     reader.by = childOf(h, h.task, WORKER)
-    throwAfterWait(f, h, writer, reader)
+    jumpOut(f, h, writer, reader)
     writesOn(f, h, writer, reader, [2, 3])
   },
-  "a write threw after it had waited, and one to a new pipe with the same number follows"(f) {
+  "a write was left, and one to a new pipe with the same number follows"(f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
     begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
-    throwAfterWait(f, h, writer, reader)
+    jumpOut(f, h, writer, reader)
     for (const end of [0, 1]) h.world.five.close(end)
     writer.pipe()
     reader.by = childOf(h, h.task, WORKER)
     writesOn(f, h, writer, reader, [0, 1])
   },
-  "a write threw after it had waited, and another process gets the row of its open file"(f) {
+  "a write was left, and another process gets the row of its open file"(f) {
     const h = new Hand(false)
     const { calls, five, kernel, seat, tasks } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
-    throwAfterWait(f, h, writer, reader)
+    jumpOut(f, h, writer, reader)
     kernel.end(reader.by.slot, 0)
     const stale = kernel.file(h.task.slot, 1)
     for (const end of [0, 1]) five.close(end)
@@ -334,29 +382,29 @@ const cases: Readonly<Record<string, Case>> = {
     calls.write = write
     f.equal("bytes in the file of the other process", sizeOf() - before, 0)
   },
-  "a write threw after it had waited, and a short one to a file follows"(f) {
+  "a write was left, and a short one to a file follows"(f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
     begin(h, writer)
     const fd = h.open("/open/a", { write: true })
     reader.by = childOf(h, h.task, WORKER)
-    throwAfterWait(f, h, writer, reader)
+    jumpOut(f, h, writer, reader)
     writer.list([BUFFER, 5])
     f.equal("the write of 5 bytes", `${writer.write(fd)}, ${writer.moved} bytes`, "0, 5 bytes")
     f.isWhole(h)
   },
 }
 
-/** TypeScript copies in another way, so nothing is cut there. And its new pipe takes the free row before anybody else can. */
-const NEEDS_RUST: ReadonlySet<string> = new Set([
-  "a read of a pipe threw, the other thread ended, and a read of a file follows",
-  "a write to a pipe threw, the other thread ended, and a read of a file follows",
-  "a read of a pipe threw, and a read of another pipe follows",
-  "a write threw, and one that goes out in parts to another pipe follows",
-  "a write threw, and the thread starts a program from a file",
-  "a write threw, and a call with two open directories follows",
-  "a write threw after it had waited, and another process gets the row of its open file",
-])
+/** The new pipe of TypeScript takes the free row before anybody else can. */
+const ROW_IS_TAKEN = "a write was left, and another process gets the row of its open file"
+const NEEDS_RUST: ReadonlySet<string> = new Set(
+  Object.keys(cases).filter(
+    (name) =>
+      name === ROW_IS_TAKEN ||
+      name.startsWith(ALONE) ||
+      Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
+  ),
+)
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED

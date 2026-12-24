@@ -1,0 +1,101 @@
+/** Programs that catch whatever comes out of a call, and go on. */
+import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
+import { build, call, constant, DROP, I64, type Import, wide } from "./module.ts"
+
+const WASI = "wasi_snapshot_preview1"
+const PROC = "runtime_proc"
+const imported = (module: string, name: string, ...params: readonly number[]): Import => ({
+  module,
+  name,
+  params,
+  results: [I32],
+})
+const OPEN = imported(WASI, "path_open", I32, I32, I32, I32, I32, I64, I64, I32, I32)
+const CLOSE = imported(WASI, "fd_close", I32)
+const WRITE = imported(WASI, "fd_write", I32, I32, I32, I32)
+const DUP = imported(PROC, "dup", I32)
+const MKDIR = imported(WASI, "path_create_directory", I32, I32, I32)
+const RMDIR = imported(WASI, "path_remove_directory", I32, I32, I32)
+const SPAWN = imported(PROC, "spawn", I32, I32)
+const EXIT: Import = { module: WASI, name: "proc_exit", params: [I32], results: [] }
+
+const CATCH_ALL = 2
+/** What comes out of the code behind it goes to the end of the block around it. */
+const CATCHES_ALL = [Op.TRY_TABLE, VOID, 1, CATCH_ALL, 0]
+/** The ends of that code and of the block, in the loop. */
+const AGAIN = [Op.BR, 2, Op.END, Op.END]
+const ROOT = 3
+const STDOUT = 1
+/** Where the program has a name, a list of one piece, and what a call answers. */
+const [NAME, LIST, OUT] = [0, 16, 32]
+const DEVICE = "dev/null"
+const FRESH = "work/caught"
+const SECOND_NAME = 64
+const PIECE = 128
+const words = (...values: readonly number[]): Uint8Array =>
+  new Uint8Array(Uint32Array.from(values).buffer)
+const text = (value: string): Uint8Array => new TextEncoder().encode(value)
+const ANSWER = constant(OUT).concat(0x28, 2, 0)
+
+/** What a program does over and over. The first of its imports has the number 0. */
+export interface Round {
+  readonly imports: readonly Import[]
+  readonly code: readonly number[]
+}
+const opens = constant(ROOT).concat(
+  constant(0),
+  constant(NAME),
+  constant(DEVICE.length),
+  constant(0),
+  wide(2n),
+  wide(0n),
+  constant(0),
+  constant(OUT),
+)
+const makes = constant(ROOT).concat(constant(SECOND_NAME), constant(FRESH.length))
+/** Calls that a test can cut off at each of their steps. */
+export const ROUNDS: Readonly<Record<string, Round>> = {
+  "opens and closes": {
+    imports: [OPEN, CLOSE],
+    code: opens.concat(call(0), DROP, ANSWER, call(1), DROP),
+  },
+  duplicates: {
+    imports: [DUP, CLOSE],
+    code: constant(ROOT).concat(call(0), call(1), DROP),
+  },
+}
+const REQUEST = 256
+const START = `{"executable":"/usr/bin/dash","argv":["dash"],"env":{},"cwd":"/","exactDescriptors":true,"signalMask":"0","fileActions":[{"kind":"chdir","path":"/tmp"}]}`
+/** Starts a program. Unlike the others, that is a call that can wait. */
+export const STARTS: Round = {
+  imports: [SPAWN],
+  code: constant(REQUEST).concat(constant(START.length), call(0), DROP),
+}
+/** Makes and removes a directory. */
+export const MAKES: Round = {
+  imports: [MKDIR, RMDIR],
+  code: makes.concat(call(0), DROP, makes, call(1), DROP),
+}
+/** The status of a program that has caught something, when it does not go on for ever. */
+export const CAUGHT = 77
+/**
+ * Says `ready`, and then makes the calls of a round until something comes out of one. It catches that, and goes on without
+ * calls `forever`, or ends with `CAUGHT`.
+ */
+export function catching({ imports, code }: Round, forever: boolean): Uint8Array {
+  const own = imports.length
+  const says = constant(STDOUT).concat(constant(LIST), constant(1), constant(OUT), call(own), DROP)
+  const rounds = [Op.LOOP, VOID, Op.BLOCK, VOID].concat(CATCHES_ALL, code, AGAIN)
+  const after = forever ? [Op.LOOP, VOID, Op.BR, 0, Op.END] : constant(CAUGHT).concat(call(own + 1))
+  return build({
+    imports: imports.concat(WRITE, EXIT),
+    functions: [{ export: "_start", code: says.concat(rounds, after, Op.END) }],
+    data: [
+      { at: NAME, bytes: text(DEVICE) },
+      { at: LIST, bytes: words(PIECE, 6) },
+      { at: SECOND_NAME, bytes: text(FRESH) },
+      { at: PIECE, bytes: text("ready\n") },
+      { at: REQUEST, bytes: text(START) },
+    ],
+  })
+}

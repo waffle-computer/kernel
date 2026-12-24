@@ -1,6 +1,6 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -109,7 +109,8 @@ export class Program {
     ) => number
     try {
       return call(...args)
-    } catch (error) {
+    } catch (thrown) {
+      const error = causeOf(place.seat, thrown)
       this.cutOff(place)
       if (error === LEAVE) return Ended.LEFT
       if (error instanceof MustWait) return Ended.WAITS

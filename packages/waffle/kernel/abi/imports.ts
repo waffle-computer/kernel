@@ -24,6 +24,7 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
+import { wrappedWithout } from "./gate.ts"
 import { MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
@@ -182,14 +183,9 @@ const SELDOM_WAIT = new Set([
 ])
 /** Handlers run at once, and the call goes on after them. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
-/** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
-const UNMETERED = new Set([
-  "proc_exit",
-  "fd_get_seals",
-  "fd_add_seals",
-  "start_status",
-  "release_start_status",
-])
+const LEAVES = "proc_exit"
+/** Stubs with fewer arguments than the guest passes. */
+const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
 
@@ -980,6 +976,7 @@ export function makeImports<P>(
 
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
+    if (name === LEAVES) return wrappedWithout("i", call, seat.broken)
     const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
     return placement.plain(seat, call, signature, SELDOM_WAIT.has(name) ? GOES_ON : undefined)
   }

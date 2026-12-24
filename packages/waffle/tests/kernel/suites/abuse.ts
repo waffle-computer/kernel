@@ -7,12 +7,15 @@ import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const FOUR = { workers: 4, warm: 4 }
+const TWO_WORKERS = "two Workers"
 const WAYS: Readonly<Record<string, BootOptions>> = {
   one: { host: { spread: "none" } },
   usual: {},
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
+  /** What a program does to those of the other Worker. */
+  [TWO_WORKERS]: { workers: 2, warm: 2, host: { spread: "none" } },
 }
 const LIMIT_MS = 45_000
 const INTERRUPT = 2
@@ -43,6 +46,18 @@ async function beside(page: KernelPage, guest: string): Promise<string | undefin
   const { runsMs } = await page.call<Neighbour>("neighbour", guest, RUNS)
   return runsMs.length === RUNS ? undefined : `only ${runsMs.length} of ${RUNS} commands ran`
 }
+const OTHER_WORKER = 1
+const BROKEN = 1
+const LONG_AFTER_MS = 500
+/** The call of a program breaks down with the lock. The program can't go on, and a shell in the first Worker gets the lock. */
+async function besideBroken(page: KernelPage): Promise<string | undefined> {
+  const ended = page.call<{ code: number }>("on", OTHER_WORKER, "brokenCall")
+  await Promise.race([ended, Bun.sleep(LONG_AFTER_MS)])
+  const { out } = await page.sh(": >beside && echo went on")
+  if (out !== "went on\n") return `the shell printed ${JSON.stringify(out)}`
+  const { code } = await ended
+  return code === BROKEN ? undefined : `the program ended with ${code}`
+}
 async function afterwards(page: KernelPage): Promise<string> {
   const { out } = await page.sh("clear >/dev/null; echo alive")
   const { processes } = await page.call<{ processes: number }>("counts")
@@ -56,7 +71,7 @@ async function afterwards(page: KernelPage): Promise<string> {
 }
 async function abuse(run: TestRun): Promise<void> {
   const { part } = run.plan
-  const tests: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
+  const usual: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
     "faults and Ctrl-C": faults,
     ...Object.fromEntries(
       NEIGHBOURS.map((guest) => [`a shell beside ${guest}`, (page) => beside(page, guest)]),
@@ -64,6 +79,11 @@ async function abuse(run: TestRun): Promise<void> {
     ...Object.fromEntries(
       MIB.map((mib) => [`a program that grows to ${mib} MiB`, (page) => page.call("grow", mib)]),
     ),
+  }
+  const tests = {
+    ...(part === TWO_WORKERS
+      ? { "a shell beside a program whose call breaks down": besideBroken }
+      : usual),
     "the kernel afterwards": afterwards,
   }
   const chosen = run.choose(

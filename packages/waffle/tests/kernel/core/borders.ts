@@ -665,37 +665,9 @@ const cases: Readonly<Record<string, Case>> = {
     for (const bytes of [PIPE_BUF + 1, PARTED, AREA.STAGE_BYTES])
       changeBeforeEachLock(f, bytes, 3000)
   },
-  "a long write that threw leaves a file, and the next one goes to another pipe"(f) {
-    const h = new Hand(false)
-    const [writer, reader] = [new Program(h), new Program(h)]
-    writer.pipe()
-    writer.pipe()
-    thread(h, h.task, true)
-    h.task.threaded = true
-    writer.list([BUFFER, LONG])
-    const { set } = Uint8Array.prototype
-    let sets = 0
-    Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
-      const isSecond = args[0].length >= PIPE_BUF && ++sets === 2
-      if (isSecond) throw new RangeError("Maximum call stack size exceeded.")
-      return set.apply(this, args)
-    }
-    let threw = false
-    try {
-      writer.write(1)
-    } catch (error) {
-      threw = error instanceof RangeError
-    }
-    Uint8Array.prototype.set = set
-    f.isTrue("it threw", threw)
-    f.equal("the next write, to the other pipe", writer.write(3), 0)
-    f.equal("its count", writer.moved, LONG)
-    reader.list([BUFFER, PIPE_BYTES])
-    f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
-    f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
-    f.isWhole(h)
-  },
   "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
+    // What `siglongjmp` throws.
+    const jump = new WebAssembly.Exception(new WebAssembly.Tag({ parameters: [] }), [])
     for (const jumps of [false, true]) {
       const h = new Hand(false)
       const { files, kernel } = h.world
@@ -724,14 +696,14 @@ const cases: Readonly<Record<string, Case>> = {
         kernel.setProc(slot, P.Pending, 0)
         kernel.setProc(slot, P.Shared, 0)
         f.equal("a file that the thread keeps in the handler", kernel.proc(slot, P.Uses), 0)
-        if (jumps) throw new Error("siglongjmp")
+        if (jumps) throw jump
         writeMuch()
         return 1
       }
       try {
         writer.write(1)
       } catch (error) {
-        f.equal("it jumps", (error as Error).message, "siglongjmp")
+        f.isTrue("it jumps", error === jump)
       }
       files.meanwhile = undefined
       if (jumps) writeMuch()

@@ -2187,7 +2187,7 @@ export class SharedStore implements Store {
 
   /**
    * A call of this Worker threw, as with a full stack: undo what it had begun and let the others in. Whoever
-   * catches the throw calls it. A program that catches it by itself is covered by `enter`.
+   * catches the throw calls it. No program can: it ends by such a call, and then `Kernel.abandon` does this.
    */
   rollback(): number {
     if (!this.lock.held()) return 0

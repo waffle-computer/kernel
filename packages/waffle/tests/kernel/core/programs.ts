@@ -1,6 +1,6 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -58,7 +58,12 @@ export function made(h: Hand, module: string, name: string, ...args: number[]): 
   const place = placeOf(h.world)
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
-  return (place.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  const call = place.imports[module]![name] as unknown as (...args: number[]) => number
+  try {
+    return call(...args)
+  } catch (error) {
+    throw causeOf(place.seat, error)
+  }
 }
 function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
   const {
