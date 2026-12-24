@@ -1,6 +1,6 @@
 /**
- * What sockets do as on Linux, where the core in TypeScript has a fault that nobody repairs any more. So on that core each case has
- * to find something, which shows that it can see the fault.
+ * What sockets do as on Linux, where the core in TypeScript has a fault that nobody repairs any more. So on that core as many checks
+ * of each case have to fail as `FAULTS` says, which shows that they can see the fault.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/like-linux.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -75,7 +75,7 @@ function connected(talker: Talker): {
   return { listener, client, there, here }
 }
 
-const cases: Cases = {
+const cases = {
   "a path keeps bytes that are no text"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
@@ -507,15 +507,40 @@ const cases: Cases = {
     f.isWhole(h)
     isInRust(f, h, "sendto", "recvfrom")
   },
-}
+} satisfies Cases
 
-/** On the core in TypeScript a case is right when it finds something. */
-const findsFault =
-  (run: Case): Case =>
+/** How many checks of each case fail on the core in TypeScript. If there are fewer, some of them no longer see their fault. */
+const FAULTS: Readonly<Record<string, number>> = {
+  "a path keeps bytes that are no text": 8,
+  "a connect needs the right to write to the file of the socket": 2,
+  "a path is the wrong kind of address for a socket of the internet, whatever is there": 4,
+  "a connection keeps the port that its side has": 5,
+  "a server begins anew beside its old connections when it says so": 2,
+  "a connection keeps the name that its side has, and one that was taken has none of its own": 1,
+  "a queue takes one connection more than its listener asks for": 2,
+  "a longer queue lets one in that waits": 1,
+  "a call waits as long as its socket said when the wait began": 4,
+  "a call after a part of a send hears of the reset, and the next one of the broken connection": 1,
+  "a call for another kind of socket says why it can't be": 4,
+  "nobody opens the file of a socket": 4,
+  "each side of a local connection knows the name of the other": 3,
+  "SO_LINGER is told as it was set": 4,
+  "an option is cut to the room that there is": 6,
+  "a socket has neither the addresses nor the options of another family": 6,
+  "a listener for IPv6 alone leaves IPv4 and its port to others": 6,
+  "a client that an epoll watches finds the listener for its kind of address too": 3,
+  "a datagram finds the socket for its kind of address, also when TypeScript sends it": 4,
+  "whoever talks by IPv4 has such an address for a socket of IPv6": 5,
+  "a datagram socket lets go of its peer when it connects to nobody": 6,
+  "a datagram by IPv6 may be 20 bytes longer": 4,
+} satisfies Readonly<Record<keyof typeof cases, number>>
+const findsFaults =
+  (name: string, run: Case): Case =>
   async (f) => {
     const findings = new Findings()
     await run(findings)
-    f.isTrue("it finds nothing", findings.wrong.length > 0)
+    const { wrong } = findings
+    f.equal(`how many checks fail, ${wrong.join("; ")}`, wrong.length, FAULTS[name])
   }
 
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -523,7 +548,7 @@ await chooseCore(chosen, coreFile)
 const hasFaults = chosen === Core.TYPESCRIPT
 await runCases(
   hasFaults
-    ? Object.fromEntries(Object.entries(cases).map(([name, run]) => [name, findsFault(run)]))
+    ? Object.fromEntries(Object.entries(cases).map(([name, run]) => [name, findsFaults(name, run)]))
     : cases,
   () => false,
 )
