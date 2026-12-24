@@ -26,6 +26,7 @@ import {
 } from "../memory/wasm-format.js"
 import { ExecutableFormatError } from "../proc/start-errno.js"
 import { ContinuationAbi } from "./continuation-abi.js"
+import { Helper } from "./bulk.js"
 import { INTERRUPT_INTERVAL } from "./rewriter-internal.js"
 
 type Command = NonNullable<ReturnType<typeof inspectStaticCommand>>
@@ -149,7 +150,11 @@ function fatalGate(body: Cursor, fatal: number): void {
   body.expect(Op.If, WASM_BLOCK_VOID, Op.Unreachable, Op.End)
 }
 
+/** The check of a function that has one at its entry. Only a check can name the countdown. */
 function checkpoint(body: Cursor, fatal: number, countdown: number): void {
+  if (body.bytes[body.at] !== Op.GlobalGet) return
+  const named = new Cursor(body.bytes.subarray(body.at + 1), body.invalid)
+  if (named.leb() !== countdown) return
   body.expect(Op.GlobalGet)
   body.index(countdown)
   body.expect(Op.I32Const, 1, Op.I32Sub, Op.GlobalSet)
@@ -232,6 +237,8 @@ function atomic(body: Cursor, sub: number, stack: number[], value: number) {
 }
 
 interface Layout {
+  /** The index of the first function that counts what an instruction moves. */
+  readonly helpers: number
   readonly mutableI32: ReadonlySet<number>
   lengths: number[]
   copied: Set<number>
@@ -240,8 +247,13 @@ interface Layout {
   tls?: number
 }
 
-function write(body: Cursor, stack: number[], layout: Layout): void {
-  const sub = body.leb()
+/** A fill or an init. A long fill is a call of its helper, and a call before a long init counts it. */
+function write(body: Cursor, op: number, stack: number[], layout: Layout): void {
+  const helper = op === Op.Call ? body.leb() - layout.helpers : undefined
+  if (helper === Helper.Count) body.expect(Op.PrefixMisc)
+  else check(helper === undefined || helper === Helper.Fill)
+  const sub = helper === Helper.Fill ? WasmMisc.MemoryFill : body.leb()
+  check(helper !== Helper.Count || sub === WasmMisc.MemoryInit)
   const length = operand(stack)
   check(operand(stack) === 0)
   const dest = operand(stack)
@@ -257,7 +269,7 @@ function write(body: Cursor, stack: number[], layout: Layout): void {
     check(
       sub === WasmMisc.MemoryFill && (layout.tls === undefined || layout.template !== undefined),
     )
-  body.index(0)
+  if (helper !== Helper.Fill) body.index(0)
   layout.ranges.push({ start: dest, end: dest + length })
 }
 
@@ -265,7 +277,7 @@ function placements(body: Cursor, constants: Map<number, number>, layout: Layout
   const stack: number[] = []
   for (;;) {
     const op = operands(body, constants, stack)
-    if (op === Op.PrefixMisc) write(body, stack, layout)
+    if (op === Op.PrefixMisc || op === Op.Call) write(body, op, stack, layout)
     else if (op === Op.GlobalSet) {
       check(layout.tls === undefined && layout.mutableI32.has(body.leb()))
       layout.tls = operand(stack)
@@ -374,6 +386,7 @@ export function inspectInitializer(command: Command, initialPages: number): Init
   fatalGate(init, fatal)
   checkpoint(init, fatal, countdown)
   const layout: Layout = {
+    helpers: first,
     mutableI32,
     lengths: dataLengths(command),
     copied: new Set(),

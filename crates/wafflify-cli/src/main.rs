@@ -41,7 +41,7 @@ const USAGE: &str = "usage:
                      [--split-copies-above <bytes>] [--outline-above <bytes>]
                      [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
   wafflify process <in.wasm> -o <out.wasm> --json [--receipt <out.json>]
-    [--profile ordinary|supervised-thread] [--interval <n>] [--policy countdown|entry]
+    [--profile ordinary|supervised-thread] [--interval <n>] [--policy circles|countdown|entry]
     [--no-record-helpers] [--split-copies-above <bytes>] [--outline-above <bytes>]
     [--compact-captures-up-to <bytes>] [--allow-over-cutoff]
   wafflify validate <in.wasm>... --json
@@ -379,8 +379,11 @@ fn interrupt_json(stats: &InterruptStats, options: &InterruptOptions) -> Value {
         "interval": options.interval,
         "policy": options.policy.name(),
         "functions": stats.functions,
+        "entries": stats.entries,
         "loops": stats.loops,
         "waits": stats.waits,
+        "moves": stats.moves,
+        "helpers": stats.helpers,
         "branchHints": stats.branch_hints,
     })
 }
