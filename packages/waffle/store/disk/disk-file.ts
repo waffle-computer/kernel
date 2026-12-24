@@ -163,13 +163,18 @@ export class VolumeFile implements DiskFile {
    * and WebKit, writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not
    * the file looked up by its name: in Chromium that would delete the next tab's files. Firefox waits for this file to be
    * closed before it finishes the clear.
+   *
+   * The file can be opened again before the answer comes: its handle ended, or a hidden page is back. Then the browser has
+   * just said that the file is still there, and what the answer says is only about the handle from before.
    */
   async isCurrent(): Promise<boolean> {
+    const { handle } = this
     try {
       if (await isSameRoot(this.storage, this.root)) return true
     } catch {
-      return this.askClosed()
+      return this.askClosed(handle)
     }
+    if (this.handle !== handle) return true
     // Another root, and the handle has ended with it: that is a restart of the browser's storage, or a clear. `reopen` finds out.
     try {
       this.getSize()
@@ -194,16 +199,19 @@ export class VolumeFile implements DiskFile {
    * close it, and ask until there is an answer. If the root is the same, `reopen` finds out whether the file is still there,
    * and also if the old root has ended for good, as in WebKit when its network process has restarted.
    */
-  private async askClosed(): Promise<boolean> {
-    this.handle.close()
-    this.isLost = await insist(async () => {
+  private async askClosed(handle: DiskFile): Promise<boolean> {
+    handle.close()
+    const { root } = this
+    const isLost = await insist(async () => {
       try {
-        return await isSameRoot(this.storage, this.root)
+        return await isSameRoot(this.storage, root)
       } catch (error) {
         if (nameOf(error) === ENDED) return true
         throw error
       }
     })
+    if (this.handle !== handle) return true
+    this.isLost = isLost
     return false
   }
 

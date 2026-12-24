@@ -145,6 +145,7 @@ export class TestPage {
   private listen(page: Page): void {
     page.on("pageerror", ({ message }) => this.run.log(`page error: ${message}`))
     page.on("console", (message) => this.run.log(`console: ${message.text()}`))
+    page.on("crash", () => this.run.pageCrashed())
   }
   /** A fresh page. */
   async reload(): Promise<void> {

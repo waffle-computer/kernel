@@ -19,6 +19,7 @@ import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
 import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
+import { ringAlarm } from "./kernel/alarms.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
@@ -198,10 +199,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
-    const now = performance.now()
-    if (now < p.alarm) return
-    p.alarm = p.alarmEvery > 0 ? now + p.alarmEvery : Infinity
-    this.kernel.kill(p.pid, Signal.ALRM)
+    if (performance.now() >= p.alarm) p.alarm = ringAlarm(this.kernel, p.slot)
   }
   inherited(p: Task): readonly number[] {
     return p.inherited
@@ -335,26 +333,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return this.files.waited(this.untilThere(open))
   }
   /**
-   * Opens the program at `path` for the call of the thread `slot`, see `Kernel.keepProgram`. As on Linux that takes the
-   * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
+   * The call of the thread `slot` keeps the program that its Worker has open as `opened`, so that another Worker can read that
+   * very file, see `Kernel.keepProgram`. It takes no descriptor. Answers 0, or why it can't be.
    */
-  openProgram(slot: number, dir: number, path: string): number {
+  keepProgram(slot: number, opened: number): number {
     this.letGoOfLeftover(slot)
-    return this.untilThere(() => this.openProgramOnce(slot, dir, path))
-  }
-  private openProgramOnce(slot: number, dir: number, path: string): number {
     const { files, kernel } = this
     files.begin()
     const file = kernel.freeFile(slot)
     if (file < 0) return files.abort(-ENFILE)
-    const found = files.find(dir, path, true)
-    if (found < 0) return files.abort(found)
-    if (!files.mayRun(found)) return files.abort(-EACCES)
-    if (files.sourceAt(found)) {
-      this.wanted = found
-      return files.abort(NOT_THERE)
-    }
-    const handle = files.newHandle(found, OpenFlag.PATH, file + 1)
+    const handle = files.newHandle(files.inoOf(opened), OpenFlag.PATH, file + 1)
     if (handle === 0) return files.abort(-ENFILE)
     kernel.keepProgram(slot, file, handle)
     return files.end()
@@ -806,7 +794,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
     const errno = this.files.waited(result)
     if (errno < 0) return result === OPEN_FILE ? 0 : errno
-    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found.row) ? -EACCES : 0
+    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found) ? -EACCES : 0
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)
