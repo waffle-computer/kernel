@@ -58,6 +58,8 @@ mod state {
     pub const IS_FOR_CHILD: u32 = 1 << 11;
     /// The kernel has told a limit, which is in `until` since then.
     pub const IS_LIMITED: u32 = 1 << 12;
+    /// No handler ends it, until something says `ENDS`.
+    pub const GOES_ON: u32 = 1 << 13;
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
@@ -70,13 +72,13 @@ impl Drop for Tries {
     }
 }
 impl Tries {
-    /// Only what the call says once it has waited can let it go on after every handler, see [`go_on`].
     #[inline(always)]
     pub fn new(handled: Handled) -> Tries {
         Tries {
             state: match handled {
                 Handled::Ends => state::ENDS,
-                Handled::Restarts | Handled::GoesOn => 0,
+                Handled::GoesOn => state::GOES_ON,
+                Handled::Restarts => 0,
             },
             until: f64::INFINITY,
             paid: 0,
@@ -239,15 +241,16 @@ const AGAIN: i32 = 0;
 /// A try was not the end of its call. Waits until the next one may be. Once for all calls that can wait.
 #[inline(never)]
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
-    let ends = match state & state::ENDS {
+    let handled = match state & (state::ENDS | state::GOES_ON) {
         0 => Handled::Restarts,
+        state::GOES_ON => Handled::GoesOn,
         _ => Handled::Ends,
     };
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
-        Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, ends),
-        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, ends),
-        Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, ends),
+        Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, handled),
+        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, handled),
+        Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, handled),
         Err(StopOf::LimitedOnce(seen)) => {
             let state = state | state::IS_LIMITED | state::ENDS;
             wait(state, until, until, seen, Handled::Ends)
