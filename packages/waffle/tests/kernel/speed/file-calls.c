@@ -1,4 +1,4 @@
-/* Calls about one file in a loop, so that the calls are what takes the time. files stat|read TURNS PATH */
+/* Calls about one file in a loop, so that the calls are what takes the time. file-calls stat|read TURNS PATH */
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
