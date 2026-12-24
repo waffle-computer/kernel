@@ -19,7 +19,8 @@ export function listeningIn(sockets: Sockets): Listening[] {
     const one = listeningAt(sockets, socket)
     if (one) all.push(one)
   }
-  return all.sort((one, other) => one.number - other.number)
+  all.sort((one, other) => one.number - other.number)
+  return all
 }
 function listeningAt(sockets: Sockets, socket: number): Listening | undefined {
   const isListening = (): boolean =>
