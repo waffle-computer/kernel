@@ -15,6 +15,8 @@ import { Socket as K } from "./kernel/rows.ts"
 
 /** The Preview 1 type of a socket, which is also its type in the store. */
 const SOCKET_NODE = 6
+/** Of one without a name. */
+const SOCKET_MODE = 0o777
 enum TypeFlag {
   BASE = 0xff,
   CLOEXEC = 0x2000,
@@ -155,6 +157,11 @@ export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
     type: SOCKET_NODE,
     isWhole: true,
     unread: (file) => sockets.unread(file),
+    describe(file, out) {
+      out.mode = SOCKET_MODE
+      out.uid = calls.kernel.fileWord(file, F.Uid)
+      out.gid = calls.kernel.fileWord(file, F.Gid)
+    },
     read(p, file, into, nonblock) {
       if (wasHandled(p)) return -EINTR
       return limited(p, sockets.read(p.slot, file, !nonblock && mayWait(p, sockets, file, K.ReceiveLimit), into, false))
