@@ -12,14 +12,16 @@ const MOST_TOLD = 6
 const NOT_BEGUN = -1
 class Stopped extends Error {}
 
-/** Where two memories differ first. */
-function firstDifference<T extends Int32Array | Uint8Array>(a: T, b: T): string | undefined {
+/** The first word that differs. */
+function firstDifference(a: Int32Array, b: Int32Array): string | undefined {
   const at = nextDifference(a, b, 0, a.length)
-  return at === a.length ? undefined : `at ${at}: ${a[at]} and ${b[at]}`
+  return at === a.length ? undefined : `at word ${at}: ${a[at]} and ${b[at]}`
 }
+/** Of a program's memory, which is whole pages. */
+const wordsOf = ({ program }: Side): Int32Array => new Int32Array(program.bytes.buffer)
 function differencesNow(sides: readonly [Side, Side]): string[] {
   const [one, two] = sides
-  const inMemory = firstDifference(one.program.bytes, two.program.bytes)
+  const inMemory = firstDifference(wordsOf(one), wordsOf(two))
   const inPipes = firstDifference(one.blocks(), two.blocks())
   const [woken, wokenToo] = [one.woken(), two.woken()]
   return differences(comparable(one.live), comparable(two.live)).concat(

@@ -416,10 +416,13 @@ function isVersion(at: Layout, word: number): boolean {
   return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
 }
 
-/** The first word from `word` on that differs, or `end`. Nearly all of them are the same, so a long test spends its time here. */
-export function nextDifference<T extends Int32Array | Uint8Array>(
-  one: T,
-  two: T,
+/**
+ * The first word from `word` on that differs, or `end`. Nearly all of them are the same, so a long test spends its time here.
+ * It takes only words, because a loop that has seen two types of arrays is several times slower.
+ */
+export function nextDifference(
+  one: Int32Array,
+  two: Int32Array,
   word: number,
   end: number,
 ): number {
