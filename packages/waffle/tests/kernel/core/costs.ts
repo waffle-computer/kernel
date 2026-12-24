@@ -1,0 +1,277 @@
+/**
+ * What the calls cost that programs make most, in nanoseconds. A Wasm program makes them, see `caller.ts`, on a stack that the
+ * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
+ * any engine, and `two-builds.ts` two builds of the one in Rust.
+ */
+import type { Calls } from "../../../kernel/abi/calls.ts"
+import { Jspi, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { Clock, Open, Signal, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
+import { type BytesOf, loadCore, wordsOf } from "../../../kernel/core/load.ts"
+import { SystemImage } from "../../../kernel/late/system-image.ts"
+import { makePlace } from "../../../kernel/worker/program.ts"
+import {
+  CombinedCalls,
+  Files,
+  Job,
+  Kernel,
+  kernelLayout,
+  newMemory,
+  P,
+  SharedStore,
+  Task,
+} from "../core.ts"
+import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
+import { buildOf, Core } from "./builds.ts"
+import { callerOf, type Made, type Turns } from "./caller.ts"
+import { Rounds } from "./rounds.ts"
+
+const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
+const WANTED = [
+  [FS, "path_filestat_ext"],
+  [FS, "path_open_mode"],
+  [WASI, "path_unlink_file"],
+  [WASI, "fd_close"],
+  [WASI, "fd_read"],
+  [WASI, "fd_write"],
+  [WASI, "fd_seek"],
+  [PROC, "fd_dup"],
+  [PROC, "signal_mask"],
+  [PROC, "pipe2"],
+  [PROC, "waitid"],
+  [PROC, "clock_nanosleep"],
+  // A program that can have threads lets go of its files when a call is over.
+  ["wasi", "thread-spawn"],
+] as const
+type Name = (typeof WANTED)[number][1]
+
+const KIB = 1024
+const FILE_BYTES = 256 * KIB
+const [PAGES, PROCESSES] = [1024, 64]
+const DEEP = "/open/one/two/three/four"
+
+/** A kernel as a Worker of a page has it. The one of `../world.ts` can be stopped at each step, and that costs time. */
+async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
+  const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
+  const modules = core === Core.TYPESCRIPT ? undefined : await loadCore(buildOf(core, bytesOf), at)
+  const memory = modules ? wordsOf(modules) : newMemory(at)
+  SharedStore.format(memory, at, false)
+  const kernel = new Kernel(memory, at, WORKER)
+  if (modules) kernel.core = new RustCore(modules, kernel)
+  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
+  return new CombinedCalls(kernel, new Files(memory, at, WORKER + 1), image, idle)
+}
+
+const PROGRAM_PAGES = 4
+const [FIRST_PLACE, ALIGNED] = [1024, 64]
+/** A program of a process. What its calls need in its memory gets a place there. */
+class Program {
+  private next = FIRST_PLACE
+  private readonly place
+  readonly memory: WebAssembly.Memory
+  constructor(calls: CombinedCalls, task: Task, onPark: () => void) {
+    this.place = makePlace(
+      {
+        wanted: WANTED.map(([module, name]) => ({ module, name })),
+        outside: { initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES },
+      },
+      calls,
+      parkPlacement(calls as Calls<Task>, onPark),
+      calls.kernel.core as RustCore | undefined,
+    )
+    this.memory = this.place.memory!
+    this.place.guest.bind(this.memory)
+    this.place.seat.proc = task
+    this.place.beside?.enter(task.slot)
+  }
+  room(bytes: number): number {
+    const at = this.next
+    this.next += Math.ceil(bytes / ALIGNED) * ALIGNED
+    if (this.next > this.memory.buffer.byteLength) throw new Error("the program is too small")
+    return at
+  }
+  /** Where the text is, and its length. */
+  text(text: string): readonly [at: number, bytes: number] {
+    const bytes = new TextEncoder().encode(text)
+    const at = this.room(bytes.length)
+    new Uint8Array(this.memory.buffer).set(bytes, at)
+    return [at, bytes.length]
+  }
+  /** Where a list with one piece is. */
+  piece(bytes: number): number {
+    const list = this.room(8)
+    const [to, view] = [this.room(bytes), new DataView(this.memory.buffer)]
+    view.setUint32(list, to, true)
+    view.setUint32(list + 4, bytes, true)
+    return list
+  }
+  call(name: Name, ...args: Made["args"]): Made {
+    const [module] = WANTED.find(([, its]) => its === name)!
+    return { call: this.place.imports[module]![name]!, args }
+  }
+  once(...calls: readonly Made[]): void {
+    const wrong = callerOf(this.memory, { calls })(1)
+    if (wrong !== 0) throw new Error(`a call that prepares: ${wrong}`)
+  }
+  word(at: number): number {
+    return new DataView(this.memory.buffer).getUint32(at, true)
+  }
+}
+
+const STAT_BYTES = 96
+const FOLLOW = 1
+const [READ, READ_WRITE] = [0x2n, 0x42n]
+const MODE = 0o666
+/** Everything that is timed, by its name. */
+function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<string, Turns>>] {
+  const { files, kernel } = calls
+  const task = newTaskIn(calls)
+  // Before a file is open, because one that a child has too is read in another way.
+  const threaded = new Program(calls, childWithThreads(calls, task), () => {})
+  let wake = (): void => {}
+  const program = new Program(calls, task, () => wake())
+  const waker = new Program(calls, task, () => {})
+  const out = program.room(STAT_BYTES)
+
+  const stat = (path: string): Turns => ({
+    calls: [
+      program.call("path_filestat_ext", AT_CWD, FOLLOW, ...program.text(path), out, STAT_BYTES),
+    ],
+  })
+  const open = (path: string, flags = 0, rights = READ): Made => {
+    const [at, size] = program.text(path)
+    return program.call("path_open_mode", AT_CWD, FOLLOW, at, size, flags, rights, 0n, 0, MODE, out)
+  }
+  const close = program.call("fd_close", { word: out })
+  const opened = (path: string, flags?: number, rights?: bigint): number => {
+    program.once(open(path, flags, rights))
+    return program.word(out)
+  }
+  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number): Made =>
+    program.call(name, fd, program.piece(bytes), 1, out)
+  /** Goes through a file, and begins again at its end. */
+  const through = (name: "fd_read" | "fd_write", fd: number, bytes: number): Turns => ({
+    calls: [moved(name, fd, bytes)],
+    most: Math.floor(FILE_BYTES / bytes),
+    after: [program.call("fd_seek", fd, 0n, Whence.SET, out)],
+  })
+
+  files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), MODE)
+  files.makeDirs(DEEP)
+  files.putNow(`${DEEP}/file`, new Uint8Array(1), MODE)
+  const file = opened("/open/file")
+  const written = opened("/open/written", Open.CREAT, READ_WRITE)
+  program.once(program.call("pipe2", out, 0))
+  const [from, into] = [program.word(out), program.word(out + 4)]
+  const wakes = callerOf(waker.memory, {
+    calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
+  })
+  wake = () => {
+    if (wakes(1) !== 0) throw new Error("nobody is woken")
+  }
+
+  const mask = program.room(8)
+  new DataView(program.memory.buffer).setBigUint64(mask, 1n << BigInt(Signal.URG - 1), true)
+  const noTime = program.room(16)
+  const core = kernel.core as RustCore | undefined
+  const forkAndEnd = (): number => {
+    if (!core) kernel.end(kernel.fork(task.slot), 0)
+    else if (!core.end(core.fork(task.slot)!, 0)) throw new Error("the end is not made in Rust")
+    return 0
+  }
+  const made = program.text("/open/made")
+  const costs: Record<string, Turns> = {
+    stat: stat("/open/file"),
+    "stat, five names": stat(`${DEEP}/file`),
+    "open and close": { calls: [open("/open/file"), close] },
+    "dup and close": {
+      calls: [{ ...program.call("fd_dup", file, 20, 0), into: out }, close],
+    },
+    "signal mask": { calls: [program.call("signal_mask", BLOCK, mask, out)] },
+    "read 64 bytes of a file": through("fd_read", file, 64),
+    "read 4 KiB of a file": through("fd_read", file, 4 * KIB),
+    "write 64 bytes into a file": through("fd_write", written, 64),
+    "write 4 KiB into a file": through("fd_write", written, 4 * KIB),
+    "write 5,000 bytes into a file": through("fd_write", written, 5000),
+    "make and remove a file": {
+      calls: [
+        open("/open/made", Open.CREAT, READ_WRITE),
+        close,
+        program.call("path_unlink_file", AT_CWD, ...made),
+      ],
+    },
+    "empty a file and write 64 bytes": {
+      calls: [
+        open("/open/again", Open.CREAT | Open.TRUNC, READ_WRITE),
+        program.call("fd_write", { word: out }, program.piece(64), 1, out + 8),
+        close,
+      ],
+    },
+    "pipe, 1 byte there and back": throughOwnPipe(program, 1),
+    "pipe, 4 KiB there and back": throughOwnPipe(program, 4 * KIB),
+    // Some engines copy more slowly when the two places aren't aligned alike.
+    "pipe, 4 KiB from an odd place": throughOwnPipe(program, 4 * KIB, 1),
+    "pipe, 8 KiB there and back": throughOwnPipe(program, 8 * KIB),
+    "pipe, 8 KiB with two threads": throughOwnPipe(threaded, 8 * KIB),
+    // Without what an engine needs to put a program aside.
+    "pipe, a read that waits and is woken": { calls: [moved("fd_read", from, 1)] },
+    "sleep for no time": {
+      calls: [program.call("clock_nanosleep", Clock.MONOTONIC, 0, noTime, out)],
+    },
+    "fork, exit and wait": {
+      calls: [
+        { call: forkAndEnd as WebAssembly.ImportValue, args: [] },
+        program.call("waitid", WaitId.ALL, 0, WaitOption.EXITED, out),
+      ],
+    },
+  }
+  return [program, costs]
+}
+const BLOCK = 0
+/** Its own pipe, which begins where `before` bytes have left it. A program with threads keeps its open file over a call of several steps. */
+function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
+  const [ends, count] = [program.room(8), program.room(4)]
+  program.once(program.call("pipe2", ends, 0))
+  const [from, into] = [program.word(ends), program.word(ends + 4)]
+  const thereAndBack = (size: number): Made[] => {
+    const list = program.piece(size)
+    return [
+      program.call("fd_write", into, list, 1, count),
+      program.call("fd_read", from, list, 1, count),
+    ]
+  }
+  if (before > 0) program.once(...thereAndBack(before))
+  return { calls: thereAndBack(bytes) }
+}
+/** A process with two threads, of which the first makes the calls. */
+function childWithThreads({ kernel }: CombinedCalls, parent: Task): Task {
+  const slot = kernel.fork(parent.slot)
+  kernel.setProc(slot, P.Worker, WORKER)
+  kernel.addModule(0, Job.Thread)
+  kernel.begin()
+  kernel.setIdle(false)
+  if (kernel.spawnThread(slot, 0, 0) < 0) throw new Error("no thread")
+  kernel.finishJob(kernel.nextJob())
+  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  task.threaded = true
+  return task
+}
+function newTaskIn(calls: CombinedCalls): Task {
+  calls.files.makeDirs("/open")
+  return newTask(calls, USERS[0]!)
+}
+
+const ROUNDS = 15
+export type Times = Readonly<Record<string, number>>
+/** Nanoseconds for each thing. */
+export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
+  const [{ memory }, costs] = costsOf(await newKernel(core, bytesOf))
+  const things = Object.entries(costs).map(([name, turns]) => {
+    const run = callerOf(memory, turns)
+    return { name, most: turns.most ?? 1, rounds: new Rounds(name, Jspi.promising?.(run) ?? run) }
+  })
+  for (let round = 0; round < ROUNDS; round++) for (const { rounds } of things) await rounds.next()
+  return Object.fromEntries(
+    things.map(({ name, most, rounds }) => [name, (rounds.fastest * 1e6) / most]),
+  )
+}
