@@ -52,7 +52,8 @@ export const filesCases: readonly PageCase[] = [
   {
     name: "without storage a sync is over at once, also when a Worker keeps large files",
     right: [["volatile"], ["volatile"], "ready"],
-    async got() {
+    async got({ runtime }) {
+      await runtime.dispose()
       return inOwn({}, async ({ runtime: { filesystem } }) => {
         const kinds = async (): Promise<unknown> =>
           Array.from(new Set((await filesystem.sync()).map(({ kind }) => kind)))
