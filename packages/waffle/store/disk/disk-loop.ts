@@ -39,7 +39,7 @@ const ROOM_MS = 5000
 const ASK_AGAIN_MS = 5
 const ASK_AGAIN_MOST_MS = 3000
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
-const LOSSES_MOST = 3
+export const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
 const PAGE_LIMIT_MS = 10_000
 
