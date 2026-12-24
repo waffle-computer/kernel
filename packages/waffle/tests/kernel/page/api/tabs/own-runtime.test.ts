@@ -322,6 +322,8 @@ test("leaving ends the runtime, and then the volume is free and nothing is left"
 })
 test("a runtime that could not save at its end is reported to the page, and the tab has left all the same", async () => {
   const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
+  // Another file of the same process may have counted there before.
+  report.mockClear()
   const a = site().open("a")
   await a.leads()
   const lost = new Error("not saved")
