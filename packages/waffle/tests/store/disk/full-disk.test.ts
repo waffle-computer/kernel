@@ -29,17 +29,25 @@ const SECOND_MS = 1000
 const LONG_MS = 100 * SECOND_MS
 const MIB = 2 ** 20
 
-/** A disk that says when it is written to while it is full. */
+/** More than any test expects. A Worker that asks without a pause would never let the clock go on. */
+const TRIES_MOST = 5000
+/** A disk that says when it is flushed, and when it is written to while it is full. */
 class FullFile extends LoopFile {
   readonly tries: number[] = []
+  readonly flushedAt: number[] = []
   /** So long the disk takes to say no. */
   slowMs = 0
   now = (): number => 0
   spend = (_ms: number): void => {}
+  override flush(): void {
+    this.flushedAt.push(this.now())
+    super.flush()
+  }
   override write(from: Uint8Array, options: { at: number }): number {
     if (this.isDiskFull) {
       this.tries.push(this.now())
       this.spend(this.slowMs)
+      this.isDiskFull = this.tries.length < TRIES_MOST
     }
     return super.write(from, options)
   }
@@ -245,16 +253,14 @@ for (const [how, { refuse, waits }] of Object.entries(REFUSALS)) {
   })
 }
 
-test("what was deleted on a nearly full disk is free before a program needs it", async () => {
-  const file = new LoopFile()
-  const flushedAt: number[] = []
+/** A nearly full volume, on which just now more blocks wait to be free than are free. It had `count` files of 64 pages. */
+async function muchDeleted(
+  goOn: (day: Day, file: FullFile, count: number) => ReturnType<DayProgram>,
+): Promise<void> {
+  const file = new FullFile()
   await liveDay(file, function* (day) {
-    const { store, now } = day
-    const flush = file.flush.bind(file)
-    file.flush = () => {
-      flushedAt.push(now())
-      flush()
-    }
+    file.now = day.now
+    const { store } = day
     put(store, "/keep", 1)
     expect(yield* synced(day)).toBe(0)
     file.limit = 12 * MIB
@@ -269,11 +275,18 @@ test("what was deleted on a nearly full disk is free before a program needs it",
     for (let i = 0; i < first; i++) expect(store.unlink(ROOT_INO, `/${i}`)).toBe(0)
     yield 5 * SECOND_MS
     expect(day.w[Head.FULL]).toBe(0)
-    flushedAt.length = 0
+    file.flushedAt.length = 0
     for (let i = first; i < count; i++) expect(store.unlink(ROOT_INO, `/${i}`)).toBe(0)
     expect(yield* synced(day)).toBe(0)
-    expect(flushedAt.length).toBe(1)
-    flushedAt.length = 0
+    expect(file.flushedAt.length).toBe(1)
+    file.flushedAt.length = 0
+    yield* goOn(day, file, count)
+  })
+}
+
+test("what was deleted on a nearly full disk is free before a program needs it", async () => {
+  await muchDeleted(function* (day, { flushedAt }, count) {
+    const { store } = day
     yield QUIET_MS - 2
     // Whoever has just synced is not made to wait for this.
     expect(flushedAt).toEqual([])
@@ -291,4 +304,44 @@ test("what was deleted on a nearly full disk is free before a program needs it",
       expect(flushedAt.length).toBe(i + 1)
     }
   })
+})
+
+test("a disk that takes nothing is asked once a second for what was deleted, and after a save that it refused only by that one", async () => {
+  await muchDeleted(function* (day, file) {
+    const { store } = day
+    file.isDiskFull = true
+    yield 10 * SECOND_MS
+    expect(file.tries.length).toBeGreaterThan(8)
+    expect(file.tries.length).toBeLessThan(12)
+    put(store, "/new", 2)
+    expect(yield* synced(day)).toBe(-Errno.NOSPC)
+    file.tries.length = 0
+    yield LONG_MS
+    // After 1, 2, 4, 8, 16 and 30 seconds.
+    expect(new Set(file.tries).size).toBeLessThan(8)
+    file.isDiskFull = false
+    yield 30 * SECOND_MS
+    expect(isSaved(day, "/new", 2)).toBe(true)
+  })
+})
+
+test("programs hear of all that a flush ahead has freed", () => {
+  const { store, disk } = mounted(new MemoryFile(), SIZES)
+  // A new tree with every commit.
+  disk.checkpointAt = 1
+  const w = store.w
+  let freed = 0
+  for (let round = 0; round < 10; round++) {
+    put(store, `/${round % 3}`, round + 1, 5)
+    expect(store.sync()).toBe(0)
+    while (disk.step());
+    for (let i = 0; i < 5; i++) {
+      const before = Atomics.load(w, Head.DISK_FREE)
+      disk.freeSome()
+      const free = Atomics.load(w, Head.DISK_FREE)
+      expect(free).toBe(disk.space.unused + disk.volume.held.count)
+      if (free > before) freed++
+    }
+  }
+  expect(freed).toBeGreaterThan(0)
 })

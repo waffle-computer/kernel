@@ -837,7 +837,8 @@ export class SharedDisk {
     this.guarded(() => {
       if (!this.flushAgain()) this.pausedUntil = performance.now() + PAUSE_MS
     })
-    this.settle()
+    // The blocks of an old tree may be free with it.
+    this.tellRoom()
   }
   /** False when there is nothing to do for the tree on disk. */
   private advance(): boolean {
