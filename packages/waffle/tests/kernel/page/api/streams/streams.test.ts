@@ -263,22 +263,14 @@ test("input that is sent away before the command begins fails it", async () => {
   }
 })
 test("a source may send a chunk away that is in the pipe already", async () => {
-  const chunks = Array.from({ length: 4 }, () => new Uint8Array(PIPE_BYTES))
-  let at = 0
-  const stdin = new ReadableStream<Uint8Array>(
-    {
-      pull(controller) {
-        if (at > 0) send(chunks[at - 1]!)
-        if (at === chunks.length) return controller.close()
-        controller.enqueue(chunks[at++])
-      },
-    },
-    { highWaterMark: 0 },
-  )
-  const { fds, carried, streams, end } = await play({ stdin })
+  // It fills a turn, so the page waits for the next one between the last piece and the end of the input.
+  const chunk = new Uint8Array(4 * PIPE_BYTES)
+  const { stream } = scripted([chunk], true)
+  const { fds, carried, streams, end } = await play({ stdin: stream })
   let count = 0
   for (let sip = await process.take(fds[0], PIPE_BYTES); sip;) {
     count += sip.length
+    if (count === 4 * PIPE_BYTES) send(chunk)
     sip = await process.take(fds[0], PIPE_BYTES)
   }
   expect(count).toBe(4 * PIPE_BYTES)
