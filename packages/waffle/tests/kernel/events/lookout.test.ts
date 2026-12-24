@@ -50,6 +50,10 @@ test("a page that has found something many times looks as seldom afterwards as o
   quiet.lookout.stop()
 })
 
+/** No timer goes off meanwhile. */
+async function until(isDone: () => boolean): Promise<void> {
+  for (let turn = 0; turn < MOST_TURNS && !isDone(); turn++) await nextTurn()
+}
 /** The two that look for the page. Both call `look`, and answer how to end that. */
 const LOOKERS: Readonly<Record<string, (words: Int32Array, look: () => void) => () => void>> = {
   Lookout: (words, look) => {
@@ -75,28 +79,26 @@ describe.each(Object.entries(LOOKERS))("%s: after a look that throws", (_, begin
       looks++
       throw new Error("the look's own")
     })
-    const end = (): void => {
+    const end = async (): Promise<void> => {
       stop()
+      // Some are told in a later turn.
+      await until(() => errors.length === looks)
       report.mockRestore()
     }
     return { words, looks: () => looks, errors, end }
   }
 
-  test("the next one comes by itself", () => {
+  test("the next one comes by itself", async () => {
     const { looks, end } = failing()
     jest.advanceTimersByTime(LONG_MS)
     const before = looks()
     jest.advanceTimersByTime(LONG_MS)
     expect(looks()).toBeGreaterThan(before)
-    end()
+    await end()
     expect(jest.getTimerCount()).toBe(0)
   })
   test("the next one comes when the word changes, and each error is told", async () => {
     const { words, looks, errors, end } = failing()
-    // No timer goes off meanwhile.
-    const until = async (isDone: () => boolean): Promise<void> => {
-      for (let turn = 0; turn < MOST_TURNS && !isDone(); turn++) await nextTurn()
-    }
     await until(() => looks() > 0)
     for (let change = 1; change <= 3; change++) {
       const before = looks()
@@ -105,8 +107,7 @@ describe.each(Object.entries(LOOKERS))("%s: after a look that throws", (_, begin
       await until(() => looks() > before)
       expect(looks()).toBeGreaterThan(before)
     }
-    await until(() => errors.length === looks())
+    await end()
     expect(errors.map(String)).toEqual(Array(looks()).fill("Error: the look's own"))
-    end()
   })
 })
