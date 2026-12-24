@@ -2,6 +2,7 @@
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -28,10 +29,10 @@ function programOf(h: Hand, isOther = false): EventProgram {
   if (isOther) program.by = childOf(h, h.task)
   return program
 }
-function sleeps(answer: unknown): void {
+export function sleeps(answer: unknown): void {
   if (answer !== undefined) throw new Error(`it didn't have to wait: ${String(answer)}`)
 }
-function works(...answers: readonly (number | undefined)[]): void {
+export function works(...answers: readonly (number | undefined)[]): void {
   for (const answer of answers)
     if (answer === undefined || answer < 0) throw new Error(`it failed: ${answer}`)
 }
@@ -270,6 +271,15 @@ export const eventStops: Readonly<Record<string, Stop>> = {
       for (const epoll of [SECOND, THIRD]) works(program.watch(epoll, FIRST))
     },
     call: (h) => works(programOf(h).close(FIRST)),
+    several: true,
+  },
+  "dup onto the last of an eventfd that two epolls watch": {
+    prepare: (h) => {
+      const program = programOf(h)
+      works(program.eventfd(1), program.epoll(), program.epoll(), program.eventfd(0))
+      for (const epoll of [SECOND, THIRD]) works(program.watch(epoll, FIRST))
+    },
+    call: (h) => works(programOf(h).dup(FOURTH, FIRST, DupFlag.EXACT)),
     several: true,
   },
   "close an epoll that watches all kinds of files": {

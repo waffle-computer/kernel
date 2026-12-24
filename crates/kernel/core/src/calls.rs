@@ -274,7 +274,11 @@ pub extern "C" fn close(caller: u32, fd: i32) -> Answer {
 #[unsafe(no_mangle)]
 pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
+    let copied = files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0);
+    if copied == Err(Refusal::NotHere) && exact != 0 {
+        return ends::dup_onto_last(&mut outside, caller, fd, target, cloexec != 0);
+    }
+    copied.into()
 }
 
 // Signals, and the mask of a thread

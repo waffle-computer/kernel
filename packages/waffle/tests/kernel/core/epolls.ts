@@ -6,6 +6,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -354,6 +355,24 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, other, "nothing is left", "")
     f.equal("its watches", eventsOf(h.world).epolls.audit().length, 0)
     f.isWhole(h)
+  },
+  "a copy takes the place of a watched file"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const [epoll, event] = [program.epoll()!, program.eventfd(1)!]
+    program.pipe()
+    const [read, write] = [2, 3]
+    for (const fd of [event, read]) program.watch(epoll, fd)
+    const files = [event, read, write].map((fd) => kernel.file(h.task.home, fd))
+    for (const fd of [event, read]) f.equal(`onto ${fd}`, program.dup(write, fd, DupFlag.EXACT), fd)
+    f.equal("holders", files.map((file) => kernel.fileWord(file, F.Refs)).join(), "0,0,3")
+    tells(f, program, epoll, "nobody has the watched ones any more", "")
+    program.list([BUFFER, 1])
+    f.equal("no reader is left", program.write(event), Errno.PIPE)
+    f.equal("one onto its like", program.dup(write, event, DupFlag.EXACT), event)
+    f.equal("still three", kernel.fileWord(files[2]!, F.Refs), 3)
+    isInRust(f, h, "fd_dup")
+    isGood(f, h)
   },
   "a process ends with its epoll"(f) {
     const [h, program] = programOf()

@@ -10,7 +10,7 @@ import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import { repair, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import {
   BLOCK_BYTES,
   Disposition,
@@ -691,6 +691,26 @@ const KEEPS_FIRST = [
   "read in a thread that has to wait",
   "read of a timer that has to wait",
 ].concat(SOCKETS_KEEP_FIRST)
+/** An event that TypeScript has told is a change of its own. */
+const TELLS_ONE_BY_ONE = [
+  "epoll tells of all kinds of files",
+  "epoll tells of changes",
+  "epoll tells once",
+  "epoll that has to wait",
+]
+
+/** What the kernel does after a Worker that is lost, and has no name for outside of it. */
+interface Finishing {
+  finishClosed(): void
+}
+/** After the undo comes what a Worker does whose neighbour is lost: it closes the files that were closed halfway. */
+const undo = repair.with
+repair.with = (judge) => {
+  undo(judge)
+  eventsOf(judge)
+  const { kernel } = judge
+  kernel.update(() => (kernel as unknown as Finishing).finishClosed())
+}
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
@@ -701,7 +721,8 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const isInRust = new Hand(false).world.kernel.core !== undefined
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
-    const several = stop.several ?? (!isInRust && KEEPS_FIRST.includes(name))
+    const several =
+      stop.several ?? (!isInRust && KEEPS_FIRST.concat(TELLS_ONE_BY_ONE).includes(name))
     for (const durable of [false, true]) {
       const tried = tryAll(name, { ...stop, several }, durable, (world) =>
         eventsOf(world).epolls.audit(),

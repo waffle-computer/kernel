@@ -15,9 +15,15 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open: ["open a file", "make a file", "empty a file"],
-  close: ["close one of two", "close the last", "close a socket"],
+  close: [
+    "close one of two",
+    "close the last",
+    "close a socket",
+    "close an eventfd that two epolls watch",
+    "close an epoll that watches all kinds of files",
+  ],
   socket_pair: ["make a pair of sockets"],
-  dup: ["dup"],
+  dup: ["dup", "dup onto the last of an eventfd that two epolls watch"],
   mask: ["block a signal"],
   stat: ["stat"],
   stat_into: ["stat"],

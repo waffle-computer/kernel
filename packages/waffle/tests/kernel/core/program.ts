@@ -137,11 +137,15 @@ export class Program {
   close(fd: number): number | undefined {
     return this.call(WASI, "fd_close", fd)
   }
-  dup(fd: number, target: number): number | undefined {
-    return this.call(PROC, "fd_dup", fd, target, 0)
+  dup(fd: number, target: number, flags = 0): number | undefined {
+    return this.call(PROC, "fd_dup", fd, target, flags)
+  }
+  /** Puts a path where the next call finds it, and answers how long it is. */
+  protected putPath(path: string): number {
+    return new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT)).written
   }
   stat(path: string): number | undefined {
-    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))
+    const written = this.putPath(path)
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
   }
