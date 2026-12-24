@@ -16,9 +16,10 @@ export class PlayedLocks implements Locks {
   }
   async request<T>(
     name: string,
-    _: LockOptions,
+    { ifAvailable }: LockOptions,
     use: (lock: Lock | null) => T,
   ): Promise<Awaited<T>> {
+    if (ifAvailable && this.held.has(name)) return await use(null)
     const before = this.last.get(name)
     const mine = Promise.withResolvers<void>()
     this.last.set(name, mine.promise)
