@@ -18,6 +18,7 @@ import {
 import { Tabs } from "../../kernel/runner/tabs.ts"
 import type { TestRun } from "../../kernel/runner/test-run.ts"
 import { CLEAR_CASES } from "./clear-cases.ts"
+import { BUSY_CASES, WHILE_BUSY } from "./busy-cases.ts"
 import { PAGE_CASES, SYNC_WRITE } from "./cases.ts"
 
 const LIMIT_MS = 90_000
@@ -41,7 +42,10 @@ async function build(folder: string): Promise<void> {
   await Promise.all(Object.entries(ENTRIES).map(bundle))
 }
 async function pages(run: TestRun): Promise<void> {
-  const all = PAGE_CASES.concat(CLEAR_CASES).map((each, at) => ({ ...each, volume: `store${at}` }))
+  const all = PAGE_CASES.concat(CLEAR_CASES, BUSY_CASES).map((each, at) => ({
+    ...each,
+    volume: `store${at}`,
+  }))
   const here = all.filter(({ engines }) => engines?.includes(run.plan.engine) ?? true)
   const chosen = run.choose(shareOf(run, here))
   if (chosen.length === 0) return
@@ -64,13 +68,15 @@ const suite: Suite = {
   site: () => Site.Tabs,
   // This page asks for its programs itself.
   guests: () =>
-    guestsApart(...USUAL).concat({
-      ...guestOf(join(import.meta.dir, `${SYNC_WRITE}.c`)),
-      sysroot: newLibrary()?.sysroot,
-      // As a user brings it. The kernel prepares it itself, and refuses one that is prepared already.
-      isUnprepared: true,
-      isApart: true,
-    }),
+    guestsApart(...USUAL).concat(
+      [SYNC_WRITE, WHILE_BUSY].map((name) => ({
+        ...guestOf(join(import.meta.dir, `${name}.c`)),
+        sysroot: newLibrary()?.sysroot,
+        // As a user brings it. The kernel prepares it itself, and refuses one that is prepared already.
+        isUnprepared: true,
+        isApart: true,
+      })),
+    ),
   build,
   run: pages,
 }

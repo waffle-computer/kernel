@@ -584,7 +584,6 @@ for mode in separate shared exec-process timers withdrawn ignored; do echo $mode
     name: "a stop that waited holds as soon as the program lets it through",
     script: "stop-at-once waits",
     out: lines("stopped 100 of 100"),
-    fails: { new: "it runs on for a moment" },
   },
   {
     name: "one thread takes the process's signal, and a ready descriptor goes before it",
