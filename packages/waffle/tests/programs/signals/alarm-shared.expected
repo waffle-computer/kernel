@@ -1,0 +1,5 @@
+set by a thread that has ended: rang 1
+stopped by another thread: 5, and then 0
+seen by another thread: right, every 250 ms
+set by another thread, exec by the first: set, rang 1
+set by the first thread, exec by another: set, rang 1
