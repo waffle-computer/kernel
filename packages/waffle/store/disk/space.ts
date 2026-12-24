@@ -77,6 +77,10 @@ export class Space {
   logs = 0
   /** Segments that the file could have, as the browser said last, or as its answers to a larger file show. */
   most = MOST_UNKNOWN
+  /** The file has grown after it could not, so `most` says too little until the browser is asked again. */
+  isMostOutdated = false
+  /** The file could not grow the last time. */
+  private isAtLimit = false
   private isLastSave = false
   /** Where the last run ended. */
   private hand = ROOT_BLOCKS
@@ -149,7 +153,10 @@ export class Space {
   private setSize(segments: number): void {
     try {
       this.file.truncate(segments * SEGMENT)
+      this.isMostOutdated ||= this.isAtLimit
+      this.isAtLimit = false
     } catch (error) {
+      this.isAtLimit = true
       if (isFull(error)) this.most = this.segments
       throw notWritten(error)
     }

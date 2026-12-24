@@ -156,6 +156,7 @@ class DiskLoop {
   private asking: Promise<void> | undefined
   askRoom(): void {
     const { disk, file } = this.job
+    disk.space.isMostOutdated = false
     const answer = file.bytesLeft?.().then((bytes) => {
       if (bytes !== undefined) disk.learnRoom(bytes)
     })
@@ -178,6 +179,7 @@ class DiskLoop {
   private async work(wake: number): Promise<void> {
     const { w, disk } = this.job
     if (disk.isTight && !(await this.growFirst())) return
+    if (disk.space.isMostOutdated) this.askRoom()
     const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
     // needed or too many changed pages should.
