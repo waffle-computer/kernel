@@ -3,7 +3,7 @@ import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { EVENT_BYTES } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { Argument, Made, Turns } from "./caller.ts"
 import { type Asked, inTime, putQuestions, toRead } from "./polling.ts"
 
@@ -15,11 +15,13 @@ export const EVENT_CALLS = [
   [PROC, "epoll_ctl"],
   [PROC, "epoll_pwait"],
 ] as const
-type EventCall = (typeof EVENT_CALLS)[number][1]
+type EventCall = (typeof EVENT_CALLS)[number][1] | "fd_read" | "fd_write"
 /** The program that makes them. It is a process of its own, because a `fork` copies all that a process has open. */
 interface Program {
   readonly memory: WebAssembly.Memory
   room(bytes: number): number
+  /** Where a list with one piece of so many bytes is. */
+  piece(bytes: number): number
   call(name: EventCall, ...args: readonly Argument[]): Made
   once(...calls: readonly Made[]): void
   word(at: number): number
@@ -56,17 +58,28 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
   }
   const wait = (epoll: number, ns: bigint): Made =>
     program.call("epoll_pwait", epoll, answers, MOST_EVENTS, ns, 0, out)
-  const watch = (epoll: number, fd: number): Made => {
+  const watch = (epoll: number, fd: number, bits = 0): Made => {
     const event = program.room(EVENT_BYTES)
-    view.setUint32(event, Ready.In, true)
+    view.setUint32(event, Ready.In | bits, true)
     return program.call("epoll_ctl", epoll, Ctl.ADD, fd, event)
   }
 
+  /** Adds 1 to an `eventfd`, and takes that out again. */
+  const one = program.piece(8)
+  view.setBigUint64(view.getUint32(one, true), 1n, true)
+  const count = program.room(4)
+  const add = (fd: number): Made => program.call("fd_write", fd, one, 1, count)
+  const take = (fd: number): Made => program.call("fd_read", fd, one, 1, count)
+
   const quiet = Array.from({ length: FILES }, () => made("eventfd", 0, 0))
   const ready = made("eventfd", 1, 0)
-  const [some, none, waits] = Array.from({ length: 3 }, () => made("epoll_create1", 0))
+  const [alone, told] = [made("eventfd", 0, 0), made("eventfd", 0, 0)]
+  const [some, none, waits, hears] = Array.from({ length: 4 }, () => made("epoll_create1", 0))
   program.once(...quiet.flatMap((fd) => [watch(some!, fd), watch(none!, fd)]))
-  program.once(watch(some!, ready), watch(waits!, woken.fd))
+  program.once(watch(some!, ready), watch(waits!, woken.fd), watch(hears!, told, EpollBit.ET))
+  program.once(add(told))
+  const hearsOne = finds(1, wait(hears!, 0n))
+  program.once(take(told))
   return {
     "poll, one file that is ready": { calls: [finds(1, poll(toRead(ready)))] },
     "poll, nine files, the last is ready": {
@@ -79,6 +92,8 @@ export function eventCosts(program: Program, woken: Woken): Readonly<Record<stri
     "epoll_wait, one of nine is ready": { calls: [finds(1, wait(some!, 0n))] },
     "epoll_wait for no time, nothing is ready": { calls: [finds(0, wait(none!, 0n))] },
     "epoll_wait that waits and is woken": { calls: [wait(waits!, FOR_EVER), woken.read] },
+    "eventfd, written and read": { calls: [add(alone), take(alone)] },
+    "eventfd, written, told by an epoll and read": { calls: [add(told), hearsOne, take(told)] },
     "epoll_ctl, add and take away": {
       calls: [watch(waits!, ready), program.call("epoll_ctl", waits!, Ctl.DEL, ready, 0)],
     },
