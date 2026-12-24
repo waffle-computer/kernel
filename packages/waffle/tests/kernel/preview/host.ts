@@ -8,8 +8,14 @@ import { PreviewFrame } from "../../../preview/preview-protocol.ts"
 import { type FromHost, type FromPage, packed, unpacked } from "./wire.ts"
 
 const LOOPBACK = "127.0.0.1"
-/** Another site than `127.0.0.1`, so they share no cookies either. */
-const NAME = "localhost"
+/** Under which name the page inside has its origin. Our own page is at the address. */
+export const HostName = {
+  /** Another site, so they share no cookies either. A product should have it so. */
+  OtherSite: "localhost",
+  /** Only the port is another one. */
+  SameSite: LOOPBACK,
+} as const
+export type HostName = (typeof HostName)[keyof typeof HostName]
 const HEAD_END = "\r\n\r\n"
 const Status = { BadGateway: 502, Misdirected: 421, Forbidden: 403 } as const
 /** Without these a page with `SharedArrayBuffer` may not show it. */
@@ -36,20 +42,21 @@ export class PreviewHost {
     private readonly server: Server,
     /** The only page that may be connected. */
     private readonly owner: string,
+    private readonly name: HostName,
   ) {
     server.on("connection", (socket: Socket) => this.accept(socket))
     this.control = this.listenToOwner()
   }
-  static async open(owner: string): Promise<PreviewHost> {
+  static async open(owner: string, name: HostName): Promise<PreviewHost> {
     const server = createServer({ allowHalfOpen: true })
     await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve))
-    return new PreviewHost(server, owner)
+    return new PreviewHost(server, owner, name)
   }
   get origin(): string {
     return `http://${this.authority}`
   }
   private get authority(): string {
-    return `${NAME}:${this.port}`
+    return `${this.name}:${this.port}`
   }
   get port(): number {
     return (this.server.address() as { port: number }).port
