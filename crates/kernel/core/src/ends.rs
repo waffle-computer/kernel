@@ -9,8 +9,7 @@ use crate::groups::leave_groups;
 use crate::memories::free_memory;
 use crate::pipes::close_end;
 use crate::signals::{
-    comes_first, pass_on, release, rows_in_use, send, stands_still, status_of, threads_of,
-    wake_threads,
+    pass_on, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
 };
 use crate::waits::wait_alone;
 use abi::layout::{
@@ -291,7 +290,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     vacate(me, slot);
 }
 /// Tell all threads of a process to leave. The first reason counts. A signal still ends a process that was to run another
-/// program, and one that is stopped takes the signals in their own order.
+/// program.
 pub fn dismiss(me: Locked, home: Slot, status: Status, why: Reason) {
     let row = home.row();
     let counts = is_reason(row, why);
@@ -320,20 +319,8 @@ pub fn dismiss(me: Locked, home: Slot, status: Status, why: Reason) {
     }
 }
 fn is_reason(row: &Process, why: Reason) -> bool {
-    let Some(before) = row.exit().get() else {
-        return true;
-    };
-    let Reason::Signal(signal) = why else {
-        return false;
-    };
-    if !row.after().is(Job::None) {
-        return true;
-    }
-    let is_stopped = !row.stopped().is(None);
-    is_stopped
-        && before
-            .signal()
-            .is_some_and(|first| comes_first(row, first, signal))
+    let is_signal = why != Reason::Leaving;
+    row.exit().is(None) || is_signal && !row.after().is(Job::None)
 }
 
 // The end of a process

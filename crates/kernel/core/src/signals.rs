@@ -88,7 +88,7 @@ fn send_to_next(me: Locked, home: Slot, signal: Signal) {
         return me.set(row.shared(), row.shared().get().and(sent));
     }
     if !row.ignored().get().and(DISCARDED).has(signal) {
-        act(me, home, sent);
+        act(me, home, signal);
     }
 }
 /// Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked.
@@ -101,6 +101,7 @@ fn replaces(me: Locked, home: Slot, signal: Signal) {
         resume(me, home);
     }
 }
+/// These signals don't wait any more, neither for the process nor for one of its threads.
 fn forget(me: Locked, home: Slot, signals: SignalSet) {
     drop(me, home.row().shared(), signals);
     for slot in threads_of(me.quiet(), home) {
@@ -133,9 +134,10 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
         return;
     }
     me.wake(slot);
-    let acts = !caught && !blocked && row.critical().is(0);
+    // Only SIGKILL acts on a process that is stopped. All else waits until it goes on.
+    let acts = !caught && !blocked && row.critical().is(0) && process.stopped().is(None);
     if signal == Signal::KILL || acts {
-        return act(me, home, SignalSet::of(signal));
+        return act(me, home, signal);
     }
     me.set(keeps, keeps.get().and(SignalSet::of(signal)));
     // A process changes its own mask without the lock, and then looks at what waits. One of us sees the other.
@@ -144,9 +146,7 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
         return settle(me, row);
     }
     // Any thread may have let it in just now. While all hold it back, one may still wait for it, as in `sigwait`.
-    for thread in threads_of(me.quiet(), home) {
-        settle(me, thread.row());
-    }
+    settle_all(me, home);
     if row.blocked().load().has(signal) {
         wake_threads(me, home);
     }
@@ -157,18 +157,18 @@ pub fn pass_on(me: Locked, home: Slot, signals: SignalSet) {
         wake_threads(me, home);
     }
 }
-/// What the system does with signals that nobody handles.
-fn act(me: Locked, home: Slot, signals: SignalSet) {
+/// What the system does with a signal that nobody handles.
+fn act(me: Locked, home: Slot, signal: Signal) {
     if is_spared(home) {
         return;
     }
-    if let Some(signal) = taken_first(signals.without(STOPS)) {
-        kill(me, home, signal);
-    } else if let Some(signal) = signals.lowest() {
+    if STOPS.has(signal) {
         stop(me, home, signal);
+    } else {
+        kill(me, home, signal);
     }
 }
-/// A signal ends the whole process. The first one counts, and of those that find it stopped the one it would take first.
+/// A signal ends the whole process. The first one counts, and after it only SIGKILL still says something else.
 fn kill(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
     // Its first thread may be the last that leaves for the next program. Then that one must not begin.
@@ -177,45 +177,57 @@ fn kill(me: Locked, home: Slot, signal: Signal) {
         dismiss(me, home, Status::ended_by(signal), Reason::Signal(signal));
         return finish_when_left(me, home);
     }
-    let counts = match row.kill().get() {
-        None => true,
-        Some(Reason::Signal(first)) => comes_first(row, first, signal),
-        // It leaves already, and only SIGKILL still says something else.
-        Some(Reason::Leaving) => signal == Signal::KILL,
-    };
-    if counts {
+    if row.kill().is(None) || signal == Signal::KILL {
         me.set(row.kill(), Some(Reason::Signal(signal)));
     }
 }
-/// Whether a process takes `signal` before `first`, which came earlier.
-pub fn comes_first(row: &Process, first: Signal, signal: Signal) -> bool {
-    let both = SignalSet::of(first).and(SignalSet::of(signal));
-    signal == Signal::KILL || !row.stopped().is(None) && taken_first(both) == Some(signal)
-}
-/// A pending signal may now be fatal.
+/// What waits may have no handler now, or a thread may hold it back no more. Then it does here what it does by itself.
 pub fn settle(me: Locked, row: &Process) {
     let home = row.home().get();
     let process = home.row();
     // What waits now is for the next program, which has a mask of its own.
-    if !process.after().is(Job::None) {
+    if !process.after().is(Job::None) || row.critical().get() > 0 {
         return;
     }
     let held_back = row.blocked().load().and(process.caught().get());
-    let free = row
-        .pending()
-        .get()
-        .and(process.shared().get())
-        .without(held_back);
-    if free.is_empty() || row.critical().get() > 0 {
+    // As on Linux, a thread takes what was sent to itself before what was sent to its process.
+    settle_those(me, home, row.pending(), held_back);
+    settle_those(me, home, process.shared(), held_back);
+}
+/// The same for each thread of a process, until one of them ends it.
+pub fn settle_all(me: Locked, home: Slot) {
+    for slot in threads_of(me.quiet(), home) {
+        settle(me, slot.row());
+        // Threads that have not begun are gone then.
+        if is_over(home.row()) {
+            return;
+        }
+    }
+}
+/// Whether the process is ending or has ended, so that nothing more happens to it.
+fn is_over(row: &Process) -> bool {
+    let is_told = !row.kill().is(None) || !row.exit().is(None);
+    is_told || row.state().is(ProcessState::Zombie) || row.state().is(ProcessState::Free)
+}
+/// One after the other, as Linux does. A stop holds: what is left waits until the process goes on.
+#[inline(always)]
+fn settle_those(me: Locked, home: Slot, waiting: &Word<SignalSet>, held_back: SignalSet) {
+    let process = home.row();
+    if is_over(process) {
         return;
     }
-    me.set(row.pending(), row.pending().get().without(free));
-    drop(me, process.shared(), free);
-    act(
-        me,
-        home,
-        free.without(process.ignored().get()).without(DISCARDED),
-    );
+    let without_effect = process.ignored().get().and(DISCARDED);
+    drop(me, waiting, without_effect.without(held_back));
+    for _ in 0..u32::BITS {
+        if is_over(process) || !process.stopped().is(None) {
+            return;
+        }
+        let Some(signal) = taken_first(waiting.get().without(held_back)) else {
+            return;
+        };
+        drop(me, waiting, SignalSet::of(signal));
+        act(me, home, signal);
+    }
 }
 /// What nobody handles does nothing to process number 1, not even SIGKILL. That ends with the system.
 fn is_spared(home: Slot) -> bool {
@@ -268,10 +280,12 @@ pub fn stands_still(me: Locked, home: Slot) {
 /// SIGCONT continues a process even if it blocks or ignores the signal.
 fn resume(me: Locked, home: Slot) {
     let row = home.row();
-    if release(me, row) {
-        wake_threads(me, home);
-        tell_parent(me, row, ChildNews::Continued, Signal::CONT);
+    if !release(me, row) {
+        return;
     }
+    wake_threads(me, home);
+    tell_parent(me, row, ChildNews::Continued, Signal::CONT);
+    settle_all(me, home);
 }
 /// It is no longer stopped, because it goes on or because it is over. Answers whether it was.
 pub fn release(me: Locked, row: &Process) -> bool {

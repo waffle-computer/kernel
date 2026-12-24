@@ -382,12 +382,6 @@ impl Status {
     pub fn stopped_by(signal: Signal) -> Status {
         Status(signal.word() << 8 | child_status::STOPPED)
     }
-    /// The signal that ended it, if one did.
-    #[inline(always)]
-    pub fn signal(self) -> Option<Signal> {
-        const SIGNAL: i32 = 127;
-        Signal::from_word(self.0 & SIGNAL)
-    }
 }
 
 // Beside the processes

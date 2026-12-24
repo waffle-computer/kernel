@@ -1,6 +1,6 @@
 //! What a process does with each signal, for all of its threads: `signal` and `sigaction`.
 use crate::calls::{Caller, begin};
-use crate::signals::{UNCATCHABLE, settle, threads_of};
+use crate::signals::{UNCATCHABLE, settle_all};
 use abi::layout::{Disposition, Errno, signal_mode};
 use abi::{Answer, Numbered, Refusal};
 use ground::lock::{self, Outside};
@@ -45,10 +45,9 @@ fn dispose_of(
             locked.set(row.no_child_wait(), mode & signal_mode::NO_CHILD_WAIT != 0);
             locked.set(row.no_child_stop(), mode & signal_mode::NO_CHILD_STOP != 0);
         }
+        let home = me.thread.home().get();
         // What waited for a handler may have none now.
-        for slot in threads_of(locked.quiet(), me.thread.home().get()) {
-            settle(locked, slot.row());
-        }
+        settle_all(locked, home);
         Ok(())
     })
 }
