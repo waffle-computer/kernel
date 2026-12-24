@@ -1,22 +1,16 @@
 /** Input and output of a command: pipes between the page's process and the program. */
-import { reportLater } from "../own/callbacks.ts"
-import type { PageProcess } from "../own/process.ts"
-import { nextTurn } from "../../core.ts"
+import type { PageProcess, PipePair } from "../own/process.ts"
+import { TurnShare } from "../own/turns.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
+import { Capture } from "./streams/capture.ts"
+import { Input } from "./streams/input.ts"
+import { PipeEnd } from "./streams/pipe-end.ts"
 
 const CLOSED = "closed"
 /** No descriptor of the page. */
 const NONE = -1
-/** A pipe holds so much. */
-const PIPE_BYTES = 64 * 1024
-/** So much of one stream comes in one turn of the page. Then others get theirs. */
-const TURN_BYTES = 256 * 1024
-const DEFAULT_LIMIT = 64 * 1024
-const FIRST_ROOM = 4096
-const EMPTY = new Uint8Array(0)
 
 export type StreamOptions = Pick<CommandOptions, "stdin" | "stdout" | "stderr">
-type Sink = CommandOptions["stdout"]
 
 /** The ends of one command's streams. */
 export interface Streams {
@@ -36,62 +30,24 @@ export interface Outputs {
 }
 export type OpenStreams = (process: PageProcess, options: StreamOptions) => Promise<Streams>
 
-/** What `result` tells about one output, and the chunks on their way there. */
-export class Capture {
-  private readonly limit: number
-  private readonly onChunk: ((bytes: Uint8Array) => unknown) | undefined
-  private bytes = EMPTY
-  private size = 0
-  private truncated = false
-
-  constructor(sink: Sink) {
-    const { limitBytes = DEFAULT_LIMIT, onChunk } =
-      sink === CLOSED ? { limitBytes: 0 } : (sink ?? {})
-    this.limit = limitBytes
-    this.onChunk = onChunk
-  }
-  /** `chunk` belongs to the callback afterwards. Throws what that throws. */
-  add(chunk: Uint8Array): void {
-    this.keep(chunk)
-    const answer = this.onChunk?.(chunk)
-    if (answer === undefined) return
-    if (answer instanceof Promise) answer.catch(() => {})
-    throw new TypeError("Command output callbacks must return undefined synchronously")
-  }
-  private keep(chunk: Uint8Array): void {
-    const count = Math.min(chunk.length, this.limit - this.size)
-    if (count < chunk.length) this.truncated = true
-    if (count === 0) return
-    this.makeRoom(this.size + count)
-    this.bytes.set(chunk.subarray(0, count), this.size)
-    this.size += count
-  }
-  private makeRoom(size: number): void {
-    if (size <= this.bytes.length) return
-    const grown = new Uint8Array(
-      Math.min(this.limit, Math.max(size, FIRST_ROOM, 2 * this.bytes.length)),
-    )
-    grown.set(this.bytes)
-    this.bytes = grown
-  }
-  result(): CommandOutput {
-    const { bytes, size, truncated } = this
-    return { bytes: bytes.length === size ? bytes : bytes.slice(0, size), truncated }
-  }
-}
-
 class PipeStreams implements Streams {
   readonly given: [number, number, number] = [NONE, NONE, NONE]
-  /** The page's own ends. */
-  private readonly ends: [number, number, number] = [NONE, NONE, NONE]
+  private readonly input: Input
   private readonly out: Capture
   private readonly err: Capture
-  private source: ReadableStreamDefaultReader<Uint8Array> | undefined
+  /** The page's own ends. A stream that is closed for the program has none. */
+  private inEnd: PipeEnd | undefined
+  private outEnd: PipeEnd | undefined
+  private errEnd: PipeEnd | undefined
+  private readonly share = new TurnShare()
+  /** No callback is called any more. */
+  private isOver = false
 
   private constructor(
     private readonly process: PageProcess,
     private readonly options: StreamOptions,
   ) {
+    this.input = new Input(options.stdin)
     this.out = new Capture(options.stdout)
     this.err = new Capture(options.stderr)
   }
@@ -100,89 +56,69 @@ class PipeStreams implements Streams {
     try {
       await streams.openAll()
     } catch (error) {
-      await streams.handedOver()
       await streams.close()
       throw error
     }
     return streams
   }
   private async openAll(): Promise<void> {
-    const { process, options, given, ends } = this
-    if (options.stdin !== CLOSED) [given[0], ends[0]] = await process.pipe()
-    if (options.stdout !== CLOSED) [ends[1], given[1]] = await process.pipe()
-    if (options.stderr !== CLOSED) [ends[2], given[2]] = await process.pipe()
+    const { stdin, stdout, stderr } = this.options
+    const open = [stdin, stdout, stderr].filter((stream) => stream !== CLOSED)
+    const pairs = (await this.process.pipes(open.length)).values()
+    if (stdin !== CLOSED) this.inEnd = this.split(pairs.next().value!, 0)
+    if (stdout !== CLOSED) this.outEnd = this.split(pairs.next().value!, 1)
+    if (stderr !== CLOSED) this.errEnd = this.split(pairs.next().value!, 2)
   }
-  handedOver(): Promise<void> {
-    return this.closeAll(this.given)
+  /** The program gets one end as its descriptor `target`. Answers the other one. */
+  private split([read, write]: PipePair, target: 0 | 1 | 2): PipeEnd {
+    this.given[target] = target === 0 ? read : write
+    return new PipeEnd(this.process, target === 0 ? write : read)
   }
-  async close(): Promise<void> {
-    this.letSourceGo()
-    await this.closeAll(this.ends)
-  }
-  private async closeAll(all: [number, number, number]): Promise<void> {
-    for (const [at, fd] of all.entries()) {
-      all[at] = NONE
+  async handedOver(): Promise<void> {
+    for (const [at, fd] of this.given.entries()) {
+      this.given[at] = NONE
       if (fd !== NONE) await this.process.close(fd)
     }
+  }
+  async close(): Promise<void> {
+    this.isOver = true
+    this.input.stop()
+    for (const end of [this.inEnd, this.outEnd, this.errEnd]) await end?.close()
   }
   /** The input may have no end, so only its failure counts. */
   async carry(over: Promise<unknown>): Promise<void> {
     const { promise: failed, reject } = Promise.withResolvers<never>()
-    this.feed().catch(reject)
-    const outputs = [this.drain(1, this.out), this.drain(2, this.err)]
+    const fail = (error: unknown): void => {
+      this.isOver = true
+      reject(error)
+    }
+    if (this.inEnd) this.input.feed(this.inEnd, this.share).catch(fail)
+    const outputs = [this.drain(this.outEnd, this.out), this.drain(this.errEnd, this.err)]
+    for (const output of outputs) output.catch(fail)
     await Promise.race([Promise.all([over].concat(outputs)), failed])
   }
   results(): Outputs {
     return { stdout: this.out.result(), stderr: this.err.result() }
   }
-  private async drain(at: 1 | 2, capture: Capture): Promise<void> {
-    const { process } = this
-    const fd = this.ends[at]
-    if (fd === NONE) return
-    for (let turn = 0; ;) {
-      const chunk = await process.take(fd, PIPE_BYTES)
-      if (!chunk) return
+  /** After a failure nobody is called any more, also not for a chunk of the other output that is on its way already. */
+  private show(chunk: Uint8Array, capture: Capture): void {
+    try {
       capture.add(chunk)
-      turn += chunk.length
-      if (turn < TURN_BYTES) continue
-      turn = 0
-      await nextTurn()
+    } catch (error) {
+      this.isOver = true
+      throw error
     }
   }
-  private async feed(): Promise<void> {
-    const fd = this.ends[0]
-    if (fd === NONE) return
-    const { stdin = EMPTY } = this.options
-    if (stdin instanceof Uint8Array) await this.push(fd, stdin)
-    else if (stdin !== CLOSED) await this.pump(fd, stdin)
-    // `close` was faster, and another command may have the number by now.
-    if (this.ends[0] !== fd) return
-    this.ends[0] = NONE
-    await this.process.close(fd)
-  }
-  /** False when nobody reads any more. */
-  private async push(fd: number, bytes: Uint8Array): Promise<boolean> {
-    for (let at = 0; at < bytes.length;) {
-      const count = await this.process.give(fd, bytes.subarray(at, at + PIPE_BYTES))
-      if (count < 0) return false
-      at += count
-    }
-    return true
-  }
-  /** Reads no more from the source than the program takes. */
-  private async pump(fd: number, stream: ReadableStream<Uint8Array>): Promise<void> {
-    const source = (this.source = stream.getReader())
+  private async drain(end: PipeEnd | undefined, capture: Capture): Promise<void> {
+    if (!end) return
     for (;;) {
-      const { done, value } = await source.read()
-      if (done) return
-      if (!(value instanceof Uint8Array)) throw new TypeError("Command stdin must be bytes")
-      if (!(await this.push(fd, value))) return this.letSourceGo()
+      const chunk = await end.read()
+      if (!chunk || this.isOver) return
+      // The callback may send the chunk away, and then it is empty.
+      const { length } = chunk
+      this.show(chunk, capture)
+      await this.share.spend(length)
     }
-  }
-  /** Nobody reads the input any more. What its source thinks of that changes nothing here. */
-  private letSourceGo(): void {
-    void this.source?.cancel().catch(reportLater)
-    this.source = undefined
   }
 }
 export const openStreams: OpenStreams = PipeStreams.open
