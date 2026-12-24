@@ -11,6 +11,7 @@ import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
+import { terminalCases } from "../terminals/cases.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
 import { threadCases } from "./thread-cases.ts"
 
@@ -50,6 +51,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   host: hostCases,
   rooted: rootedCases,
   streams: streamCases,
+  terminals: terminalCases,
   threads: threadCases,
 }
 const all: ReadonlyMap<string, PageCase> = new Map(

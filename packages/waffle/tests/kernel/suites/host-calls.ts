@@ -21,13 +21,14 @@ const SCRIPT = join(PACKAGE, "tests/kernel/page/api/node/host.ts")
 const API = join(PACKAGE, "tests/kernel/page/api")
 const HANG_MS = 30_000
 const LEAVE_MS = 10_000
-/** The files of a runtime are in memory here, and these cases are about a disk. */
-const NEEDS_DISK: readonly string[] = [
+/** The files of a runtime are in memory here, and these cases are about a disk. The last one counts the Workers of a page. */
+const ONLY_IN_PAGE: readonly string[] = [
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: nothing is left after the end, although calls still ran",
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
+  "terminals: nothing is left of any terminal after dispose()",
 ]
 /** The cases bring these themselves. */
 const APART = ["plain", "forker"]
@@ -151,7 +152,7 @@ async function hostCalls(run: TestRun): Promise<void> {
     host = new HostProcess(run, command)
     await host.ready
   }
-  const names = (await host.ask<string[]>("names")).filter((name) => !NEEDS_DISK.includes(name))
+  const names = (await host.ask<string[]>("names")).filter((name) => !ONLY_IN_PAGE.includes(name))
   const calls = names.map((name) => ({
     name,
     work: () => host.ask<string | undefined>("run", name),
@@ -177,7 +178,7 @@ const suite: Suite = {
   guests: async () =>
     guestsApart(...APART).concat(
       kernelGuests("clock"),
-      ["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) =>
+      ["commands/tree.c", "rooted/rival.c", "streams/yes.c", "terminals/glass.c"].map((file) =>
         guestOf(join(API, file)),
       ),
       (await olderPrograms()).map(({ guest }) => guest),

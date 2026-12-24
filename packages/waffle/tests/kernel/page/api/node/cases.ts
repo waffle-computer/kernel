@@ -7,6 +7,7 @@ import type { PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, Place, textOf } from "../case.ts"
+import { endBusy } from "../terminals/cases.ts"
 
 /** Compiled programs beside those of the system. */
 export interface Outside {
@@ -182,6 +183,11 @@ export const hostCases: readonly PageCase[] = [
       await ended
       return ["ended", runtime.disposed ? "disposed" : "alive"]
     },
+  },
+  {
+    name: "a runtime ends while its terminals are busy, and nothing of them is left",
+    right: ["ended", "ended", "Runtime is disposed"],
+    got: endBusy,
   },
   {
     name: "programs in several threads see one clock, which is the one of this process",
