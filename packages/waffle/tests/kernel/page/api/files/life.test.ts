@@ -3,9 +3,12 @@ import { afterAll, expect, test } from "bun:test"
 import { DurableWriteError } from "../../../../../kernel/page/types/files.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
+import type { TellStage } from "../../../../../kernel/page/api/life/stages.ts"
+import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { installImage } from "../../../../../kernel/late/system-image.ts"
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { RuntimeStartupStage } from "../../../../../vfs/shared/startup-stage.ts"
 import {
   DISK_OWNER,
   FileState,
@@ -16,6 +19,7 @@ import {
   Volumes,
 } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
+import { machineOf } from "../life/machine.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
@@ -54,6 +58,31 @@ test("a start that fails is a state too, with its reason", async () => {
   await dispose()
   expect(filesystem.state).toEqual({ status: "disposed" })
 })
+const STARTS: { isTaken: boolean; seen: string[] }[] = [
+  { isTaken: true, seen: ["waiting", "ready", "disposed"] },
+  { isTaken: false, seen: ["ready", "disposed"] },
+]
+test.each(STARTS)(
+  "a page can show that its start waits for the volume: %p",
+  async ({ isTaken, seen }) => {
+    const machine = Promise.withResolvers<Machine>()
+    let tellStage: TellStage | undefined
+    const { filesystem, dispose } = createRuntime(PERSISTENT, (_options, _onError, life) => {
+      tellStage = life.tellStage
+      return machine.promise
+    })
+    const states: string[] = []
+    filesystem.onStateChange = ({ status }) => void states.push(status)
+    if (isTaken) tellStage?.(RuntimeStartupStage.LockWaiting)
+    await Bun.sleep(0)
+    machine.resolve(machineOf())
+    await filesystem.ready()
+    // When it takes the volume back later, it is not at its start any more.
+    tellStage?.(RuntimeStartupStage.LockWaiting)
+    await dispose()
+    expect(states).toEqual(seen)
+  },
+)
 test("a page can show that the disk is let go of for a while", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM, options: PERSISTENT })
   expect(filesystem.vfs).toEqual({
@@ -136,11 +165,11 @@ test("a full disk never says that something is saved", async () => {
   await filesystem.writeFileDurable("/work/third", "3")
   // What the next page finds when this one is gone now.
   const crashed = new MemoryFile(file.crashed(() => false))
+  await runtime.dispose()
   const next = await fileRuntime({ disk: Disk.CALM, file: crashed })
   expect(await next.filesystem.readText("/work/first")).toBe("1")
   expect(await next.filesystem.readText("/work/third")).toBe("3")
   await next.runtime.dispose()
-  await runtime.dispose()
 })
 test("files in memory have nothing to wait for, and are not durable", async () => {
   const { runtime, filesystem } = await fileRuntime()
@@ -216,7 +245,8 @@ test("an observer that fails later disturbs nobody", async () => {
   expect(unheard).toEqual([])
 })
 test("a call that nobody will answer any more ends with the runtime", async () => {
-  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  const options = { filesystem: { shutdownTimeoutMs: 50 } }
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM, options })
   await filesystem.writeFile("/work/file", "x")
   // The disk hears of nothing, as while another tab has it.
   const ask = files.askSync.bind(files)

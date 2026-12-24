@@ -18,7 +18,7 @@ import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
+import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted } from "../mounted.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
@@ -65,13 +65,19 @@ const allRight = ({ store, disk }: Mounted): void =>
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
 const copyOf = (file: MemoryFile): MemoryFile => file.crashed(() => true)
 
-/** Six commits, each with one new file `/fN` full of `N`. `flushOf` says which flush brought a commit. */
-function sixCommits(): { file: Recorder; flushOf: number[]; times: number[] } {
+interface Commits {
+  readonly file: Recorder
+  /** Which flush brought a commit. */
+  readonly flushOf: readonly number[]
+  readonly times: readonly number[]
+}
+/** Commits with one new file `/fN` full of `N` each. */
+function commits(count: number): Commits {
   const file = new Recorder()
   const { store } = volume(file)
   const flushOf = [0]
   const times = [0]
-  for (let i = 1; i <= 6; i++) {
+  for (let i = 1; i <= count; i++) {
     save(store, `/f${i}`, i)
     flushOf.push(file.steps.length - 2)
     times.push(Date.now())
@@ -79,6 +85,7 @@ function sixCommits(): { file: Recorder; flushOf: number[]; times: number[] } {
   }
   return { file, flushOf, times }
 }
+const sixCommits = (): Commits => commits(6)
 
 test("a commit in the middle that is missing costs what came after it, and the page is told since when", () => {
   const { file, flushOf, times } = sixCommits()
@@ -121,7 +128,7 @@ test("without the last commit, or its contents, the volume is as after the one b
 })
 
 test("a new volume whose first root records are both missing opens empty, and says that all is gone", () => {
-  const { file } = sixCommits()
+  const { file } = commits(APART)
   for (const isMissing of [
     isRoot,
     (write: Write) => isRoot(write) || isLog(write),
@@ -129,7 +136,7 @@ test("a new volume whose first root records are both missing opens empty, and sa
   ]) {
     const left = file.after((_, write) => !isMissing(write))
     const first = volume(left)
-    expect(lookAll(first.store, 6)).toEqual(Array(6).fill(-Errno.NOENT))
+    expect(lookAll(first.store, APART)).toEqual(Array(APART).fill(-Errno.NOENT))
     expect(lostSince(first.store.w)).toBe(0)
     for (let i = 0; i < 9; i++) save(first.store, `/g${i % 4}`, i)
     allRight(first)
@@ -149,6 +156,103 @@ test("a new volume whose first root records are both missing opens empty, and sa
   other.write(new TextEncoder().encode("a letter"), { at: 0 })
   other.truncate(SEGMENT)
   expect(() => volume(other)).toThrow("not a volume")
+})
+
+/** One file full of ones, and a sync after every `each` pages. They all have to fit into memory until then. */
+function largeFile(file: MemoryFile, pages: number, each: number): Mounted {
+  const volume = mounted(file, { ...SIZES, pages: 1024 })
+  const { store } = volume
+  const h = store.open(ROOT_INO, "/large", NEW, 0o644)
+  for (let page = 0; page < pages; page += each) {
+    const bytes = new Uint8Array(Math.min(each, pages - page) * PAGE).fill(1)
+    expect(store.write(h, bytes, page * PAGE)).toBe(bytes.length)
+    expect(store.sync()).toBe(0)
+  }
+  store.close(h)
+  return volume
+}
+
+test("a new volume says that all is gone, wherever in the file the rest of its first save lies", () => {
+  for (const pages of [200, 300, 600]) {
+    const file = new Recorder()
+    largeFile(file, pages, pages)
+    const writes = file.steps.flat().filter((write) => !isRoot(write))
+    const last = Math.max(...writes.map(({ at }) => at))
+    if (pages > 2 * SEGMENT_BLOCKS) expect(last).toBeGreaterThan(2 * SEGMENT)
+    for (const only of writes) {
+      const { store } = volume(file.after((_, { at }) => at === only.at))
+      expect([only.at, look(store, "/large"), lostSince(store.w)]).toEqual([
+        only.at,
+        -Errno.NOENT,
+        0,
+      ])
+    }
+    expect(lostSince(volume(file.after(() => false)).store.w)).toBeUndefined()
+  }
+})
+
+test("a large volume whose root records are gone is refused without reading it from end to end", () => {
+  const file = new MemoryFile()
+  const { store, disk } = largeFile(file, 40 * SEGMENT_BLOCKS, 200)
+  // The log goes on behind the contents, and others take the segment that it began in.
+  for (let i = 0; i < SEGMENT_BLOCKS; i++) save(store, "/f", 1 + (i % 7))
+  disk.checkpointAt = 0
+  for (let i = 0; i < 2 * APART; i++) {
+    while (disk.step());
+    save(store, "/f", 1)
+  }
+  const h = store.open(ROOT_INO, "/more", NEW, 0o644)
+  const more = new Uint8Array(3 * SEGMENT).fill(1)
+  expect(store.write(h, more, 0)).toBe(more.length)
+  expect(store.sync()).toBe(0)
+  const left = copyOf(file)
+  left.write(new Uint8Array(2 * PAGE), { at: 0 })
+  let bytes = 0
+  const read = left.read.bind(left)
+  left.read = (into, options) => {
+    bytes += into.length
+    return read(into, options)
+  }
+  expect(() => volume(left)).toThrow("both root records are gone")
+  expect(bytes).toBeLessThan(2 * SEGMENT)
+})
+
+test("a volume opens after every power cut that undoes some of the last flushes, however young it is", () => {
+  for (let count = 0; count <= 2 * APART; count++) {
+    const { file, flushOf } = commits(count)
+    const flushes = file.steps.length - 1
+    // Each of the last flushes is there, or missing, or there without root records.
+    for (let cut = 0; cut < 3 ** APART; cut++) {
+      const wayOf = (step: number): number => Math.floor(cut / 3 ** (flushes - 1 - step)) % 3
+      const left = file.after((step, write) => {
+        if (step < flushes - APART) return true
+        return step < flushes && [true, false, !isRoot(write)][wayOf(step)]!
+      })
+      const { store } = volume(left)
+      const sure = flushOf.filter((step) => step > 0 && step < flushes - APART).length
+      expect(lookAll(store, sure)).toEqual(Array.from({ length: sure }, (_, i) => i + 1))
+    }
+  }
+})
+
+test("a volume that is older than any power cut could undo stays as it is when both root records are gone", () => {
+  const old = new MemoryFile()
+  const { store, disk } = volume(old)
+  for (let i = 1; i <= 40; i++) {
+    save(store, `/f${i % 7}`, i)
+    disk.checkpointAt = i % 5 === 0 ? 0 : 1 << 30
+    while (disk.step());
+  }
+  const young = commits(APART + 1).file
+  // Without the records, and without anything in their segment, which has contents too.
+  for (const file of [old, young])
+    for (const blank of [2 * PAGE, SEGMENT]) {
+      const left = copyOf(file)
+      left.write(new Uint8Array(blank), { at: 0 })
+      const before = left.data.slice()
+      expect(() => volume(left)).toThrow("both root records are gone")
+      expect(left.data).toEqual(before)
+    }
 })
 
 test("a root record that is ahead of the log opens the volume, and says that something is missing", () => {
