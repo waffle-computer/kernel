@@ -110,6 +110,11 @@ const CASES: Readonly<Record<string, readonly [number, (files: Filesystem) => Pr
       Errno.EACCES,
       (files) => files.remove("/work/out/git", git),
     ],
+    // The answer would tell what is in a file that no program may read.
+    "a secret file is compared": [
+      Errno.EACCES,
+      (files) => files.remove("/work/tree/deep/file", { ifContent: bytesOf("a guess") }),
+    ],
     "a directory with all that is in it is removed": [
       Errno.EACCES,
       (files) => files.remove("/work/tree/deep"),
