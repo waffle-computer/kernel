@@ -1,5 +1,6 @@
 /** The words of the shared tables that the page looks after. The tables are the truth, and a changed word only says "look again". */
 import { lookLater, waitOnPage } from "../../events/page-waits.ts"
+import { tell } from "./callbacks.ts"
 
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250
@@ -19,8 +20,8 @@ export class Notices {
   constructor(private readonly words: Int32Array) {}
 
   /**
-   * Calls `look` soon, and again whenever somebody has changed the word `at`. Many changes at once may be one call. Answers
-   * how to end it.
+   * Calls `look` soon, and again whenever somebody has changed the word `at`. Many changes at once may be one call. One that
+   * throws is called again all the same, and so are the others. Answers how to end it.
    */
   watch(at: number, look: () => void): () => void {
     const watch = { at, look }
@@ -51,7 +52,7 @@ export class Notices {
   private listen(watch: Watch): void {
     if (!this.watches.has(watch)) return
     const seen = Atomics.load(this.words, watch.at)
-    watch.look()
+    tell(watch.look)
     const waiting = waitOnPage(this.words, watch.at, seen)
     if (waiting.async) void waiting.value.then(() => this.listen(watch))
     else queueMicrotask(() => this.listen(watch))
@@ -61,7 +62,7 @@ export class Notices {
     if (this.isStopped) return
     this.stopTimer = lookLater(() => {
       this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
-      for (const { look } of Array.from(this.watches)) look()
+      for (const { look } of Array.from(this.watches)) tell(look)
       if (this.watches.size > 0) this.lookLater()
     }, this.lookMs)
   }

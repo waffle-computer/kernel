@@ -34,10 +34,18 @@ export class Lookout {
   private listen(): void {
     if (this.isStopped) return
     const seen = Atomics.load(this.words, this.word)
-    this.look()
+    this.attempt(this.look)
     const waiting = waitOnPage(this.words, this.word, seen)
     if (waiting.async) void waiting.value.then(() => this.listen())
     else queueMicrotask(() => this.listen())
+  }
+  /** What it throws goes to the browser's `error` event. The next look comes all the same. */
+  private attempt(work: () => void): void {
+    try {
+      work()
+    } catch (error) {
+      reportError(error)
+    }
   }
   private lookLater(): void {
     if (this.isStopped) return
@@ -45,8 +53,8 @@ export class Lookout {
     this.stopLook()
     this.stopLook = lookLater(() => {
       this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
-      this.onTimer()
-      this.look()
+      this.attempt(this.onTimer)
+      this.attempt(this.look)
       this.lookLater()
     }, this.lookMs)
   }
