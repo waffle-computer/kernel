@@ -3,7 +3,7 @@ import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { narrow } from "../../../kernel/abi/gate.ts"
-import type { Placement } from "../../../kernel/abi/placement.ts"
+import { ENDLESS, type Placement } from "../../../kernel/abi/placement.ts"
 import { readAnyExec, readAnySpawn } from "../../../kernel/abi/today/exec-json.ts"
 import { Access, EFAULT, PATH_MAX, writeByteString } from "../../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
@@ -33,6 +33,7 @@ const direct: Placement<Task> = {
   blocking: (_seat, { call, arity, signature = "i".repeat(arity) }) =>
     narrow(signature, call as unknown as WebAssembly.ImportValue),
   charge() {},
+  budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
   pause: () => 0 as never,
 }
 /** Calls that the shapes of the lane do not have. */
