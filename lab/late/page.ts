@@ -4,6 +4,7 @@ import type { Result } from "../combined/driver.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
+import type { Pending } from "./pending.ts"
 import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
 import { lateStorm } from "./storm.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
@@ -24,6 +25,14 @@ function machineOf(running: System): Machine {
     mount: (path, options) => running.call("mount", [path, options]),
     unmount: (path) => running.call("unmount", [path]),
     audit: async () => (await running.audit()).concat(await auditStore(running.files)),
+  }
+}
+/** The shelf is asked once for each file. This tells it also of the others that wait for the same. */
+function tellWhoWaits(pending: Pending): void {
+  const ask = pending.ask.bind(pending)
+  pending.ask = (question) => {
+    ask(question)
+    if (question.source) shelf.noteWaiting()
   }
 }
 async function whereItHangs(running: System): Promise<string[]> {
@@ -48,6 +57,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system?.stop()
     system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...pageCore, ...options })
     shelf.machine = machineOf(system)
+    tellWhoWaits(system.pending)
     // A volume from before may have it already.
     for (const directory of [LATE, "/work"]) await system.call("giveDir", [directory])
     await system.call("awaitNames", [LATE])

@@ -1,6 +1,8 @@
 /** `filesystem.directoryHandle`: a number for a directory that stays the same one, whatever its name becomes. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, mock, test } from "bun:test"
+import { sharedDirectories } from "../../../../../kernel/page/api/mounts/directories.ts"
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
+import { Ending } from "../../../../../kernel/page/own/ending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { newStat, ROOT_INO, StoreErrno } from "../../../core.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
@@ -34,6 +36,18 @@ test("a handle keeps the directory in use until it is released, and that counts 
   // The numbers of closed ones are not used again.
   const third = await filesystem.directoryHandle("/run/app")
   expect([first.handle, second.handle]).not.toContain(third.handle)
+})
+test("code that couldn't be loaded once is asked for again", async () => {
+  const { files } = await start()
+  const offline = new Error("offline")
+  const download = mock(() => import("../../../../../kernel/page/own/directories.ts"))
+  download.mockRejectedValueOnce(offline)
+  const directories = sharedDirectories(Promise.resolve({ files }), new Ending(), download)
+  await expect(directories()).rejects.toBe(offline)
+  const all = await directories()
+  expect(all).toBeInstanceOf(Directories)
+  expect(await directories()).toBe(all)
+  expect(download).toHaveBeenCalledTimes(2)
 })
 test("only a directory has a handle, also behind a link", async () => {
   const { filesystem, files, open } = await start()

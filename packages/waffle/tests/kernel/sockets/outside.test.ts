@@ -26,6 +26,8 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 const at = kernelLayout({ pages: 64 })
 const PORT = 80
 const byte = new Uint8Array(1)
+/** More than anything takes that is due at once. */
+const MOST_TURNS = 100
 const ignore = (): void => {}
 
 function world(): { page: Kernel; one: Kernel } {
@@ -243,14 +245,18 @@ test("a start that finds no room for its epoll set leaves no process behind", as
   full.mockRestore()
   await (await Outside.start(page)).stop()
 })
-test("whoever waits for room in a connection hears that the page has closed it", async () => {
+test("whoever waits for room in a connection hears at once that the page has closed it", async () => {
   const { outside, listener, dial } = await serving()
   dial()
   const connection = await outside.accept(listener)
   await connection.write(new Uint8Array(CHUNK))
-  const blocked = connection.write(byte).catch(String)
+  let end: unknown
+  void connection.write(byte).catch((error: unknown) => (end = String(error)))
   await Bun.sleep(10)
+  expect(end).toBeUndefined()
   await connection.close()
-  expect(await blocked).toBe("Error: errno 8")
+  // The next look at the tables comes with a timer, and none runs out in here.
+  for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
+  expect(end).toBe("Error: errno 8")
   await outside.stop()
 })

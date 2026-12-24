@@ -5,7 +5,6 @@
  */
 import { EAGAIN, EBADF, ECANCELED, EINVAL, EIO, ENOTSUP } from "../../../../core/control/errno.ts"
 import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
-import { nextTurn } from "../../../core.ts"
 import { type Connection, type Outside, SocketError } from "../../../sockets/outside.ts"
 import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
 import { reportLater } from "../callbacks.ts"
@@ -56,9 +55,7 @@ export class LocalService {
   private async end(): Promise<void> {
     await this.listener.close()
     await Promise.all(Array.from(this.clients.values(), (client) => this.dismiss(client)))
-    // What the service has asked by now is on its way, and gets an answer too.
-    await nextTurn()
-    this.channel.port1.close()
+    refuseAll(this.channel.port1)
   }
 
   private async welcome(connection: Connection): Promise<void> {
@@ -109,6 +106,18 @@ export class LocalService {
   }
   private post(event: LocalSocketEvent, moved: Transferable[] = []): void {
     this.channel.port1.postMessage(event, moved)
+  }
+}
+
+/**
+ * What the service has asked by then can still be on its way, and nothing tells which request is the last one. So the port
+ * goes on answering, until the service closes its end. This is a function of its own, because it may keep nothing of a
+ * runtime that has ended.
+ */
+function refuseAll(port: MessagePort): void {
+  port.onmessage = ({ data }: MessageEvent<LocalSocketRequest>) => {
+    const answer: LocalSocketEvent = { op: LocalOp.Reply, id: data.id, errno: ECANCELED }
+    port.postMessage(answer)
   }
 }
 

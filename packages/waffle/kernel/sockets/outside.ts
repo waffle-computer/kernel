@@ -308,6 +308,8 @@ export class Outside {
       if (!this.isStopped) this.kernel.close(this.slot, connection.fd)
     })
     connection.tell()
+    // Whoever waits for room in it would hear of that only at the next look.
+    this.goOn()
   }
   async socket(type = SocketType.STREAM, domain = Domain.INET4): Promise<Connection> {
     const fd = await this.call(() => this.sockets.open(this.slot, domain, type, true, true))
