@@ -93,10 +93,19 @@ const equal = (what: string, got: unknown, want: unknown): void => {
   if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
 }
 
+/** How often a lost Worker had the lock, and what was undone then. */
+const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
 let [undone, finished] = [0, 0]
 repair.with = (judge) => {
+  const { words } = judge
+  const before = COUNTS.map((count) => words[count]!)
   const count = checksOf(judge).take_over(OTHER, WORKER)
+  const settled = Math.max(0, count)
+  const counted = COUNTS.map((each, i) => words[each]! - before[i]!)
+  equal("what it counts", counted.join(), [1, Math.min(1, settled), settled].join())
+  // They are for the reports, and no part of what the call has left.
+  for (const [i, each] of COUNTS.entries()) words[each] = before[i]!
   equal("somebody else has the lock", count === NOT_THEIRS, false)
   if (count > 0) undone++
   if (count < 0) finished++
