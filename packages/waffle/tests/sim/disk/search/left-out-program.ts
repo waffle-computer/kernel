@@ -80,7 +80,7 @@ function check(left: MemoryFile, referee: Referee, detail: string): void {
  * A mount goes back to an older tree, because a node of the newer one is missing after a power cut. From then on, until its
  * own new tree is saved, some root record has to lead to a volume that opens, in every moment.
  */
-export function play(input: LeftOutInput, referee: Referee): Finding | undefined {
+export function play(input: LeftOutInput, referee: Referee): Promise<Finding | undefined> {
   const whole = new Recording(withoutTree(input.gap).file)
   const first = storeOn(whole)
   if (look(first, "/old") !== OLD) throw new Error("the mount does not go back to the older tree")
