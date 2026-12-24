@@ -53,7 +53,7 @@ const TO_PEER: u32 = u32::MAX;
 pub extern "C" fn send(caller: u32, fd: i32, bytes: u32, how: u32, to: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     let step = Step(how);
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         let (file, socket) = socket_of(me, fd, step)?;
         let row = socket.row();
         if !row.kind().is(SocketType::Dgram) {
@@ -244,7 +244,7 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
     };
     first.take(source.part(0, first.len()));
     rest.take(source.part(first.len(), rest.len()));
-    me.add(row.head(), wanted as i32);
+    me.add_hot(row.head(), wanted as i32);
     wake_waiters(me, row.read_wait());
 }
 
@@ -259,7 +259,7 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
 pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     let step = Step(how);
-    let came = lock::with(&mut outside, me.worker, |locked| {
+    let came = lock::with_hot(&mut outside, me.worker, |locked| {
         let (file, socket) = socket_of(me, fd, step)?;
         let row = socket.row();
         if !row.kind().is(SocketType::Dgram) {
@@ -297,7 +297,7 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
             last.put(tail as f64);
             keep(locked, me, file, step);
         } else if !step.is_peek() {
-            locked.add(queue.tail(), room_for(length) as i32);
+            locked.add_hot(queue.tail(), room_for(length) as i32);
         }
         Ok::<_, Stop>((told, form as i32))
     });

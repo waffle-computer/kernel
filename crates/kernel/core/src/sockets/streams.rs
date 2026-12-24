@@ -27,7 +27,7 @@ pub fn read(
     from: u32,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
-    Packed::new(lock::with(outside, me.worker, |locked| {
+    Packed::new(lock::with_hot(outside, me.worker, |locked| {
         read_within(locked, me, fd, bytes, step, from)
     }))
 }
@@ -120,7 +120,7 @@ pub fn write(
     step: Step,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
-    Packed::new(lock::with(outside, me.worker, |locked| {
+    Packed::new(lock::with_hot(outside, me.worker, |locked| {
         write_within(locked, me, fd, bytes, step)
     }))
 }
