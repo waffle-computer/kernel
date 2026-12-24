@@ -502,12 +502,14 @@ export class SharedDisk {
     return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   /**
-   * The next save has room in the file as it is. Not the first one, which can make the file longer, and not one after a
-   * save that the disk did not take.
+   * The next save has room in the file as it is. Not the first one, which can make the file longer. Nor one when nobody may
+   * add anything, also because the disk refuses or has failed: whoever wants to asks with a sync, and would take an answer
+   * before the file has grown for a full disk.
    */
   get canSaveNow(): boolean {
-    if (!this.isProven || !this.hasTakenOver || this.isRefused) return false
-    return this.space.isEnough(0, this.w[Head.DIRTY_PAGE_COUNT]!)
+    const { w } = this
+    if (!this.isProven || !this.hasTakenOver || w[Head.FULL] !== 0) return false
+    return this.space.isEnough(0, w[Head.DIRTY_PAGE_COUNT]!)
   }
   /** Before this the disk is not asked again to let the file grow for later saves. */
   private growAt = 0

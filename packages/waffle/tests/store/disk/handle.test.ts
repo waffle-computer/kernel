@@ -940,19 +940,22 @@ test("while the page has no time, only what surely fits into the file is saved, 
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
 })
 
-test("while the page has no time, a sync is answered also when programs may add nothing more", async () => {
+test("while the page has no time, whoever may add nothing more waits for it, and hears of no full disk", async () => {
   const file = new AskingFile(new MemoryFile())
   const program = function* (system: System): Generator<void> {
     const { store, w } = system
     yield* untilBusy(system, file)
     for (let i = 0; w[Head.FULL] === 0; i++)
       expect(yield* isAnswered(system, () => put(store, `/more ${i}`, 1, LARGE))).toBe(true)
-    expect(store.rename(ROOT_INO, "/more 0", ROOT_INO, "/moved")).toBe(0)
-    // The disk has seen the change and rests when the sync comes, so the sync alone has to make it save.
-    yield
-    expect(yield* isAnswered(system, () => {})).toBe(true)
+    // A program that finds this asks with a sync, and takes the disk for full when it finds the same after a few answers.
+    expect(yield* isAnswered(system, () => {})).toBe(false)
     expect(file.isBusy).toBe(true)
-    expect(valueOf(afterCrash(file.memory), "/moved", LARGE)).toBe(1)
+    file.isBusy = false
+    yield* sync(system)
+    expect(w[Head.FULL]).toBe(0)
+    put(store, "/after", 2, LARGE)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/after", LARGE)).toBe(2)
   }
   // So many pages that programs are stopped before a save has no room.
   const how = await run(file, program, 1 << 30, { sizes: { ...SIZES, pages: 1024 } })
