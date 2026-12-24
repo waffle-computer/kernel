@@ -64,13 +64,12 @@ test(
   "a new volume has to open when the disk had a file for certain",
   async () => {
     const [, tornSuite] = tornSuites
-    // Every sync fails, so nothing is lost with these pieces of root records.
-    const sound = await firstOnes(await prepareSubject(tornSuite), newVolumeWithoutRecord, 1)
-    expect(sound.violation).toBeUndefined()
-    expect(sound.coverage.sometimes[Known.FIRST_FLUSHES_LOST]).toBeGreaterThan(0)
-    // Here they say that all is saved.
+    const code = await prepareSubject(tornSuite)
+    expect((await firstOnes(code, newVolumeWithoutRecord, CONTENTS)).violation).toBeUndefined()
     const broken = await prepareSubject(tornSuite, "refused-root-record-counts-as-written")
-    const { violation } = await firstOnes(broken, newVolumeWithoutRecord, 1)
+    const { violation, coverage } = await firstOnes(broken, newVolumeWithoutRecord, CONTENTS)
+    // The same volume is excused after each sync until no power cut can take the file any more.
+    expect(coverage.sometimes[Known.FIRST_FLUSHES_LOST]).toBeGreaterThan(0)
     expect(violation?.property).toBe(OrderCheck.OPENS)
   },
   HANG_MS,
