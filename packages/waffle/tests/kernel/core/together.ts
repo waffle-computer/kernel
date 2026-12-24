@@ -472,9 +472,11 @@ export class Side {
         `${slot}: ${told.map((field) => `${P[field]} ${kernel.proc(slot, field)}`).join(" ")} fds ${Array.from({ length: kernel.proc(slot, P.FdHigh) }, (_, fd) => kernel.file(slot, fd)).join()}`,
     )
   }
+  /** Of all processes, and at the end that of whoever draws the terminals. */
   wakeWords(): number[] {
     const { kernel } = this.workers[0]!
-    return Array.from({ length: PROCESSES }, (_, slot) => kernel.proc(slot, P.Wake))
+    const words = Array.from({ length: PROCESSES }, (_, slot) => kernel.proc(slot, P.Wake))
+    return words.concat(kernel.words[G.ScreenWake]!)
   }
   /** As far as both must agree. How often somebody was woken is not part of that, and neither are the bells of the Workers. */
   comparable(): Tables {
@@ -486,7 +488,7 @@ export class Side {
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
-    for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    for (const word of [G.OverWake, G.ScreenWake, G.Demand]) words[word] = 0
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     return tables
   }

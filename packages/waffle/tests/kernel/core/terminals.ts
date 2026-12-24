@@ -33,12 +33,8 @@ export function terminal(h: Hand, flags: number = PtyFlag.NOCTTY): void {
   ioctl(h, MASTER, Ioctl.TIOCSPTLCK)
   made(h, PROC, "tty_open_peer", MASTER, flags, ANSWER)
 }
-/** The caller leads a session, and the terminal is its. */
-function own(h: Hand): void {
-  const error = h.world.calls.setsid(h.task)
-  if (error < 0) throw new Error(`setsid: ${error}`)
-  terminal(h, 0)
-}
+/** The caller leads a session from the start, and this makes the terminal its. */
+const own = (h: Hand): void => terminal(h, 0)
 export const type = (h: Hand, keys: string): number => write(h, MASTER, putText(h, keys))
 export const print = (h: Hand, text: string): number => write(h, SLAVE, putText(h, text))
 /** Turns these bits of the settings over, as `tcsetattr` does it. */
@@ -61,9 +57,8 @@ function inChild(h: Hand, act: () => void): void {
 }
 /** The caller gets a terminal of the page as its first descriptor. */
 function ofPage(h: Hand): void {
-  const { calls, kernel } = h.world
+  const { kernel } = h.world
   const terminals = terminalsOf(kernel)
-  calls.setsid(h.task)
   kernel.update(() => {
     terminals.create(Master.PAGE, ROWS, COLUMNS)
     terminals.open(h.task.slot, FIRST, READ_WRITE, 0, true)
@@ -82,7 +77,6 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
   "make a terminal": { call: (h) => made(h, PROC, "tty_openpt", 0, ANSWER) },
   "open the other side of a terminal": {
     prepare: (h) => {
-      h.world.calls.setsid(h.task)
       made(h, PROC, "tty_openpt", 0, ANSWER)
       wordAt(h, ANSWER, 0)
       ioctl(h, MASTER, Ioctl.TIOCSPTLCK)
@@ -159,6 +153,7 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
       inChild(h, () => {})
     },
     call: (h) => ioctl(h, SLAVE, Ioctl.TIOCNOTTY),
+    wakes: true,
   },
   "do what the page asks of a terminal": {
     prepare: (h) => {
