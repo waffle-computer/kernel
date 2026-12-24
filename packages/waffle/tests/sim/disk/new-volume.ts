@@ -21,21 +21,23 @@ function writtenPlaces(medium: Medium): readonly number[] {
 }
 
 /**
- * A new volume has lost all flushes with a whole root record, and only a piece of a torn one is left. So it does not open.
- * `medium` is the disk after the power cut, and `said` is what the mount has said. This goes by what the disk itself knows:
- * once a whole record is there, or was for certain, or without that piece the volume did not open either, it is another fault.
+ * A new volume has lost all flushes with a whole root record, and only a piece of a torn one is left, or up to `most` of them
+ * in different places. So it does not open. `medium` is the disk after the power cut, and `said` is what the mount has said.
+ * This goes by what the disk itself knows: once a whole record is there, or was for certain, or without those pieces the
+ * volume did not open either, it is another fault.
  */
 export function hasOnlyTornRoot(
   program: VolumeProgram,
   medium: Medium,
   { pages, clock }: AuditOptions,
   said: string,
+  most = 1,
 ): boolean {
   if (medium.mustHaveRoot || !REFUSALS.includes(said)) return false
   const places = writtenPlaces(medium)
-  if (places.length !== 1) return false
+  if (places.length === 0 || places.length > most) return false
   const without = medium.copy()
-  without.write(new Uint8Array(ROOT_BYTES), places[0]! * BLOCK)
+  for (const place of places) without.write(new Uint8Array(ROOT_BYTES), place * BLOCK)
   try {
     const options = { pages, checkpointAt: Infinity, file: plainFile(without), clock }
     return program.mount(options).survey().length === 0

@@ -25,6 +25,8 @@ const LIVES = 3
 /** Commits in each life. The first one after a gap makes a new tree, and the others use blocks again that are free. */
 const COMMITS = [1, 3, 9] as const
 const PATH = "/later"
+/** Each can keep a piece of a record that has not arrived. */
+const ROOT_PLACES = 2
 const FILE_MODE = 0o644
 /** Any odd number does, as long as no byte of the products is often zero. */
 const STAMP = 0x9e37_79b1
@@ -153,7 +155,7 @@ class LooseVolume {
       volume = program.mount(this.copy)
       found = volume.survey()
     } catch (error) {
-      if (hasOnlyTornRoot(program, medium, options, String(error))) {
+      if (hasOnlyTornRoot(program, medium, options, String(error), ROOT_PLACES)) {
         world.sometimes(Known.FIRST_FLUSHES_LOST)
         return undefined
       }

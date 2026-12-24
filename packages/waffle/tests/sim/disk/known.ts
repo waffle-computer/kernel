@@ -10,8 +10,8 @@ export const Known = {
   FIRST_RECORD_CUT: "known.first-record-cut",
   /**
    * The same on a disk that loses its last flushes, even after they have returned. The first flushes of a new volume are gone,
-   * with every whole root record, and a piece of a torn one is left. An `fsync` may have been answered, but this disk had
-   * kept nothing of it for certain. Without that piece the volume opens and is empty.
+   * with every whole root record, and a piece of a torn one is left, or one in each place. An `fsync` may have been answered,
+   * but this disk had kept nothing of it for certain. Without those pieces the volume opens and is empty.
    */
   FIRST_FLUSHES_LOST: "known.first-flushes-lost",
   /**
