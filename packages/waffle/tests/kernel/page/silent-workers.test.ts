@@ -1,0 +1,330 @@
+/** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { CORE_FILE } from "../../../kernel/core/core.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
+import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryLedger } from "../../../memory/reservations.ts"
+import { lifeLock } from "../../../store/disk/disk-watch.ts"
+import { Head, HOME, Kernel, PAGE, SharedStore } from "../core.ts"
+import { PlayedLocks, PlayedWorker } from "./played.ts"
+
+/** The first Worker has so long, and the one after it twice. */
+const LIMIT_MS = 40
+/** So long nothing happens by itself. */
+const QUIET_MS = 20
+/** Longer than a system waits for a lock that nobody gives back. */
+const PATIENT_MS = 15_000
+const STUCK = 99
+/** Of the files. One that has them all needs a disk Worker. */
+const PAGES = 512
+const TRIES = 3
+const READY = { ready: true }
+const HERE = { here: true }
+const GO_AHEAD = { goAhead: true }
+
+/** Keeps what the page has told it. */
+class ToldWorker extends PlayedWorker {
+  readonly told: unknown[] = []
+  override postMessage(message?: unknown): void {
+    this.told.push(message)
+  }
+  says(data: unknown): void {
+    this.onmessage!({ data })
+  }
+}
+const workers: ToldWorker[] = []
+const disks: ToldWorker[] = []
+const startIn = (list: ToldWorker[]) => (): Worker => {
+  const worker = new ToldWorker()
+  list.push(worker)
+  return worker as unknown as Worker
+}
+/** Waits for the one that the page starts as number `count`. */
+async function started(list: readonly ToldWorker[], count: number): Promise<ToldWorker> {
+  while (list.length < count) await Bun.sleep(1)
+  return list[count - 1]!
+}
+const endedOf = (list: readonly ToldWorker[]): boolean[] => list.map(({ isEnded }) => isEnded)
+
+let fetches: Mock<typeof fetch>
+const answerWith = (answer: () => Promise<Response>): typeof fetch =>
+  Object.assign(answer, { preconnect: () => {} })
+let errors: Mock<typeof console.error>
+let locks: PlayedLocks
+beforeEach(() => {
+  workers.length = disks.length = 0
+  locks = new PlayedLocks()
+  fetches = spyOn(globalThis, "fetch").mockImplementation(
+    answerWith(async () => Response.json({ programs: [] })),
+  )
+  // There is no database here that would tell when the site is cleared.
+  errors = spyOn(console, "error").mockImplementation(() => {})
+})
+afterEach(() => {
+  fetches.mockRestore()
+  errors.mockRestore()
+})
+
+const boot = (options: SystemOptions = {}): Promise<System> =>
+  System.boot({
+    locks,
+    startLimit: { limitMs: LIMIT_MS },
+    // Nobody saves anything here.
+    saveLimitMs: QUIET_MS,
+    sources: { program: startIn(workers), disk: startIn(disks) },
+    ...options,
+  })
+const wordOf = (booting: Promise<System>): Promise<string> =>
+  booting.then(
+    () => "started",
+    (error: Error) => error.message,
+  )
+
+test("a first Worker that stays silent is ended, and the start goes on with another one", async () => {
+  const booting = boot()
+  const next = await started(workers, 2)
+  expect(endedOf(workers)).toEqual([true, false])
+  next.says(READY)
+  const system = await booting
+  expect(Array.from(system.remotes.values(), ({ works }) => works)).toEqual([true])
+  await system.stop()
+})
+test("a Worker that was ended because it was silent may not begin later", async () => {
+  const booting = boot()
+  const next = await started(workers, 2)
+  const setups = workers.map(({ told }) => (told[0] as { setup: WorkerSetup }).setup)
+  next.says(READY)
+  const system = await booting
+  expect(setups.map(({ number }) => number)).toEqual([HOME, HOME])
+  const { memory, at } = system
+  const isAllowed = ({ number, birth }: WorkerSetup): boolean =>
+    new Kernel(memory, at, number).isAllowed(birth)
+  expect(setups.map(isAllowed)).toEqual([false, true])
+  await system.stop()
+})
+test("nobody gets the number of a silent Worker before the browser says that it is gone", async () => {
+  const booting = boot()
+  const slow = await started(workers, 1)
+  const { setup } = slow.told[0] as { setup: WorkerSetup }
+  const gone = Promise.withResolvers<void>()
+  // It began in the last moment.
+  void locks.request(setup.lockName, {}, () => gone.promise)
+  while (!slow.isEnded) await Bun.sleep(1)
+  await Bun.sleep(QUIET_MS)
+  expect(workers).toHaveLength(1)
+  gone.resolve()
+  ;(await started(workers, 2)).says(READY)
+  await (await booting).stop()
+})
+test("a start ends when the second Worker stays silent too, and says so", async () => {
+  expect(await wordOf(boot())).toBe("nothing came from Worker 0 for 0.08 s")
+  expect(endedOf(workers)).toEqual([true, true])
+})
+/** What the start says when a silent Worker's end can't be waited for either. */
+const NO_END = "Worker 0 stayed silent, and its end could not be waited for"
+test("a start ends when the browser never says that a silent Worker is gone, and nobody gets its number", async () => {
+  const booting = boot()
+  const { setup } = (await started(workers, 1)).told[0] as { setup: WorkerSetup }
+  void locks.request(setup.lockName, {}, () => new Promise(() => {}))
+  expect(await wordOf(booting)).toBe(NO_END)
+  expect(endedOf(workers)).toEqual([true])
+})
+test(
+  "a start ends when nobody gives the store's lock back while its first Worker is silent, and asks for it no more",
+  async () => {
+    const { startDisk, stick, end } = mounted()
+    const booting = boot({ volume: "one", startDisk })
+    await started(workers, 1)
+    stick()
+    expect(await wordOf(booting)).toBe(NO_END)
+    expect(endedOf(workers)).toEqual([true])
+    end()
+    await untilQuiet()
+  },
+  PATIENT_MS,
+)
+test("a later Worker that stays silent is ended, and the next one that programs ask for has longer", async () => {
+  const failures: unknown[] = []
+  const booting = boot({ workers: 2, onError: (error) => failures.push(error) })
+  const first = await started(workers, 1)
+  first.says(READY)
+  const system = await booting
+  const asking = new Kernel(system.memory, system.at, HOME)
+  asking.needsSpare = true
+  asking.demandWorker()
+  const next = await started(workers, 4)
+  expect(endedOf(workers)).toEqual([false, true, true, false])
+  expect(failures.map(String)).toEqual([
+    "Error: nothing came from Worker 1 for 0.04 s",
+    "Error: nothing came from Worker 1 for 0.08 s",
+  ])
+  next.says(READY)
+  while (system.added.length === 0) await Bun.sleep(1)
+  expect(Array.from(system.remotes.keys())).toEqual([HOME, 1])
+  await system.stop()
+})
+test("a start that nobody waits for any more leaves no clock behind", async () => {
+  const [clocks, stops] = [spyOn(globalThis, "setInterval"), spyOn(globalThis, "clearInterval")]
+  const over = new AbortController()
+  const word = wordOf(boot({ signal: over.signal, startLimit: { limitMs: PATIENT_MS } }))
+  await started(workers, 1)
+  over.abort(new Error("not now"))
+  expect(await word).toBe("not now")
+  await Bun.sleep(QUIET_MS)
+  const made = clocks.mock.results.map(({ value }) => value as unknown)
+  const stopped = new Set(stops.mock.calls.map(([clock]) => clock as unknown))
+  clocks.mockRestore()
+  stops.mockRestore()
+  expect(made.length).toBeGreaterThan(0)
+  // `toEqual` takes any two clocks for the same.
+  expect(made.filter((clock) => !stopped.has(clock)).length).toBe(0)
+  expect(endedOf(workers)).toEqual([true])
+})
+
+test("a server that stays silent ends the start before there is any Worker", async () => {
+  fetches.mockImplementation(answerWith(() => new Promise(() => {})))
+  const error = await boot().catch((reason: unknown) => reason)
+  expect(error).toMatchObject({
+    name: "RuntimeFileError",
+    url: "file:///programs/manifest.json",
+    reason: "unreachable",
+    cause: { message: "nothing came from the server for 0.04 s" },
+  })
+  expect([workers, disks]).toEqual([[], []])
+})
+
+test("a core that never comes ends the start too, and leaves no memory behind", async () => {
+  const platform = defaultSharedMemoryPlatform
+  const ledger = new SharedMemoryLedger(platform)
+  const counted = new CountedMemory(ledger.openRuntime(platform))
+  const error = await boot({ counted, core: () => new Promise(() => {}) }).catch(
+    (reason: unknown) => reason,
+  )
+  expect(error).toMatchObject({
+    name: "RuntimeFileError",
+    url: `file:///${CORE_FILE}`,
+    reason: "unreachable",
+  })
+  expect(workers).toEqual([])
+  while (ledger.snapshot().reservedBytes > 0) await Bun.sleep(1)
+})
+
+/** The disk Worker takes its lock, says so, and has it until the test ends it. */
+function lives(disk: ToldWorker): { readonly setup: DiskSetup; readonly end: () => void } {
+  const setup = disk.told[0] as DiskSetup
+  const { promise, resolve } = Promise.withResolvers<void>()
+  void locks.request(lifeLock(setup.life), {}, () => promise)
+  disk.says(HERE)
+  return { setup, end: resolve }
+}
+test("a disk Worker that stays silent is replaced, and never hears that it may touch the store", async () => {
+  const booting = boot({ volume: "one" })
+  const disk = await started(disks, 2)
+  expect(endedOf(disks)).toEqual([true, false])
+  const { setup, end } = lives(disk)
+  // Another page has the volume for longer than a silent Worker would get.
+  await Bun.sleep(4 * LIMIT_MS)
+  expect(disks.map(({ told }) => told.slice(1))).toEqual([[], [GO_AHEAD]])
+  SharedStore.format(setup.memory, setup.at, false)
+  disk.says({ ready: 1, lostSince: undefined })
+  ;(await started(workers, 1)).says(READY)
+  const system = await booting
+  expect(disk.isEnded).toBe(false)
+  end()
+  await system.stop()
+})
+test("a silent Worker for files in memory is replaced too, and never hears that it may touch the store", async () => {
+  const booting = boot({ pages: PAGES })
+  ;(await started(workers, 1)).says(READY)
+  const system = await booting
+  expect(disks).toEqual([])
+  system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+  const disk = await started(disks, 2)
+  expect(endedOf(disks)).toEqual([true, false])
+  const { end } = lives(disk)
+  await Bun.sleep(4 * LIMIT_MS)
+  expect(disks.map(({ told }) => told.slice(1))).toEqual([[], [GO_AHEAD]])
+  disk.says({ ready: 1, lostSince: undefined })
+  await system.stop()
+  end()
+  expect(endedOf(disks)).toEqual([true, true])
+})
+test("a disk Worker that ends while it waits for the volume ends the start", async () => {
+  const word = wordOf(boot({ volume: "one" }))
+  const disk = await started(disks, 1)
+  const { end } = lives(disk)
+  await Bun.sleep(QUIET_MS)
+  end()
+  expect(await word).toBe("the disk Worker has ended")
+  expect(endedOf(disks)).toEqual([true])
+})
+/** A volume that somebody else has mounted. `stick`: somebody takes the store's lock, and never gives it back. */
+function mounted(isStuck = false) {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  let words = new Int32Array(new SharedArrayBuffer(0))
+  const stick = (): void => void Atomics.store(words, Head.LOCK, STUCK)
+  const startDisk = async ({ memory, at, life }: DiskSetup): Promise<Worker> => {
+    void locks.request(lifeLock(life), {}, () => promise)
+    SharedStore.format(memory, at, false)
+    words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    if (isStuck) stick()
+    return new ToldWorker() as unknown as Worker
+  }
+  return { startDisk, stick, end: resolve }
+}
+/** Whoever asks for the lock again and again needs a timer for each time. */
+async function untilQuiet(): Promise<void> {
+  const timers = spyOn(globalThis, "setTimeout")
+  try {
+    for (let before = -1; before !== timers.mock.calls.length;) {
+      before = timers.mock.calls.length
+      // Without a timer that counts.
+      const end = performance.now() + QUIET_MS
+      while (performance.now() < end) await new Promise(setImmediate)
+    }
+  } finally {
+    timers.mockRestore()
+  }
+}
+test(
+  "a start ends when nobody gets at the store that was mounted",
+  async () => {
+    const { startDisk } = mounted(true)
+    expect(await wordOf(boot({ volume: "one", startDisk }))).toBe(
+      "nothing came from the disk for 0.04 s",
+    )
+    expect(workers).toEqual([])
+  },
+  PATIENT_MS,
+)
+test(
+  "an app that tries again and again with a disk that nobody gets at keeps the memory of none of these starts",
+  async () => {
+    const platform = defaultSharedMemoryPlatform
+    const ledger = new SharedMemoryLedger(platform)
+    const tables: WeakRef<SharedArrayBuffer>[] = []
+    const tryIt = async (): Promise<void> => {
+      const { startDisk, end } = mounted(true)
+      const counted = new CountedMemory(ledger.openRuntime(platform))
+      const booting = boot({
+        volume: "one",
+        counted,
+        startDisk: (setup) => (tables.push(new WeakRef(setup.memory)), startDisk(setup)),
+      })
+      expect(await wordOf(booting)).toBe("nothing came from the disk for 0.04 s")
+      end()
+    }
+    for (let tries = 0; tries < TRIES; tries++) await tryIt()
+    while (ledger.snapshot().reservedBytes > 0) await Bun.sleep(1)
+    // The engine may take a number on its stack for the address of the last one.
+    while (tables.filter((memory) => memory.deref()).length > 1) {
+      await Bun.sleep(1)
+      Bun.gc(true)
+    }
+    expect(tables).toHaveLength(TRIES)
+  },
+  PATIENT_MS,
+)

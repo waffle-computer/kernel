@@ -292,7 +292,7 @@ fn external_transform_options() -> Vec<TransformOptions> {
 
 fn interrupt_options(case: u64) -> InterruptOptions {
     let policy = if case.is_multiple_of(2) {
-        Policy::Countdown
+        Policy::Circles
     } else {
         Policy::Entry
     };

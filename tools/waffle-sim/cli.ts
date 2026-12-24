@@ -5,9 +5,9 @@ import { parseSeed, type Seed } from "./random.ts"
 import { JobKind, runWorker, suiteNamed, WORKER_ARGUMENT, type Job, type Usage } from "./shard.ts"
 import type { Suite } from "./suite.ts"
 import { parseTrace } from "./trace.ts"
-import { runInWorker } from "./worker-process.ts"
+import { endOnSignals, runInWorker } from "./worker-process.ts"
 
-const USAGE = `Usage: bun FILE [options], where FILE passes its suites to main()
+const USAGE = `Usage: bun run sim [options]
 
   --suite NAME      run one suite instead of all of them
   --seed SEED       run one seed, such as 0x40
@@ -23,6 +23,8 @@ const BYTES_PER_MIB = 1024 * 1024
 
 export interface CliOptions {
   readonly suites: readonly Suite[]
+  /** Suites that run only when `--suite` asks for them. */
+  readonly byName?: readonly Suite[]
   /** The file that was started, so that workers can start it again. */
   readonly main: string
 }
@@ -35,7 +37,7 @@ function parseSeeds(text: string): readonly Seed[] {
   return Array.from({ length: Number(last - first) + 1 }, (_, index) => first + BigInt(index))
 }
 
-function parseJobs(text: string): number {
+export function parseJobs(text: string): number {
   const jobs = Number(text)
   if (Number.isInteger(jobs) && jobs > 0) return jobs
   throw new Error(`Not a number of processes: ${text}`)
@@ -56,18 +58,19 @@ function describeUsage({ usages, runs }: CampaignReport): string {
   ].join(", ")
 }
 
-function printCampaign(title: string, report: CampaignReport): void {
+export function printCampaign(title: string, report: CampaignReport): void {
   const events = report.runs.reduce((total, run) => total + run.events, 0)
   console.log(`${title}: ${report.runs.length} seeds, ${events} events, hash ${report.hash}`)
   console.log(`  ${describeUsage(report)}`)
   for (const [name, seed] of report.witnesses) {
     if (seed !== "") console.log(`  reached ${name}, first with seed ${seed}`)
   }
+  for (const [name, seeds] of report.unasked) console.log(`  met ${name} with ${seeds} seeds`)
   for (const { seed, violation, trace, minimized, minimizedEvents } of report.failures) {
     console.log(`  seed ${seed} fails ${violation.property}: ${violation.cause}`)
     console.log(`    ${violation.detail}`)
     console.log(`    trace ${trace}`)
-    console.log(`    smallest case, ${minimizedEvents} events: run again with --trace ${minimized}`)
+    console.log(`    smallest case, ${minimizedEvents} events: bun run sim --trace ${minimized}`)
   }
   for (const problem of report.problems) console.log(`  FAILED: ${problem}`)
 }
@@ -91,7 +94,10 @@ function lastLine(lines: readonly string[]): { readonly end: string } {
   return { end: violation ? `${end} ${violation.property}: ${violation.cause}` : end }
 }
 
-async function runCommand({ suites, main }: CliOptions, args: readonly string[]): Promise<boolean> {
+const allSuites = ({ suites, byName = [] }: CliOptions): readonly Suite[] => suites.concat(byName)
+
+async function runCommand(options: CliOptions, args: readonly string[]): Promise<boolean> {
+  const { suites, main } = options
   const { values } = parseArgs({
     args: args.slice(),
     options: {
@@ -111,7 +117,8 @@ async function runCommand({ suites, main }: CliOptions, args: readonly string[])
   }
   if (values.trace !== undefined) return replay(main, values.trace)
   const { mutant, out } = values
-  const chosen = values.suite === undefined ? suites : [suiteNamed(suites, values.suite)]
+  const chosen =
+    values.suite === undefined ? suites : [suiteNamed(allSuites(options), values.suite)]
   const seeds = parseSeeds(values.seed ?? values.seeds)
   const jobs = parseJobs(values.jobs)
   let passed = true
@@ -127,7 +134,8 @@ async function runCommand({ suites, main }: CliOptions, args: readonly string[])
 /** The simulator's command line, for the suites a program registers. */
 export async function main(options: CliOptions): Promise<void> {
   const [first, second] = process.argv.slice(2)
-  if (first === WORKER_ARGUMENT) return runWorker(options.suites, JSON.parse(second!) as Job)
+  if (first === WORKER_ARGUMENT) return runWorker(allSuites(options), JSON.parse(second!) as Job)
+  endOnSignals()
   try {
     if (!(await runCommand(options, process.argv.slice(2)))) process.exitCode = 1
   } catch (error) {

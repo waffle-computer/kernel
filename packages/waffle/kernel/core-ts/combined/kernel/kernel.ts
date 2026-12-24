@@ -559,11 +559,11 @@ export class Kernel {
    * Then its processes end and everybody looks again, because the dead Worker may have committed a
    * change and not told anyone.
    */
-  async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
+  async recover(worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
-    else await this.whenTaken(() => this.clearAfter(worker, undone))
+    else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)
     this.wakeEveryone()
     if (this.handles?.mayReap) await this.handles.reapLater()
     return { heldLock, undone }
@@ -620,8 +620,8 @@ export class Kernel {
    * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
    * else: it may have taken some from the list and ended before it woke them.
    */
-  async endDiskWaits(): Promise<void> {
-    await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
+  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
+    await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
 
@@ -2248,7 +2248,8 @@ export class Kernel {
       if (words[row + M.State] !== MemoryState.None) continue
       words.fill(0, row + 1, row + M.WORDS)
       words[row + M.Maximum] = maximum
-      this.mark(row + M.Known, this.worker, true)
+      // The page has no bit: it runs no program, and its number would be that of the first Worker in `Lost`.
+      if (this.worker < MAX_WORKERS) this.mark(row + M.Known, this.worker, true)
       this.set(row + M.State, slot === NONE ? MemoryState.Free : MemoryState.Used)
       if (slot !== NONE) this.set(rowOf(slot) + P.Memory, memory + 1)
       return memory
@@ -2938,13 +2939,13 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  revive(worker: number): Promise<void> {
+  revive(worker: number, isPointless?: () => boolean): Promise<void> {
     return this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)
       for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
       this.mutex.admit(worker + 1)
-    })
+    }, Infinity, isPointless)
   }
 
   /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */

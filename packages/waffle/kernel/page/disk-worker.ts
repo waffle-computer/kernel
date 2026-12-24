@@ -11,7 +11,7 @@ import { FileInMemory } from "../../store/disk/memory-file.ts"
 import { openInMemory, openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
-import type { FromDisk, MemorySetup, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import type { FromDisk, GoAhead, MemorySetup, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 import { openOwn, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
@@ -23,7 +23,11 @@ const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
 type Setup = OwnDiskSetup | MemorySetup
-addEventListener("message", ({ data }: MessageEvent<Setup>) => void serve(data))
+const going = Promise.withResolvers<void>()
+addEventListener("message", ({ data }: MessageEvent<Setup | GoAhead>) => {
+  if ("goAhead" in data) going.resolve()
+  else void serve(data)
+})
 async function serve(setup: Setup): Promise<void> {
   const { memory, at, life, pageLock, bell } = setup
   let kernel: Kernel | undefined
@@ -32,6 +36,7 @@ async function serve(setup: Setup): Promise<void> {
     const tables = new Kernel(memory, at, DISK_OWNER, bell)
     kernel = tables
     await holdLife(life)
+    post({ here: true })
     if (setup.name === undefined) await serveMemory(setup, tables)
     else await serveVolume(setup, tables)
   } catch (error) {
@@ -42,6 +47,7 @@ async function serve(setup: Setup): Promise<void> {
 async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
   const { memory, at, name, checkpointAt, places, patience } = setup
   const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
+  await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
   const file = new ToldFile(opened, tellMoved)
@@ -55,6 +61,7 @@ async function serveVolume(setup: OwnDiskSetup, kernel: Kernel): Promise<void> {
 }
 /** The same with a file that is only here. */
 async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel): Promise<void> {
+  await going.promise
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const file = new FileInMemory()
   const disk = openInMemory(memory, at, STORE_OWNER, file, places)

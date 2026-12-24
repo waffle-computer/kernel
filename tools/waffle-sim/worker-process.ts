@@ -22,6 +22,15 @@ export interface WorkerResult {
   readonly problem: string | undefined
 }
 
+const running = new Set<Bun.Subprocess>()
+process.on("exit", () => {
+  for (const child of running) child.kill("SIGKILL")
+})
+/** For a command: whoever stops it also stops the processes that it has started. Without this, a signal ends only the command. */
+export function endOnSignals(): void {
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => process.exit(1))
+}
+
 /** Run `job` in a fresh process of the program at `main`, and end it if it stops reporting. */
 export async function runInWorker(
   main: string,
@@ -45,6 +54,7 @@ export async function runInWorker(
     stdio: ["ignore", "inherit", "inherit"],
     ipc: (message) => receive(message as WorkerMessage),
   })
+  running.add(child)
   const stall = setTimeout(() => {
     problem = `nothing was heard for ${stallMs} ms during ${doing}, so the process was stopped`
     child.kill("SIGKILL")
@@ -54,6 +64,7 @@ export async function runInWorker(
   } finally {
     clearTimeout(stall)
     child.kill("SIGKILL")
+    running.delete(child)
   }
   const exit = child.signalCode ?? child.exitCode
   if (!usage) problem ??= `the process ended early with ${exit} during ${doing}`

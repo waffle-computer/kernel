@@ -12,11 +12,14 @@ const LOOK_MS = 20
 const encoder = new TextEncoder()
 
 /** A workspace that no other case has. */
-const saved = (more: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
+export const saved = (more: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
   filesystem: { storage: "opfs", name: `files-${crypto.randomUUID()}`, ...more },
 })
 /** Runs `work` in a runtime of its own. A page has only one at a time, so the case's ends first. */
-async function inOwn<T>(options: RuntimeOptions, work: (own: Place) => Promise<T>): Promise<T> {
+export async function inOwn<T>(
+  options: RuntimeOptions,
+  work: (own: Place) => Promise<T>,
+): Promise<T> {
   const own = new Place(options)
   try {
     return await work(own)
@@ -24,7 +27,7 @@ async function inOwn<T>(options: RuntimeOptions, work: (own: Place) => Promise<T
     await own.runtime.dispose()
   }
 }
-const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
+export const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => "none",
     (error: unknown) => (error instanceof VfsErrnoError ? error.errno : String(error)),
@@ -39,7 +42,7 @@ const random = (length: number): Uint8Array<ArrayBuffer> => {
     crypto.getRandomValues(bytes.subarray(at, at + 64 * KIB))
   return bytes
 }
-async function settled(counting: Counting): Promise<Counting["left"]> {
+export async function settled(counting: Counting): Promise<Counting["left"]> {
   for (let look = 0; look < SETTLE_LOOKS; look++) {
     const { workers, timers } = counting.left
     if (workers + timers === 0) break

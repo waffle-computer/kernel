@@ -52,7 +52,7 @@ export interface FileRuntime {
   readonly runtime: Runtime
   readonly filesystem: Runtime["filesystem"]
   /** The page's own, to look at. */
-  readonly files: Files
+  readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
   readonly image: SystemImage

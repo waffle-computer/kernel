@@ -7,6 +7,7 @@ import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
+import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const PAGE = 4096
@@ -27,6 +28,7 @@ const LEEWAY = 32 * MIB
 
 /** The lock that a disk Worker holds as long as it lives. */
 const DISK_LOCK = "disk:"
+const DISK_SCRIPT = "/disk-worker.js"
 const PROGRAMS_PUT = 0o755
 /** More than any program that we know. */
 const LARGE_BYTES = 100 * MIB
@@ -290,6 +292,16 @@ const CASES: readonly MemoryCase[] = [
         step("rm -r d*; ls | wc -l", "0\n"),
       ),
   })),
+  {
+    // The page gives it 20 seconds.
+    name: "a Worker that stays silent is replaced, and whoever needs it waits",
+    options: TIGHT,
+    async work(page) {
+      await silenceFirst(page.tab, DISK_SCRIPT)
+      const wrong = await prints(page, numbers("a"))
+      return wrong || ((await page.tab.evaluate(isSilenced, undefined)) ? "" : "none was silent")
+    },
+  },
   {
     name: "a page that is given up while the Worker starts makes no other one",
     options: TIGHT,

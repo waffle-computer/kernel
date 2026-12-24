@@ -41,11 +41,12 @@ import {
 } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
 import { formatInMemory, untilNeeded } from "./memory-files.ts"
-import { isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
+import { DISK_ENDED, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
-import { fetchBytes, fetchJson } from "./runtime-files.ts"
+import { fetchBytes, fetchJson, type Load, loading } from "./runtime-files.ts"
+import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
@@ -86,6 +87,8 @@ export interface SystemOptions extends Sizes {
   /** How long to wait for the volume, and who hears how far that is. */
   readonly patience?: Patience
   readonly tellStage?: TellStage
+  /** For what the start waits for from the server, from the disk and from its Workers, each by itself. */
+  readonly startLimit?: StartLimit
   /** How long the disk may take nothing at the end, before what isn't saved is given up. */
   readonly saveLimitMs?: number
   /** How long calls about files may still wait at the end. Without it, nobody has begun that end. */
@@ -182,6 +185,15 @@ const KEEPER_ENDED: DiskTrouble = {
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
 
+async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
+  const { programs } = (await load(fetchJson, "/programs/manifest.json")) as {
+    programs: ProgramRow[]
+  }
+  const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
+  return loadImage(programs.concat(added), (id) =>
+    load(fetchBytes, guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
+  )
+}
 const copiesOf = ({ companions = [] }: Compiled): number => companions.length
 
 export class System {
@@ -267,20 +279,18 @@ export class System {
     }
   }
   private static async begin(options: SystemOptions): Promise<System> {
-    const { signal, counted, guests = [], onError = console.error } = options
+    const { signal, counted, core: coreBytes, guests = [], onError = console.error } = options
     signal?.throwIfAborted()
-    const { programs } = (await fetchJson("/programs/manifest.json", signal)) as {
-      programs: ProgramRow[]
-    }
-    const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const at = kernelLayout(options)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
-    const [image, core] = await Promise.all([
-      loadImage(programs.concat(added), (id) =>
-        fetchBytes(guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`, signal),
-      ),
-      options.core && loadCore(options.core, at),
-    ])
+    const [image, core] = await loading(
+      (load) =>
+        Promise.all([
+          loadPrograms(load, guests),
+          coreBytes && loadCore((file) => load(coreBytes, file), at),
+        ]),
+      options,
+    )
     const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
     let system: System | undefined
@@ -312,12 +322,12 @@ export class System {
   private async openWithDisk(): Promise<void> {
     const opening = this.open()
     const lost = this.diskGone?.then(() => {
-      throw this.own?.trouble ? errorOf(this.own.trouble) : new Error("the disk Worker has ended")
+      throw this.own?.trouble ? errorOf(this.own.trouble) : new Error(DISK_ENDED)
     })
     await unlessAborted(lost ? Promise.race([opening, lost]) : opening, this.options.signal)
   }
   private async open(): Promise<void> {
-    const { volume, warm = 1, tellStage } = this.options
+    const { volume, warm = 1, tellStage, startLimit } = this.options
     if (volume) {
       this.diskGone = whenReleased(this.locks, lifeLock(this.pageLock.name))
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
@@ -329,10 +339,11 @@ export class System {
     } else {
       this.diskLost = this.keepInMemory()
     }
-    await installImage(this.files, new SystemImage(this.image))
-    await this.start(HOME)
-    if (this.runners) await this.start(LANES)
-    for (let number = 1; number < warm; number++) await this.start(number)
+    const installing = installImage(this.files, new SystemImage(this.image), this.ended.signal)
+    await within(installing, "the disk", startLimit)
+    await this.startNeeded(HOME)
+    if (this.runners) await this.startNeeded(LANES)
+    for (let number = 1; number < warm; number++) await this.startNeeded(number)
     this.sayRoom()
   }
 
@@ -369,6 +380,8 @@ export class System {
       signal.throwIfAborted()
       const own = await startOwn(setup, { ...options, tellStage: undefined, signal }, pageLock)
       this.own = own
+      // The end came in the same moment, and found none to end.
+      if (signal.aborted) return await own.end()
       await whenReleased(this.locks, lifeLock(life))
       failure = errorOf(own.trouble ?? KEEPER_ENDED)
     } catch (error) {
@@ -386,13 +399,21 @@ export class System {
   }
 
   /** Resolves when the Worker takes programs, or was ended before. A system that was given up starts none. */
-  async start(number: number): Promise<void> {
+  async start(number: number, limit = this.startLimit): Promise<void> {
     if (this.remotes.has(number) || this.burying.has(number))
       throw new Error(`number ${number} is taken`)
-    while (!this.stopped && !(await this.tryStart(number)));
+    while (!this.stopped && !(await this.tryStart(number, limit)));
+  }
+  /** The same for one that this system can't do without. */
+  private startNeeded(number: number): Promise<void> {
+    return withSecond((limit) => this.start(number, limit), this.startLimit)
+  }
+  private get startLimit(): StartLimit {
+    const { failures = 0, limitMs } = this.options.startLimit ?? {}
+    return { failures: failures + this.starts.failures, limitMs }
   }
   /** False when it has to be tried again, because this page had just lost its lock. */
-  private async tryStart(number: number): Promise<boolean> {
+  private async tryStart(number: number, limit: StartLimit): Promise<boolean> {
     const { pageLock } = this
     const { changes } = pageLock
     const { lanes, program } = sourcesOf(this.options.sources)
@@ -454,7 +475,7 @@ export class System {
     else this.send(remote, { setup })
     let isReady = false
     try {
-      isReady = await ready
+      isReady = await this.whenReady(remote, limit)
       if (isReady) {
         remote.works = this.remotes.get(number) === remote
         this.starts.succeeded()
@@ -465,6 +486,31 @@ export class System {
       return this.remotes.get(number) !== remote
     } finally {
       if (!isReady) this.drop(remote)
+    }
+  }
+  /**
+   * As `Remote.ready`. The browser may end a Worker without a word before it can speak, and it has no lock yet that would tell. One
+   * that is only slow must not begin later, so it is ended like any other.
+   */
+  private async whenReady({ ready, number }: Remote, limit: StartLimit): Promise<boolean> {
+    try {
+      return await within(ready, `Worker ${number}`, limit)
+    } catch (error) {
+      if (error instanceof TookTooLong) await this.endSilent(number, limit)
+      throw error
+    }
+  }
+  /**
+   * That needs the browser's proof that it is gone, and then the store's lock. When one of them doesn't come, its number stays out of
+   * use, and a second Worker can't help.
+   */
+  private async endSilent(number: number, limit: StartLimit): Promise<void> {
+    try {
+      await within(this.kill(number), `the end of Worker ${number}`, limit)
+    } catch (cause) {
+      throw new Error(`Worker ${number} stayed silent, and its end could not be waited for`, {
+        cause,
+      })
     }
   }
   /** A Worker that is being ended may still ask, but nobody waits there for the answer. */
@@ -599,7 +645,7 @@ export class System {
   private async replaceLanes(): Promise<void> {
     await this.kill(LANES)
     if (this.isEnding) return
-    await this.start(LANES).catch((error: unknown) => this.tellFailure(error))
+    await this.startNeeded(LANES).catch((error: unknown) => this.tellFailure(error))
   }
   /** Programs go on in the Workers that there are. */
   private tellFailure(error: unknown): void {
@@ -745,8 +791,9 @@ export class System {
       (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
     // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
     this.isCutShort = !isWhole
-    for (const { worker, number } of remotes.values()) {
+    for (const { worker, number, settle } of remotes.values()) {
       worker.terminate()
+      settle(true)
       this.forkTool.forget(worker)
       this.fail(new Error(GIVEN_UP), number)
     }
@@ -838,7 +885,8 @@ async function startOwn(
   pageLock: KeptLock,
 ): Promise<OwnDisk> {
   let own: OwnDisk | undefined
-  while (!own) own = await tryOwn(setup, options, pageLock)
+  while (!own)
+    own = await withSecond((limit) => tryOwn(setup, options, pageLock, limit), options.startLimit)
   return own
 }
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
@@ -846,12 +894,17 @@ async function tryOwn(
   setup: OwnDiskSetup | MemorySetup,
   options: SystemOptions,
   pageLock: KeptLock,
+  startLimit: StartLimit,
 ): Promise<OwnDisk | undefined> {
   const { tellStage = () => {}, onError = console.error, signal } = options
+  const { locks = navigator.locks } = options
+  const whenGone = (over: AbortSignal): Promise<void> =>
+    whenReleased(locks, lifeLock(setup.life), over)
   const { changes } = pageLock
   try {
     const source = sourcesOf(options.sources).disk
-    return await OwnDisk.start(setup, { source, tellStage, onError, signal })
+    const hooks = { source, tellStage, onError, signal, startLimit, whenGone }
+    return await OwnDisk.start(setup, hooks)
   } catch (error) {
     if (error !== OTHER_LOCKS) throw error
     await excuse(pageLock, changes)

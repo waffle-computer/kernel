@@ -485,5 +485,25 @@ const loadedCases: readonly PageCase[] = [
       }
     },
   },
+  {
+    name: "the end of a runtime with a package's own load that never ends",
+    right: ["stopped", true],
+    async got(place) {
+      let heard: AbortSignal | undefined
+      const source = (signal: AbortSignal): Promise<Uint8Array> => {
+        heard = signal
+        return new Promise(() => {})
+      }
+      const programs = [{ path: "/usr/bin/never", source }]
+      await installPrograms(place.runtime, [{ name: "never", programs }])
+      const run = place.sh("/usr/bin/never").then(
+        () => "over",
+        () => "stopped",
+      )
+      await until(() => heard !== undefined)
+      await place.runtime.dispose()
+      return [await run, heard?.aborted]
+    },
+  },
 ]
 export const catalogCases = preparedCases.concat(loadedCases)
