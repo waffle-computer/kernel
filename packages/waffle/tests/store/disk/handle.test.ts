@@ -126,6 +126,8 @@ class AskingFile extends EndingFile {
   isBusySoon = false
   /** So many answers still come, and with the next question the page is busy. */
   answers = Infinity
+  /** A flush takes so long. */
+  flushMs = 0
   /** The page was busy when it had to answer. In a browser this Worker would sleep now. */
   stuck = 0
   /** The file grew after a write, and not right after an answer. */
@@ -139,6 +141,10 @@ class AskingFile extends EndingFile {
     this.isAnswered = false
     this.isBusy ||= this.isBusySoon
     return super.write(from, options)
+  }
+  override flush(): void {
+    Bun.sleepSync(this.flushMs)
+    super.flush()
   }
   override truncate(size: number): void {
     if (size > this.memory.getSize()) this.ask(size)
@@ -1065,6 +1071,40 @@ test("a sync waits when the last question about the file that was answered is a 
   })
   expect(how).toBe(FINISHED)
 })
+
+/** What happens before a sync, and how many questions about the file are answered after that. Then the page is busy. */
+const SLOW_SAVES: Record<string, (system: System, file: AskingFile) => Generator<void, number>> = {
+  "after an answer that is new when it begins": function* (system) {
+    yield* sync(system)
+    return 0
+  },
+  "after an answer that comes while it goes on": function* (system) {
+    yield* sync(system)
+    Bun.sleepSync(1001)
+    return 1
+  },
+  "while the page has no time to let the file grow": function* (system, file) {
+    yield* untilBusy(system, file)
+    return 0
+  },
+}
+for (const [when, begin] of Object.entries(SLOW_SAVES))
+  test(`nobody hears of a save that takes longer than a second, ${when}, before the browser has answered again`, async () => {
+    const file = new AskingFile(new MemoryFile())
+    const how = await run(file, function* (system) {
+      const answers = yield* begin(system, file)
+      file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
+      file.answers = answers
+      file.flushMs = 1001
+      expect(yield* isAnswered(system, () => put(system.store, "/a", 1))).toBe(false)
+      expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+      expect(file.isBusy).toBe(true)
+      file.flushMs = 0
+      file.isBusy = false
+      yield* sync(system)
+    })
+    expect(how).toBe(FINISHED)
+  })
 
 const REASONS_TO_ASK: Record<string, (system: System, file: AskingFile) => number> = {
   "a save a second after the last answer": ({ store }) => {
