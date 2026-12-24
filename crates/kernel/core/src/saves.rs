@@ -32,7 +32,7 @@ pub extern "C" fn saved(caller: u32, ticket: i32) -> Reply {
 
 const NOTHING: u64 = 0;
 
-/// Whether the file is in the volume that a disk can have. The others are only in memory, and what is in `/proc` is nowhere.
+/// Whether the file is in the volume that a disk can have. The others are only in memory, and nobody can save what is in `/proc`.
 #[inline(always)]
 fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
     let file = me.file(fd)?;
@@ -44,7 +44,7 @@ fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
     let handle = file.handle().get().ok_or(Refusal::NotHere)?;
     match handle.row().node().get().ok_or(Refusal::NotHere)? {
         Node::Stored(inode) => Ok(inode.row().volume().is(store::FIRST_VOLUME)),
-        Node::Computed(_) => Ok(false),
+        Node::Computed(_) => Err(Errno::EINVAL.into()),
     }
 }
 /// Both calls come here, and what looks under the lock would need a stack if each of them had a copy.

@@ -292,6 +292,15 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`less than nothing of ${path}`, program.truncate(path, -1), Errno.INVAL)
     f.isWhole(look.h)
   },
+  "nobody can save what is computed"(f) {
+    const look = new Look(f)
+    for (const path of ["/proc/self", "/proc/self/comm", "/proc/uptime"]) {
+      const fd = look.open(path)
+      f.equal(`fsync of ${path}`, look.program.sync(fd), Errno.INVAL)
+      f.equal(`fdatasync of ${path}`, look.program.datasync(fd), Errno.INVAL)
+    }
+    f.isWhole(look.h)
+  },
   "a link that nobody follows is no directory"(f) {
     const look = new Look(f)
     const { program } = look
