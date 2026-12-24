@@ -113,6 +113,12 @@ function movesAt(
   put(h, [length])
   return made(h, WASI, name, fd, IOVS, 1, BigInt(position), OUT)
 }
+/** A read of two steps, where the bytes of the first go over the list. So the second finds no place for its own. */
+export function readOverList(h: Hand, fd: number, step: number): number {
+  put(h, [step, step])
+  placeOf(h.world).guest.view.setUint32(IOVS, IOVS, true)
+  return made(h, WASI, "fd_read", fd, IOVS, 2, OUT)
+}
 /** Bytes that are not zero. */
 function someBytes(h: Hand, length: number): void {
   const {

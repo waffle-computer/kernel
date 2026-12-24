@@ -71,6 +71,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   set_times: ["futimens"],
   set_times_at: ["utimensat"],
   seek: ["seek", "seek in a file that others have"],
+  leave_position: ["read that finds no place for its end"],
   read_at: ["pread", "pread of several steps in a thread"],
   write_at: ["pwrite"],
   truncate: [
@@ -101,8 +102,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",
-  left_at: "a number of the Worker's own",
-  go_on_from: "the same number",
+  rest: "a number of the Worker's own",
+  rest_at: "another one",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

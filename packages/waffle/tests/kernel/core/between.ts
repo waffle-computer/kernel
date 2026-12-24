@@ -50,7 +50,7 @@ function fill(h: Hand, path: string, content: Uint8Array): void {
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
 }
-/** What both get lies behind each other in the file. A long read may end after one of its steps when somebody else has read on. */
+/** What both get lies behind each other in the file, and the reader gets all that it wants. */
 function readOn(wanted: number): Act {
   const whole = text(Kind.Old)
   const isInOrder = (first: Uint8Array, second: Uint8Array): boolean =>
@@ -67,10 +67,8 @@ function readOn(wanted: number): Act {
       const count = other.world.calls.read(child!, OWN, into)
       return into.subarray(0, count)
     },
-    right: (got, theirs = new Uint8Array()) => {
-      const isEnough = got.length === wanted || (theirs.length > 0 && got.length >= STEP)
-      return isEnough && (isInOrder(got, theirs) || isInOrder(theirs, got))
-    },
+    right: (got, theirs = new Uint8Array()) =>
+      got.length === wanted && (isInOrder(got, theirs) || isInOrder(theirs, got)),
   }
 }
 const acts: Readonly<Record<string, Act>> = {

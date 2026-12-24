@@ -3,13 +3,15 @@
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/file-rules.ts [CASE...]`.
  */
 import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
-import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { AREA } from "../../../kernel/core/area.ts"
+import { InodeField, PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, FOLLOW, Head } from "../core.ts"
-import { clock, copyOf, differences, stopClock, tablesOf } from "../world.ts"
+import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, runCases } from "./findings.ts"
+import { type Cases, childOf, ColdFile, runCases } from "./findings.ts"
+import { BUFFER, Program } from "./program.ts"
 import {
   access,
   bytesOf,
@@ -42,6 +44,23 @@ const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
 /** What `access` can ask for. */
 const [READS, WRITES, RUNS] = [4, 2, 1] as const
 const NOTHING_OPEN = 40
+
+/** A program and its child have a file open whose words are 0, 1, 2 and so on, at its start. */
+function longFile(): { h: Hand; reader: Program; child: Program; fd: number } {
+  const BYTES = 40_000
+  const h = new Hand(true)
+  const [reader, child] = [new Program(h), new Program(h)]
+  const fd = h.open("/open/long", { flags: Open.CREAT, write: true })
+  new Uint32Array(reader.view.buffer, BUFFER, BYTES / 4).forEach((_, i, all) => void (all[i] = i))
+  reader.list([BUFFER, BYTES])
+  reader.write(fd)
+  reader.seekTo(fd, 0)
+  child.by = childOf(h, h.task, WORKER)
+  return { h, reader, child, fd }
+}
+/** What the last read has brought. */
+const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
+  new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
 
 const cases: Cases = {
   "an open that empties a file tells the time, also of one that was empty"(f) {
@@ -294,6 +313,57 @@ const cases: Cases = {
     f.equal("the second", end, other)
     f.isTrue("they differ", first !== other)
     f.isWhole(h)
+  },
+  // The other program got bytes from the middle of the read, which then had a gap.
+  "nobody else reads what a long read has not come to yet, whoever goes on with it"(f) {
+    const [WANTED, THEIRS, WORD] = [28_000, 100, 4]
+    const { h, reader, child, fd } = longFile()
+    const pages = [2, 5].map((index) => new ColdFile(h, "/open/long", index))
+    let parks = 0
+    reader.onPark = () => {
+      pages[parks]!.answer()
+      child.list([BUFFER, THEIRS])
+      f.equal("the child reads", child.read(fd), 0)
+      f.equal("from there on", numbersOf(child)[0], (WANTED + parks * THEIRS) / WORD)
+      parks++
+      // The next step is over when it is time to look at the clock, and the call goes on in TypeScript.
+      reader.budget.value = 0
+    }
+    reader.list([BUFFER, WANTED])
+    f.equal("read", reader.read(fd), 0)
+    f.equal("waits", parks, 2)
+    f.equal("its count", reader.moved, WANTED)
+    const gap = numbersOf(reader).findIndex((value, index) => value !== index)
+    f.equal("where it has a gap", gap, -1)
+    f.isWhole(h)
+  },
+  "a long read of a file that somebody cuts leaves the position where it came to"(f) {
+    const STEP = AREA.STAGE_BYTES
+    // With a second wait the call is TypeScript's by then.
+    for (const waits of [[2], [2, 5]]) {
+      const { h, reader, child, fd } = longFile()
+      const pages = waits.map((index) => new ColdFile(h, "/open/long", index))
+      const left = waits.length * STEP
+      let parks = 0
+      reader.onPark = () => {
+        pages[parks++]!.answer()
+        reader.budget.value = 0
+        if (parks < waits.length) return
+        const { calls } = h.world
+        const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))
+        f.equal("the child cuts the file", errno, 0)
+      }
+      reader.list([BUFFER, 3 * STEP])
+      f.equal("read", reader.read(fd), 0)
+      f.equal("waits", parks, waits.length)
+      f.equal("its count", reader.moved, left)
+      const end = h.open("/open/long", { write: true, appends: true })
+      f.equal("somebody adds to it", fill(h, end, 40), 0)
+      reader.onPark = () => f.isTrue("the next read waits for nothing", false)
+      f.equal("the next read", reader.read(fd), 0)
+      f.equal("gets what is new", reader.moved, 40)
+      f.isWhole(h)
+    }
   },
   // `access` said yes to everything but running a file.
   "access asks the mode of a file, as an open does"(f) {

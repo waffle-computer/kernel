@@ -65,6 +65,7 @@ import {
   read,
   readAt,
   readlink,
+  readOverList,
   rename,
   resize,
   rmdir,
@@ -593,6 +594,16 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => void h.open("/home/u/file"),
     call: (h) => readAt(h, 0, 1000, 5000),
     quiet: true,
+  },
+  // Its first step has moved the position over both. The second gives back what had no place.
+  "read that finds no place for its end": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 2 * AREA.STAGE_BYTES)
+      seek(h, 0, 0)
+    },
+    call: (h) => readOverList(h, 0, AREA.STAGE_BYTES),
+    several: true,
   },
   // Its open file is kept from one step to the next.
   "pread of several steps in a thread": {

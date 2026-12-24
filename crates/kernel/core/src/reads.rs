@@ -2,8 +2,9 @@
 //! the stage, and looks again. So what comes to the program is of this file, and one step shows one state of it. A long read
 //! has several steps, and another process may write between two of them, as on Linux, which copies page by page.
 //!
-//! A position that another process has too moves under the lock, together with the copy. A later step goes on only where the one
-//! before has stopped: when somebody else has read on, the call ends with what it has. So what one read gets is in one piece.
+//! The position moves with the first step, over all that the read wants, as if it were over then. So nobody else's read gets a part
+//! of it, and the later steps are reads at a place. When they bring less, because somebody has cut the file, the position goes back.
+//! One that another process has too moves under the lock, together with the copy.
 //!
 //! For a page that is only on disk a read waits.
 use crate::calls::{Caller, begin};
@@ -13,7 +14,7 @@ use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
 use crate::timers;
 use abi::layout::{Device, Errno, FileKind, FileType, told};
-use abi::{Refusal, Reply, Stop};
+use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{FileId, InodeId, PageId};
 use ground::lock::{self, Locked, Outside};
@@ -22,6 +23,8 @@ use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
 use ground::word::Word;
 
 const TRIES: u32 = 64;
+/// See `rest`. No read has so many bytes left.
+const NO_FILE: u32 = u32::MAX;
 
 /// Up to `bytes` onto the stage, and how many. `bytes` is all that the call still wants, which may be more than one step brings.
 #[unsafe(no_mangle)]
@@ -39,6 +42,9 @@ fn read_to_stage(
 ) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
     let row = file.row();
+    if bytes > STAGE_BYTES {
+        me.area().rest().put(NO_FILE);
+    }
     match row.kind().get() {
         Some(FileKind::Regular | FileKind::Device) => {}
         Some(FileKind::Timer) => return timers::read(outside, me, fd, bytes, step),
@@ -186,8 +192,24 @@ impl Reader {
     fn step_alone(self, me: Caller, bytes: u32) -> Result<u32, Halt> {
         let position = self.position.get();
         let count = self.look_at(me, position, bytes)?;
-        self.position.without_lock().put(position + count as f64);
+        let whole = self.whole(me, position, bytes, count);
+        self.position.without_lock().put(position + whole as f64);
         Ok(count)
+    }
+    /// How far the position goes: over all that the read wants and the file has. Its first step, from `from` on, has brought `count`
+    /// bytes, and the Worker's area says what is left for the others.
+    #[inline(always)]
+    fn whole(self, me: Caller, from: f64, bytes: u32, count: u32) -> u32 {
+        if bytes <= STAGE_BYTES {
+            return count;
+        }
+        let begin = from + count as f64;
+        // No more than what there is, and nothing when somebody has cut the file meanwhile.
+        let there = (self.row.size().get() - begin).max(0.0);
+        let rest = there.min((bytes - count) as f64) as u32;
+        me.area().position().put(begin);
+        me.area().rest().put(rest);
+        count + rest
     }
     /// Without the lock too. Whoever asks makes sure that nobody closes the file meanwhile.
     #[inline(always)]
@@ -259,7 +281,6 @@ fn step_shared(
     lock::with(outside, me.worker, |locked: Locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
-        let last = me.area().position();
         if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
             return Err(Halt::Refused(Refusal::NotHere));
         }
@@ -267,16 +288,11 @@ fn step_shared(
         if !reader.is_file() {
             return Err(Halt::Refused(Refusal::NotHere));
         }
-        // Somebody else has read on.
-        if step.is_later() && reader.position.get() != last.get() {
-            return Ok(0);
-        }
         let from = reader.position.get();
         let count = reader.copy(me.area().stage(), from, bytes)?;
         keep(locked, me, file, step);
-        let position = from + count as f64;
-        locked.set(reader.position, position);
-        last.put(position);
+        let whole = reader.whole(me, from, bytes, count);
+        locked.set(reader.position, from + whole as f64);
         Ok(count)
     })
 }
@@ -290,14 +306,35 @@ pub fn mark_used(page: PageId) {
     }
 }
 
-/// Where the last step of a read in this Worker has left the position of its file. Whoever waits in the middle of one takes this
-/// along, because the reads of others come to the same place.
+/// How many bytes the first step of a long read in this Worker has left to the others. They bring them with [`read_at`], from
+/// [`rest_at`] on. `NotHere` for what is no file: there the next step is a `read` too.
 #[unsafe(no_mangle)]
-pub extern "C" fn left_at(caller: u32) -> f64 {
+pub extern "C" fn rest(caller: u32) -> LongAnswer {
+    let rest = match Caller::of(caller).area().rest().get() {
+        NO_FILE => Err(Refusal::NotHere),
+        bytes => Ok(bytes as u64),
+    };
+    rest.into()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn rest_at(caller: u32) -> f64 {
     Caller::of(caller).area().position().get()
 }
-/// The next step goes on only from there.
+/// The end of a long read that has come only up to `end`, and not to `whole`, where its first step has put the position. That goes
+/// back, unless somebody has moved it since.
 #[unsafe(no_mangle)]
-pub extern "C" fn go_on_from(caller: u32, position: f64) {
-    Caller::of(caller).area().position().put(position);
+pub extern "C" fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let file = opened(me, fd, Step(how))?;
+        if !file.row().kind().is(FileKind::Regular) {
+            return Err(Refusal::NotHere);
+        }
+        let position = Reader::of(file)?.position;
+        if position.get() == whole {
+            locked.set(position, end);
+        }
+        Ok(())
+    })
+    .into()
 }

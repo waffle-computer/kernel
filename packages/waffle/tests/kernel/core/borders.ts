@@ -225,8 +225,7 @@ function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
   const got = numbers(reader, reader.moved!)
   const jump = got.findIndex((value, index) => value !== got[0]! + index)
   f.equal(`where the ${reader.moved} bytes have a gap`, jump, -1)
-  // Somebody else's position is none of its business.
-  if (path !== undefined) f.equal("its count", reader.moved, MUCH)
+  f.equal("its count", reader.moved, MUCH)
   f.isWhole(h)
 }
 

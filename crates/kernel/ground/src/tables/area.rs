@@ -32,9 +32,10 @@ row! {
         reply: [Own<i32>; 4] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
-        /// meanwhile.
+        /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
+        /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
+        rest: Own<u32> = REST;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
