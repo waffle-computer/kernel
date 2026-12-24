@@ -102,6 +102,8 @@ const STATES: Record<string, () => MemoryFile> = {
   "between two trees": betweenTwoTrees,
   "after a gap, between two trees": pastGap,
 }
+/** What is missing. A rescue can find less behind that place when the block is there. */
+const lossOf = ({ disk: { loss } }: Mounted): unknown => loss && [loss.place, loss.seen, loss.since]
 const isBlank = (file: MemoryFile, block: number): boolean =>
   file.bytesAt(block * PAGE, PAGE).every((byte) => byte === 0)
 /** All blocks with something in them, and some that are only zeros. */
@@ -129,7 +131,7 @@ for (const [state, make] of Object.entries(STATES))
     () => {
       const file = make()
       const good = mounted(new MemoryFile(file), SIZES)
-      const [values, loss] = [lookAll(good.store), good.disk.loss]
+      const [values, loss] = [lookAll(good.store), lossOf(good)]
       expect(values.every((value) => value > 0)).toBe(true)
       const closed: number[] = []
       for (const block of blocksOf(file)) {
@@ -142,7 +144,7 @@ for (const [state, make] of Object.entries(STATES))
           expect(lookAll(mounted(bad, SIZES).store)).toEqual(values)
           continue
         }
-        expect(volume.disk.loss).toEqual(loss)
+        expect(lossOf(volume)).toEqual(loss)
         const wrong = lookAll(volume.store).filter((value, i) => value !== values[i])
         // Only the file whose contents are there cannot be read.
         expect(wrong.length).toBeLessThan(2)
