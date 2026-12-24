@@ -2,7 +2,8 @@
 import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { type Asked, inTime, putQuestions, toRead } from "./polling.ts"
 import { ANSWERS, OUT, PROC, QUESTIONS, WASI } from "./program.ts"
@@ -37,7 +38,10 @@ class Repeating extends EventProgram {
   }
 }
 
-export function eventThings(h: Hand): Readonly<Record<string, () => void>> {
+/** They have a process of their own, because a `fork` copies all that its process has open. */
+export function eventThings(): Readonly<Record<string, () => void>> {
+  const h = new Hand(false)
+  eventsOf(h.world)
   const [program, waker] = [new Repeating(h), new EventProgram(h)]
   const quiet = Array.from({ length: FILES }, () => program.eventfd(0)!)
   const ready = program.eventfd(1)!

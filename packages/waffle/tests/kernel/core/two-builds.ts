@@ -96,7 +96,7 @@ function thingsOf(): Readonly<Record<string, Once>> {
       forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))
     },
-    ...eventThings(h),
+    ...eventThings(),
   }
 }
 /** Nanoseconds for each time. */
