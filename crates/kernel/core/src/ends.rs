@@ -187,6 +187,7 @@ fn finish(me: Locked, home: Slot, status: Status) {
 fn leave_first(me: Locked, row: &Process, status: Status) {
     me.set(row.first_left(), true);
     me.set(row.worker(), Lives::Nowhere);
+    pass_alarm_on(me, row.home().get());
     if status == Status::THREAD_OVER {
         me.set(row.thread(), 0);
         me.set(row.blocked(), SignalSet::ALL);
@@ -196,6 +197,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    pass_alarm_on(me, slot);
     me.add(process.cpu_past(), row.cpu().get() as i32);
     let before =
         threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)));
@@ -208,6 +210,19 @@ fn drop_thread(me: Locked, slot: Slot) {
     // Arguments that it reserved for a program, when the process ended first.
     free_blocks(me, slot);
     vacate(me, slot);
+}
+/// The thread that leaves may be the one that rings the alarm of the process. Then another one does from now on, and wakes to
+/// learn when. After the last one it is the next program, which has the row of the process.
+fn pass_alarm_on(me: Locked, slot: Slot) {
+    let home = slot.row().home().get();
+    let process = home.row();
+    if !process.alarm_by().is(Some(slot)) {
+        return;
+    }
+    let goes_on = |&other: &Slot| other != slot && (other != home || !process.first_left().get());
+    let next = threads_of(me.quiet(), home).find(goes_on).unwrap_or(home);
+    me.set(process.alarm_by(), Some(next));
+    me.wake(next);
 }
 fn stop_waiting(me: Locked, row: &Process) {
     if row.futex().is(Futex::None) {
