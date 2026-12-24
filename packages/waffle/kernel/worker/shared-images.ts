@@ -40,7 +40,8 @@ export class SharedImages {
   }
   private add(number: number, memory: WebAssembly.Memory): SharedMemory {
     const { kernel } = this
-    const reserve = (pages: number): void => grow(memory, pages)
+    let had = 0
+    const reserve = (pages: number): void => void (had = grow(memory, pages))
     const known: SharedMemory = {
       number,
       memory,
@@ -53,7 +54,11 @@ export class SharedImages {
         },
       },
       sizeAt: kernel.memorySizeAt(number),
-      grow: (pages) => kernel.growMemory(number, pages, reserve),
+      grow(pages, clear) {
+        const from = kernel.growMemory(number, pages, reserve)
+        if (from >= 0) clear(from * PAGE, Math.min(from + pages, had) * PAGE)
+        return from
+      },
     }
     this.memories.set(number, known)
     return known
@@ -96,18 +101,19 @@ export class SharedImages {
   }
 }
 
-/** Makes room for `pages`. Throws a `RangeError` when the engine has none. */
-export function grow(memory: WebAssembly.Memory, pages: number): void {
-  if (missing(memory, pages) <= 0) return
+/** Makes room for `pages`, and answers how many there were. Only those that it adds are sure to be zero. Throws a `RangeError` when the engine has none. */
+export function grow(memory: WebAssembly.Memory, pages: number): number {
+  let had = pagesIn(memory)
+  if (had >= pages) return had
   // Another Worker may have done it, and this one has not been told yet.
   memory.grow(0)
-  const more = missing(memory, pages)
-  if (more <= 0) return
+  had = pagesIn(memory)
+  if (had >= pages) return had
   try {
-    memory.grow(more)
+    memory.grow(pages - had)
   } catch (error) {
-    if (missing(memory, pages) > 0) throw error
+    if (pagesIn(memory) < pages) throw error
   }
+  return had
 }
-const missing = (memory: WebAssembly.Memory, pages: number): number =>
-  pages - memory.buffer.byteLength / PAGE
+const pagesIn = ({ buffer }: WebAssembly.Memory): number => buffer.byteLength / PAGE

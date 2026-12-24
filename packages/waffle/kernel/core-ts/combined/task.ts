@@ -74,6 +74,8 @@ export class Task {
   forChild = false
   /** Signal handlers that are running on stacks of their own. */
   handlers = 0
+  /** The signal of its process that it has taken last, until the handler begins. */
+  taken = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false
   /** The child of the `posix_spawn` that it waits in. */

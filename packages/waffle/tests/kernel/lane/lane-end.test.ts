@@ -23,14 +23,18 @@ async function lane() {
   const buffers = makeLane(makeBell())
   const caller = new Caller(buffers, guest)
   const texts = new Uint8Array(new SharedArrayBuffer(16))
+  const names = [
+    "fd_read",
+    "fd_write",
+    "poll_oneoff",
+    "args_sizes_get",
+    "args_get",
+    "random_get",
+    "clock_time_get",
+  ]
   const imports = caller.imports(
-    [
-      { module: WASI, name: "fd_read" },
-      { module: WASI, name: "fd_write" },
-      { module: WASI, name: "clock_time_get" },
-      { module: WASI, name: "args_sizes_get" },
-    ],
-    NO_STRINGS,
+    names.map((name) => ({ module: WASI, name })),
+    { bytes: new Uint8Array([0x61, 0]), count: 1 },
     NO_STRINGS,
   )
   worker = new Worker(new URL("./lane-answers.ts", import.meta.url))
@@ -40,10 +44,10 @@ async function lane() {
   await ready.promise
   const list = (...words: number[]): void =>
     guest.bytes.set(new Uint8Array(Uint32Array.from(words).buffer), LIST)
-  const raw = (name: string, ...args: (number | bigint)[]): number =>
+  const make = (name: string, ...args: (number | bigint)[]): number =>
     (imports[WASI]![name] as unknown as (...args: (number | bigint)[]) => number)(...args)
-  const call = (name: string, count: number, out = OUT): number => raw(name, FD, LIST, count, out)
-  return { guest, caller, texts, list, call, raw }
+  const call = (name: string, count: number): number => make(name, FD, LIST, count, OUT)
+  return { guest, caller, texts, list, call, make }
 }
 
 test("a read fills the buffers that it was given", async () => {
@@ -74,16 +78,40 @@ test("a write that is larger than the window goes on with the bytes that it was 
   expect(Array.from(texts.subarray(0, 4))).toEqual([1, 1, 1, 0])
 })
 test("an answer needs a place in memory, and a clock must be one of the four", async () => {
-  const { guest, list, call, raw } = await lane()
+  const { guest, list, make } = await lane()
   const across = guest.bytes.length - 2
-  expect([0, 1, 2, 3, 4, -1].map((clock) => raw("clock_time_get", clock, 0n, OUT))).toEqual(
+  expect([0, 1, 2, 3, 4, -1].map((clock) => make("clock_time_get", clock, 0n, OUT))).toEqual(
     [0, 0, 0, 0].concat(EINVAL, EINVAL),
   )
-  expect(raw("clock_time_get", 0, 0n, across)).toBe(EFAULT)
-  expect(raw("args_sizes_get", across, OUT)).toBe(EFAULT)
-  expect(raw("args_sizes_get", OUT, across)).toBe(EFAULT)
+  expect(make("clock_time_get", 0, 0n, across)).toBe(EFAULT)
+  expect(make("args_sizes_get", across, OUT)).toBe(EFAULT)
+  expect(make("args_sizes_get", OUT, across)).toBe(EFAULT)
   list(MINE, 10)
-  expect(call("fd_read", 1, across)).toBe(EFAULT)
+  expect(make("fd_read", FD, LIST, 1, across)).toBe(EFAULT)
   expect(guest.view.getUint8(MINE)).toBe(0)
-  expect(call("fd_write", 1, across)).toBe(EFAULT)
+  expect(make("fd_write", FD, LIST, 1, across)).toBe(EFAULT)
+})
+test("an address outside the memory is EFAULT for every call that looks at it here", async () => {
+  const { list, make } = await lane()
+  const END = PAGES * 65536
+  for (const bad of [END - 1, END, 0x7fffffff, -4, -1]) {
+    const calls: readonly (readonly [name: string, ...args: number[]])[] = [
+      ["fd_read", FD, bad, 1, OUT],
+      ["fd_read", FD, LIST, 1, bad],
+      ["fd_read", FD, LIST, 2, OUT],
+      ["fd_write", FD, LIST, 1, bad],
+      ["fd_write", FD, LIST, 2, OUT],
+      ["poll_oneoff", bad, OUT, 1, OUT],
+      ["poll_oneoff", LIST, bad, 1, OUT],
+      ["poll_oneoff", LIST, OUT, 1, bad],
+      ["args_sizes_get", bad, OUT],
+      ["args_sizes_get", OUT, bad],
+      ["args_get", bad, OUT],
+      ["args_get", OUT, bad],
+      ["random_get", bad, 8],
+    ]
+    list(MINE, 4, bad, 4)
+    for (const [name, ...args] of calls)
+      expect([name, args, make(name, ...args)]).toEqual([name, args, EFAULT])
+  }
 })

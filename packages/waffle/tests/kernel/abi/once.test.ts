@@ -782,3 +782,42 @@ test("a call that has no place for its result says so", () => {
     for (const out of OUTSIDE)
       expect([name, out, scene.make(`${WASI}.${name}`, ...args(out))]).toEqual([name, out, EFAULT])
 })
+test("the calls whose errors are negative say it too, and so does one with a bad place for its answer", () => {
+  const scene = new Scene()
+  const { guest, world } = scene
+  guest.change = undefined
+  const { calls, seat } = world
+  expect(calls.symlink(seat.proc, "a target", CWD, "/open/link")).toBe(0)
+  const link = scene.text("/open/link")
+  const NOFILE = 7
+  // Each of these reads or writes 4 bytes at least.
+  const answers: readonly (readonly [name: string, errno: number, ...args: number[]])[] =
+    OUTSIDE.flatMap((bad) => [
+      [`${PROC}.clock_nanosleep`, -EFAULT, 1, 0, bad, 0],
+      [`${PROC}.prlimit`, -EFAULT, 0, NOFILE, bad, 0],
+      [`${PROC}.prlimit`, -EFAULT, 0, NOFILE, 0, bad],
+      [`${PROC}.itimer_set`, -EFAULT, 0, bad, 0],
+      [`${PROC}.itimer_set`, -EFAULT, 0, scene.longs(0n, 0n, 0n, 0n), bad],
+      [`${WASI}.poll_oneoff`, EFAULT, bad, OUT, 1, OUT + 100],
+      [`${WASI}.poll_oneoff`, EFAULT, scene.bytes(new Uint8Array(48)), bad, 1, OUT + 100],
+      [`${WASI}.path_readlink`, EFAULT, CWD, link, "/open/link".length, bad, 8, OUT],
+    ])
+  for (const [name, errno, ...args] of answers)
+    expect([name, args, scene.make(name, ...args)]).toEqual([name, args, errno])
+})
+test("nothing goes into a pipe or comes out of it when a piece of the list is outside the memory", () => {
+  const scene = new Scene()
+  scene.pipe()
+  scene.guest.change = undefined
+  const text = scene.text("abc")
+  for (const bad of OUTSIDE) {
+    expect(scene.make(`${WASI}.fd_write`, WRITE_END, scene.words(text, 3, bad, 4), 2, OUT)).toBe(
+      EFAULT,
+    )
+    expect(scene.drain().length).toBe(0)
+  }
+  expect(scene.make(`${WASI}.fd_write`, WRITE_END, scene.words(text, 3), 1, OUT)).toBe(0)
+  for (const bad of OUTSIDE)
+    expect(scene.make(`${WASI}.fd_read`, READ_END, scene.words(bad, 4), 1, OUT)).toBe(EFAULT)
+  expect(new TextDecoder().decode(scene.drain())).toBe("abc")
+})
