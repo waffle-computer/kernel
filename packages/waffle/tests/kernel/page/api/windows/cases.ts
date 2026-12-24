@@ -343,9 +343,15 @@ export const windowsCases: readonly PageCase[] = [
     name: "a revoked session wakes a program that waits, and gives no card to the next one",
     right: [["open 0", "last -64", "open -64"], 0, "Error: Revoked graphics session"],
     got: (place) =>
-      withCard(place, async ({ start, session, clients }) => {
-        const program = start("open", "last", "open")
-        await until(() => clients.length === 1)
+      withCard(place, async ({ place: own, start, session }) => {
+        const said = Promise.withResolvers<void>()
+        const program = own.runtime.spawn(CARD, ["open", "last", "open"], {
+          env: ENV,
+          graphics: session,
+          stdout: { onChunk: (): undefined => void said.resolve() },
+        })
+        // The page hears of a client before that one knows that it has the card.
+        await said.promise
         session.revoke()
         const { stdout, exit } = await program.result
         const lines = textOf(stdout.bytes).trim().split("\n")

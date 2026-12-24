@@ -2,9 +2,6 @@ import { isStackExhaustion } from "../../proc/intrinsics/core.js"
 
 // Runs a call with a chosen part of the stack left, so it can end at every depth inside that call.
 
-/** How many frames are free when the call starts: from none to more than any of them needs. */
-export const MOST_FREE_FRAMES = 400
-
 /** What this engine really throws when its stack runs out. */
 export function engineOverflow(): unknown {
   const recurse = (): number => 1 + recurse()
@@ -76,17 +73,6 @@ function callBelow(frames: number, padding: readonly undefined[], run: () => voi
   } catch (error) {
     if (!isStackExhaustion(error)) throw error
     return started ? CallEnd.OVERFLOWED : CallEnd.NOT_STARTED
-  }
-}
-
-/** Whether `run` ran out of stack with `free` frames left. */
-export function overflows(free: number, run: () => void): boolean {
-  let frames = framesThatFit()
-  for (;;) {
-    const end = callBelow(Math.max(0, frames - free), [], run)
-    if (end !== CallEnd.NOT_STARTED) return end === CallEnd.OVERFLOWED
-    // The frames themselves did not fit: start higher up.
-    frames -= Math.ceil(frames / 64)
   }
 }
 
