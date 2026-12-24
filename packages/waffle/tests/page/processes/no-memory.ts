@@ -1,5 +1,5 @@
 /** What programs hear when the page has no WebAssembly memory left, in each browser, because each has its own error for it. */
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { Guest } from "../../kernel/runner/guests.ts"
 import { kernelGuests, USUAL } from "../../kernel/runner/kernel-guests.ts"
 import { KernelPage } from "../../kernel/runner/kernel-page.ts"
@@ -12,18 +12,25 @@ import { lines } from "../../programs/case.ts"
 
 const LIMIT_MS = 90_000
 const LOOK_MS = 20
-const PATIENCE_MS = 40_000
-const programs: readonly Guest[] = ["no-memory", "try", "large"].map((name) => ({
-  name,
-  path: `/tests/processes/${name}`,
-  source: join(PROGRAM_CASES, `processes/${name}.c`),
-  ...(name === "large" && {
-    flags: ["-Wl,--initial-memory=1073741824", "-Wl,--max-memory=4026531840"],
-  }),
-}))
+/** Three of these fit into the limit. */
+const PATIENCE_MS = 25_000
 const LARGE = "/tests/processes/large"
-/** 1 GiB for all programs, as a phone may have it, and a part of it for small ones. In pages of 64 KiB. */
-const LITTLE = { pages: 1 << 14, spare: 1 << 12, small: 1 << 8 }
+/** Without threads, because those have a smaller limit of their own. */
+const WIDE = "/tests/processes/wide"
+const guest = (path: string, source: string, flags: readonly string[] = []): Guest => ({
+  name: basename(path),
+  path,
+  source: join(PROGRAM_CASES, "processes", source),
+  flags,
+})
+const programs: readonly Guest[] = [
+  guest("/tests/processes/no-memory", "no-memory.c"),
+  guest("/tests/processes/try", "try.c"),
+  guest(LARGE, "large.c", ["-Wl,--initial-memory=1073741824", "-Wl,--max-memory=4026531840"]),
+  guest(WIDE, "show.c", ["-Wl,--initial-memory=134217728"]),
+]
+/** 128 MiB for all programs, and half of it for small ones, so `wide` alone is too much. In pages of 64 KiB. */
+const LITTLE = { pages: 1 << 11, spare: 1 << 10, small: 1 << 8 }
 
 /** Takes every memory that the page has left, also what comes free later. It ends with its Worker. */
 const HOG = `
@@ -91,7 +98,7 @@ async function withoutMemory(page: KernelPage): Promise<string | undefined> {
 }
 async function withLittle(page: KernelPage): Promise<string | undefined> {
   await page.boot({ host: { memory: LITTLE } })
-  const { out } = await page.sh(`/tests/processes/try ${LARGE}; echo hello | cat`)
+  const { out } = await page.sh(`/tests/processes/try ${WIDE}; echo hello | cat`)
   const wanted = lines("exec: ENOMEM", "spawn: ENOMEM", "hello")
   return out === wanted ? undefined : `it said:\n${out}`
 }
