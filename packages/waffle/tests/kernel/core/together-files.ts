@@ -4,9 +4,9 @@ import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
+import type { Dice } from "./dice.ts"
 import {
   BUFFER,
-  type Dice,
   GUEST_PAGES,
   type Habits,
   IOVS,
