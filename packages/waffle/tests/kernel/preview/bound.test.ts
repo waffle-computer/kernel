@@ -28,6 +28,9 @@ const RESET = -NetErrno.CONNRESET
 /** So many wait at most until the server accepts them. The rest have no connection yet. */
 const BACKLOG = 8
 const LINES = BACKLOG + 4
+/** Of small messages one connection holds so many that they can't be strays. */
+const SMALL = 1 << 12
+const MESSAGES = 64
 const running: Place[] = []
 afterEach(async () => {
   for (const { outside } of running.splice(0)) await outside.stop()
@@ -52,8 +55,8 @@ class Wire implements PreviewHostExchange {
     else this.said.push(message.type === "error" ? message.message : message.type)
   }
   close(): void {}
-  send(at: number): void {
-    this.onmessage?.({ type: "data", chunk: new Uint8Array(CHUNK).fill(at) })
+  send(at: number, size = CHUNK): void {
+    this.onmessage?.({ type: "data", chunk: new Uint8Array(size).fill(at) })
   }
 }
 const asked = ({ authorization }: PreviewHostRelay) => ({
@@ -141,7 +144,7 @@ async function closed(lines: number): Promise<void> {
   const before = held()
   const wires = Array.from({ length: lines }, () => upgrade(relay))
   for (const [at, wire] of wires.entries()) {
-    for (let sent = 0; sent < 8; sent++) wire.send(sent)
+    for (let sent = 0; sent < MESSAGES; sent++) wire.send(sent, SMALL)
     // These are closed already, and only still send.
     if (at % 2) wire.onmessage!({ type: "end" })
   }
@@ -151,7 +154,7 @@ async function closed(lines: number): Promise<void> {
     void relay.dispatch({ ...asked(relay), type: "http", method: "POST", body }, new Wire())
   }
   await settle()
-  expect(held() - before).toBeGreaterThan(lines * 4)
+  expect(held() - before).toBeGreaterThan((lines * MESSAGES) / 2)
   relay.close()
   // Nobody else does anything meanwhile that would wake the page.
   await until(() => held() - before <= STRAY, "nothing held")
