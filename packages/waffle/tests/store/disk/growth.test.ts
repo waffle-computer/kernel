@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 
@@ -11,6 +12,7 @@ const FILE_PAGES = 64
 /** The most that is changed between two saves. Programs keep some pages of memory free. */
 const MOST = 800
 const LARGE_PAGES = 20_000
+const MANY_NAMES = 20_000
 /** Only a limit for a test that hangs. */
 const HANG_MS = 60_000
 
@@ -191,6 +193,17 @@ test("a save that needs room asks for it, however short ago the disk did not let
   files.checkSaved()
 })
 
+/** Delete that file, and save small changes until the volume's file gets shorter. */
+function deleteLarge(file: MemoryFile, store: SharedStore, disk: SharedDisk): void {
+  const size = file.getSize()
+  expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+  for (let i = 0; file.getSize() === size; i++) {
+    if (i > 100) throw new Error("the file never got shorter")
+    store.close(store.open(ROOT_INO, `/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
+    disk.save()
+    while (disk.step());
+  }
+}
 test("a file that got shorter does not have to grow again for the next save", () => {
   const { file, disk, store } = new Files(6)
   const h = store.open(ROOT_INO, "/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
@@ -200,13 +213,32 @@ test("a file that got shorter does not have to grow again for the next save", ()
   }
   store.close(h)
   disk.save()
-  const size = file.getSize()
-  expect(store.unlink(ROOT_INO, "/large")).toBe(0)
-  for (let i = 0; file.getSize() === size; i++) {
-    if (i > 100) throw new Error("the file never got shorter")
-    store.close(store.open(ROOT_INO, `/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
-    disk.save()
-    while (disk.step());
+  deleteLarge(file, store, disk)
+  expect(disk.isTight).toBe(false)
+})
+
+test("a volume with very many names keeps room for its next tree when its file gets shorter", () => {
+  const sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 256 }
+  const file = new MemoryFile()
+  const { store, disk } = mounted(file, sizes)
+  const create = OpenFlag.CREAT | OpenFlag.WRITE
+  const save = (): void => expect(store.sync()).toBe(0)
+  for (let i = 0; i < MANY_NAMES; i++) {
+    store.close(
+      store.open(ROOT_INO, `/${(i * 7919) % MANY_NAMES}-`.padEnd(250, "x"), create, 0o644),
+    )
+    if (i % 2000 === 0) save()
   }
+  save()
+  // More than the segments that stay free beside what is promised.
+  expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
+  const h = store.open(ROOT_INO, "/large", create, 0o644)
+  const piece = new Uint8Array(100 * PAGE).fill(1)
+  for (let i = 0; i < 100; i++) {
+    expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
+    save()
+  }
+  store.close(h)
+  deleteLarge(file, store, disk)
   expect(disk.isTight).toBe(false)
 })

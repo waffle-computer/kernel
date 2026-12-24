@@ -631,7 +631,7 @@ export class SharedDisk {
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
     if (this.next?.mapPlace && this.canNameTree) this.nameTree(this.next)
-    if (hasRoom) this.space.shrink(this.at.pages)
+    if (hasRoom) this.space.shrink(this.promised)
     return true
   }
 
