@@ -222,7 +222,8 @@ async function put(files: Files, dir: string): Promise<void> {
 }
 /** Whatever is left of them. */
 async function clear(files: Files, dir: string): Promise<void> {
-  for (const name of FILES.concat(LINKS)) await files.patient(() => files.unlink(ROOT_INO, `${dir}/${name}`))
+  for (const name of FILES.concat(LINKS))
+    await files.patient(() => files.unlink(ROOT_INO, `${dir}/${name}`))
 }
 interface Change {
   readonly name: string
