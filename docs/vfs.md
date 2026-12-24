@@ -117,6 +117,7 @@ Between two of them:
 - What a program writes to the file can end up mixed with what the page writes. `ifContent` doesn't prevent that. It is
   compared together with the first change, and the others follow without a look. `writeFile` still succeeds.
 - The disk can save the file as it is at that moment. When the tab closes or crashes then, the file stays like that.
+  So it does when `dispose()` ends a write that hangs for more than five seconds, and that call then fails.
   `writeFileDurable` doesn't prevent it either: it only says when everything is saved.
 
 To replace a file at once, write the contents to a new name in the same directory and `move` that over the old name.
