@@ -6,8 +6,10 @@ import {
   type Placement,
   Restart,
   type Seat,
+  type SeldomWaits,
   type SystemCall,
 } from "../abi/placement.ts"
+import { GOES_ON } from "../abi/imports.ts"
 import {
   Clock,
   clockErrno,
@@ -17,13 +19,13 @@ import {
   writeNs,
   writeU64,
 } from "../abi/wire.ts"
-import { type CombinedCalls, WaitResult, type Task } from "../core.ts"
+import { type CombinedCalls, type Room, RoomKind, WaitResult, type Task } from "../core.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
 const STATFS_BYTES = 88
 const FOLLOW = 1
-/** `struct statfs`, and what a file system in memory says there. */
+/** `struct statfs`. */
 enum Statfs {
   BLOCK_SIZE = 4,
   BLOCKS = 8,
@@ -32,11 +34,19 @@ enum Statfs {
   NAME_LENGTH = 56,
   FRAGMENT = 60,
   FLAGS = 64,
-  VALID = 0x20,
-  TMPFS = 0x01021994,
+}
+const STATFS_VALID = 0x20
+/** What `statfs` calls each kind of file system. The first says `WAFF`, the others are Linux's. */
+const MAGIC: Readonly<Record<RoomKind, number>> = {
+  [RoomKind.DISK]: 0x46464157,
+  [RoomKind.MEMORY]: 0x01021994,
+  [RoomKind.COMPUTED]: 0x9fa0,
+  [RoomKind.PIPES]: 0x50495045,
+  [RoomKind.SOCKETS]: 0x534f434b,
+  [RoomKind.TERMINALS]: 0x1cd1,
+  [RoomKind.OTHER]: 0x09041934,
 }
 const BLOCK_SIZE = 4096
-const DISK_BLOCKS = 1 << 20
 
 type Make = () => WebAssembly.ImportValue
 
@@ -47,10 +57,14 @@ export function threadImports(
   placement: Placement<Task>,
 ): Readonly<Record<string, Make>> {
   const plain =
-    (call: (...args: never[]) => unknown, signature = "i".repeat(call.length)): Make =>
+    (
+      call: (...args: never[]) => unknown,
+      signature = "i".repeat(call.length),
+      waits?: SeldomWaits,
+    ): Make =>
     () =>
       (placement.plain
-        ? placement.plain(seat, call as WebAssembly.ImportValue, signature)
+        ? placement.plain(seat, call as WebAssembly.ImportValue, signature, waits)
         : call) as WebAssembly.ImportValue
 
   /** `memory.atomic.wait32` and `wait64`. A handler that runs ends the wait, as if another thread had. */
@@ -93,6 +107,7 @@ export function threadImports(
     )
     return 0
   }
+  const room: Room = { kind: RoomKind.MEMORY, blocks: 0, free: 0, available: 0 }
   function statfs(
     dir: number,
     flags: number,
@@ -105,17 +120,28 @@ export function threadImports(
     out >>>= 0
     const path = guest.path(ptr, len)
     if (path === undefined || !guest.holds(out, bytes)) return EFAULT
-    const missing = calls.access(seat.proc, dir, path, 0, (flags & FOLLOW) !== 0)
-    if (missing < 0) return -missing
+    const missing = calls.room(seat.proc, dir, path, (flags & FOLLOW) !== 0, room)
+    if (missing === BLOCK) return BLOCK
+    return missing < 0 ? -missing : writeRoom(out)
+  }
+  function fstatfs(fd: number, out: number, bytes: number): number {
+    if (bytes !== STATFS_BYTES) return EINVAL
+    out >>>= 0
+    if (!guest.holds(out, bytes)) return EFAULT
+    const missing = calls.roomOf(seat.proc, fd, room)
+    return missing < 0 ? -missing : writeRoom(out)
+  }
+  function writeRoom(out: number): number {
     const { view } = guest
-    guest.bytes.fill(0, out, out + bytes)
-    view.setUint32(out, Statfs.TMPFS, true)
+    guest.bytes.fill(0, out, out + STATFS_BYTES)
+    view.setUint32(out, MAGIC[room.kind], true)
     view.setUint32(out + Statfs.BLOCK_SIZE, BLOCK_SIZE, true)
-    for (const field of [Statfs.BLOCKS, Statfs.FREE, Statfs.AVAILABLE])
-      writeU64(view, out + field, DISK_BLOCKS)
+    writeU64(view, out + Statfs.BLOCKS, room.blocks)
+    writeU64(view, out + Statfs.FREE, room.free)
+    writeU64(view, out + Statfs.AVAILABLE, room.available)
     view.setUint32(out + Statfs.NAME_LENGTH, 255, true)
     view.setUint32(out + Statfs.FRAGMENT, BLOCK_SIZE, true)
-    view.setUint32(out + Statfs.FLAGS, Statfs.VALID, true)
+    view.setUint32(out + Statfs.FLAGS, STATFS_VALID, true)
     return 0
   }
   const signalling: BlockingImport = {
@@ -137,6 +163,7 @@ export function threadImports(
     "runtime_proc.thread_kill": () => placement.blocking(seat, signalling),
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
     "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
-    "runtime_fs.path_statfs": plain(statfs),
+    "runtime_fs.path_statfs": plain(statfs, "iiiiii", GOES_ON),
+    "runtime_fs.fd_statfs": plain(fstatfs),
   }
 }
