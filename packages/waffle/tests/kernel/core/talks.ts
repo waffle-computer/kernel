@@ -486,6 +486,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
     f.isWhole(h)
   },
+  "a local connection that was reset is broken for a new send, which leaves the error"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [one, other] = talker.pair()
+    f.equal("send", talker.send(one, ONE), 0)
+    f.equal("close", talker.program.close(other), 0)
+    f.equal("a new send", talker.send(one, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.equal("the error", talker.option(one, SocketOption.ERROR), NetErrno.CONNRESET)
+    f.isWhole(h)
+  },
   "a send of more than there is room for ends with its part"(f) {
     const [h, writer, reader] = two(f)
     const [one, other] = writer.pair()
@@ -598,6 +608,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("send back", reader.send(accepted, TWO), 0)
     writer.receives(fd, TWO, LITTLE)
     f.equal("a wrong side", writer.net("shutdown", fd, 7), Errno.INVAL)
+    writer.must("shutdown", fd, Shut.READ)
+    f.equal("send to one that doesn't read any more", reader.send(accepted, TWO), 0)
     // Whoever closes with `linger` of no time drops everything.
     writer.program.view.setInt32(VALUE, 1, true)
     writer.program.view.setInt32(VALUE + 4, 0, true)

@@ -1,8 +1,9 @@
 /** The cases of `repaired.ts` about sockets: who hears of a change, and what a call says that others have ended. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Message, SocketOption } from "../../../kernel/abi/socket-wire.ts"
+import { Message, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   Domain,
   NetErrno,
@@ -166,6 +167,15 @@ export const socketCases: Cases = {
     f.equal("what poll says", writer.program.heard, "1 hup")
     f.isWhole(h)
   },
+  "a poll for errors hears that nobody reads what a local socket sends, and nobody sends to it"(f) {
+    const [h, waiter, other] = two(f)
+    const [one, there] = ends(waiter, Domain.UNIX)
+    other.must("shutdown", there, Shut.WRITE)
+    onWakes(waiter, () => other.must("shutdown", there, Shut.READ))
+    f.equal("poll", waiter.program.poll(forErrors(one)), 0)
+    f.equal("what poll says", waiter.program.heard, "1 hup")
+    f.isWhole(h)
+  },
   "a poll for room of a local socket that has shut down hears when the other side reads"(f) {
     const [h, writer, other] = two(f)
     const [one, there] = ends(writer, Domain.UNIX)
@@ -210,14 +220,28 @@ export const socketCases: Cases = {
     talker.must("shutdown", listener, Shut.WRITE)
     f.equal("poll after a shutdown for writing", talker.program.poll(toRead(listener)), 0)
     f.equal("what that says", talker.program.heard, "1 in")
+    const { words } = h.world
+    const before = words[NETWORK_BASE + Network.Listeners]!
     talker.must("shutdown", listener, Shut.READ)
+    f.equal("how often the page heard", words[NETWORK_BASE + Network.Listeners]! - before, 1)
     f.equal("the client that waited", talker.receive(client), NetErrno.CONNRESET)
     f.equal("shutdown again", talker.net("shutdown", listener, Shut.READ), NetErrno.NOTCONN)
     f.equal("SO_ACCEPTCONN", talker.option(listener, SocketOption.ACCEPTCONN), 0)
     f.equal("its port", talker.name(listener, "getsockname"), HERE.join())
-    talker.must("listen", listener, 4)
+    // It has room for one.
+    talker.must("listen", listener, 0)
     f.equal("connect to the new listener", talker.connect(talker.socket(), HERE), 0)
     f.equal("accept", talker.accept(listener), 0)
+    f.isWhole(h)
+  },
+  "an accept that may not wait says so at a listener of this computer that was shut down"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const quick = talker.socket(Domain.UNIX, SocketType.STREAM | TypeFlag.NONBLOCK)
+    talker.bind(quick, addressFor(Domain.UNIX))
+    talker.must("listen", quick, 4)
+    talker.must("shutdown", quick, Shut.READ)
+    f.equal("accept", talker.accept(quick), Errno.AGAIN)
     f.isWhole(h)
   },
   "a listener of this computer that was shut down keeps those who wait"(f) {
