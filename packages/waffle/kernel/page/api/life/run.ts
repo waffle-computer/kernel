@@ -11,9 +11,6 @@ import { CountedMemory } from "../../counted-memory.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
-import { Notices } from "../../own/notices.ts"
-import { PageProcess } from "../../own/process.ts"
-import { PageStore } from "../../own/store.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
@@ -22,6 +19,8 @@ import { stagesOf } from "./stages.ts"
 
 const NOT_SAVED = "The runtime ended before all files were saved"
 export type LifeApi = Pick<Runtime, "disposed" | "dispose" | "onDispose">
+type LoadFurnished = () => Promise<Pick<typeof import("../../own/furnished.ts"), "furnished">>
+const loadFurnished: LoadFurnished = () => import("../../own/furnished.ts")
 
 /** What a runtime needs of its page. */
 export interface Surroundings {
@@ -32,6 +31,8 @@ export interface Surroundings {
   readonly onError: (error: unknown) => void
   /** Lets another runtime have the page. */
   readonly leavePage: () => void
+  /** Only a test has its own. */
+  readonly load?: LoadFurnished
 }
 /** Starts it. What it answers is there at once, and `page.started` says how the start went. */
 export function live(
@@ -46,11 +47,13 @@ export function live(
   // Files in memory are of no use to anybody else.
   const parking = view && plan.volume !== undefined ? new Parking(view, plan.park) : undefined
   const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
     plan,
     ownership: new Ownership(),
     ...stagesOf(options, ending.signal),
     memory,
+    lastCalls,
     ending: ending.signal,
     signal: waited.signal,
   }
@@ -70,18 +73,26 @@ function openLedger({ sharedMemory }: RuntimeOptions): RuntimeReservations {
     sharedMemory === undefined ? defaultSharedMemoryPlatform : validateDeclaration(sharedMemory)
   return pageSharedMemoryLedger(platform).openRuntime(platform)
 }
+
 async function begin(
   options: RuntimeOptions,
-  { start, onError }: Surroundings,
+  { start, onError, load = loadFurnished }: Surroundings,
   life: Life,
   ending: Ending,
   parking: Parking | undefined,
 ): Promise<Started> {
   try {
     life.signal.throwIfAborted()
+    // Beside what starts the Workers, so that nobody waits for one after the other.
+    const loading = load()
+    // It counts once it is waited for.
+    loading.catch(() => {})
     const machine = await start(options, onError, life)
     parking?.opened(machine.files.w)
-    const started = await furnished(machine, life, ending)
+    const started = await orStopped(machine, ending, async () => {
+      const { furnished } = await unlessAborted(loading, life.signal)
+      return furnished(machine, life)
+    })
     life.tellStage(Stage.Ready)
     return started
   } catch (error) {
@@ -89,19 +100,12 @@ async function begin(
     throw error
   }
 }
-/** The page becomes a process of the system. */
-async function furnished(machine: Machine, life: Life, ending: Ending): Promise<Started> {
-  const { kernel, files, image, stop } = machine
-  const { plan, signal } = life
-  const notices = new Notices(kernel.words)
+/** What `work` answers. When it fails, the machine is stopped, and why it failed is what the calls tell. */
+async function orStopped<T>({ stop }: Machine, ending: Ending, work: () => Promise<T>): Promise<T> {
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, life)
-    const process = await unlessAborted(opening, signal)
-    const lastCalls = new LastCalls(files.w, plan.shutdownTimeoutMs, life.ending)
-    return { ...machine, notices, process, store: new PageStore(files, lastCalls) }
+    return await work()
   } catch (error) {
-    notices.stop()
-    // Why it failed is what the calls tell. What goes wrong here is for `dispose()`, which tries it once more.
+    // What goes wrong here is for `dispose()`, which asks for that end again.
     await stop().catch(() => ending.onClose(async () => void (await stop())))
     throw error
   }

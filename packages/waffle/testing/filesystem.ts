@@ -42,7 +42,7 @@ async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Live
   const isOnDisk = storage === "disk"
   const most = maxBytes ?? (isOnDisk ? SOME_DISK_BYTES : DEFAULT_MAX_BYTES)
   const { page, api } = live({}, readLife({}), {
-    start: async () => memoryMachine(isOnDisk, most),
+    start: async (_options, _onError, { lastCalls }) => memoryMachine(isOnDisk, most, lastCalls),
     view: undefined,
     onError: reportError,
     leavePage: () => {},

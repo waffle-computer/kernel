@@ -36,6 +36,15 @@ async function parked(name: string): Promise<Runtime> {
   if (!(await until(() => isVolumeFree(name)))) throw new Error("the page has kept its volume")
   return runtime
 }
+const UNREAD = "/work/a/b"
+/** Such a page that has begun to watch a folder. It can't: nobody has read the folder, and the disk is away. */
+async function parkedWatcher(name: string): Promise<Runtime> {
+  await printed(name, `mkdir -p ${UNREAD}; echo old >${UNREAD}/c`)
+  const runtime = await parked(name)
+  runtime.filesystem.watch(UNREAD, {})
+  await sleep(100)
+  return runtime
+}
 const HOOKS: readonly ((runtime: Runtime) => Promise<unknown>)[] = [
   ({ filesystem }) => filesystem.writeFile("/work/new", encoder.encode("from a hook")),
   ({ filesystem }) => filesystem.readText(OLD),
@@ -92,6 +101,24 @@ export const endCases: readonly PageCase[] = [
         await runtime.dispose()
       })
       return [await Promise.race([reading, sleep(SETTLE_MS).then(() => "nothing")]), left]
+    },
+  },
+  {
+    name: "nor does a watch that waits for such a volume hold up a hook or a call behind it",
+    right: ["ECANCELED", "ECANCELED", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      let reading: Promise<unknown> = Promise.resolve()
+      let ofHook: unknown
+      const left = await leftBy(async () => {
+        const behind = await parkedWatcher("end-watch-call")
+        reading = codeOf(behind.filesystem.readText(`${UNREAD}/c`))
+        await behind.dispose()
+        const hooked = await parkedWatcher("end-watch-hook")
+        hooked.onDispose(async () => void (await hooked.filesystem.readText(`${UNREAD}/c`)))
+        ofHook = await codeOf(hooked.dispose())
+      })
+      return [await Promise.race([reading, sleep(SETTLE_MS).then(() => "nothing")]), ofHook, left]
     },
   },
   {

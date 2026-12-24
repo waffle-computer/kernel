@@ -5,12 +5,11 @@
  * system. All other calls act as root, but behind a link only as that user, see `files/rights.ts`. What the page makes
  * belongs to the programs' user, so that programs can change it.
  */
-import type { Files } from "../../core.ts"
+import type { PageFiles } from "../page-files.ts"
 import { Contents } from "./files/contents.ts"
 import { Saving } from "./files/saving.ts"
 import { Steps } from "./files/steps.ts"
 import { Tree } from "./files/tree.ts"
-import type { LastCalls } from "./last-calls.ts"
 
 export class PageStore {
   readonly contents: Contents
@@ -18,8 +17,8 @@ export class PageStore {
   readonly saving: Saving
   private readonly steps: Steps
 
-  constructor(files: Files, lastCalls: LastCalls) {
-    this.steps = new Steps(files, lastCalls)
+  constructor(files: PageFiles) {
+    this.steps = new Steps(files)
     this.saving = new Saving(files, this.steps)
     this.tree = new Tree(files, this.steps)
     this.contents = new Contents(files, this.steps, this.tree, this.saving)

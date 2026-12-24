@@ -4,7 +4,8 @@ import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import type { Machine } from "../../../../kernel/page/api/page.ts"
+import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -29,6 +30,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
+import { startLater } from "./start-later.ts"
 
 const WORKER = 1
 const SIZES = { pages: 512, processes: 64 }
@@ -218,28 +220,27 @@ export function makeRuntime(
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const { runtime, lastCalls, resolve, reject } = startLater(options)
+  const files = new PageFiles(memory, at, lastCalls)
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
-  files.lock.mayPark = kernel.mutex.mayPark = false
+  kernel.mutex.mayPark = false
   const own = new Kernel(memory, at, WORKER)
   // The file of a program is open while it runs, and its end closes it.
   const ownFiles = new Files(memory, at, WORKER + 1)
   own.handles = ownFiles
   const worker = FakeWorker.start(own, ownFiles, programs)
-  const runtime = createRuntime(options, async () => {
-    await beside?.(memory, at)
-    return {
-      kernel,
-      files,
-      image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
-      watches: () => addedTo(kernel).watches,
-      stop: () => {
-        worker.stop()
-        return Promise.resolve(true)
-      },
-    }
-  })
+  const machine: Machine = {
+    kernel,
+    files,
+    image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
+    watches: () => addedTo(kernel).watches,
+    stop: () => {
+      worker.stop()
+      return Promise.resolve(true)
+    },
+  }
+  Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
   return { runtime, files, started: worker.started }
 }

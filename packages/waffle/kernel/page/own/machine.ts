@@ -8,7 +8,6 @@ import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
-import { LastCalls } from "./last-calls.ts"
 import { nameMachine } from "./machine-id.ts"
 import { Zones } from "./zones.ts"
 
@@ -33,7 +32,7 @@ export async function startMachine(
 async function boot(
   given: Pick<SystemOptions, "sources" | "supplier">,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal }: Life,
+  { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -41,6 +40,7 @@ async function boot(
       volume: plan.volume,
       patience: plan,
       saveLimitMs: plan.shutdownTimeoutMs,
+      lastCalls,
       tellStage,
       signal,
       counted: memory,
@@ -59,11 +59,10 @@ async function furnish(
   system: System,
   zones: Zones,
   onError: (error: unknown) => void,
-  { plan, signal, ending }: Life,
+  { plan, signal }: Life,
 ): Promise<void> {
-  const { files } = system
-  const { machineId, shutdownTimeoutMs } = plan
-  const root = new AsRoot(files, new LastCalls(files.w, shutdownTimeoutMs, signal, ending))
+  const { machineId } = plan
+  const root = new AsRoot(system.files)
   try {
     await unlessAborted(zones.open(root), signal)
     if (machineId) await unlessAborted(nameMachine(root, machineId), signal)

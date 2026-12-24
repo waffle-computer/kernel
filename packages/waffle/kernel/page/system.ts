@@ -3,7 +3,6 @@ import {
   Head,
   SharedStore,
   auditFiles,
-  Files,
   type BellOf,
   Kernel,
   DISK_OWNER,
@@ -32,6 +31,8 @@ import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-mess
 import { errorOf } from "./disk-errors.ts"
 import { isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
+import { LastCalls } from "./own/last-calls.ts"
+import { PageFiles } from "./page-files.ts"
 import { fetchBytes, fetchJson } from "./runtime-files.ts"
 import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -69,6 +70,8 @@ export interface SystemOptions extends Sizes {
   readonly tellStage?: TellStage
   /** How long the disk may take nothing at the end, before what isn't saved is given up. */
   readonly saveLimitMs?: number
+  /** How long calls about files may still wait at the end. Without it, nobody has begun that end. */
+  readonly lastCalls?: LastCalls
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
   readonly sources?: Partial<WorkerSources> | undefined
@@ -156,7 +159,7 @@ const copiesOf = ({ companions = [] }: Compiled): number => companions.length
 
 export class System {
   readonly kernel: Kernel
-  readonly files: Files
+  readonly files: PageFiles
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
   private diskGone: Promise<void> | undefined
@@ -201,10 +204,10 @@ export class System {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
-    this.files = new Files(memory, at, PAGE_OWNER + 1)
+    this.files = new PageFiles(memory, at, options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
-    this.files.lock.mayPark = this.kernel.mutex.mayPark = false
+    this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(
       this.kernel,

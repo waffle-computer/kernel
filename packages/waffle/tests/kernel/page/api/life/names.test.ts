@@ -7,8 +7,9 @@ import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { type Files, newStat, ROOT_INO, StoreErrno as Errno, Volumes } from "../../../core.ts"
-import { machineOf, rootOf } from "./machine.ts"
+import { machineOf } from "./machine.ts"
 
 const ID = "0123456789abcdef0123456789abcdef"
 const OTHER_ID = "fedcba9876543210fedcba9876543210"
@@ -22,13 +23,13 @@ const HERE: readonly string[] = [".", ".."]
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 
-async function zonesIn(files: Files, zone = TOKYO) {
+async function zonesIn(files: PageFiles, zone = TOKYO) {
   const read: string[] = []
   const zones = new Zones(zone, async (entry: ZoneEntry) => {
     read.push(entry.id)
     return (await readZoneTzif(entry.id))!
   })
-  await zones.open(rootOf(files))
+  await zones.open(new AsRoot(files))
   return { zones, read }
 }
 function namesIn(files: Files, path: string): string[] {
@@ -46,7 +47,7 @@ function statOf(files: Files, path: string) {
 
 test("the machine's name is written once, and again only when it is another one", async () => {
   const { files } = machineOf()
-  const root = rootOf(files)
+  const root = new AsRoot(files)
   await nameMachine(root, ID)
   expect(textOf(await contentsOf(files, MACHINE_ID))).toBe(`${ID}\n`)
   const { stat } = statOf(files, MACHINE_ID)
@@ -59,19 +60,18 @@ test("the machine's name is written once, and again only when it is another one"
 test("a machine's name that is a directory is an error, not a second name", async () => {
   const { files } = machineOf()
   files.makeDirs(MACHINE_ID)
-  const failing = nameMachine(rootOf(files), ID).then(
+  const failing = nameMachine(new AsRoot(files), ID).then(
     () => "named",
     () => "refused",
   )
   expect(await failing).toBe("refused")
 })
 test("what the page writes for itself waits no longer than its runtime's end allows", async () => {
-  const { files } = machineOf()
   const end = new AbortController()
-  const root = new AsRoot(files, new LastCalls(files.w, 0, end.signal))
+  const { files } = machineOf(undefined, new LastCalls(0, end.signal))
   // As when the disk has to bring the directory, and never does.
   files.open = () => BLOCK
-  const naming = nameMachine(root, ID).catch(String)
+  const naming = nameMachine(new AsRoot(files), ID).catch(String)
   await Bun.sleep(WAITS_MS)
   end.abort()
   const late = Bun.sleep(TOO_LATE_MS).then(() => "still waits")

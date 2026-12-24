@@ -1,8 +1,10 @@
 /** How a runtime starts: its stages, who waits for it, and what ends it before it is there. */
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
-import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
+import type { Machine } from "../../../../../kernel/page/api/page.ts"
+import { readLife } from "../../../../../kernel/page/api/life/options.ts"
 import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
+import { live, type Surroundings } from "../../../../../kernel/page/api/life/run.ts"
 import {
   createRuntime,
   runtimeAvailability,
@@ -13,6 +15,7 @@ import { SharedMemoryAdmissionError } from "../../../../../memory/reservations.t
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
+import { startLater as begunLater } from "../start-later.ts"
 import { PAGE_OWNER } from "../../../core.ts"
 import { machineOf } from "./machine.ts"
 
@@ -32,16 +35,12 @@ function make(options?: RuntimeOptions): ReturnType<typeof makeRuntime> {
   ends.push(() => made.runtime.dispose())
   return made
 }
-/** A runtime whose system only starts when the test says so. */
+/** Whoever has to start the system gives that up when nobody waits for it any more. */
 function startLater(options: RuntimeOptions = {}) {
-  const { promise, resolve, reject } = Promise.withResolvers<Machine>()
-  let life: Life | undefined
-  const runtime = createRuntime(options, (_options, _onError, given) => {
-    life = given
-    given.signal.addEventListener("abort", () => reject(given.signal.reason))
-    return promise
-  })
+  const { runtime, life, resolve, reject } = begunLater(options)
   ends.push(() => runtime.dispose())
+  const signal = life?.signal
+  signal?.addEventListener("abort", () => reject(signal.reason))
   return { runtime, life: life!, resolve, reject }
 }
 
@@ -229,4 +228,29 @@ test("a runtime ends while its page still loads what starts the Workers, and tha
   })
   await Bun.sleep(1)
   expect(starts).toBe(0)
+})
+/** A runtime whose Workers have started, and whose page still loads the rest of its code. */
+function beginWith(load: Surroundings["load"]) {
+  const seen = { stops: 0 }
+  const machine = machineOf(async () => (seen.stops++, true))
+  const { page, api } = live({}, readLife({}), {
+    start: () => Promise.resolve(machine),
+    view: undefined,
+    onError: () => {},
+    leavePage: () => {},
+    load,
+  })
+  return { api, seen, reason: reasonOf(page.started) }
+}
+test("nor does its end wait for the rest of that code, and the Workers end", async () => {
+  const { api, seen, reason } = beginWith(() => new Promise(() => {}))
+  await Bun.sleep(1)
+  await api.dispose()
+  expect(String(await reason)).toBe("Error: Runtime is disposed")
+  expect(seen.stops).toBe(1)
+})
+test("a start says when that code can't be loaded, and the Workers end", async () => {
+  const { seen, reason } = beginWith(() => Promise.reject(new Error("no such file")))
+  expect(String(await reason)).toBe("Error: no such file")
+  expect(seen.stops).toBe(1)
 })

@@ -1,23 +1,17 @@
 /** What the page does in the files for the system itself. */
-import type { Files } from "../../core.ts"
-import type { LastCalls } from "./last-calls.ts"
-import { KernelError } from "./process.ts"
+import type { PageFiles } from "../page-files.ts"
+import { KernelError } from "./kernel-error.ts"
 
 export class AsRoot {
-  constructor(
-    readonly files: Files,
-    private readonly lastCalls: LastCalls,
-  ) {}
+  constructor(readonly files: PageFiles) {}
 
   /** `step` is done again until it need not wait, so it must do nothing before that. Its errno is thrown, with `what` in the text. */
   async act(what: string, step: () => number): Promise<number> {
-    const { files, lastCalls } = this
-    const result = await files.patient(
-      lastCalls.step(() => {
-        files.actFor(0, 0)
-        return step()
-      }),
-    )
+    const { files } = this
+    const result = await files.patient(() => {
+      files.actFor(0, 0)
+      return step()
+    })
     if (result < 0) throw new KernelError(-result, what)
     return result
   }

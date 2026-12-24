@@ -1,7 +1,7 @@
 /** `/etc/machine-id`: a name for this computer, as `machine-id(5)` says. */
 import { OpenFlag, ROOT_INO, StoreErrno as Errno } from "../../core.ts"
 import type { AsRoot } from "./as-root.ts"
-import { KernelError } from "./process.ts"
+import { KernelError } from "./kernel-error.ts"
 
 const FOLDER = "/etc"
 export const MACHINE_ID = `${FOLDER}/machine-id`

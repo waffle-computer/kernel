@@ -6,8 +6,14 @@ import { expect, test } from "bun:test"
 
 const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url))
 const START = `${PACKAGE}kernel/page/api/start.ts`
-/** Of each a method that nobody else has: what starts and ends Workers, and what buries them. */
-const LATE = ["endResting() {", "async condemn("]
+/** Of each a text that nobody else has. */
+const LATE: Readonly<Record<string, string>> = {
+  "what starts and ends Workers": "endResting() {",
+  "what buries them": "async condemn(",
+  "the page's process": "class PageProcess",
+  "its files": "class PageStore",
+  "its watches": "class PageWatches",
+}
 const AT_ONCE = "import-statement"
 
 const receipts: BunPlugin = {
@@ -39,9 +45,10 @@ async function codeOf(entry: string): Promise<{ atOnce: string; later: string }>
   return { atOnce: textOf(true), later: textOf(false) }
 }
 
-test("a page loads what starts its Workers only when a runtime starts", async () => {
+test("a page loads what only a runtime needs when one starts", async () => {
   const { atOnce, later } = await codeOf(START)
   expect(atOnce).toContain("function createRuntime(")
-  expect(LATE.filter((text) => !later.includes(text))).toEqual([])
-  expect(LATE.filter((text) => atOnce.includes(text))).toEqual([])
+  const isIn = (code: string) => Object.keys(LATE).filter((what) => code.includes(LATE[what]!))
+  expect(isIn(later)).toEqual(Object.keys(LATE))
+  expect(isIn(atOnce)).toEqual([])
 })

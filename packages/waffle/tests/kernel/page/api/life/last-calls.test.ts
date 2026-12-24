@@ -21,7 +21,7 @@ afterEach(() => stopClock())
 function lastCalls() {
   const { w } = machineOf().files
   const end = new AbortController()
-  return { w, end: () => end.abort(), calls: new LastCalls(w, LIMIT_MS, end.signal) }
+  return { w, end: () => end.abort(), calls: new LastCalls(LIMIT_MS, end.signal) }
 }
 /** What the next try of a call answers, or why there is none. */
 function tryOf(step: () => number): unknown {
@@ -38,15 +38,15 @@ const findsLock = (): never => {
 }
 
 test("nothing is cut while the runtime goes on", () => {
-  const { calls } = lastCalls()
-  const step = calls.step(needsDisk)
+  const { w, calls } = lastCalls()
+  const step = calls.step(w, needsDisk)
   tryOf(step)
   now += DAY_MS
   expect(tryOf(step)).toBe(DONE)
 })
 test("a call that was open already has its time from the moment when the end begins", () => {
-  const { calls, end } = lastCalls()
-  const step = calls.step(needsDisk)
+  const { w, calls, end } = lastCalls()
+  const step = calls.step(w, needsDisk)
   tryOf(step)
   now += DAY_MS
   end()
@@ -56,22 +56,22 @@ test("a call that was open already has its time from the moment when the end beg
   expect(tryOf(step)).toBe(Errno.ECANCELED)
 })
 test("a slow hook takes no time from the calls that come after it", () => {
-  const { calls, end } = lastCalls()
+  const { w, calls, end } = lastCalls()
   end()
   now += DAY_MS
-  const step = calls.step(needsDisk)
+  const step = calls.step(w, needsDisk)
   tryOf(step)
   now += LIMIT_MS - 1
   expect(tryOf(step)).toBe(DONE)
 })
 test("once one has waited in vain, the others are tried only once", () => {
-  const { calls, end } = lastCalls()
+  const { w, calls, end } = lastCalls()
   end()
-  const first = calls.step(findsLock)
+  const first = calls.step(w, findsLock)
   expect(tryOf(first)).toBe(LOCK)
   now += LIMIT_MS
   expect(tryOf(first)).toBe(Errno.ECANCELED)
-  const second = calls.step(findsLock)
+  const second = calls.step(w, findsLock)
   expect(tryOf(second)).toBe(LOCK)
   expect(tryOf(second)).toBe(Errno.ECANCELED)
 })
@@ -79,8 +79,8 @@ test("nobody waits for a volume that the page has given away, but everybody does
   const { w, calls, end } = lastCalls()
   letGo(w)
   setFileState(w, FileState.CLOSED)
-  const forDisk = calls.step(needsDisk)
-  const forLock = calls.step(findsLock)
+  const forDisk = calls.step(w, needsDisk)
+  const forLock = calls.step(w, findsLock)
   tryOf(forDisk)
   tryOf(forLock)
   expect(tryOf(forDisk)).toBe(DONE)
@@ -91,7 +91,7 @@ test("nobody waits for a volume that the page has given away, but everybody does
 test("a call that has needed the disk and now finds the lock taken waits for that one", () => {
   const { w, calls, end } = lastCalls()
   let work = needsDisk
-  const step = calls.step(() => work())
+  const step = calls.step(w, () => work())
   tryOf(step)
   work = findsLock
   tryOf(step)
@@ -106,7 +106,7 @@ test("a volume that is on its way back is waited for", () => {
   setFileState(w, FileState.CLOSED)
   takeBack(w)
   end()
-  const step = calls.step(needsDisk)
+  const step = calls.step(w, needsDisk)
   tryOf(step)
   expect(tryOf(step)).toBe(DONE)
 })
