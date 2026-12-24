@@ -816,6 +816,12 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => closesAtExec(h, 0),
     quiet: true,
   },
+  // Rust looks a second time with the lock, because TypeScript empties a place for a moment.
+  "ask in a thread whether a number without a file closes at exec": {
+    prepare: (h) => void thread(h, true),
+    call: (h) => closesAtExec(h, 0),
+    quiet: true,
+  },
   "write a file at the end from now on": {
     prepare: (h) => void h.open("/home/u/file"),
     call: (h) => setFlags(h, 0, FdFlag.APPEND),
@@ -1305,6 +1311,7 @@ const KEEPS_FIRST = [
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
   "seek in a file that others have",
+  "fstat of a file that others have",
 ]
 
 /** It frees what nobody names any more in a change of its own, after the one that takes the name away. */
@@ -1322,6 +1329,8 @@ const FREES_LATER = [
 /** TypeScript opens a file for a call that names it, in a change of its own. */
 const OPENS_FIRST = ["utimensat", "truncate"]
 const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, OPENS_FIRST))
+/** TypeScript stores where a list goes on in no step. */
+const IN_NO_STEP = new Set(["list"])
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
@@ -1334,8 +1343,9 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
+    const quiet = stop.quiet ?? (!isInRust && IN_NO_STEP.has(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several }, durable, ({ kernel }) =>
+      const tried = tryAll(name, { ...stop, several, quiet }, durable, ({ kernel }) =>
         epollsOf(kernel).audit(),
       )
       said.push(
