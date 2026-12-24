@@ -299,6 +299,16 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
 export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
 
+/** Gives `image` all that its program needs to fork. False when the engine has no room for that. */
+export function takesCopies(image: Image): boolean {
+  try {
+    makeForkable(image)
+    return true
+  } catch (error) {
+    if (error instanceof RangeError) return false
+    throw error
+  }
+}
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {
   const {
@@ -371,7 +381,7 @@ function largeRoom(length: number): Uint8Array {
   return newRoom(length)
 }
 /** The engine has no room for a copy of a program. */
-export class NoRoom extends RangeError {}
+class NoRoom extends RangeError {}
 function room(length: number): Uint8Array {
   if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
@@ -430,10 +440,16 @@ export const copyMemory = (from: Image, image: Image, pages: number): void =>
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only
  * the stack is saved: what was captured, which the child uses up, and the frames in linear memory, which
- * its calls overwrite.
+ * its calls overwrite. Undefined when the engine has no room for the copy.
  */
-export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot =>
-  direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+export function save(image: Image, proc: Task, stackOnly: boolean): Snapshot | undefined {
+  try {
+    return direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+  } catch (error) {
+    if (error instanceof NoRoom) return undefined
+    throw error
+  }
+}
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
   const memory = place.guest.bytes

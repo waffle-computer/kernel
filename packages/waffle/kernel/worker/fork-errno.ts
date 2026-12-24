@@ -1,5 +1,5 @@
 /** What `fork` ends with when what the child needs can't be had. */
-import { EIO, ENOMEM } from "../abi/wire.ts"
+import { EIO, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 
 /** The page could not load the tool that makes the copies, and has told its owner why. */
 export class NoForkTool extends Error {
@@ -16,4 +16,11 @@ export function forkErrno(error: unknown): number {
   if (error instanceof NoForkTool) return error.errno
   const isMemory = error instanceof RangeError || (error as Error)?.name === "InternalError"
   return isMemory ? ENOMEM : EIO
+}
+
+/** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
+export function startErrno(error: unknown): number {
+  const { CompileError, LinkError } = WebAssembly
+  if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
+  return error instanceof TypeError ? EIO : ENOMEM
 }

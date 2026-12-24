@@ -17,7 +17,7 @@ import {
   signaled,
   type Task,
 } from "../core.ts"
-import { Host, resumeJob, ROOM_TRIES } from "./host.ts"
+import { Host, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
@@ -716,10 +716,10 @@ export class SuspendHost extends Host {
   private moveIn(program: Program, lenders: Snapshot[], until?: number): void {
     const lender = this.nextLender(lenders)
     if (!lender) return
-    const mostTries = until === undefined ? ROOM_TRIES : 0
+    const mostTries = until === undefined ? undefined : 0
     const home = this.second(program, lender.proc, lender.pages, mostTries)
     if (home) return this.goHome(home, lenders, lender)
-    if (this.whyNoInstance === ENOMEM && performance.now() < (until ?? Infinity))
+    if (this.room.why === ENOMEM && performance.now() < (until ?? Infinity))
       return this.waitForRoom(program, lenders.concat(lender), until)
     lender.proc.over = signaled(Signal.KILL)
     this.bury(lender, lenders)

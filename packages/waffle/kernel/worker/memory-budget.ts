@@ -3,8 +3,11 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { type Kernel } from "../core.ts"
-import { dropLarge, type Image, sizeOf } from "./program.ts"
+import { ENOMEM } from "../abi/wire.ts"
+import { type Kernel, NONE, type Task } from "../core.ts"
+import { startErrno } from "./fork-errno.ts"
+import { dropLarge, type Image, pagesOf, type Program, sizeOf } from "./program.ts"
+import { grow } from "./shared-images.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {
@@ -74,5 +77,138 @@ export class MemoryBudget {
       this.kernel.reserveMemory(pages, most) ||
       (dropLarge() && this.kernel.reserveMemory(pages, most))
     )
+  }
+}
+
+/** How often and how long to wait for other Workers to give up memories when the engine has no room. */
+const TRIES = 8
+const WAIT_MS = 25
+/** For so long after somebody got no memory, a fork first takes what its parent may need, and nothing goes to another Worker. */
+const SCARCE_MS = 10_000
+
+/** What `Room` needs of its Worker. */
+export interface Supply {
+  /** An instance for `program` in process `p` with room for `pages`. Throws when the engine has none. */
+  readonly make: (program: Program, p: Task, pages: number) => Image
+  /** Nobody runs in it. */
+  readonly giveBack: (image: Image) => void
+  /** Gives up what this Worker only keeps for later. */
+  readonly clear: () => void
+  readonly diagnostic: ((text: string) => void) | undefined
+}
+/**
+ * Finds instances, and reserves them for processes that still have another one. So a call that starts a program or forks
+ * can say that there is no memory while whoever has made it is there to hear it.
+ */
+export class Room {
+  /** Why the last program got no instance, as an errno. */
+  why = ENOMEM
+  private scarceUntil = 0
+  private readonly reserved = new Map<Task, Image>()
+  constructor(
+    private readonly kernel: Kernel,
+    private readonly budget: MemoryBudget,
+    private readonly supply: Supply,
+  ) {}
+
+  /** Whether a Worker of this page got no memory just now. */
+  get isScarce(): boolean {
+    return performance.now() < this.scarceUntil
+  }
+  set isScarce(is: boolean) {
+    this.scarceUntil = is ? performance.now() + SCARCE_MS : 0
+  }
+  /** The one that `p` has reserved, or another. Undefined when there is none. */
+  instance(program: Program, p: Task, pages = 0, mostTries = TRIES): Image | undefined {
+    const image = this.reserved.get(p)
+    if (image?.program !== program || !this.budget.fit(image, pages))
+      return this.newInstance(program, p, pages, mostTries)
+    this.reserved.delete(p)
+    return image
+  }
+  private newInstance(
+    program: Program,
+    p: Task,
+    pages: number,
+    mostTries = TRIES,
+  ): Image | undefined {
+    for (let tries = 0; ; tries++) {
+      try {
+        return this.supply.make(program, p, pages)
+      } catch (error) {
+        if (error instanceof RangeError && tries < mostTries) {
+          this.ask()
+          continue
+        }
+        if (mostTries > 0) this.supply.diagnostic?.(`no instance of ${program.name}: ${error}\n`)
+        this.why = startErrno(error)
+        if (this.why === ENOMEM) this.isScarce = true
+        return undefined
+      }
+    }
+  }
+  /** All Workers give up what they only keep for later. */
+  private ask(): void {
+    this.supply.clear()
+    this.kernel.starve(WAIT_MS)
+  }
+  /** Whether it `fits`, if need be once all Workers have given up what they can. */
+  finds(fits: () => boolean): boolean {
+    for (let tries = 0; tries < TRIES; tries++) {
+      if (fits()) return true
+      this.ask()
+    }
+    return fits()
+  }
+
+  /** Reserves an instance for the next `program` of `p`. 0, or why there is none. */
+  reserve(p: Task, program: Program): number {
+    this.drop(p)
+    const { image } = p
+    const hasShared = program.shared && image !== undefined && image.number !== NONE
+    if (!hasShared) return this.reserveNew(p, program, 0) ? 0 : -this.why
+    const lender = image.lenders.at(-1)
+    // It keeps its memory, which only has to be large enough.
+    if (!lender) return this.fits(image, program) ? 0 : -ENOMEM
+    // A process has only one shared memory. The one that it has borrowed goes back first.
+    const { kernel } = this
+    kernel.passMemory(p.home, lender.proc.home)
+    if (this.reserveNew(p, program, 0)) return 0
+    kernel.releaseMemory(p.slot)
+    kernel.passMemory(lender.proc.home, p.home)
+    return -this.why
+  }
+  /**
+   * Whether the memory of `p` can be saved while its child has `image`. When memory is scarce, `p` also gets an instance to
+   * go on in. One with a shared memory can't have that before it has lent the first.
+   */
+  toFork(p: Task, image: Image): boolean {
+    const pages = pagesOf(image)
+    if (!this.budget.hasRoom(pages)) return false
+    if (!this.isScarce || image.number !== NONE || this.reserved.has(p)) return true
+    return this.reserveNew(p, image.program, pages)
+  }
+  private reserveNew(p: Task, program: Program, pages: number): boolean {
+    const image = this.newInstance(program, p, pages)
+    if (image) this.reserved.set(p, image)
+    return image !== undefined
+  }
+  private fits({ memory }: Image, { first }: Program): boolean {
+    try {
+      grow(memory, first.pages)
+      return true
+    } catch {
+      return false
+    }
+  }
+  reservedBy(p: Task): Image | undefined {
+    return this.reserved.get(p)
+  }
+  /** `p` needs it no more. */
+  drop(p: Task): void {
+    const image = this.reserved.get(p)
+    if (!image) return
+    this.reserved.delete(p)
+    this.supply.giveBack(image)
   }
 }
