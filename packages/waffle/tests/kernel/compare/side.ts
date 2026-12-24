@@ -9,6 +9,7 @@ import {
   QUEUE_BASE,
   T,
   TERMINAL_BASE,
+  TerminalRow,
   W,
   WORD_BYTES,
   WORKER_BASE,
@@ -63,7 +64,10 @@ export function comparable(live: Tables): Tables {
     words.fill(0, row + W.Woken, row + W.Ran)
   }
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
-    const rules = TERMINAL_BASE + terminal * T.WORDS + T.Rules
+    const row = TERMINAL_BASE + terminal * T.WORDS
+    // Whoever takes a free row fills it anew. Only its lists of who waits are always right.
+    if (words[row + T.State] === 0) words.fill(0, row, row + TerminalRow.ReadWait)
+    const rules = row + T.Rules
     // While output runs, the rules begin each time with a new mark.
     if (words[rules + LineWord.Flow] === Flow.RUNNING)
       words.fill(0, rules + LineWord.MarkAt, rules + LineWord.MarkOrigin + 1)

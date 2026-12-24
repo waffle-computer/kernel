@@ -26,6 +26,8 @@ const LF = 0x0a
 const CR = 0x0d
 const STATUS = 5 << 8
 const OUT_RING = 32_768
+/** So much finished input there may be. */
+const READABLE = 12_288
 /** Behind the memory of the program. */
 const OUTSIDE: At = { at: -8 }
 const number = (value: number): At => ({ at: value })
@@ -88,6 +90,11 @@ const raw = (p: Program, least = 1, tenths = 0): Answer =>
 function strangeAndRaw(p: Program): void {
   strange(p)
   raw(p)
+}
+/** Room for less than one step of a long write. */
+function withLittleRoom(p: Program): void {
+  strangeAndRaw(p)
+  p.write(SLAVE, OUT_RING - 5000)
 }
 /** A child in a group of its own, in the background. The next calls are the child's. */
 function inBackground(p: Program): void {
@@ -570,7 +577,9 @@ const READING: Cases = {
       strange(p)
       raw(p)
       neverWaits(p, MASTER)
-      for (let i = 0; i < 4; i++) p.write(MASTER, 5000)
+      // As much as a program may have to read, and a few keys behind that.
+      for (let i = 0; i < 3; i++) p.write(MASTER, READABLE / 3)
+      p.write(MASTER, 200)
     },
     call: (p) => p.read(SLAVE, 8000),
   },
@@ -674,15 +683,15 @@ const PRINTING: Cases = {
   },
   "print much": { prepare: strangeAndRaw, call: (p) => p.write(SLAVE, 5000) },
   "print more than there is room for": {
-    prepare: strangeAndRaw,
-    call: (p) => p.write(SLAVE, 40_000),
+    prepare: withLittleRoom,
+    call: (p) => p.write(SLAVE, 8000),
   },
   "print more than there is room for, without waiting": {
     prepare: (p) => {
-      strangeAndRaw(p)
+      withLittleRoom(p)
       neverWaits(p, SLAVE)
     },
-    call: (p) => p.write(SLAVE, 40_000),
+    call: (p) => p.write(SLAVE, 8000),
   },
   "print lines where there is little room": {
     prepare: (p) => {
@@ -969,7 +978,6 @@ const SETTING: Cases = {
   "ask what is no terminal": {
     prepare: (p) => pipe(p),
     call: (p) => ioctl(p, 0, Ioctl.TCGETS),
-    notInRust: true,
   },
   "ask nothing": { call: (p) => ioctl(p, 9, Ioctl.TCGETS) },
   "ask a file whether it is a terminal": {
