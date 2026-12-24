@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, open, rename, rm, type FileHandle } from "node:fs/promises"
-import { createWriteStream } from "node:fs"
+import { createWriteStream, realpathSync } from "node:fs"
 import { pipeline } from "node:stream/promises"
 import { setTimeout } from "node:timers/promises"
 import { pathToFileURL } from "node:url"
@@ -299,7 +299,8 @@ export async function releaseDownload(
   return stageAndPublishRelease(selected.cache, path, url, response, transport)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Node resolves links in `import.meta.url` but not in `process.argv[1]`, and installers link packages.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [url, destination, timeout, expectedSha256] = process.argv.slice(2)
   if (!url || !destination)
     throw new Error("Usage: ci-release-download.ts URL DESTINATION [TIMEOUT_MS] [EXPECTED_SHA256]")
