@@ -155,6 +155,8 @@ class PipeStreams implements Streams {
     const { stdin = EMPTY } = this.options
     if (stdin instanceof Uint8Array) await this.push(fd, stdin)
     else if (stdin !== CLOSED) await this.pump(fd, stdin)
+    // `close` was faster, and another command may have the number by now.
+    if (this.ends[0] !== fd) return
     this.ends[0] = NONE
     await this.process.close(fd)
   }
