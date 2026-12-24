@@ -99,7 +99,7 @@ async function builtProgram(name: string): Promise<Built> {
   const sha256 = await digestOf(bytes)
   return { url, bytes, receipt: receipts.find(({ output }) => output.sha256 === sha256)! }
 }
-async function prepared(name: string, more: object = {}): Promise<ProgramPackage> {
+export async function prepared(name: string, more: object = {}): Promise<ProgramPackage> {
   const { url, receipt } = await builtProgram(name)
   return {
     name,

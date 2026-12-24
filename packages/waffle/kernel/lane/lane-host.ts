@@ -71,8 +71,6 @@ export interface RunnerStart {
   readonly environ: StringBlock
 }
 export interface LaneOptions extends HostOptions {
-  /** For programs with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
-  readonly adapters?: Readonly<Record<string, string>>
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
