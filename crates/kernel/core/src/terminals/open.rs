@@ -102,6 +102,9 @@ pub extern "C" fn open_master(caller: u32, flags: i32) -> Answer {
 pub extern "C" fn open_peer(caller: u32, fd: i32, flags: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        if me.descriptor(fd).is_none() {
+            return Err(Errno::EBADF.into());
+        }
         let file = opened(me, fd, Step(0))?;
         if !file.row().kind().is(FileKind::Master) {
             return Err(Errno::ENOTTY.into());

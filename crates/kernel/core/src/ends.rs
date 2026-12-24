@@ -119,7 +119,6 @@ pub fn drop_file(me: Locked, file: FileId) {
         return;
     }
     me.set(row.kind(), FileKind::Free);
-    me.fill(global::file_hint(), file);
     match behind {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
         Behind::Terminal => {}
@@ -133,6 +132,7 @@ pub fn drop_file(me: Locked, file: FileId) {
         | Behind::Epoll
         | Behind::Elsewhere => ground::trap(),
     }
+    me.fill(global::file_hint(), file);
 }
 /// A descriptor that may be the last one of something that others wait for. `close` of `files.rs` has every other case, and has
 /// left files of the store alone for reasons that hold here too.
