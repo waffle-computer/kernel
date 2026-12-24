@@ -15,6 +15,7 @@ import { join, resolve } from "node:path"
 import { runBrowserSuite } from "../scripts/browser-command.ts"
 import { readPidFile, waitForPidFile } from "./pid-file.ts"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
+import { EXITED_STATES } from "./support/exited-states.ts"
 import { ThreadHold } from "./support/thread-hold.ts"
 import { ProcessHandle } from "../testing/pidfd.ts"
 import { SUPERVISOR_RETIRE_MS } from "../testing/process-exit.ts"
@@ -31,7 +32,7 @@ const { SIGKILL } = constants.signals
 function alive(pid: number): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0] !== "Z"
+    return !EXITED_STATES.has(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0])
   } catch {
     return false
   }

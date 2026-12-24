@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore } from "../../kernel/core.ts"
+import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
@@ -10,6 +10,7 @@ const FILES = 60
 const FILE_PAGES = 64
 /** The most that is changed between two saves. Programs keep some pages of memory free. */
 const MOST = 800
+const LARGE_PAGES = 20_000
 /** Only a limit for a test that hangs. */
 const HANG_MS = 60_000
 
@@ -113,8 +114,22 @@ test("the last save does not make the file grow, however much it has to write", 
   const size = file.getSize()
   disk.save(false, true)
   expect(file.getSize()).toBe(size)
-  expect(store.w[Head.FULL]).toBe(0)
+  expect(store.w[Head.SYNC_ERRNO]).toBe(0)
   files.checkSaved()
+})
+
+test("the first save after the file is back makes it grow for all that programs could add", () => {
+  const files = new Files(2)
+  const { file, disk, store } = files
+  files.saveUntilTight(20)
+  files.change(MOST)
+  const size = file.getSize()
+  disk.save(false, true)
+  expect(store.w[Head.FULL]).toBe(StoreErrno.NOSPC)
+  disk.save()
+  expect(store.w[Head.FULL]).toBe(0)
+  expect(file.getSize()).toBeGreaterThan(size)
+  expect(disk.space.hasRoom(SIZES.pages)).toBe(true)
 })
 
 test("the last save takes single free blocks before it makes the file grow", () => {
@@ -156,4 +171,42 @@ test("a disk that does not let the file grow is asked again a second later, and 
   disk.growAhead()
   expect(disk.isTight).toBe(false)
   expect(file.getSize()).toBeGreaterThan(size)
+})
+
+test("a save that needs room asks for it, however short ago the disk did not let the file grow", () => {
+  const files = new Files(5)
+  const { file, disk, store } = files
+  files.saveUntilTight(100)
+  const size = file.getSize()
+  file.limit = size
+  disk.growAhead()
+  file.limit = Infinity
+  // Within the second in which the disk is not asked to let the file grow for later saves.
+  while (file.getSize() === size) {
+    if (disk.isTight) return
+    files.change(MOST)
+    disk.save()
+    expect(store.w[Head.FULL]).toBe(0)
+  }
+  files.checkSaved()
+})
+
+test("a file that got shorter does not have to grow again for the next save", () => {
+  const { file, disk, store } = new Files(6)
+  const h = store.open(ROOT_INO, "/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  for (let page = 0; page < LARGE_PAGES; page++) {
+    expect(store.write(h, new Uint8Array(PAGE).fill(1), page * PAGE)).toBe(PAGE)
+    if (page % 500 === 499) disk.save()
+  }
+  store.close(h)
+  disk.save()
+  const size = file.getSize()
+  expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+  for (let i = 0; file.getSize() === size; i++) {
+    if (i > 100) throw new Error("the file never got shorter")
+    store.close(store.open(ROOT_INO, `/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
+    disk.save()
+    while (disk.step());
+  }
+  expect(disk.isTight).toBe(false)
 })
