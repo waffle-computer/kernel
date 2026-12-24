@@ -47,6 +47,8 @@ const SHIPPED: Entries = {
   "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
   "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
   "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+  // Only for a case that asks for it.
+  "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),

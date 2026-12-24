@@ -5,26 +5,9 @@
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { Engine } from "../runner/names.ts"
 import { CLEAR } from "../runner/page.ts"
-import type { Tab, Tabs } from "../runner/tabs.ts"
+import type { Tabs } from "../runner/tabs.ts"
 
-/** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
-const PATIENCE_MS = 200
-interface Left {
-  readonly ms: number
-  readonly isSaved: boolean
-}
-const FORGET = `localStorage.removeItem("left")`
-/** Files that nobody synced are there, or the page before says that the disk took too long. */
-async function keeps(
-  t: Tabs,
-  tab: Tab,
-  expected: string,
-): Promise<[isRight: boolean, seen: object]> {
-  const { out } = await t.sh(tab, "cat last1 last8")
-  const left = await tab.call<Left | null>("left")
-  const gaveUp = left?.isSaved === false && left.ms >= PATIENCE_MS
-  return [out === expected || gaveUp, { out, left }]
-}
+const LAST_FILES = "cat last1 last8"
 
 /** Each gets a volume of its own. */
 export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Promise<void>>> = {
@@ -55,30 +38,24 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     for (let i = 0; i < 3; i++) {
       const tab = await t.open(volume)
       await t.sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
-      await tab.page.evaluate(FORGET)
       const from = Date.now()
-      await tab.page.reload()
-      await t.ready(tab.page)
+      await t.reload(tab)
       const loadedMs = Date.now() - from
       await t.inTime("open again", tab.call("open", volume))
-      const [isRight, seen] = await keeps(t, tab, `${i}\n${i}\n`)
+      const [isRight, seen] = await t.keeps(tab, LAST_FILES, `${i}\n${i}\n`)
       const times = { loadedMs, worksMs: Date.now() - from }
       t.check("a reload keeps unsynced writes", isRight, { ...seen, ...times })
       await tab.page.close()
     }
   },
-  /** The same when the tab closes. Playwright's own close tells the page nothing, so the tab closes itself. */
+  /** The same when the tab closes. */
   async "the only tab is closed"(t, volume) {
-    const opener = await t.visit()
     for (let i = 0; i < 3; i++) {
-      const tab = await t.open(volume, { opener })
+      const tab = await t.open(volume)
       await t.sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
-      await tab.page.evaluate(FORGET)
-      const gone = tab.page.waitForEvent("close")
-      await tab.page.evaluate("void setTimeout(() => window.close())")
-      await t.inTime("closed", gone)
+      await t.close(tab)
       const next = await t.open(volume)
-      const [isRight, seen] = await keeps(t, next, `${i}\n${i}\n`)
+      const [isRight, seen] = await t.keeps(next, LAST_FILES, `${i}\n${i}\n`)
       t.check("a closed tab keeps unsynced writes", isRight, seen)
       await next.page.close()
     }
