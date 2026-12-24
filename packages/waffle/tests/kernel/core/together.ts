@@ -19,6 +19,7 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -457,10 +458,10 @@ export class Side {
       return file !== NONE && kernel.fileWord(file, F.Kind) === kind
     })
   }
-  isFile(slot: number, fd: number): boolean {
+  isOf(slot: number, fd: number, kind: number): boolean {
     const { kernel } = this.workers[0]!
     const file = kernel.file(slot, fd)
-    return file !== NONE && kernel.fileWord(file, F.Kind) === FileKind.Regular
+    return file !== NONE && kernel.fileWord(file, F.Kind) === kind
   }
   /** So many bytes has the longest write that waits for room where this descriptor leads. The first piece has most of a long one. */
   waitingToWrite(slot: number, fd: number): number {
@@ -641,16 +642,17 @@ function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
 }
 /**
  * A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a
- * part of the list has. Each piece for a file is a change of its own there, and has its own time. The end of a longer write waits
- * there until there is room for all of it. That shows when a second writer waits, for whom less is enough.
+ * part of the list has. Each piece for a file is a change of its own there, and has its own time. Each piece that somebody types is
+ * one too, and a signal key takes back only the echo of its own piece. The end of a longer write waits there until there is room for
+ * all of it. That shows when a second writer waits, for whom less is enough.
  */
 function piecesToWrite(
   dice: Dice,
   { hasThreads, hasHandlers }: Habits,
-  isFile: boolean,
+  isEachAlone: boolean,
   isAlone: boolean,
 ): Pieces {
-  const count = hasThreads || isFile ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+  const count = hasThreads || isEachAlone ? 1 : dice.of([1, 1, 1, 2, 3, 0])
   const most = hasHandlers || !isAlone ? PIPE_BUF : Infinity
   if (count === 1) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), most)])
   let left: number = PIPE_BUF
@@ -830,8 +832,10 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 15: {
       const waiting = side.waitingToWrite(slot, fd)
       const writes = dice.rarely(2) && waiting <= PIPE_BUF
+      const types = side.isOf(slot, fd, Kind.MASTER)
+      const isEachAlone = types || side.isOf(slot, fd, FileKind.Regular)
       const pieces = writes
-        ? piecesToWrite(dice, side.habits, side.isFile(slot, fd), waiting === 0)
+        ? piecesToWrite(dice, side.habits, isEachAlone, waiting === 0 && !types)
         : piecesToRead(dice)
       const out = dice.rarely(80) ? GUEST_PAGES * PAGE - 2 : OUT
       return {

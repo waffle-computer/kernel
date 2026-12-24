@@ -267,8 +267,10 @@ const OPENING: Cases = {
     call: (p) => open(p, "/dev/tty", { rights: 0x40, fdflags: 4 }),
   },
   "open /dev/tty without a terminal": { call: (p) => open(p, "/dev/tty") },
-  "close the other side": { prepare: strange, call: (p) => close(p, SLAVE) },
+  // Here and below: a descriptor that closes is empty first, and the row of the process says what is still to be done.
+  "close the other side": { isInPieces: true, prepare: strange, call: (p) => close(p, SLAVE) },
   "close the other side while somebody reads the master": {
+    isInPieces: true,
     prepare: (p) => {
       strange(p)
       as(p, child(p), () => {
@@ -278,8 +280,9 @@ const OPENING: Cases = {
     },
     call: (p) => close(p, SLAVE),
   },
-  "close the master": { prepare: strange, call: (p) => close(p, MASTER) },
+  "close the master": { isInPieces: true, prepare: strange, call: (p) => close(p, MASTER) },
   "close the master after the other side": {
+    isInPieces: true,
     prepare: (p) => {
       strange(p)
       print(p, "left")
@@ -288,6 +291,7 @@ const OPENING: Cases = {
     call: (p) => close(p, MASTER),
   },
   "close the master of its own terminal": {
+    isInPieces: true,
     prepare: (p) => {
       isOwn(p, Signal.HUP, SignalMode.HANDLE)
       terminal(p)
@@ -295,6 +299,7 @@ const OPENING: Cases = {
     call: (p) => close(p, MASTER),
   },
   "close the master while others read and write": {
+    isInPieces: true,
     prepare: (p) => {
       terminal(p)
       isOwn(p, Signal.HUP, SignalMode.IGNORE)
@@ -1269,6 +1274,7 @@ const ENDS: Cases = {
     notInRust: true,
   },
   "type what ends the only one who has the other side": {
+    isInPieces: true,
     prepare: (p) => ledByChild(p, leavesOne),
     call: (p) => type(p, "a\x03b"),
   },
@@ -1285,6 +1291,7 @@ const ENDS: Cases = {
     notInRust: true,
   },
   "hang-up of the page that ends the leader at once": {
+    isInPieces: true,
     prepare: (p) => {
       const leader = child(p)
       as(p, leader, () => ofPage(p))

@@ -12,7 +12,7 @@ import {
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Disposition, P, T, Task, TERMINAL_BASE } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { made, putText, read, waits, wordAt, write } from "./programs.ts"
+import { made, putText, read, setsid, waits, wordAt, write } from "./programs.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 const PROC = "runtime_proc"
@@ -165,5 +165,33 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => write(h, 0, 100),
     several: true,
+  },
+}
+
+/** The Worker is lost while its process, which ends then too, closes one side of a terminal. Somebody else has the other one. */
+export const TERMINAL_ENDS: Readonly<Record<string, Required<Pick<Stop, "prepare" | "call">>>> = {
+  "close the master of somebody's terminal, and be lost": {
+    prepare: (h) => {
+      terminal(h)
+      inChild(h, () => {
+        hears(h, Signal.HUP)
+        setsid(h)
+        ioctl(h, SLAVE, Ioctl.TIOCSCTTY, 0)
+        h.world.five.close(MASTER)
+        waits(() => read(h, SLAVE, 100))
+      })
+      h.world.five.close(SLAVE)
+    },
+    call: (h) => h.world.five.close(MASTER),
+  },
+  "close the only side that somebody reads from, and be lost": {
+    prepare: (h) => {
+      terminal(h)
+      inChild(h, () => {
+        h.world.five.close(SLAVE)
+        waits(() => read(h, MASTER, 100))
+      })
+    },
+    call: (h) => h.world.five.close(SLAVE),
   },
 }

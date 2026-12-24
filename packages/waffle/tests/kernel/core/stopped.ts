@@ -90,7 +90,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
-import { TERMINAL_STOPS } from "./terminals.ts"
+import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS } from "./stopped-hosts.ts"
 import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
@@ -1139,6 +1139,7 @@ const ends: Readonly<Record<string, End>> = {
     status: THREAD_OVER,
   },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
+  ...TERMINAL_ENDS,
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
