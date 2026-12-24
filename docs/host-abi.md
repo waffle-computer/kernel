@@ -44,7 +44,6 @@ and the sections below that describe them say how they will behave.
 - `runtime_audio`: `open`, `write`, `read`, `wait`, `status`, `control`, `close`
 - `runtime_media`: `open`, `append`, `completions`, `arena_write`, `arena_read`, `close`
 - `runtime_gpu`: `open`, `append`, `completions`, `payload`, `close`
-- `runtime_window`: `surfaces`, `surface_info`
 
 Every guest address, length and count these imports and `wasi_snapshot_preview1` take is an unsigned 32-bit value. A shared memory can grow past 2 GiB, where an `i32` argument reaches JavaScript as a negative number, so each handler reads it with `>>> 0` before use. An iovec array that does not fit in memory is `EFAULT`.
 
@@ -115,28 +114,31 @@ next `open` first waits for the cancellation to finish, and a signal interrupts 
 
 Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to
 `runtime.spawn` or `startCommand`. A PTY command has its own policy even when the terminal
-outlives the command. An eligible single-threaded Preview 1 image that imports `runtime_gpu`
-gets a private open port. Its first `open(0, out)` writes a connection ID to guest memory.
-The display admits one primary connection at a time for that image. The page receives
-`onOpen({ pid, generation, signal, bind })` after admission. `signal` aborts when that
+outlives the command. The program and everything it starts can then open the graphics card.
+`open(0, out)` writes a connection ID to guest memory. The first ID of a program is 1, and an ID is
+never used again. All threads of a process share its connection. A process has one open connection
+at a time: `open` returns `-EMFILE` until it is closed, and opens the next one after that. The page
+receives `onOpen({ pid, generation, signal, bind })` after admission. `signal` aborts when that
 connection ends: on guest close, exit or exec, on revocation and on display shutdown.
-Spawn passes eligibility to children. Exec retires the old connection and rechecks
-eligibility. Session revocation closes all of its images' ports, including pending opens.
+A forked child does not have its parent's connection and opens its own. Exec ends the old
+connection, and the new program gets a higher `generation` with its first `open`. Session
+revocation ends all of its programs' connections, including pending opens, and wakes a thread that
+waits in `completions`.
+
+In a browser without WebGPU `open` returns `-ENOTSUP`. In one that has WebGPU but finds no adapter,
+the program opens a connection and gets the refusal as the reply to its request for an adapter.
 
 A program that imports `runtime_gpu` also starts without a graphics session, as a
 Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
 resolve in every thread image and in the images it spawns, forks or execs. `open` returns
 `-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
 `payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
-unopened connection of a session. A direct grant without `gpu` behaves the same. The display
-worker does not start. An image that starts after its session was revoked has no GPU either. One
-that was running at the revocation had a GPU, so its next `open` returns `-EPIPE`.
+unopened connection of a session. The display worker does not start. After a session is revoked,
+`open` returns `-EPIPE` in every program that has it, also in one that starts later.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
-connection. Dispose it before rebinding a resized window. A direct grant lists its initial
-surfaces through `runtime_window`. It can also add a commit-aligned window with
-`grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
+connection. Dispose it before rebinding a resized window. The runtime admits 16 active GPU bindings.
 
 `surface.configure` takes the present mode `fifo` or `mailbox`. An undefined mode means
 `fifo`, and any other is refused.
@@ -2256,8 +2258,8 @@ These imports do not deliver as they return:
 - `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
   `wait_job` in every mode but `CLEANUP`.
 - The fork imports, `sleep_reserve` and `sleep_resume`, while the guest's stack is being copied or restored.
-- `runtime_gpu` and `runtime_window`, which are not system calls: a handler that jumped out of one could
-  leave a drawing sequence half done.
+- `runtime_gpu` except `completions`: a handler that jumped out of one of these could leave a drawing
+  sequence half done.
 - `wasi.thread-spawn`, which libc calls while it holds a lock.
 - `runtime_fs.cwd_route`, which returns a constant and never enters the kernel.
 

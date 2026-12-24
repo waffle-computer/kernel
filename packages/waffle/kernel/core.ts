@@ -12,6 +12,7 @@ export { holding } from "./core-ts/combined/holding.ts"
 export {
   Start,
   appCount,
+  appOf,
   endApp,
   hasBegun,
   isBeginning,

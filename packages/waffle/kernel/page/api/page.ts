@@ -1,6 +1,7 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
+import type { Desk } from "../../graphics/messages.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { Ending } from "../own/ending.ts"
@@ -23,6 +24,8 @@ export interface Machine {
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /** From then on `desk` answers what programs ask about the graphics card. */
+  readonly serveGraphics: (desk: Desk) => void
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

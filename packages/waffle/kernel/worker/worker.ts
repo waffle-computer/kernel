@@ -13,6 +13,7 @@ import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
+import { takeGraphics } from "../graphics/questions.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
@@ -132,6 +133,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   }
   if ("id" in data) return serve(data.id, data.op, data.args)
   if ("forkTool" in data) return takeForkTool(data)
+  if ("graphics" in data) return takeGraphics(data)
   if ("shared" in data)
     return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
   if (host) host.learn(data.compiled)

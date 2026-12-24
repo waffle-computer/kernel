@@ -28,8 +28,8 @@ import { pixelsOf, windowsOf } from "./windows.ts"
 
 export { runtimeAvailability } from "./life/page-owner.ts"
 
-/** Workers for windows and sound, which those groups will start. */
-const WORKER_OPTIONS = ["display", "media", "audioWorklet"] as const
+/** Workers for sound, which that group will start. */
+const WORKER_OPTIONS = ["media", "audioWorklet"] as const
 /** Two options on that list are read here, see `live`. */
 const READ_OPTIONS: ReadonlySet<string> = new Set(["onStartupStage", "sharedMemory"])
 const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => !READ_OPTIONS.has(name))
@@ -84,16 +84,17 @@ function runtimeOf(
   refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)
+  const windows = windowsOf(page)
   return joined(
     api,
-    programsOf(page, openStreams),
+    programsOf(page, openStreams, windows.programs),
     catalogOf(page),
     terminalsOf(page),
     bootOf(page),
     mountsOf(page),
     networkOf(page),
     observeOf(page),
-    windowsOf(page),
+    windows.api,
     soundOf(page),
     { filesystem: filesystemOf(page) },
   )

@@ -206,18 +206,17 @@ returns copied observation fields and keeps the correlation ID private.
 
 ## GPU guest boundary
 
-`browser/display/guest.ts`, `browser/display/surface-info.ts`, `browser/gpu/guest.ts`,
-`browser/gpu/ring.ts` and `browser/gpu/transport.ts` are checked guest-reachable implementations. The inventory names
-`GraphicsConnection`, `GraphicsGrant`, `GraphicsOpen`, `GuestGpuConnection`, `RecordRing`,
-`RingWriter`, `PayloadDirectory`, `LogicalAppend` and `LogicalReader` as private authority. Launch ports and their
-native send/close methods are captured before executor hooks or guest execution. Fixed GPU
-controls use the installed shared-control allocator before construction. Each launch also borrows
-a fixed 64-byte revocation cell allocated and counted by the page owner. Guest imports capture
-its view before executor hooks. A revoke is observable even before an open message reaches the
-page. Open then settles its own controls without requiring a port reply. The cell stays owned
-through physical process cleanup and follows the existing conservative ledger lifetime. Views, ring copies,
+`browser/display/guest.ts`, `browser/gpu/ring.ts` and `browser/gpu/transport.ts` are checked
+guest-reachable implementations. The inventory names `GraphicsOpen`, `RecordRing`, `RingWriter`,
+`PayloadDirectory`, `LogicalAppend` and `LogicalReader` as private authority. Views, ring copies,
 collection access and waits use the existing reviewed intrinsic captures. No payload exception
 is added for GPU control buffers.
+
+A program holds no part of a connection. The kernel's Worker asks the page for one with the number
+of the process, and the page looks up in its own tables whether the command that this process
+descends from has a graphics session. The page allocates the connection's five shared buffers,
+counts them in its ledger, and releases them when the display Worker has stopped using them. Only
+the kernel's Worker maps them; the program gets a number, which means nothing in another process.
 
 The display owner runs only on the page. Display surface ownership, the shared software
 presenter, and lazy-loaded GPU replay (service, scheduler, replay, object table, completion
@@ -231,8 +230,8 @@ DataView reads and payload copies use captured intrinsics. The command publicati
 the terminal selector; the payload header only mirrors its winner. Payload handles name slots
 within the supplied connection, not a global provenance domain. No payload exception is added.
 
-The display service-reader fence, grant frame lease, physical command adapter and launch receipt
-retention modules are trusted page/service implementations. Guest bundle checks reject every
+The display service-reader fence, grant frame lease and physical command adapter
+modules are trusted page/service implementations. Guest bundle checks reject every
 path to them. Bootstrap carries the private exact-service fence only to the dedicated display service Worker.
 The join proof is an allocation-local object identity, with no exported constructor. The signed
 admission word uses captured atomics and constructors. [GPU service reader lifetime](architecture.md#gpu-service-reader-lifetime)
@@ -248,7 +247,7 @@ For audio, `browser/audio/protocol.ts`, `browser/audio/ring.ts`, `browser/audio/
 
 For media, `browser/media/protocol.ts`, `browser/media/arena.ts`, `browser/media/guest.ts`, and `browser/media/prepare-media.ts` are enforced guest-reachable modules. `browser/media/owner.ts` runs only on the page, and the WebCodecs service (`browser/media/service-worker.ts`, `browser/media/worker-entry.ts`, `browser/media/service-bootstrap.ts`, `browser/media/service.ts`, `browser/media/codecs.ts`, `browser/media/slots.ts`, `browser/media/credit.ts`, and `browser/media/wire.ts`) runs only inside the dedicated media service Worker behind a `ServiceReaderFence`. Guest bundle-graph tests reject paths from guest modules into page owners, the worklet, or the dedicated media Worker.
 
-`browser/gpu/gpu-guest.ts`, `browser/audio/audio-guest.ts` and `browser/media/media-guest.ts` are the entries that a program Worker loads for an image with that device. A `waffle()` build makes each one a file with its own copy of the modules it shares with the Worker, so it captures its intrinsics when it loads, not when the Worker starts. That is as early as it needs to be: a program Worker runs only WebAssembly, and no guest code can replace a global before or after the load. A Worker with a custom executor is one file and captures everything at the start. `browser/worker/realm-state.ts` hands each copy the Worker's allocator and its write and wait observers, and takes them back when the image ends. New module state in one of these files needs the same review.
+`browser/audio/audio-guest.ts` and `browser/media/media-guest.ts` are the entries that a program Worker loads for an image with that device. A `waffle()` build makes each one a file with its own copy of the modules it shares with the Worker, so it captures its intrinsics when it loads, not when the Worker starts. That is as early as it needs to be: a program Worker runs only WebAssembly, and no guest code can replace a global before or after the load. A Worker with a custom executor is one file and captures everything at the start. `browser/worker/realm-state.ts` hands each copy the Worker's allocator and its write and wait observers, and takes them back when the image ends. New module state in one of these files needs the same review.
 
 ## Private network state
 

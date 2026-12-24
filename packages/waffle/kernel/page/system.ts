@@ -29,6 +29,7 @@ import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkTool } from "./fork-tool.ts"
+import { type Desk, type GraphicsRequest, NO_DESK } from "../graphics/messages.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
@@ -206,6 +207,8 @@ export class System {
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
   private readonly forkTool: ForkTool
+  /** Who answers for the graphics card, once the page has a display. */
+  desk: Desk = NO_DESK
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
   private generation = 0
@@ -407,6 +410,7 @@ export class System {
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("forkTool" in data) this.hearAboutTool(remote, data)
+      else if ("graphics" in data) this.hearAboutGraphics(remote, data)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -469,6 +473,11 @@ export class System {
   private hearAboutTool(remote: Remote, request: ToolRequest): void {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return
     this.forkTool.hear(remote.worker, request)
+  }
+  private hearAboutGraphics(remote: Remote, request: GraphicsRequest): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    if (!("number" in request)) return this.desk.hear(request.graphics)
+    this.send(remote, { graphics: this.desk.answer(request.graphics), number: request.number })
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {

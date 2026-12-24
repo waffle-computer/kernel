@@ -141,18 +141,11 @@ test("software surfaces exceed 16 up to 32 per image and 64 per runtime while GP
     }),
   ).toThrow("Display surface limit")
 
-  // Both GPU and software grants allow up to 32 listed surfaces (image ceiling); GPU bindings cap at 16 at configure time.
-  const gpuGrant = owner.display.grant({ gpu: true, surfaces: image1 })
-  expect(gpuGrant.connection.surfaces).toHaveLength(32)
-  gpuGrant.dispose()
-  gpuGrant.connection.port.close()
-  expect(() =>
-    owner.display.grant({ gpu: true, surfaces: image1.concat(image2.slice(0, 1)) }),
-  ).toThrow("Image display surface limit")
-  const swGrant = owner.display.grant({ gpu: false, surfaces: image1 })
-  expect(swGrant.connection.surfaces).toHaveLength(32)
-  swGrant.dispose()
-  swGrant.connection.port.close()
+  // A grant takes as many as one image may have. GPU bindings cap at 16 at configure time.
+  owner.grant({ surfaces: image1 }).dispose()
+  expect(() => owner.grant({ surfaces: image1.concat(image2.slice(0, 1)) })).toThrow(
+    "Image display surface limit",
+  )
 
   // Disposing a surface frees both its per-image and runtime slots.
   image1.pop()!.dispose()

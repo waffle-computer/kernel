@@ -80,8 +80,10 @@ bookkeeping and uses new grants and surfaces.
 
 Healthy Runtime suspension instead closes new display admission synchronously and revokes every
 grant through normal cooperative cleanup. It awaits their actual acknowledgements before closing
-and joining the service reader allocation and requesting termination. A missing acknowledgement
-leaves shutdown pending, without a timeout or termination shortcut.
+and joining the service reader allocation and requesting termination. If an acknowledgement is
+still missing after `filesystem.shutdownTimeoutMs` (10 s by default), the page terminates the
+service Worker and `dispose()` rejects, after the files have been saved. The page can't clear a
+canvas whose Worker no longer runs, so its last picture stays until the canvas is removed.
 
 Normal grant revocation keeps peer admission open. Its irreversible local lease rejects new
 frames immediately. The service queues cleanup after all active callback frames return, then
@@ -97,12 +99,7 @@ identity immediately and retains any in-flight attachment until its returned nat
 cleaned up. Pending and visible entries share the existing bounded owner; no disposed-ID history
 or new shared allocation supplies authority. Cleanup failures retain their actual resources.
 
-Reader quiescence does not prove that aliases or native memory have been reclaimed. Before
-transferring a graphics-bearing launch, the broker binds its exact ticket to the original grant.
-The ticket retains all that launch's control allocation charges conservatively. The original
-allocation receipt is the sole charging route; receiving a different clone in an open adds no
-charge. An allocation-only listener captures the old ticket independently of child/root maps and
-ordinary message handlers, and survives Runtime disposal. The default unbounded path keeps each
-original receipt holder as non-refundable debt. The bounded path retains its existing aggregate
-consumed debt. Page-created original controls and known service exposures stay rooted through page
-destruction. No guest connection contains the fence, ticket, retention token or join proof.
+The page allocates the shared buffers of each connection and counts them in its ledger. It lets go
+of them, and takes them off the ledger, when the service has retired the connection or its Worker has
+ended. A program that opens the card a hundred times holds the memory of one connection. No guest
+holds any of these buffers, the fence or the join proof.

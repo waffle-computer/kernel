@@ -48,6 +48,7 @@ import {
   type ThreadEntry,
 } from "../core.ts"
 import { nsAt } from "../../store/time.ts"
+import { programEnded, programReplaced } from "../graphics/questions.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
@@ -686,6 +687,7 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     if (p.taken !== 0) this.kernel.giveBack(p.slot, p.taken)
     this.kernel.end(p.slot, p.over!)
+    programEnded(p)
   }
   /**
    * The process left its instance. Tell the tables, and say which process gets the instance back.
@@ -1004,6 +1006,7 @@ export abstract class Host implements Lifecycle {
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
+    programReplaced(this.kernel, p)
     this.kernel.prepareExec(p.slot)
     this.kernel.commands.runs(
       p.slot,
@@ -1076,6 +1079,7 @@ export abstract class Host implements Lifecycle {
     this.counters.execs++
     const path = this.absolute(p, executable)
     const runs = (): void => kernel.commands.runs(p.home, path, argv.bytes, name)
+    programReplaced(kernel, p)
     if (kernel.hasThreads(p.slot)) {
       kernel.replace(p.slot, job, this.onlyIn(program), runs)
       return GONE

@@ -167,7 +167,6 @@ export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol
 export type {
   DisplayGpuBinding,
   DisplayGpuClient,
-  DisplayGraphicsGrant,
   DisplayGroupSurfaceUpdate,
   DisplayPackedRect,
   DisplayPixelFormat,

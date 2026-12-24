@@ -42,11 +42,7 @@ for (const entry of [
       ).toEqual([])
   })
 }
-for (const entry of [
-  "kernel/worker/worker.ts",
-  "browser/gpu/guest.ts",
-  "browser/display/guest.ts",
-]) {
+for (const entry of ["kernel/worker/worker.ts", "kernel/graphics/calls.ts"]) {
   test(`${entry} never reaches the page display owner or GPU service, including dynamic imports`, async () => {
     const result = await Bun.build({
       entrypoints: [fileURLToPath(new URL(`../${entry}`, import.meta.url))],
@@ -64,7 +60,7 @@ for (const entry of [
     ).toEqual([])
     expect(
       Object.keys(result.metafile.inputs).filter((path) =>
-        /browser\/(?:display\/(?:owner|eligibility|gpu-bindings|graphics-session|revision-latch|service-readers|launch-retention|service|service-worker|surfaces|shm-presenter|shm-software-backend)|gpu\/(?:access|frame-slot|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
+        /browser\/(?:display\/(?:owner|eligibility|gpu-bindings|revision-latch|service-readers|service|service-worker|surfaces|shm-presenter|shm-software-backend)|gpu\/(?:access|frame-slot|command-reader|service|surfaces|replay|scheduler|completions))\.ts$/.test(
           path,
         ),
       ),
@@ -92,7 +88,7 @@ test("display open boundary imports and rejects opens when SharedArrayBuffer is 
   const url = new URL("../browser/display/open.ts", import.meta.url).href
   const script = `Reflect.deleteProperty(globalThis, "SharedArrayBuffer");
     const { validGraphicsOpen } = await import(${JSON.stringify(url)});
-    if (validGraphicsOpen({type:"open",id:1,control:0},64,64)) throw Error("accepted open without SAB");`
+    if (validGraphicsOpen({id:1,control:0},64,64)) throw Error("accepted open without SAB");`
   const result = Bun.spawnSync([process.execPath, "-e", script])
   expect(result.stderr.toString()).toBe("")
   expect(result.exitCode).toBe(0)

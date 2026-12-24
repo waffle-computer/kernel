@@ -1,0 +1,70 @@
+/** A process of a real kernel that has a connection to the graphics card, and the card's end of it. No program runs. */
+import { gpuPayloadLayout } from "../../../browser/display/generated/graphics-layout.ts"
+import {
+  OPEN_CONTROL_BYTES,
+  OpenControl,
+  OpenStatus,
+  READER_CONTROL_BYTES,
+  RECORD_RING_HEADER_BYTES,
+} from "../../../browser/display/protocol.ts"
+import { RecordRing } from "../../../browser/gpu/ring.ts"
+import { Guest } from "../../../kernel/abi/guest.ts"
+import { NO_DEADLINE } from "../../../kernel/abi/placement.ts"
+import type { Caller } from "../../../kernel/graphics/calls.ts"
+import { Connection } from "../../../kernel/graphics/connection.ts"
+import type { Link } from "../../../kernel/graphics/messages.ts"
+import { known } from "../../../kernel/graphics/questions.ts"
+import { P, PROC_BASE } from "../core.ts"
+import { makeWorld, WORKER } from "../world.ts"
+
+export const RING_BYTES = 4096
+export const ID = 1
+const shared = (bytes: number): SharedArrayBuffer => new SharedArrayBuffer(bytes)
+
+const { kernel } = makeWorld()
+const slot = kernel.createHost(WORKER)
+let pids = 0
+
+/** Each has a process number of its own, so that no two share a connection. */
+export function connect() {
+  const link: Link = {
+    id: ID,
+    control: shared(OPEN_CONTROL_BYTES),
+    commands: shared(RING_BYTES + RECORD_RING_HEADER_BYTES),
+    replies: shared(RING_BYTES + RECORD_RING_HEADER_BYTES),
+    arena: shared(gpuPayloadLayout.byteLength),
+    reader: shared(READER_CONTROL_BYTES),
+  }
+  new Int32Array(link.control)[OpenControl.status] = OpenStatus.open
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const guest = new Guest()
+  guest.bind(memory)
+  const pid = ++pids
+  const connection = new Connection(kernel, link)
+  known.set(pid, new Map([[ID, connection]]))
+  const callerOf = (deadline = NO_DEADLINE): Caller => ({
+    seat: { proc: { slot, pid, deadline: Infinity }, deadline },
+    guest,
+    calls: { kernel, tick: () => 0 },
+  })
+  return {
+    link,
+    guest,
+    connection,
+    caller: callerOf(),
+    /** Another thread of the same process. */
+    thread: () => callerOf(),
+    commands: new RecordRing(link.commands, 8),
+    replies: new RecordRing(link.replies, 16),
+    bytes: new Uint8Array(memory.buffer),
+    view: new DataView(memory.buffer),
+    /** How often the process was woken. */
+    wakes: () => Atomics.load(kernel.words, PROC_BASE + slot * P.WORDS + P.Wake),
+  }
+}
+export function publish(ring: RecordRing, record: Uint8Array): void {
+  const writer = ring.tryAcquireWriter()
+  if (writer.kind !== "acquired") throw new Error(`no writer: ${writer.kind}`)
+  writer.writer.tryWrite(record)
+  writer.writer.release()
+}

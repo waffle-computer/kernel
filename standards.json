@@ -249,15 +249,10 @@
       // Two pairs of numbers that are equal by definition: the owner after the last Worker is the
       // page, and a pipe is one block long.
       "packages/waffle/kernel/core-ts/combined/kernel/layout.ts": ["duplicates"],
-      // Windows, the graphics card and sound. No program can open them until the kernel has their
-      // imports, so nothing calls these yet. Each file is named, and goes when its caller comes.
+      // Sound. No program can open it until the kernel has its imports, so nothing calls these
+      // yet. Each file is named, and goes when its caller comes.
       // scripts/quality.test.ts has the same list.
       "packages/waffle/browser/audio/{audio-guest,owner,prepare-audio}.ts": ["exports", "types"],
-      "packages/waffle/browser/display/{eligibility,gpu-imports,launch-retention,owner,prepare-graphics,protocol,threaded-grant}.ts": [
-        "exports",
-        "types"
-      ],
-      "packages/waffle/browser/gpu/{gpu-guest,guest}.ts": ["exports", "types"],
       "packages/waffle/browser/media/media-guest.ts": ["exports", "types"],
       "packages/waffle/tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts": [
         "exports",
@@ -358,10 +353,8 @@
           "tests/fixtures/media/media-guest-worker.ts",
           "tests/fixtures/gpu/async-native.ts",
           "tests/gpu-browser-qualification.ts",
-          // The program's half of windows, the graphics card and sound, until the kernel loads it.
+          // The program's half of sound, until the kernel loads it.
           "browser/audio/{audio-guest,prepare-audio}.ts",
-          "browser/display/{gpu-imports,prepare-graphics}.ts",
-          "browser/gpu/gpu-guest.ts",
           "browser/media/media-guest.ts",
           // The archive of a workspace, until files can be copied out of a volume.
           "vfs/archive/index.ts",

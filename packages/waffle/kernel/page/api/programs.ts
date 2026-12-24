@@ -22,19 +22,21 @@ import { snapshotCommand } from "./command-options.ts"
 import { NotBuiltYet, refuse } from "./not-built.ts"
 import type { Page, Started } from "./page.ts"
 import type { OpenStreams, Outputs, Streams } from "./streams.ts"
+import type { GraphicsPrograms } from "./windows.ts"
 
 export type ProgramsApi = Pick<Runtime, "run" | "spawn">
 
 const StopRequest = { KILL: "kill", DEADLINE: "deadline" } as const
 type StopRequest = (typeof StopRequest)[keyof typeof StopRequest]
 
-export function programsOf(page: Page, open: OpenStreams): ProgramsApi {
+export function programsOf(page: Page, open: OpenStreams, graphics: GraphicsPrograms): ProgramsApi {
   const spawn: ProgramsApi["spawn"] = (executable, args = [], options = {}) => {
     page.ending.mustGoOn()
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
-    refuse(input, ["graphics", "audio", "media"])
+    refuse(input, ["audio", "media"])
     if (input.terminal) throw new NotBuiltYet("option terminal")
-    return new Command(page, open, executable, input)
+    if (input.graphics) graphics.check(input.graphics)
+    return new Command(page, open, executable, input, graphics)
   }
   return { spawn, run: async (...given) => spawn(...given).result }
 }
@@ -55,6 +57,7 @@ class Command implements RunningCommand {
     private readonly open: OpenStreams,
     private readonly executable: string,
     private readonly input: CommandOptions,
+    private readonly graphics: GraphicsPrograms,
   ) {
     const { deadlineMs } = input
     const deadline =
@@ -136,11 +139,13 @@ class Command implements RunningCommand {
     return program ? this.lead(program, streams) : null
   }
   private async start(process: PageProcess, streams: Streams): Promise<Program | undefined> {
-    const { args = [], cwd = "/", env = {} } = this.input
+    const { args = [], cwd = "/", env = {}, graphics } = this.input
     const path = this.executable
     const plan = { path, argv: [path].concat(args), env, cwd, descriptors: streams.given }
     try {
       const program = await process.start(plan, this.stopping.signal)
+      // At once: its first question about the graphics card may be on its way.
+      if (program && graphics) this.graphics.allow(graphics, program)
       this.begun.resolve(program)
       return program
     } finally {
