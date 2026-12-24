@@ -48,7 +48,7 @@ function save(store: SharedStore, path: string, value: number): void {
 }
 /** What the file is filled with, or the error. */
 function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ)
+  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return h
   const page = new Uint8Array(PAGE)
   const count = store.read(h, page, 0)
