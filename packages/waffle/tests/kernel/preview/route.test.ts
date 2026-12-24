@@ -2,6 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
+import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import { NetErrno } from "../core.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
 
@@ -283,6 +284,21 @@ test("a close sends all that was written, and then the end", async () => {
   expect([heard.chunks, heard.said]).toEqual([[], []])
 })
 
+test("whoever has heard the end hears of nothing after it", async () => {
+  const { server, route } = await begun()
+  const heard = new Heard()
+  const line = route.connect(heard)!
+  const peer = await server.accept()
+  peer.close()
+  await until(heard.isOver)
+  // Nobody reads any more. As with TCP, the first bytes are lost, and the next ones can't be sent.
+  line.write(bytesOf("late"))
+  line.write(bytesOf("later"))
+  line.close()
+  await settle()
+  expect(heard.said).toEqual(["end"])
+})
+
 test("a server that goes before it has read all is an error, also after the close", async () => {
   const { server, route } = await begun()
   const heard = new Heard()
@@ -312,13 +328,22 @@ for (const [what, bytes] of [
     expect(heard.said).toEqual(["the server reset the connection"])
   })
 
-test("a server waits for a sink that is slow", async () => {
+for (const [what, ask, said] of [
+  ["a connection", (route, heard) => route.connect(heard), ""],
+  ["a request", (route, heard) => route.request(GET, heard), "HTTP/1.1 200 OK\r\n\r\n"],
+] satisfies [string, (route: RuntimeNetworkListenerRoute, heard: Heard) => unknown, string][])
+  test(`a server waits for the slow sink of ${what}`, () => slow(ask, said))
+async function slow(
+  ask: (route: RuntimeNetworkListenerRoute, heard: Heard) => unknown,
+  said: string,
+): Promise<void> {
   const { server, route } = await begun()
   const heard = new Heard()
   const receipt = Promise.withResolvers<void>()
   heard.receipt = receipt.promise
-  route.connect(heard)
+  ask(route, heard)
   const peer = await server.accept()
+  peer.send(bytesOf(said))
   let sent = 0
   const fill = async (): Promise<void> => {
     for (let count = 0; count >= 0; await Bun.sleep(5)) {
@@ -333,7 +358,7 @@ test("a server waits for a sink that is slow", async () => {
   heard.receipt = undefined
   receipt.resolve()
   await until(() => Buffer.concat(heard.chunks).length === sent)
-})
+}
 
 test("a sink that refuses its bytes ends the connection with a reset, said once", async () => {
   const { server, route } = await begun()
