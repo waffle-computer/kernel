@@ -96,7 +96,7 @@ int main(int count, char **arguments) {
   self = arguments[0];
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (count == 3 && !strcmp(arguments[1], "later")) return later(atoi(arguments[2]));
-  if (count == 3) return send_signal(arguments[2]);
+  if (count == 3) return send_signal(arguments[1], arguments[2]);
   epolls();
   timers();
   signals();

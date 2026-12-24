@@ -34,8 +34,6 @@ send to nobody: EPIPE
 and with a signal: EPIPE
 SIGPIPE 1
 accept, with a signal: EINTR
-the other half: exit 0
 recv, that goes on: 5
-later, handled 1
-the other half: exit 0
+later, handled: 1
 the other half: exit 0

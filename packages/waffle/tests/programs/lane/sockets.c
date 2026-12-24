@@ -168,35 +168,42 @@ static void unixes(void) {
   close(both[0]);
 }
 
-/* Makes calls of its own while another call waits. */
-static int own[2];
+/* Makes calls of its own while another call waits, and lets the other half go on. */
+static int own[2], told[2];
 static void busy(int signal) {
   char word[4];
   (void)signal;
   if (write(own[1], "abc", 3) == 3 && recv(own[0], word, 4, 0) == 3) handled++;
+  if (handled == 1 && write(told[1], "x", 1) != 1) handled = -1;
 }
 static void interrupted(void) {
   char word[8] = "";
   int listening = listener(), both[2];
-  handled = 0;
   handle(SIGUSR1, count, 0);
-  pid_t other = signal_soon(SIGUSR1);
+  pid_t other = keep_signalling(SIGUSR1);
   say("accept, with a signal", accept(listening, NULL, NULL));
-  ended(other);
+  quiet(other);
   socketpair(AF_UNIX, SOCK_STREAM, 0, own);
   socketpair(AF_UNIX, SOCK_STREAM, 0, both);
+  socketpair(AF_UNIX, SOCK_STREAM, 0, told);
   handled = 0;
   handle(SIGUSR1, busy, SA_RESTART);
-  other = signal_soon(SIGUSR1);
-  pid_t later = start_with("later", both[1]);
+  snprintf(word, sizeof word, "%d %d", told[0], both[1]);
+  pid_t later = start("later", word);
+  other = keep_signalling(SIGUSR1);
   say("recv, that goes on", recv(both[0], word, sizeof word, 0));
-  printf("%s, handled %d\n", word, (int)handled);
-  ended(other), ended(later);
-  close(listening), close(both[0]), close(both[1]), close(own[0]), close(own[1]);
+  quiet(other);
+  printf("%.5s, handled: %d\n", word, handled > 0);
+  ended(later);
+  close(listening), close(both[0]), close(both[1]), close(own[0]), close(own[1]), close(told[0]), close(told[1]);
 }
-static int later(int fd) {
+/* It writes only after a handler has run. More of them run while it rests. */
+static int later(const char *word) {
+  int from, to;
+  char one[1];
+  if (sscanf(word, "%d %d", &from, &to) != 2 || read(from, one, 1) != 1) return 1;
   rest(4 * A_WHILE);
-  return write(fd, "later", 5) != 5;
+  return write(to, "later", 5) != 5;
 }
 
 int main(int count, char **arguments) {
@@ -207,9 +214,8 @@ int main(int count, char **arguments) {
     if (!strcmp(role, "talk")) return talk(atoi(word));
     if (!strcmp(role, "datagram")) return datagram(atoi(word));
     if (!strcmp(role, "by_name")) return by_name(word);
-    if (!strcmp(role, "later")) return later(atoi(word));
-    if (!strcmp(role, "signal")) return send_signal(word);
-    return 2;
+    if (!strcmp(role, "later")) return later(word);
+    return send_signal(role, word);
   }
   enter_folder();
   stream();

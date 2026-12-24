@@ -10,7 +10,6 @@ the other half: exit 0
 a range, given back: 0
 a range, with a signal: EINTR
 the other half: exit 0
-the other half: exit 0
 mkfifo: 0
 once more: EEXIST
 open for writing, not now: ENXIO
@@ -20,7 +19,6 @@ through
 read at the end: 0
 the other half: exit 0
 open, with a signal: EINTR
-the other half: exit 0
 openpty: 0
 7 rows, 70 columns, a terminal: 1
 read: 5

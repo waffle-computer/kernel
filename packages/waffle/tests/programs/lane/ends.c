@@ -74,8 +74,8 @@ static long wait_for(const char *what) {
   inotify_add_watch(watch, "/tmp", IN_DELETE_SELF);
   return read(watch, copy, sizeof copy);
 }
-/* Starts it, and kills it when it waits. Answers what it said. */
-static int killed(const char *what) {
+/* Starts it, and kills it when it waits. Answers what it said. What it sends has to come to `end` before. */
+static int killed_after(const char *what, int end) {
   int number = -1, line[2];
   printf("- %s\n", what);
   if (pipe(line) || dup2(line[1], READY) < 0) exit(1);
@@ -84,19 +84,21 @@ static int killed(const char *what) {
   close(line[1]);
   read(line[0], &number, sizeof number);
   close(line[0]);
+  if (end >= 0) recv(end, copy, 1, MSG_PEEK);
   rest(A_WHILE);
   kill(other, SIGKILL);
   close(ITS_END);
   ended(other);
   return number;
 }
+static int killed(const char *what) { return killed_after(what, -1); }
 /* The same with a connection between the two. */
 static int connected(const char *what) {
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) || dup2(pair[1], ITS_END) < 0) exit(1);
   close(pair[1]);
   fcntl(pair[0], F_SETFD, FD_CLOEXEC);
-  killed(what);
+  killed_after(what, strcmp(what, "send") ? -1 : pair[0]);
   return pair[0];
 }
 static void drain(int fd) {

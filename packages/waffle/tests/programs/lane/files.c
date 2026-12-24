@@ -7,53 +7,59 @@
 
 static const char *const LOCKED = "locked", *const FIFO = "fifo";
 
-/* The kinds of lock that this one takes, holds for a while and gives back. */
+/* The kinds of lock that this one takes and holds until it is told, and then for a while. */
 static int hold(const char *kind) {
+  char word[1];
   int fd = open(LOCKED, O_RDWR);
   struct flock range = {.l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 5, .l_len = 10};
   if (!strcmp(kind, "whole") ? flock(fd, LOCK_EX) : fcntl(fd, F_SETLK, &range)) return 1;
   if (write(1, "held\n", 5) != 5) return 2;
-  rest(2 * A_WHILE);
+  if (read(0, word, 1) != 0) return 3;
+  rest(A_WHILE);
   return 0;
 }
-static pid_t holder(const char *kind) {
-  int ends[2], out = dup(1);
+/* Its input ends when it is told. */
+static pid_t holder(const char *kind, int *tells) {
+  int from[2], to[2], in = dup(0), out = dup(1);
   char word[8];
-  if (pipe(ends)) exit(1);
+  if (pipe2(from, O_CLOEXEC) || pipe2(to, O_CLOEXEC)) exit(1);
+  fcntl(in, F_SETFD, FD_CLOEXEC), fcntl(out, F_SETFD, FD_CLOEXEC);
   fflush(stdout);
-  dup2(ends[1], 1);
+  dup2(to[0], 0), dup2(from[1], 1);
   pid_t pid = start("hold", kind);
-  dup2(out, 1);
-  close(ends[1]), close(out);
-  if (read(ends[0], word, 5) != 5) exit(1);
-  close(ends[0]);
+  dup2(in, 0), dup2(out, 1);
+  close(in), close(out), close(to[0]), close(from[1]);
+  if (read(from[0], word, 5) != 5) exit(1);
+  close(from[0]);
+  *tells = to[1];
   return pid;
 }
 static void locks(void) {
-  int fd = open(LOCKED, O_RDWR | O_CREAT, 0600);
-  pid_t other = holder("whole");
+  int fd = open(LOCKED, O_RDWR | O_CREAT, 0600), tells;
+  pid_t other = holder("whole", &tells);
   say("flock, not now", flock(fd, LOCK_EX | LOCK_NB));
+  close(tells);
   say("flock", flock(fd, LOCK_EX));
   ended(other);
   say("flock, given back", flock(fd, LOCK_UN));
-  other = holder("range");
+  other = holder("range", &tells);
   struct flock range = {.l_type = F_RDLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 8};
   say("who has it", fcntl(fd, F_GETLK, &range));
   printf("the other half: %d, type %d, from %d, %d bytes\n", range.l_pid == other, range.l_type == F_WRLCK, (int)range.l_start, (int)range.l_len);
   range = (struct flock){.l_type = F_RDLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 8};
   say("a range, not now", fcntl(fd, F_SETLK, &range));
+  close(tells);
   say("a range", fcntl(fd, F_SETLKW, &range));
   ended(other);
   range.l_type = F_UNLCK;
   say("a range, given back", fcntl(fd, F_SETLK, &range));
-  handled = 0;
-  other = holder("range");
+  other = holder("range", &tells);
   handle(SIGUSR1, count, 0);
-  pid_t sender = signal_soon(SIGUSR1);
+  pid_t sender = keep_signalling(SIGUSR1);
   range.l_type = F_WRLCK;
   range.l_start = 8;
   say("a range, with a signal", fcntl(fd, F_SETLKW, &range));
-  ended(sender), ended(other);
+  quiet(sender), close(tells), ended(other);
   close(fd), unlink(LOCKED);
 }
 static int fifo_end(const char *path) {
@@ -75,11 +81,9 @@ static void fifos(void) {
   say("read at the end", read(fd, word, sizeof word));
   ended(other);
   close(fd);
-  handled = 0;
-  handle(SIGUSR1, count, 0);
-  other = signal_soon(SIGUSR1);
+  other = keep_signalling(SIGUSR1);
   say("open, with a signal", open(FIFO, O_RDONLY));
-  ended(other);
+  quiet(other);
   unlink(FIFO);
 }
 static void terminals(void) {
@@ -101,7 +105,7 @@ int main(int count, char **arguments) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (count == 3 && !strcmp(arguments[1], "hold")) return hold(arguments[2]);
   if (count == 3 && !strcmp(arguments[1], "fifo_end")) return fifo_end(arguments[2]);
-  if (count == 3) return send_signal(arguments[2]);
+  if (count == 3) return send_signal(arguments[1], arguments[2]);
   enter_folder();
   locks();
   fifos();

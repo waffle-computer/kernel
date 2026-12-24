@@ -21,8 +21,13 @@
 extern char **environ;
 /* More than fits into 128 KiB, and no multiple of anything. */
 #define LARGE 300007
-/* Long enough for the other side to be asleep, and nothing depends on it. */
+/*
+ * Most often long enough for the other side to be asleep, because a call that has to wait takes another way. What is
+ * printed must not depend on it: both sides may be late, so whoever has to come second waits until it is told.
+ */
+#ifndef A_WHILE
 #define A_WHILE 60
+#endif
 
 static const char *self;
 static char large[LARGE], copy[LARGE];
@@ -95,15 +100,30 @@ static void handle(int signal, void (*handler)(int), int flags) {
   struct sigaction action = {.sa_handler = handler, .sa_flags = flags};
   sigaction(signal, &action, NULL);
 }
-/* Has the other half send a signal to this process in a while. */
+/* Has the other half send a signal to this process in a while. For one that is blocked or ignored until the call, which then can't miss it. */
 static pid_t signal_soon(int signal) {
   char word[32];
   snprintf(word, sizeof word, "%d %d", (int)getpid(), signal);
   return start("signal", word);
 }
-static int send_signal(const char *word) {
+/* For a call that a handler ends: the first signal can come before the call, so it is sent again and again until `quiet`. */
+static pid_t keep_signalling(int signal) {
+  char word[32];
+  snprintf(word, sizeof word, "%d %d", (int)getpid(), signal);
+  return start("signals", word);
+}
+/* None comes after this. */
+static void quiet(pid_t sender) {
+  kill(sender, SIGKILL);
+  while (waitpid(sender, NULL, 0) < 0 && errno == EINTR) {}
+}
+static int send_signal(const char *role, const char *word) {
   int pid, signal;
   if (sscanf(word, "%d %d", &pid, &signal) != 2) return 2;
-  rest(A_WHILE);
-  return kill(pid, signal) != 0;
+  int error;
+  do {
+    rest(A_WHILE);
+    error = kill(pid, signal);
+  } while (!error && !strcmp(role, "signals"));
+  return error != 0;
 }
