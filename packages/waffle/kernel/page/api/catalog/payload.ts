@@ -166,7 +166,9 @@ export class Payload {
     const { places, store } = await this.parts
     for (const path of this.plan.paths) {
       if (!(await places.isFilled(path))) continue
-      const bytes = await store.read(path)
+      const bytes = await store.contents.read(path)
+      // Somebody may have changed what is there since that look.
+      if (!(bytes instanceof Uint8Array)) continue
       if (isSameSource(await sourceOf(bytes), source)) return bytes
     }
     return undefined

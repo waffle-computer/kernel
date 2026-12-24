@@ -260,7 +260,6 @@ export class SuspendHost extends Host {
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */
   private async stand(p: Task): Promise<void> {
-    this.standStill(p)
     await this.pause(p)
     while (!this.mayRun(p)) await this.pause(p)
   }
@@ -276,6 +275,8 @@ export class SuspendHost extends Host {
       this.split(image, yielding)
     }
     return new Promise((resolve) => {
+      // One that waits only for its turn still runs, unless it looks before it goes on, as one of several threads does.
+      if (!yielding || p.threaded) this.standStill(p)
       if (yielding) return this.giveWay(p, resolve)
       this.stopsComputing(p)
       p.resume = resolve
@@ -365,6 +366,9 @@ export class SuspendHost extends Host {
       p.goesOnAt = Infinity
       return
     }
+    this.kernel.setRunning(p.slot, true)
+    // Another Worker stopped it just now, and may have seen that it runs.
+    if (this.kernel.isStopped(p.slot)) return this.staysStopped(p)
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
@@ -375,6 +379,11 @@ export class SuspendHost extends Host {
     // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
     if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
     else resume()
+  }
+  private staysStopped(p: Task): void {
+    this.kernel.setRunning(p.slot, false)
+    // The kernel may be waking a list of programs at this moment. Another change of the tables would begin that list again.
+    queueMicrotask(() => this.tellStill(p))
   }
   private woken(slot: number): void {
     const p = this.waiting.get(slot)
@@ -546,7 +555,7 @@ export class SuspendHost extends Host {
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
-    if (p.threaded && !this.mayRun(p)) {
+    if (!this.mayRun(p)) {
       void this.stand(p).then(() => this.enter(image))
       return undefined
     }
@@ -580,6 +589,7 @@ export class SuspendHost extends Host {
         void this.forkApart(image)
         return undefined
       }
+      this.standStill(proc)
       this.lend(image)
       return image
     }

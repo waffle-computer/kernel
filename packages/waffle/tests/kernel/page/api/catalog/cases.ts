@@ -169,11 +169,7 @@ async function runIn({ runtime }: Place, file: string): Promise<string> {
   const { exit, stdout } = await runtime.run(file, ["a"])
   return exit!.code === 0 ? textOf(stdout.bytes) : `${exit!.kind} ${exit!.code}`
 }
-/** Puts these bytes into a file that may be run. Its new contents don't change that. */
-async function writeProgram(own: Place, file: string, bytes: Uint8Array): Promise<void> {
-  await own.runtime.filesystem.writeFile("/tmp/page", bytes)
-  await own.sh(`cp /usr/bin/sed ${file}; cat /tmp/page >${file}`)
-}
+const PROGRAM = { mode: 0o755 }
 
 const preparedCases: readonly PageCase[] = [
   {
@@ -211,7 +207,7 @@ const preparedCases: readonly PageCase[] = [
       const bytes = new Uint8Array((await filesystem.readFile("/usr/bin/prepared"))!)
       // The last byte belongs to a section that no engine reads.
       bytes[bytes.length - 1]! ^= 1
-      await writeProgram(place, "/tmp/changed", bytes)
+      await filesystem.writeFile("/tmp/changed", bytes, PROGRAM)
       const changed = await runIn(place, "/tmp/changed")
       await filesystem.writeFile("/usr/bin/prepared", bytes)
       const isProgram = WebAssembly.validate(bytes)
@@ -255,7 +251,7 @@ const preparedCases: readonly PageCase[] = [
     async got(place) {
       const { bytes, receipt } = await builtProgram("prepared")
       const write = async (own: Place): Promise<string> => {
-        await writeProgram(own, "/tmp/own", bytes)
+        await own.runtime.filesystem.writeFile("/tmp/own", bytes, PROGRAM)
         return runIn(own, "/tmp/own")
       }
       const vouched = await withOptions(place, { preparedReceipts: [receipt] }, async (own) => {
