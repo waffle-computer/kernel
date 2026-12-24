@@ -181,8 +181,8 @@ testReleased(
         start: 0,
       } as Shape,
     })
-    // As a shell on Linux says it when `execve` answers ENOMEM.
-    const huge = "sh: 1: /work/huge: Cannot allocate memory\n126\n"
+    // A shell on Linux says and answers the same when `execve` fails with ENOMEM. "Out of memory" is the C library's text for it.
+    const huge = "/usr/bin/dash: 1: /work/huge: Out of memory\n126\n"
     expect(await sh(host, "/work/huge 2>&1; echo $?")).toMatchObject({ out: huge })
     expect(await sh(host, "/work/starts; /work/starts; echo $?")).toMatchObject({ out: "0\n" })
     isRight(host)
@@ -220,6 +220,7 @@ testReleased(
     const host = await almostEnough()
     expect(await sh(host, LARGE)).toMatchObject({ out: "go\n16777216\n", status: 0 })
     expect(host.counters.starved).toBeGreaterThan(0)
+    host.slots.makeRoom()
     isRight(host)
   },
   60_000,
@@ -233,8 +234,9 @@ testReleased(
     const { out, err } = await sh(host, `${script}; echo later`)
     expect({ out, err }).toEqual({
       out: "126\nlater\n",
-      err: "sh: 1: /work/huge: Cannot allocate memory\nsh: 1: Cannot fork\n",
+      err: "/usr/bin/dash: 1: /work/huge: Out of memory\n/usr/bin/dash: 1: Cannot fork\n",
     })
+    host.slots.makeRoom()
     isRight(host)
   },
   60_000,

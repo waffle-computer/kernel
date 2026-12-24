@@ -186,7 +186,10 @@ export class Room {
     const pages = pagesOf(image)
     if (!this.budget.hasRoom(pages)) return false
     if (!this.isScarce || image.number !== NONE || this.reserved.has(p)) return true
-    return this.reserveNew(p, image.program, pages)
+    if (!this.reserveNew(p, image.program, pages)) return false
+    if (this.budget.hasRoom(pages)) return true
+    this.drop(p)
+    return false
   }
   private reserveNew(p: Task, program: Program, pages: number): boolean {
     const image = this.newInstance(program, p, pages)
