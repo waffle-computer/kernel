@@ -1,5 +1,6 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
+use crate::needs::Need;
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, mode_flag, store};
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
@@ -178,12 +179,13 @@ fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Why a name is missing. The directory may be one whose names are on disk, still come, or are computed. TypeScript knows them.
+/// Why a name is missing. The names of the directory may be on disk. Or they still come or are computed, and TypeScript knows those.
 #[inline(always)]
-pub fn missing(directory: &Inode, mode: Mode) -> Refusal {
-    let is_elsewhere =
-        mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) || directory.is_absent().get();
-    if is_elsewhere {
+pub fn missing(area: &Area, directory: InodeId, mode: Mode) -> Refusal {
+    if directory.row().is_absent().get() {
+        return Need::Names(directory).note(area);
+    }
+    if mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) {
         Refusal::NotHere
     } else {
         Errno::ENOENT.into()
@@ -290,7 +292,7 @@ impl Walk {
                 return Err(Errno::ENAMETOOLONG.into());
             }
             let entry = Name::new(name).find(at)?;
-            let entry = entry.ok_or_else(|| missing(row, mode))?.row();
+            let entry = entry.ok_or_else(|| missing(self.area, at, mode))?.row();
             let child = entry.child().get().ok_or(Miss::Torn)?;
             if child.row().mode().get().is(FileType::Link) {
                 return Ok(Reached::Link {

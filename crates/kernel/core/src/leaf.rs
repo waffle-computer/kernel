@@ -5,6 +5,7 @@ use crate::stat::Question;
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may};
 use ground::bytes::Bytes;
+use ground::edit::Edit;
 use ground::ids::{EntryId, InodeId};
 use ground::lock::Quiet;
 use ground::packed::Packed;
@@ -69,16 +70,15 @@ impl Last {
         }
     }
 }
-/// The entry of a directory with this name, if there is one. `NotHere` when the name may be on disk or still come.
+/// The entry of a directory with this name, if there is one. `NotHere` when the name may still come.
 #[inline(always)]
-pub fn entry_of(_: Quiet, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
+pub fn entry_of(edit: Edit, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
     // Nobody changes anything now, so a chain without an end means that the tables are wrong. TypeScript says what it finds.
     let entry = name.find(parent).map_err(|_| Refusal::NotHere)?;
     if entry.is_some() {
         return Ok(entry);
     }
-    let row = parent.row();
-    match missing(row, row.mode().get()) {
+    match missing(edit.worker().area(), parent, parent.row().mode().get()) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }

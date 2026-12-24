@@ -32,6 +32,7 @@ mod long_writes;
 mod masks;
 mod memories;
 mod names;
+mod needs;
 mod pages;
 mod path;
 mod pipes;

@@ -69,8 +69,12 @@ const REST = TAKEN_SINCE + 4
 const HELD_FROM = REST + 4
 const COPIED = HELD_FROM + 4
 const COPY_TO = COPIED + 4
+/** What the disk has to bring before a call can be made: a row, a first page and how many, as in a row of `LOADS`. */
+const NEED_OF = COPY_TO + 4
+const NEED_FIRST = NEED_OF + 4
+const NEED_COUNT = NEED_FIRST + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = Math.ceil((COPY_TO + 4) / 8) * 8
+const LOOK_AT = Math.ceil((NEED_COUNT + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
@@ -100,6 +104,9 @@ export const AREA = {
   HELD_FROM,
   COPIED,
   COPY_TO,
+  NEED_OF,
+  NEED_FIRST,
+  NEED_COUNT,
   LOOK_AT,
   LIMIT,
   ASIDE,

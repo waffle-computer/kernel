@@ -28,6 +28,7 @@ const WANTED = [
   [FS, "path_access"],
   [FS, "path_filestat_ext"],
   [FS, "path_filestat_set_mode"],
+  [FS, "path_open_mode"],
   [FS, "path_truncate"],
   [FS, "sync"],
   [WASI, "fd_filestat_set_size"],
@@ -79,10 +80,13 @@ export function joinApp(
 
 /** What comes out of a call that would wait. */
 class Waits extends Error {}
+/** What happens where a program would sleep. Its call goes on afterwards. Without it, no call may wait. */
+export const parking: { park?: (() => void) | undefined } = {}
 
 const placementOf = ({ calls }: World): Placement<Task> =>
   parkPlacement(calls as Calls<Task>, () => {
-    throw new Waits("nothing has to wait here")
+    if (!parking.park) throw new Waits("nothing has to wait here")
+    parking.park()
   })
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
@@ -293,6 +297,15 @@ export const stat = (h: Hand, path: string): number =>
   made(h, FS, "path_filestat_ext", AT_CWD, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
+/** What a program may do with a file that it opens to read, or for both. */
+const [READS, READS_AND_WRITES] = [0x2n, 0x42n] as const
+/** The descriptor, or an errno below 0. */
+export function open(h: Hand, path: string, flags = 0): number {
+  const rights = flags === 0 ? READS : READS_AND_WRITES
+  const how = [...text(h, 0, path), flags, rights, 0n, 0, 0o666, OUT] as const
+  const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, ...how)
+  return errno === 0 ? placeOf(h.world).guest.view.getUint32(OUT, true) : -errno
+}
 export const chdir = (h: Hand, path: string): number => made(h, FS, "chdir", ...text(h, 0, path))
 export const fchdir = (h: Hand, fd: number): number => made(h, FS, "fchdir", fd)
 export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>

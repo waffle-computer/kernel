@@ -361,9 +361,9 @@ fn page_again(edit: Edit) -> Option<PageId> {
 fn fresh_page(edit: Edit, volume: i32, spared: Spared) -> Result<PageId, Refusal> {
     let is_durable = head().is_durable().get();
     if is_durable && head().pages_left().get() <= kept_pages(volume, spared) as i32 {
-        return Err(no_room());
+        return Err(no_room(edit, volume, pages_of_step(volume)));
     }
-    let page = Free::<PageId>::find(edit.quiet()).ok_or(no_room())?;
+    let page = Free::<PageId>::find(edit.quiet()).ok_or_else(|| no_room(edit, volume, 0))?;
     let page = page.take(*edit).id();
     edit.add(head().pages_left(), -1);
     edit.set(page.row().state(), 0);
@@ -374,13 +374,23 @@ fn fresh_page(edit: Edit, volume: i32, spared: Spared) -> Result<PageId, Refusal
 /// So many pages stay free when a file of this volume takes one: for loads, for others, and for a step of a write to memory.
 #[inline(always)]
 pub fn kept_pages(volume: i32, spared: Spared) -> u32 {
-    const MAPS_OF_A_STEP: u32 = 3;
     let for_memory = if volume == store::FIRST_VOLUME {
-        (page_count() >> 4).min(store::WRITE_PAGES as u32) + MAPS_OF_A_STEP
+        one_step()
     } else {
         0
     };
     few_pages() + spared.0 + for_memory
+}
+/// The most that one step of a write in TypeScript takes, with pages of the map.
+#[inline(always)]
+fn one_step() -> u32 {
+    const MAPS_OF_A_STEP: u32 = 3;
+    (page_count() >> 4).min(store::WRITE_PAGES as u32) + MAPS_OF_A_STEP
+}
+/// So many have to be free for one such step, whoever makes it.
+#[inline(always)]
+fn pages_of_step(volume: i32) -> u32 {
+    kept_pages(volume, Spared(page_count() >> 4)) + one_step()
 }
 
 // Changing and freeing pages

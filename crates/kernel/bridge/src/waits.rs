@@ -7,7 +7,7 @@
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
 use crate::turns::caller;
-use crate::{Here, host, once_free};
+use crate::{Here, disk, host, once_free};
 use abi::layout::step;
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
@@ -138,6 +138,7 @@ impl Tries {
                 host::wait_for_lock();
                 return Tried::Again;
             }
+            Err(StopOf::Refused(RefusalOf::Needs)) => return self.bring(),
             Err(StopOf::Refused(RefusalOf::NotHere)) => return Tried::NotHere,
             Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Tried::Failed(failure),
         };
@@ -154,6 +155,15 @@ impl Tries {
             }
             Err(failure) => Tried::Failed(failure),
         }
+    }
+    /// Waits for what the disk has to bring. The thread has kept the open file for that.
+    #[inline(always)]
+    fn bring(&mut self) -> Tried {
+        self.how |= step::AGAIN;
+        self.left |= left::FILE;
+        let asked = self.loads;
+        self.loads += 1;
+        disk::bring(asked).map_or_else(Tried::Failed, |()| Tried::Again)
     }
     /// Whether the call may wait for the disk once more.
     #[inline(always)]

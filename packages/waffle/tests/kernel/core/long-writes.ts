@@ -32,7 +32,7 @@ import {
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore } from "./checked.ts"
-import { type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
+import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Dice } from "./together.ts"
@@ -230,6 +230,7 @@ class Disk {
     this.copies = []
     w[Head.COMMITTING] = 0
     w[Head.COMMITS]!++
+    answerAll(this.h)
   }
   /** Once everything is saved, the disk has the pages of the file as they are in memory. */
   check(path: string): void {

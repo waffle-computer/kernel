@@ -52,6 +52,11 @@ impl Caller {
             worker: worker_of(caller),
         }
     }
+    /// The number that says all of this, for a function that isn't inlined.
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.slot.index() | self.worker.index() << caller::SLOT_BITS
+    }
     #[inline(always)]
     pub fn area(self) -> &'static Area {
         self.worker.area()

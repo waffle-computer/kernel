@@ -316,7 +316,9 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
-        is_full: Word<bool> = FULL;
+        /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
+        full: Word<i32> = FULL;
+        full_at: Word<i32> = FULL_AT;
         changes: Word<i32> = CHANGES;
         /// How often the disk Worker has saved everything.
         commits: Word<i32> = COMMITS;

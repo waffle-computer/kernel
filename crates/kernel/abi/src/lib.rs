@@ -97,7 +97,7 @@ pub const fn makes_directory(flags: i32) -> bool {
     const BOTH: i32 = open::CREAT | open::DIRECTORY;
     flags & (BOTH | open::PATH) == BOTH
 }
-/// Why a call ends without its result. With an [`Errno`] this is one register: the last two are numbers that no errno has.
+/// Why a call ends without its result. With an [`Errno`] this is one register: the others are numbers that no errno has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RefusalOf<E> {
     /// The program is told so.
@@ -107,6 +107,9 @@ pub enum RefusalOf<E> {
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
     /// short, or it was told to stop. JavaScript waits, repairs or leaves, and then the call is made again.
     Busy,
+    /// The disk Worker has to bring something first: names, pages or room. The Worker's area says what, and the call is made again
+    /// when that is there.
+    Needs,
 }
 pub type Refusal = RefusalOf<Errno>;
 impl From<Errno> for Refusal {
@@ -122,6 +125,7 @@ impl Refusal {
             Refusal::Errno(errno) => -(errno as i32),
             Refusal::NotHere => answer::NOT_HERE,
             Refusal::Busy => answer::BUSY,
+            Refusal::Needs => answer::NEEDS,
         }
     }
 }
@@ -197,6 +201,7 @@ impl Answer {
         match self.0 {
             0.. => Ok(self.0 as u32),
             answer::BUSY => Err(RefusalOf::Busy),
+            answer::NEEDS => Err(RefusalOf::Needs),
             answer::NOT_HERE => Err(RefusalOf::NotHere),
             _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
         }

@@ -87,6 +87,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   readlink: ["readlink"],
   save: ["fsync that has to wait"],
   save_all: ["sync that has to wait"],
+  ask_disk: ["stat that has to wait for names"],
+  is_brought: ["stat that has to wait for names"],
   saved: ["fsync that has to wait"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],

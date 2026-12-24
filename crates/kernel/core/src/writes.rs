@@ -4,9 +4,10 @@
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
 use crate::held::{Step, keep, opened};
-use crate::inodes::{Times, lacks_room, touch_file};
-use crate::loads::ask_for;
+use crate::inodes::{Times, lacks_room, no_room, touch_file};
+use crate::loads::stop_of;
 use crate::names::unwatched;
+use crate::needs::Need;
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
@@ -102,13 +103,7 @@ fn write_file(
         let from = me.area().stage().part(0, bytes);
         write_from(edit, handle, inode, spot, from, ms)
     });
-    match written {
-        Ok(count) => Ok(count),
-        Err(Halt::Refused(refusal)) => Err(refusal.into()),
-        Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
-        // Nobody changes a file while this has the lock.
-        Err(Halt::Torn) => Err(Refusal::NotHere.into()),
-    }
+    written.map_err(|halt| stop_of(halt, outside, me, fd, step))
 }
 /// The file of the store that a descriptor can write.
 #[inline(always)]
@@ -139,9 +134,9 @@ fn write_from(
     ms: f64,
 ) -> Result<u32, Halt> {
     let row = inode.row();
-    // The disk Worker may find room when it looks again.
-    if lacks_room(row.volume().get()) {
-        return Err(Refusal::NotHere.into());
+    let volume = row.volume().get();
+    if lacks_room(volume) {
+        return Err(no_room(edit, volume, 0).into());
     }
     let size = row.size().get();
     let start = if handle.flags().get() & open_flag::APPEND != 0 {
@@ -319,9 +314,7 @@ fn resize_open(
     });
     match resized {
         Ok(is_more_left) => Ok(is_more_left as u32),
-        Err(Halt::Refused(refusal)) => Err(refusal.into()),
-        Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
-        Err(Halt::Torn) => Err(Refusal::NotHere.into()),
+        Err(halt) => Err(stop_of(halt, outside, me, fd, step)),
     }
 }
 /// Whether a program may change the size of what it has open.
@@ -368,7 +361,9 @@ pub extern "C" fn truncate_at(
             }
             resize(edit, inode, size_of_file(size)?, ms).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,
-                Halt::Cold(_) | Halt::Torn => Refusal::NotHere,
+                Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
+                // Nobody changes a file while this has the lock.
+                Halt::Torn => Refusal::NotHere,
             })
         })
     })
@@ -394,8 +389,9 @@ fn resize(edit: Edit, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> 
         return Err(Refusal::NotHere.into());
     }
     let old = row.size().get();
-    if size > old && lacks_room(row.volume().get()) {
-        return Err(Refusal::NotHere.into());
+    let volume = row.volume().get();
+    if size > old && lacks_room(volume) {
+        return Err(no_room(edit, volume, 0).into());
     }
     edit.open(inode);
     let wanted = pages_of(size);

@@ -44,6 +44,7 @@ import {
   WORKER_BASE,
   STARTED_FIELDS,
   type KernelLayout,
+  type Sizes,
   kernelLayout,
   newMemory,
   Task,
@@ -209,9 +210,18 @@ export function newWorker(
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
-  const at = kernelLayout({ pages, processes })
+  const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
+    SharedStore.format(memory, at, durable)
+  return worldOn(format, { pages, processes })
+}
+/** `open` gets the tables ready for files. It may put a disk behind them. */
+export function worldOn(
+  open: (memory: SharedArrayBuffer, at: KernelLayout) => void,
+  { pages = CACHE_PAGES, processes = FEW_PROCESSES, rows }: Sizes = {},
+): World {
+  const at = kernelLayout({ pages, processes, ...(rows !== undefined && { rows }) })
   const memory = answering.tables(at)
-  SharedStore.format(memory, at, durable)
+  open(memory, at)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
   furnish(world.files)

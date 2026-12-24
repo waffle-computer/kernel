@@ -9,8 +9,8 @@
 //! the lock.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
-use crate::inodes::{Times, is_kept, lacks_room, touch_file};
-use crate::loads::ask_for;
+use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
+use crate::loads::stop_of;
 use crate::pages::{
     Halt, Spared, count_pages, kept_pages, lose_place, made_run, page_index, page_offset,
     pages_too_many,
@@ -59,7 +59,7 @@ fn take(
         let (handle, inode) = file_of(me, fd, step)?;
         let volume = inode.row().volume().get();
         if lacks_room(volume) {
-            return Err(Refusal::NotHere);
+            return Err(no_room(edit, volume, 0));
         }
         let start = start_of(handle, inode, spot);
         let from = page_offset(start, page_index(start));
@@ -88,7 +88,7 @@ fn take(
         keep(*edit, me, file, step);
         Ok(bytes)
     });
-    Ok(taken?)
+    taken.map_err(|refusal: Refusal| stop_of(refusal.into(), outside, me, fd, step))
 }
 #[inline(always)]
 fn most_pages() -> u32 {
@@ -180,12 +180,7 @@ fn write(
     };
     // While somebody waits for the disk, others need them.
     give_back(outside, me.worker)?;
-    match halt {
-        Halt::Refused(refusal) => Err(refusal.into()),
-        Halt::Cold(page) => Err(ask_for(outside, me, fd, step, page, 1)),
-        // Nobody changes a file while this has the lock.
-        Halt::Torn => Err(Refusal::NotHere.into()),
-    }
+    Err(stop_of(halt, outside, me, fd, step))
 }
 #[derive(Clone, Copy)]
 struct Write {
@@ -248,7 +243,7 @@ impl Write {
         let (row, area) = (inode.row(), me.area());
         let volume = row.volume().get();
         if lacks_room(volume) {
-            return Err(Refusal::NotHere.into());
+            return Err(no_room(edit, volume, 0).into());
         }
         let bytes = area.copied().get();
         let size = row.size().get();

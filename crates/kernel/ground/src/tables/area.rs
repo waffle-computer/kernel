@@ -41,6 +41,10 @@ row! {
         held_from: Own<u32> = HELD_FROM;
         copied: Own<u32> = COPIED;
         copy_to: Own<OrZero<PageId>> = COPY_TO;
+        /// What the disk Worker has to bring before the last call can be made, see `needs` in the core.
+        need_of: Own<OrZero<InodeId>> = NEED_OF;
+        need_first: Own<i32> = NEED_FIRST;
+        need_count: Own<u32> = NEED_COUNT;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.

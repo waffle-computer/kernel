@@ -62,6 +62,17 @@ export class ColdFile {
   }
 }
 
+/** Tells everybody who has asked the disk for something that it is there. */
+export function answerAll({ world }: Hand): void {
+  const { w, at } = world.files
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS) {
+    if (w[row + LoadField.STATE] !== LoadState.ASKED) continue
+    w[row + LoadField.ERRNO] = 0
+    w[row + LoadField.STATE] = LoadState.DONE
+  }
+  world.kernel.wakeDiskWaiters()
+}
+
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
   const asked = process.argv.slice(2)

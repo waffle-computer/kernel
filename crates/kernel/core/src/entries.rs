@@ -8,7 +8,6 @@ use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::free::{Free, Unread, has_free};
 use ground::ids::{EntryId, InodeId};
-use ground::lock::Quiet;
 use ground::tables::store::{Entry, NamePiece, bucket, head};
 use ground::word::{OrZero, Word};
 
@@ -50,11 +49,12 @@ impl NewEntry {
     /// Looks whether there is room for it, and for a text of `text` bytes that the same change puts into rows of this table.
     #[inline(always)]
     pub fn plan(
-        quiet: Quiet,
+        edit: Edit,
         parent: InodeId,
         name: Name<'static>,
         text: u32,
     ) -> Result<NewEntry, Refusal> {
+        let (quiet, volume) = (edit.quiet(), parent.row().volume().get());
         if parent.row().cookie().get() > store::LAST_COOKIE || is_crowded(bucket(parent, name.hash))
         {
             return Err(Errno::ENOSPC.into());
@@ -65,12 +65,12 @@ impl NewEntry {
             0
         };
         if !has_free::<EntryId>(quiet, 1 + long + pieces(text)) {
-            return Err(no_room());
+            return Err(no_room(edit, volume, 0));
         }
         Ok(NewEntry {
             parent,
             name,
-            entry: Free::find(quiet).ok_or(no_room())?,
+            entry: Free::find(quiet).ok_or_else(|| no_room(edit, volume, 0))?,
         })
     }
     /// Gives the name to `child`. The readers of the directory wait already.

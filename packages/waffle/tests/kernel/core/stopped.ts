@@ -95,6 +95,7 @@ import {
   setpgid,
   setsid,
   signal,
+  stat,
   symlink,
   truncate,
   threadExit,
@@ -766,6 +767,16 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "sync that has to wait": {
     call: (h) => savesOr(h, () => saveAll(h)),
+    several: true,
+    quiet: true,
+  },
+  "stat that has to wait for names": {
+    prepare: (h) => {
+      const { files, at } = h.world
+      if (h.durable)
+        files.w[at.inode + h.look("/home/u").ino * InodeField.WORDS + InodeField.ABSENT] = 1
+    },
+    call: (h) => savesOr(h, () => stat(h, "/home/u/nothing")),
     several: true,
     quiet: true,
   },

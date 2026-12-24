@@ -66,10 +66,16 @@ fn ask_disk(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
         return Ok(NOTHING);
     }
     // One ticket too many does no harm, and the disk Worker looks for what there is to do whenever it is awake.
+    Ok(ask_for_save() as u32 as u64)
+}
+/// Has the disk Worker save everything. The answer is the ticket for that.
+#[inline(always)]
+pub fn ask_for_save() -> i32 {
+    let head = head();
     let ticket = head.sync_want().without_lock().add_one();
     head.disk_state().without_lock().store(DiskState::Awake);
     head.disk_wake().without_lock().wake();
-    Ok(ticket as u32 as u64)
+    ticket
 }
 /// A name that the last save could not write is in no list any more, and then only the error says so.
 #[inline(always)]
@@ -96,13 +102,15 @@ fn wait_for(outside: &mut Outside, me: Caller, ticket: i32) -> Result<u32, Stop>
     outcome()?;
     Ok(0)
 }
+/// Whether the disk Worker has done what the ticket stands for, or never will.
 #[inline(always)]
-fn is_done(ticket: i32) -> bool {
+pub fn is_done(ticket: i32) -> bool {
     let head = head();
     head.is_disk_gone().load() || head.sync_done().load().wrapping_sub(ticket) >= 0
 }
+/// What came of that.
 #[inline(always)]
-fn outcome() -> Result<(), Refusal> {
+pub fn outcome() -> Result<(), Refusal> {
     let head = head();
     if head.is_disk_gone().load() {
         return Err(Errno::EIO.into());

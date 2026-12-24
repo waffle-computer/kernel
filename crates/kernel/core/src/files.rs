@@ -110,7 +110,7 @@ pub fn open(
     };
     let opened = edit(outside, me.worker, |edit| {
         let question = given.by(edit.quiet(), me)?;
-        let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
+        let opening = Opening::plan(edit, me, question, wanted)?;
         Ok(opening.make(edit, me, question, wanted, ms))
     });
     charge_links(outside, me.area());
@@ -137,11 +137,12 @@ enum Target {
 impl Opening {
     #[inline(always)]
     fn plan(
-        quiet: Quiet,
+        edit: Edit,
         me: Caller,
         question: Question,
         wanted: Wanted,
     ) -> Result<Opening, Refusal> {
+        let quiet = edit.quiet();
         if is_watched() {
             return Err(Refusal::NotHere);
         }
@@ -150,7 +151,7 @@ impl Opening {
         let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
         let handle = Free::find(quiet).ok_or(Errno::ENFILE)?;
         let target = if wanted.has(flag::CREAT) {
-            find_or_plan(quiet, question, wanted)?
+            find_or_plan(edit, question, wanted)?
         } else {
             Target::There(find(quiet, question)?)
         };
@@ -319,7 +320,7 @@ pub fn find(_: Quiet, question: Question) -> Result<InodeId, Refusal> {
 }
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
-fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
+fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
     let known = question.known().filter(|_| !wanted.has(flag::EXCL));
     if let Some(Led::To(inode)) = known.filter(is_no_directory) {
         return Ok(Target::There(inode));
@@ -327,7 +328,7 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     question.lay_out();
     let mut at = question;
     loop {
-        let leaf = Leaf::of(quiet, at)?;
+        let leaf = Leaf::of(edit.quiet(), at)?;
         let name = match leaf.last {
             Last::Name(name) if !leaf.has_slash => name,
             // A slash at the end asks for a directory, and this makes files.
@@ -337,8 +338,8 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
             }
             Last::Nothing | Last::Here | Last::Above => return Err(Errno::EISDIR.into()),
         };
-        let Some(entry) = entry_of(quiet, leaf.parent, name)? else {
-            let new = NewFile::plan(quiet, at.who, leaf.parent, name, 0)?;
+        let Some(entry) = entry_of(edit, leaf.parent, name)? else {
+            let new = NewFile::plan(edit, at.who, leaf.parent, name, 0)?;
             return Ok(Target::New(new));
         };
         if wanted.has(flag::EXCL) {
