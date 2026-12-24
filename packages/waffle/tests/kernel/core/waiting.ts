@@ -202,6 +202,8 @@ const WAITS: ReadonlySet<string> = new Set(["wait", "wait_once", "wait_on"])
 const MASK = "runtime_proc.signal_mask"
 /** So many changes of the mask, or calls of others, are one turn of a program. */
 const A_TURN = 256
+/** No descriptor, process, clock or kind of anything has this number. */
+const UNKNOWN = 9999
 const FIRST_THREAD = 1
 /** SIGTSTP, which a program can hold back. The list for programs doesn't have it. */
 const STOP_FROM_KEYS = 20
@@ -765,8 +767,11 @@ const cases: Readonly<Record<string, Case>> = {
     const offered = await besideAlone(new Hand(false))
     for (const [name, call] of Object.entries(offered)) {
       if (name === MASK) continue
-      const [inTurn, after] = BUDGETS.map((budget) => call(budget).join())
-      f.equal(name, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
+      // Also when it finds at once that there is nothing to do.
+      for (const first of [0, UNKNOWN]) {
+        const [inTurn, after] = BUDGETS.map((budget) => call(budget, first).join())
+        f.equal(`${name} with ${first}`, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
+      }
     }
     const mask = offered[MASK]!
     const said = Array.from({ length: 2 * A_TURN }, () => mask(BUDGETS[0]).join())

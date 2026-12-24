@@ -42,6 +42,7 @@ pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) 
 /// Until a time of the clock, or for so long. `left` is where the rest goes when a signal ends it, or 0.
 #[inline(always)]
 fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
+    turns(0);
     // Both clocks of a page run together, so a time means the same for both.
     let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)? else {
         return None;
@@ -50,7 +51,6 @@ fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
     let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
         return Some(Err(Errno::EINVAL.into()));
     };
-    turns(0);
     let left = Span::of(left, TIME_BYTES)?.unless_at_zero();
     let begin = if is_absolute {
         -host::origin()
