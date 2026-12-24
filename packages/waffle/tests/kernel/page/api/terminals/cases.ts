@@ -55,6 +55,8 @@ const cases: readonly PageCase[] = [
     name: "10 MB that nobody reads wait in the program, and are whole later",
     right: ["still running", "whole", exited(0)],
     async got(place) {
+      // The system has started then, so the next program prints for all of the half second.
+      await place.runtime.run(GLASS, ["letters", "1"])
       const { screen, command } = begin(place, ["letters", `${10 * MB}`])
       const isOver = command.result.then(() => "over")
       const early = await Promise.race([isOver, sleep(500).then(() => "still running")])
