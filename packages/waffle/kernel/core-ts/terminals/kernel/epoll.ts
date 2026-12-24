@@ -112,7 +112,8 @@ export class Epolls implements FileType {
     while (watch <= MAX_WATCHES && words[watchAt(watch) + W.Epoll]) watch++
     if (watch > MAX_WATCHES) return -Errno.NOSPC
     const row = watchAt(watch)
-    words.fill(0, row + 1, row + W.WORDS)
+    // This notes them all, so what is written into them next is taken back too.
+    kernel.clear(row + 1, row + W.WORDS)
     words[row + W.File] = file
     words[row + W.Fd] = fd
     words[row + W.Events] = events

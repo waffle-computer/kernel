@@ -84,6 +84,46 @@ it removes an empty directory the caller cannot read, as `rmdir` would. Another 
 `EACCES` on a nonempty directory the caller cannot read, stops it partway and leaves what it had
 not reached yet.
 
+## Whole files from the page
+
+`runtime.filesystem` reads and writes whole files by their absolute paths:
+
+- `readFile` and `readText` answer `undefined` only when nothing has that name. For a directory they fail with
+  `EISDIR`. Earlier versions answered `undefined` there too.
+- `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it.
+- With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
+  with `EAGAIN`, and `remove` answers `false`. A file that the page may not write is `EACCES`, and a path below a file is
+  `ENOTDIR`.
+- `writeFileDurable` is done when the disk has the file. In memory, where nothing lasts, it fails before anything changes.
+- Every name has one spelling. A path with another one, such as an escape for a letter that UTF-8 can say, is `EINVAL`,
+  and nothing is made.
+- The page can change what belongs to the system, such as `/usr/bin`, but only at the place that the path names word for
+  word. Where a link is on the way or at the end, it can do what a program can, and otherwise fails with `EACCES` or
+  `EPERM`. The same goes for a second name (a hard link) that a program can have given a file of the system. So no program
+  can lead the page there with a link.
+
+### When `writeFile` is more than one change
+
+New contents of up to 256 KiB that are at least as long as the old ones replace them in one change. Everything else takes
+several changes, one after another:
+
+- a new file, which is there without contents first,
+- contents of more than 256 KiB,
+- contents that are shorter than the old ones.
+
+Between two of them:
+
+- Somebody who reads the file can see a mix of old and new contents, or a part.
+- What a program writes to the file can end up mixed with what the page writes. `ifContent` doesn't prevent that. It is
+  compared together with the first change, and the others follow without a look. `writeFile` still succeeds.
+- The disk can save the file as it is at that moment. When the tab closes or crashes then, the file stays like that.
+  So it does when `dispose()` ends a write that hangs for more than five seconds, and that call then fails.
+  `writeFileDurable` doesn't prevent it either: it only says when everything is saved.
+
+To replace a file at once, write the contents to a new name in the same directory and `move` that over the old name.
+Everybody then sees the old file or the new one. The new file has its own mode and owner, and other names of the old file
+keep the old contents.
+
 ## Replacing a file
 
 `rename` over an existing file replaces it atomically on every root, as POSIX `rename(2)` does. A
@@ -557,9 +597,10 @@ served, so their rings go with them.
 
 ## Unit tests without a browser
 
-`@waffle-os/runtime/testing/filesystem` runs the production kernel host and page client in the
-test process, joined by a `MessageChannel`, so Bun and Node unit tests get the same rooted
-filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
+`@waffle-os/runtime/testing/filesystem` runs the kernel's tables, its file store and the page's calls
+in the test process, so Bun and Node unit tests get the same rooted filesystems, handles, watches and
+errno codes as a runtime, with no browser or Worker. `root` and `reconcile` are
+[not built yet](status.md).
 
 ```ts
 import { Errno } from "@waffle-os/runtime"
@@ -572,11 +613,11 @@ await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // tru
 await fs.dispose()
 ```
 
-`root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts
-tmpfs at `/` with a 64 MiB budget you can change with `maxBytes`. `storage: "disk"` mounts diskfs
-over an in-memory disk, the format OPFS workspaces use, so `durability: "durable"`
-publications return receipts. `dispose()` tears the kernel down as `runtime.dispose()` does. The
-runtime and the kernel worker never import this module.
+`root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, keeps
+files in memory with a 64 MiB budget you can change with `maxBytes`. `storage: "disk"` keeps them in
+the format of saved workspaces, on a disk in memory, so `durability: "durable"` publications return
+receipts. `dispose()` ends it as `runtime.dispose()` ends a runtime. The runtime and its Workers never
+import this module.
 
 ## Synthetic `/etc` files
 

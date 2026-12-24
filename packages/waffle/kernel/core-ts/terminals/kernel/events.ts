@@ -24,7 +24,7 @@ export function claim(kernel: Kernel, base: number, size: number, count: number)
   const object = freeRow(kernel, base, size, count)
   if (object < 0) return object
   const row = base + object * size
-  kernel.words.fill(0, row + 1, row + size)
+  kernel.clear(row + 1, row + size)
   kernel.set(row, 1)
   return object
 }

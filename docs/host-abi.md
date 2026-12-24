@@ -4175,8 +4175,10 @@ Locks are scoped to the **open file description (OFD)**:
   before checking contention (matching Linux `flock(2)` even when `LOCK_NB` is set, so a failed
   nonblocking `LOCK_SH -> LOCK_EX` conversion returns `EAGAIN` without leaving `LOCK_SH` held and
   two blocking upgraders do not deadlock).
-- No read or write right is required on `fd`; regular files and directories are lockable. Pipes,
-  sockets, terminals and `/dev/null` return `EINVAL`.
+- No read or write right is required on `fd`, and every kind of open file can be locked, as on Linux:
+  files and directories, but also pipes, sockets, terminals and `/dev/null`. The two ends of a pipe
+  are one file, so a lock on one end conflicts with a lock on the other. A descriptor opened with
+  `O_PATH` returns `EBADF`.
 - Closing the last descriptor referencing an OFD, or exit/revocation of all sessions holding that
   OFD, releases the lock automatically and wakes queued waiters.
 - Lock metadata (active flocks, byte-range segments, queued waiters, and unsettled replies) is
