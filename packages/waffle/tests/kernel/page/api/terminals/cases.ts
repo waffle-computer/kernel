@@ -9,6 +9,8 @@ const CTRL_C = "\x03"
 const CTRL_D = "\x04"
 const [HUP, INT] = [1, 2]
 const MOST_TERMINALS = 32
+/** So much output waits in the kernel at most. */
+const QUEUE = 32_768
 const PROMPT = "$ "
 const SETTLE_LOOKS = 100
 const LOOK_MS = 20
@@ -96,19 +98,18 @@ const cases: readonly PageCase[] = [
   },
   {
     name: "Ctrl-C ends a program that prints without a pause, and the terminal is free again",
-    right: ["^C", signaled(INT), exited(0)],
+    right: [signaled(INT), exited(0), true],
     async got(place) {
       const { terminal, screen, command } = begin(place, ["forever"])
       for (let seen = 0; seen < 2 * MB;) seen += (await screen.reader.read()).value!.length
       type(terminal, CTRL_C)
-      await screen.until("^C")
+      const late = (await screen.until("^C")).length
       const exit = await exitOf(command)
-      const next = place.runtime.spawn(GLASS, ["sizes", "24"], { terminal })
+      const next = place.runtime.spawn(GLASS, ["keys"], { terminal })
       // The first one has left a full queue.
-      await screen.until("xyzabcdef")
-      terminal.resize(90, 24)
-      await screen.until("<24 by 90>")
-      return ["^C", exit, await exitOf(next)]
+      await screen.until("ready")
+      type(terminal, "q")
+      return [exit, await exitOf(next), late <= 2 * QUEUE]
     },
   },
   {
