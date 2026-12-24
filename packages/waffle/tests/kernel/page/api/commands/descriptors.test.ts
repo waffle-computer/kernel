@@ -84,6 +84,8 @@ test(
       spy.mockRestore()
       const answer = await second!.catch(String)
       if (!Bun.deepEquals(answer, [word, "exited"])) wrong.push([turns, answer])
+      // A page has one runtime at a time.
+      await runtime.dispose()
     }
     expect(wrong).toEqual([])
   },
