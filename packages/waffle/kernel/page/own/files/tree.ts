@@ -6,13 +6,16 @@ import {
   MountField,
   mountRow,
   newStat,
+  OpenFlag,
   ROOT_INO,
   StoreErrno,
   type StoreStat,
+  USER,
   volumesOf,
 } from "../../../core.ts"
 import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
-import { failure, type Found, isErrno, orMissing, ROOT, type Steps } from "./steps.ts"
+import { ROOT } from "./rights.ts"
+import { failure, type Found, isErrno, must, orMissing, type Steps } from "./steps.ts"
 
 const NEW_DIRECTORY = 0o755
 const TOP = "/"
@@ -25,6 +28,8 @@ interface Listed {
   readonly ino: number
   readonly type: number
 }
+/** Makes a change, and answers what it answers. */
+type Act = (work: () => number) => Promise<number>
 export interface Looked extends Found {
   /** Only of a directory. */
   readonly children?: ReadonlyMap<string, Found>
@@ -79,7 +84,8 @@ export class Tree {
       if (there?.type === FileType.DIR) return
       throw failure(there ? StoreErrno.NOTDIR : StoreErrno.NOENT, name)
     }
-    if ((await steps.look(name, false))?.uid === ROOT) await steps.giveAway(name)
+    const made = await steps.look(name, false)
+    if (made?.uid === ROOT) await steps.giveAway(name, made)
   }
 
   /** Nothing when there is no such file. */
@@ -199,7 +205,7 @@ export class Tree {
       const isSticky = (mode & Special.STICKY) !== 0
       const there = isSticky ? await steps.look(name, true) : undefined
       if (there && there.type !== FileType.DIR) throw failure(StoreErrno.NOTSUP, name)
-      await steps.step(name, () => files.chmod(ROOT_INO, name, mode))
+      must(await steps.changeFile(name, () => files.chmod(ROOT_INO, name, mode)), name)
     })
   }
   /** Makes the directory for the new name. */
@@ -209,7 +215,8 @@ export class Tree {
       const [old, name] = [toStore(from), toStore(to)]
       if (!(await steps.look(bare(old), false))) throw failure(StoreErrno.NOENT, old)
       await this.makeAll(above(name))
-      await steps.step(old, () => files.rename(ROOT_INO, old, ROOT_INO, name))
+      const rename = (): number => files.rename(ROOT_INO, old, ROOT_INO, name)
+      must(await steps.changeNames([old, name], rename), old)
     })
   }
 
@@ -226,17 +233,20 @@ export class Tree {
         return true
       }
       if (own !== name) throw failure(StoreErrno.NOTDIR, name)
-      const isGone = await orMissing(steps.step(own, () => files.unlink(ROOT_INO, own)))
-      return isGone !== undefined
+      const errno = await steps.changeNames([own], () => files.unlink(ROOT_INO, own))
+      if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, own)
+      return errno === 0
     })
   }
   private async removeDirectory(name: string, { row }: StoreStat): Promise<void> {
     const { files, steps } = this
+    const act: Act = (work) => steps.changeNames([name], work)
     // It fails with these names. That has to be known before the first file in it goes away.
     if (lastOf(name) === "." || lastOf(name) === "..")
-      await steps.step(name, () => files.rmdir(ROOT_INO, name))
-    if (name === TOP || this.hasMounts(row)) throw failure(StoreErrno.BUSY, name)
-    await this.removeAll(ROOT_INO, name)
+      must(await act(() => files.rmdir(ROOT_INO, name)), name)
+    const isInUse = await steps.attempt(() => Number(this.hasMounts(row)))
+    if (name === TOP || isInUse !== 0) throw failure(StoreErrno.BUSY, name)
+    await this.removeAll(ROOT_INO, name, act)
   }
   /** Whether another volume begins in a directory or below it. */
   private hasMounts(directory: number): boolean {
@@ -246,24 +256,35 @@ export class Tree {
     const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
     return roots.some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`))
   }
-  private async removeAll(from: number, name: string): Promise<void> {
-    const { files, steps } = this
-    const empty = (handle: number): Promise<void> => this.removeIn(handle, name)
+  /** `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. */
+  private async removeAll(from: number, name: string, act: Act): Promise<void> {
+    const { files } = this
     for (let tries = 0; ; tries++) {
-      const errno = await steps.attempt(() => files.rmdir(from, name))
+      const errno = await act(() => files.rmdir(from, name))
       if (errno === 0 || errno === -StoreErrno.NOENT) return
       // Somebody can have put something into it since it was emptied.
       if (errno !== -StoreErrno.NOTEMPTY || tries === TRIES) throw failure(-errno, name)
-      await orMissing(steps.usingDirectory(from, name, empty))
+      await this.empty(from, name, act)
     }
   }
-  private async removeIn(handle: number, name: string): Promise<void> {
+  private async empty(from: number, name: string, act: Act): Promise<void> {
     const { files, steps } = this
+    let user = USER
+    const handle = await act(() => {
+      user = files.uid
+      return files.open(from, name, OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW, 0)
+    })
+    if (handle === -StoreErrno.NOENT) return
+    await steps.using(must(handle, name), name, () => this.removeIn(handle, name, user))
+  }
+  private async removeIn(handle: number, name: string, user: number): Promise<void> {
+    const { files, steps } = this
+    const act: Act = (work) => steps.attempt(work, user)
     const row = files.inoOf(handle)
     for (const { name: child, type } of await this.listOpen(handle, name)) {
       const isDirectory = type === FileType.DIR
-      const errno = isDirectory ? 0 : await steps.attempt(() => files.unlink(row, child))
-      if (isDirectory || errno === -StoreErrno.ISDIR) await this.removeAll(row, child)
+      const errno = isDirectory ? 0 : await act(() => files.unlink(row, child))
+      if (isDirectory || errno === -StoreErrno.ISDIR) await this.removeAll(row, child, act)
       else if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, child)
     }
   }

@@ -12,8 +12,10 @@ import {
   isDirty,
   type KernelLayout,
   loseDisk,
+  ROOT_INO,
   Volumes,
 } from "../../../core.ts"
+import { MemoryFile } from "../../../../store/memory-file.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
@@ -105,6 +107,39 @@ test("nothing is written when the disk could not keep it", async () => {
     name: "DurableWriteError",
     cause: { name: "RangeError" },
   })
+  await runtime.dispose()
+})
+test("a link that leads into memory cannot be written durably", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  await filesystem.mkdirp("/work/memory")
+  files.actFor(0, 0)
+  await files.patient(() => new Volumes(files).mount("/work/memory"))
+  files.actFor(0, 0)
+  await files.patient(() => files.symlink("/work/memory/new", ROOT_INO, "/work/link"))
+  expect(await errnoOf(filesystem.writeFile("/work/link", "x", { durable: true }))).toBe(
+    Errno.ENOTSUP,
+  )
+  await filesystem.writeFile("/work/link", "x")
+  await runtime.dispose()
+})
+test("a full disk never says that something is saved", async () => {
+  const file = new MemoryFile()
+  const { runtime, filesystem } = await fileRuntime({ disk: Disk.CALM, file })
+  await filesystem.writeFileDurable("/work/first", "1")
+  file.isDiskFull = true
+  await expect(filesystem.writeFileDurable("/work/second", "2")).rejects.toMatchObject({
+    name: "DurableWriteError",
+    cause: { errno: Errno.ENOSPC },
+  })
+  expect(await errnoOf(filesystem.sync())).toBe(Errno.ENOSPC)
+  file.isDiskFull = false
+  await filesystem.writeFileDurable("/work/third", "3")
+  // What the next page finds when this one is gone now.
+  const crashed = new MemoryFile(file.crashed(() => false))
+  const next = await fileRuntime({ disk: Disk.CALM, file: crashed })
+  expect(await next.filesystem.readText("/work/first")).toBe("1")
+  expect(await next.filesystem.readText("/work/third")).toBe("3")
+  await next.runtime.dispose()
   await runtime.dispose()
 })
 test("files in memory have nothing to wait for, and are not durable", async () => {

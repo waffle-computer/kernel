@@ -111,7 +111,7 @@ export class Files extends SharedStore implements Handles {
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
-    if (this.isAsked(state)) return BLOCK
+    if (this.isAsked(state) || this.waiter === Waiter.OWN) return BLOCK
     Atomics.store(w, state, LoadState.NONE)
     return w[at + LoadField.ERRNO]!
   }
@@ -159,7 +159,7 @@ export class Files extends SharedStore implements Handles {
       asking.ticket[who] = this.askSync()
     }
     this.noteWait()
-    return this.reached(asking.ticket[who]!) ? this.syncResult() : BLOCK
+    return this.waiter !== Waiter.OWN && this.reached(asking.ticket[who]!) ? this.syncResult() : BLOCK
   }
   /** Another process has this slot now. */
   greet(slot: number): void {
@@ -181,7 +181,8 @@ export class Files extends SharedStore implements Handles {
   /**
    * Work of the Worker itself, or of the page. `work` is done again until it need not wait, neither for the disk nor, on
    * the page, for the lock. In between others run, so it says for whom it acts each time, and what it finds out is only
-   * right within one go. It looks by the clock: WebKit loses some wake-ups.
+   * right within one go. That is why it begins anew also when the disk answers at once. It looks by the clock: WebKit
+   * loses some wake-ups.
    */
   async patient(work: () => number): Promise<number> {
     // One at a time: all of them have the same row.

@@ -2,7 +2,8 @@
  * The page's own calls to the file store. Paths are those of the page, see `files/paths.ts`, and errors are `VfsErrnoError`.
  *
  * Reading and writing a file goes by its mode, as for the programs' user, but the page may also change what belongs to the
- * system. All other calls act as root. What the page makes belongs to the programs' user, so that programs can change it.
+ * system. All other calls act as root, but behind a link only as that user, see `files/rights.ts`. What the page makes
+ * belongs to the programs' user, so that programs can change it.
  */
 import type { Files } from "../../core.ts"
 import { Contents } from "./files/contents.ts"

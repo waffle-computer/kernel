@@ -1,7 +1,6 @@
 /** Whole files: reading and writing them, and changes that ask for the contents first. */
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
-import { BLOCK } from "../../../abi/calls.ts"
 import {
   type Files,
   FileType,
@@ -14,8 +13,9 @@ import {
   Time,
 } from "../../../core.ts"
 import { above, fromStore, toStore } from "./paths.ts"
+import { isSameFile, ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
-import { failure, isErrno, orMissing, ROOT, type Steps } from "./steps.ts"
+import { failure, isErrno, must, orMissing, type Steps } from "./steps.ts"
 import type { Tree } from "./tree.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. The store changes so much at once, or nothing. */
@@ -44,8 +44,7 @@ const IS_OTHER: ReadonlySet<number> = new Set([
 ])
 /** Whether it is the same file with the same contents. No other change of a volume has the same time. */
 const isSame = (one: StoreStat, other: StoreStat): boolean =>
-  one.volume === other.volume &&
-  one.ino === other.ino &&
+  isSameFile(one, other) &&
   one.size === other.size &&
   one.times[Time.CONTENTS] === other.times[Time.CONTENTS] &&
   one.times[Time.CONTENTS + 1] === other.times[Time.CONTENTS + 1]
@@ -141,7 +140,8 @@ export class Contents {
   /**
    * Creates a file with its directories, or gives the one that is there new contents. That one stays the same file with the
    * same mode and owner, as with `O_TRUNC` on Linux, but it keeps what it has when there is no room for the new contents. Up
-   * to `STEP` bytes change at once. With more, or when the file gets shorter, somebody who reads it can see a part.
+   * to `STEP` bytes change at once. More, or fewer than before, take several changes. Others can read or write in between, and
+   * a page that goes away there leaves a part.
    */
   write(path: string, bytes: Uint8Array, how: HowToWrite = {}): Promise<void> {
     return this.whole(async () => {
@@ -149,6 +149,7 @@ export class Contents {
       if (how.toDisk) await this.mustKeep(name)
       const { handle, isNew } = await this.openToWrite(name, how)
       await this.steps.using(handle, name, async () => {
+        if (how.toDisk) await this.mustKeepOpen(handle, name, isNew)
         if (isNew) await this.fill(handle, name, bytes)
         else await this.replace(handle, name, bytes)
       })
@@ -175,7 +176,8 @@ export class Contents {
   }
   /**
    * New contents that are shorter than those `seen`. The cut decides, so what somebody appends after it stays. A long file
-   * loses its pages in steps, and after the first one it is no longer as it was seen. There a write has to decide.
+   * loses its pages in steps, and after the first one it is no longer as it was seen. There a write has to decide. The other
+   * steps have no condition, so they can mix with what somebody writes over the start meanwhile.
    */
   private async shrink(
     handle: number,
@@ -188,7 +190,7 @@ export class Contents {
     const { length } = bytes
     if (seen.size <= STEP) {
       const cut = (): number => files.truncate(handle, length)
-      await steps.step(name, this.still(handle, seen, cut))
+      await this.change(handle, name, cut, seen)
       return this.writeRange(handle, name, bytes, 0, length)
     }
     if (length > 0) return this.replace(handle, name, bytes, seen)
@@ -225,7 +227,7 @@ export class Contents {
     const made = await this.steps.statOpen(handle, name)
     try {
       // Made in a directory of the system. A name that leads there leads on to the new file.
-      if (made.uid === ROOT) await this.steps.giveAway(name)
+      if (made.uid === ROOT) await this.steps.giveAway(name, made)
       await this.writeRange(handle, name, bytes, 0, bytes.length)
     } catch (error) {
       await this.takeBack(name, made)
@@ -233,13 +235,11 @@ export class Contents {
     }
   }
   private async takeBack(name: string, made: StoreStat): Promise<void> {
-    const { files } = this
-    const now = newStat()
-    await this.steps.attempt(() => {
-      const errno = files.stat(ROOT_INO, name, false, now)
-      const isIt = errno === 0 && now.ino === made.ino && now.volume === made.volume
-      return isIt ? files.unlink(ROOT_INO, name) : errno
-    })
+    const { files, steps } = this
+    await steps.inOneHold(
+      () => steps.rights.toTake(name, made),
+      () => files.unlink(ROOT_INO, name),
+    )
   }
   /** With `seen` only when the file is still that one, and then there have to be new contents. */
   private async replace(
@@ -282,26 +282,26 @@ export class Contents {
     for (let at = from; at < to; condition = undefined) {
       const part = bytes.subarray(at, Math.min(to, at + STEP))
       const write = (): number => files.write(handle, part, at)
-      at += await steps.step(name, this.still(handle, condition, write))
+      at += await this.change(handle, name, write, condition)
     }
   }
-  private still(handle: number, seen: StoreStat | undefined, change: () => number): () => number {
-    const { files } = this
-    return seen ? () => this.ifStill(seen, (now) => files.fstat(handle, now), change) : change
+  /** A change of an open file. With `seen` only when it is still as it was then. */
+  private async change(
+    handle: number,
+    name: string,
+    work: () => number,
+    seen?: StoreStat,
+  ): Promise<number> {
+    const { steps } = this
+    if (!seen) return steps.step(name, work)
+    return must(await steps.inOneHold(() => this.isStill(handle, seen), work), name)
   }
-  /**
-   * Makes a change of the store when a file is still as it was `seen`. Both happen while the page has the lock, so nobody can
-   * come between: the change finds that it has the lock already.
-   */
-  private ifStill(seen: StoreStat, look: (now: StoreStat) => number, change: () => number): number {
-    const { files } = this
+  /** For `inOneHold`: `ROOT`, or an errno when an open file is no longer as it was `seen`. */
+  private isStill(handle: number, seen: StoreStat): number {
     const now = newStat()
-    files.begin()
-    const errno = look(now)
-    // A long lookup takes the lock for itself, and gives it back at its end.
-    if (!files.lock.held()) return BLOCK
-    if (errno < 0) return files.abort(errno)
-    return isSame(seen, now) ? change() : files.abort(-StoreErrno.AGAIN)
+    const errno = this.files.fstat(handle, now)
+    if (errno < 0) return errno
+    return isSame(seen, now) ? ROOT : -StoreErrno.AGAIN
   }
   /** Takes the name of a file away when it has these contents. */
   removeIf(path: string, expected: Uint8Array): Promise<boolean> {
@@ -311,15 +311,17 @@ export class Contents {
       const there = await steps.look(name, false)
       if (there?.type !== FileType.FILE) return false
       const flags = OpenFlag.READ | OpenFlag.NOFOLLOW
-      const handle = await steps.attempt(() => files.open(ROOT_INO, name, flags, 0))
+      const handle = await steps.changeFile(name, () => files.open(ROOT_INO, name, flags, 0))
       if (IS_OTHER.has(-handle)) return false
       if (handle < 0) throw failure(-handle, name)
       return steps.using(handle, name, async () => {
         const seen = await this.seenWith(handle, name, expected)
         if (!seen) return false
-        const look = (now: StoreStat): number => files.stat(ROOT_INO, name, false, now)
-        const remove = (): number => files.unlink(ROOT_INO, name)
-        const errno = await steps.attempt(() => this.ifStill(seen, look, remove))
+        const look = (): number => {
+          const errno = this.isStill(handle, seen)
+          return errno < 0 ? errno : steps.rights.toTake(name, seen)
+        }
+        const errno = await steps.inOneHold(look, () => files.unlink(ROOT_INO, name))
         if (IS_OTHER.has(-errno)) return false
         if (errno < 0) throw failure(-errno, name)
         return true
@@ -336,6 +338,13 @@ export class Contents {
     const canBe = seen.type === FileType.FILE && seen.aux === 0 && seen.size === expected.length
     if (!canBe || this.files.paths.isComputed(seen.row)) return undefined
     return areEqual(await this.readAll(handle, name, seen.size), expected) ? seen : undefined
+  }
+  /** `ENOTSUP` for an open file that would be lost with the page. A link can lead there. */
+  private async mustKeepOpen(handle: number, name: string, isNew: boolean): Promise<void> {
+    const own = await this.steps.statOpen(handle, name)
+    if (this.saving.keeps(own.volume)) return
+    if (isNew) await this.takeBack(name, own)
+    throw failure(StoreErrno.NOTSUP, name)
   }
   /** `ENOTSUP` when what gets this name would be lost with the page. */
   private async mustKeep(name: string): Promise<void> {

@@ -1,0 +1,298 @@
+/** A program plants links where the page works, or changes the way while the page is at it. What belongs to the system stays as it is. */
+import { afterEach, expect, test } from "bun:test"
+import { LockTaken } from "../../../../../kernel/core-ts/files/src/shared/lock.ts"
+import { Errno } from "../../../../../vfs/errno.ts"
+import { type Files, newStat, OpenFlag, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import { errnoOf, fileRuntime, type FileRuntime } from "./file-runtime.ts"
+
+type Filesystem = FileRuntime["filesystem"]
+const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
+const GIT = "/usr/bin/git"
+const SYSTEM = ["/usr", "/usr/bin", GIT, "/usr/tree", "/usr/tree/deep", "/usr/tree/deep/file"]
+
+let made: FileRuntime | undefined
+afterEach(async () => {
+  const last = made
+  made = undefined
+  await last?.runtime.dispose()
+  expect(last?.open() ?? 0).toBe(0)
+})
+/** `others` acts as a program from here on. */
+async function start(): Promise<FileRuntime> {
+  made = await fileRuntime()
+  const { filesystem, files, others } = made
+  await filesystem.ready()
+  files.putNow(GIT, bytesOf("the real git"), 0o755)
+  files.putNow("/usr/tree/deep/file", bytesOf("the real file"), 0o600)
+  await filesystem.writeFile("/work/mine", "the page's")
+  others.actFor(USER, USER)
+  return made
+}
+/** All that the system has in `/usr`: names, owners, modes and contents. */
+async function system({ filesystem, files }: FileRuntime): Promise<unknown> {
+  const stat = newStat()
+  const rows = SYSTEM.map((path) => {
+    files.actFor(0, 0)
+    return [path, files.stat(ROOT_INO, path, false, stat), stat.uid, stat.mode, stat.size]
+  })
+  const contents = [await filesystem.readText(GIT), await filesystem.readText(SYSTEM.at(-1)!)]
+  const directories = await Promise.all(["/usr", "/usr/bin"].map((path) => filesystem.lookup(path)))
+  const names = directories.map((each) => each?.kind === "dir" && Array.from(each.children.keys()))
+  return { rows, contents, names, files: await filesystem.listFiles("/usr") }
+}
+/** The names of the links, and what they say. */
+const PLANTED = {
+  "/work/notes": GIT,
+  "/work/out": "/usr/bin",
+  "/work/tree": "/usr/tree",
+  "/work/new": "/usr/bin/new",
+} as const
+/** A name for the file itself. */
+const SECOND = "/work/second"
+const git = { ifContent: bytesOf("the real git") }
+
+const CASES: Readonly<Record<string, readonly [number, (files: Filesystem) => Promise<unknown>]>> =
+  {
+    "a file is written": [Errno.EACCES, (files) => files.writeFile("/work/notes", "x")],
+    "a file in a directory is written": [
+      Errno.EACCES,
+      (files) => files.writeFile("/work/out/git", "x"),
+    ],
+    "a file with a second name is written": [Errno.EACCES, (files) => files.writeFile(SECOND, "x")],
+    "a file with a second name is written if it is as expected": [
+      Errno.EACCES,
+      (files) => files.writeFile(SECOND, "x", git),
+    ],
+    "a file is written if it is as expected": [
+      Errno.EACCES,
+      (files) => files.writeFile("/work/out/git", "x", git),
+    ],
+    "a file is made": [Errno.EACCES, (files) => files.writeFile("/work/out/new", "x")],
+    "a file is made where nothing may be": [
+      Errno.EACCES,
+      (files) => files.writeFile("/work/out/new", "x", { exclusive: true }),
+    ],
+    "a file is made where the link leads": [
+      Errno.EACCES,
+      (files) => files.writeFile("/work/new", "x"),
+    ],
+    "a file is made above it": [Errno.EACCES, (files) => files.writeFile("/work/out/../new", "x")],
+    "a file is made with its directories": [
+      Errno.EACCES,
+      (files) => files.writeFile("/work/out/a/b", "x"),
+    ],
+    "directories are made": [Errno.EACCES, (files) => files.mkdirp("/work/out/a/b")],
+    "the mode of a file is changed": [Errno.EPERM, (files) => files.chmod("/work/notes", 0o777)],
+    "the mode of a file in a directory is changed": [
+      Errno.EPERM,
+      (files) => files.chmod("/work/out/git", 0o777),
+    ],
+    "the mode of a directory is changed": [Errno.EPERM, (files) => files.chmod("/work/out", 0o777)],
+    "the mode of a directory is changed from inside": [
+      Errno.EPERM,
+      (files) => files.chmod("/work/out/.", 0o777),
+    ],
+    "the mode of a file with a second name is changed": [
+      Errno.EPERM,
+      (files) => files.chmod(SECOND, 0o777),
+    ],
+    "something is moved there": [
+      Errno.EACCES,
+      (files) => files.move("/work/mine", "/work/out/git"),
+    ],
+    "something is moved into a new directory there": [
+      Errno.EACCES,
+      (files) => files.move("/work/mine", "/work/out/a/b"),
+    ],
+    "something is moved away": [Errno.EACCES, (files) => files.move("/work/out/git", "/work/got")],
+    "a file is removed": [Errno.EACCES, (files) => files.remove("/work/out/git")],
+    "a file is removed if it is as expected": [
+      Errno.EACCES,
+      (files) => files.remove("/work/out/git", git),
+    ],
+    "a directory with all that is in it is removed": [
+      Errno.EACCES,
+      (files) => files.remove("/work/tree/deep"),
+    ],
+  }
+for (const [what, [errno, call]] of Object.entries(CASES))
+  test(`${what}, and a program's link leads into the system`, async () => {
+    const all = await start()
+    const { filesystem, others } = all
+    for (const [name, target] of Object.entries(PLANTED))
+      expect(others.symlink(target, ROOT_INO, name)).toBe(0)
+    expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+    const before = await system(all)
+    expect(await errnoOf(call(filesystem))).toBe(errno)
+    expect(await system(all)).toEqual(before)
+    expect(await filesystem.readText("/work/mine")).toBe("the page's")
+  })
+
+test("behind a link the page may do what a program may", async () => {
+  const { filesystem, others } = await start()
+  await filesystem.mkdirp("/work/real/sub")
+  expect(others.symlink("real", ROOT_INO, "/work/link")).toBe(0)
+  await filesystem.writeFile("/work/link/new/file", "x")
+  await filesystem.chmod("/work/link/new/file", 0o600)
+  await filesystem.move("/work/mine", "/work/link/mine")
+  expect(await filesystem.remove("/work/link/sub")).toBe(true)
+  expect(await filesystem.remove("/work/link/mine", { ifContent: bytesOf("the page's") })).toBe(
+    true,
+  )
+  expect(await filesystem.listFiles("/work/real")).toEqual(["/work/real/new/file"])
+  // The link itself is only a name.
+  await filesystem.move("/work/link", "/work/other")
+  expect(await filesystem.remove("/work/other")).toBe(true)
+  expect(await filesystem.readText("/work/real/new/file")).toBe("x")
+})
+test("where a path says it word for word, the page changes the system", async () => {
+  const { filesystem, files, others } = await start()
+  expect(others.link(ROOT_INO, GIT, ROOT_INO, SECOND)).toBe(0)
+  await filesystem.writeFile("//usr/./bin/../bin//git", "the page's git")
+  expect(await filesystem.readText(GIT)).toBe("the page's git")
+  await filesystem.chmod(GIT, 0o700)
+  await filesystem.writeFile("/usr/bin/../lib/new", "x")
+  await filesystem.move("/usr/lib/new", "/usr/bin/new")
+  expect(await filesystem.remove("/usr/tree/")).toBe(true)
+  expect(await filesystem.remove("/usr/lib")).toBe(true)
+  expect(await filesystem.listFiles("/usr")).toEqual([GIT, "/usr/bin/new"])
+  const stat = newStat()
+  expect(files.stat(ROOT_INO, GIT, false, stat)).toBe(0)
+  expect([stat.uid, stat.mode]).toEqual([0, 0o700])
+})
+
+/** Runs `then` once, right after the first call of `name`. */
+function after<K extends "mkdir" | "open" | "rmdir">(
+  files: Files,
+  name: K,
+  then: () => void,
+): void {
+  const own: (...given: never[]) => number = files[name].bind(files)
+  Object.assign(files, {
+    [name]: (...given: never[]): number => {
+      const answer = own(...given)
+      Object.assign(files, { [name]: own })
+      then()
+      return answer
+    },
+  })
+}
+/** What a program does with a directory of its own that the page works in. */
+function swap(others: Files, name: string, target: string): void {
+  expect(others.rename(ROOT_INO, name, ROOT_INO, "/work/old")).toBe(0)
+  expect(others.symlink(target, ROOT_INO, name)).toBe(0)
+}
+/** One of the system, in a directory that programs may change. */
+function rooted(files: Files): string {
+  files.actFor(0, 0)
+  expect(files.mkdir(ROOT_INO, "/work/rooted", 0o755)).toBe(0)
+  return "/work/rooted"
+}
+test("a new file is given away only as long as it has its name", async () => {
+  const all = await start()
+  const { filesystem, files, others } = all
+  const directory = rooted(files)
+  const before = await system(all)
+  const { open } = files
+  // The first try is a program's, and is refused.
+  after(files, "open", () => after(files, "open", () => swap(others, directory, "/usr/bin")))
+  expect(await errnoOf(filesystem.writeFile(`${directory}/git`, "x"))).toBe(Errno.ENOENT)
+  Object.assign(files, { open })
+  expect(await system(all)).toEqual(before)
+})
+test("a new directory is given away only as long as it has its name", async () => {
+  const all = await start()
+  const { filesystem, files, others } = all
+  const directory = rooted(files)
+  const before = await system(all)
+  after(files, "mkdir", () => after(files, "mkdir", () => swap(others, directory, "/usr")))
+  expect(await errnoOf(filesystem.mkdirp(`${directory}/bin`))).toBe(Errno.EPERM)
+  expect(await system(all)).toEqual(before)
+})
+test("a directory that becomes a link while the page removes it stays", async () => {
+  const all = await start()
+  const { filesystem, files, others } = all
+  await filesystem.writeFile("/work/a/tree/file", "x")
+  const before = await system(all)
+  after(files, "rmdir", () => swap(others, "/work/a", "/usr"))
+  expect(await errnoOf(filesystem.remove("/work/a/tree"))).toBe(Errno.EACCES)
+  expect(await system(all)).toEqual(before)
+})
+test("what has the name of a new file by now is not taken back", async () => {
+  const { filesystem, files, others } = await start()
+  const write = files.write.bind(files)
+  files.write = () => {
+    files.write = write
+    expect(others.rename(ROOT_INO, "/work/new", ROOT_INO, "/work/old")).toBe(0)
+    others.putNow("/work/new", bytesOf("the program's"))
+    return -StoreErrno.NOSPC
+  }
+  expect(await errnoOf(filesystem.writeFile("/work/new", "x"))).toBe(Errno.ENOSPC)
+  expect(await filesystem.readText("/work/new")).toBe("the program's")
+})
+
+type Call = (...given: never[]) => number
+/** Calls `look` before every call of `name`, and answers how to end that. */
+function before(
+  files: Files,
+  name: keyof Files,
+  look: (given: readonly unknown[]) => void,
+): () => void {
+  const own = files[name] as Call
+  Object.assign(files, {
+    [name]: (...given: never[]): number => {
+      look(given)
+      return own.apply(files, given)
+    },
+  })
+  return () => void Object.assign(files, { [name]: own })
+}
+test("the look at a path and the change that rests on it are one hold of the lock", async () => {
+  const { filesystem, files } = await start()
+  const loose = new Set<string>()
+  const seen = new Set<string>()
+  const CHANGES = OpenFlag.WRITE | OpenFlag.CREAT
+  const names = ["chmod", "chown", "mkdir", "open", "rename", "rmdir", "unlink"] as const
+  for (const name of names)
+    before(files, name, ([directory, , flags]) => {
+      const isRead = name === "open" && (Number(flags) & CHANGES) === 0
+      if (files.uid !== 0 || directory !== ROOT_INO || isRead) return
+      seen.add(name)
+      if (!files.lock.held()) loose.add(name)
+    })
+  await filesystem.writeFile("/usr/lib/new", "x")
+  await filesystem.writeFile(GIT, "x")
+  await filesystem.chmod(GIT, 0o700)
+  await filesystem.move("/usr/lib/new", "/usr/bin/new")
+  await filesystem.remove("/usr/bin/new")
+  await filesystem.remove(GIT, { ifContent: bytesOf("x") })
+  await filesystem.remove("/usr/tree")
+  expect(Array.from(seen).toSorted()).toEqual(Array.from(names))
+  expect(Array.from(loose)).toEqual([])
+})
+for (const [old, next] of [
+  ["one", "two and more"],
+  ["longer", "short"],
+] as const)
+  test(`contents are compared and changed in one hold of the lock: ${old}, ${next}`, async () => {
+    const { filesystem, files } = await start()
+    await filesystem.writeFile("/work/file", old)
+    const held: boolean[] = []
+    const ends = (["truncate", "write"] as const).map((name) =>
+      before(files, name, () => held.push(files.lock.held())),
+    )
+    await filesystem.writeFile("/work/file", next, { ifContent: bytesOf(old) })
+    for (const end of ends) end()
+    expect(held[0]).toBe(true)
+    expect(await filesystem.readText("/work/file")).toBe(next)
+  })
+test("a directory is removed also when names change while the page looks for mounts in it", async () => {
+  const { filesystem, files } = await start()
+  await filesystem.writeFile("/work/tree/file", "x")
+  const pathOf = files.pathOf.bind(files)
+  files.pathOf = () => {
+    files.pathOf = pathOf
+    throw new LockTaken("a program has it")
+  }
+  expect(await filesystem.remove("/work/tree")).toBe(true)
+})

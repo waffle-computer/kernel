@@ -34,6 +34,15 @@ export function above(name: string): string {
   const path = bare(name)
   return bare(path.slice(0, path.lastIndexOf("/") + 1))
 }
+/** The path without `.`, `..` and slashes that say nothing. Without links on the way it leads to the same place. */
+export function straight(name: string): string {
+  const parts: string[] = []
+  for (const part of name.split("/")) {
+    if (part === "..") parts.pop()
+    else if (part !== "" && part !== ".") parts.push(part)
+  }
+  return `/${parts.join("/")}`
+}
 export const lastOf = (name: string): string => {
   const path = bare(name)
   return path.slice(path.lastIndexOf("/") + 1)

@@ -18,6 +18,7 @@ import {
   PAGE_OWNER,
   SharedStore,
 } from "../../../core.ts"
+import { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -34,6 +35,8 @@ export type Disk = (typeof Disk)[keyof typeof Disk]
 
 export interface Wanted {
   readonly disk?: Disk
+  /** What the disk is kept in, when the test looks at it. */
+  readonly file?: MemoryFile
   readonly pages?: number
   readonly options?: RuntimeOptions
   /** The contents of `/bin/tool`, a program of the system image. */
@@ -60,6 +63,7 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
 }
 export async function fileRuntime({
   disk = Disk.NONE,
+  file,
   pages = SIZES.pages,
   options = {},
   tool,
@@ -67,7 +71,7 @@ export async function fileRuntime({
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
-  else new NearDisk(memory, at, disk === Disk.FORGETFUL)
+  else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = kernel.mutex.mayPark = false

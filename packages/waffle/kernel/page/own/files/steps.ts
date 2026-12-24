@@ -4,6 +4,7 @@
  * would open it a second time, and nobody would know the first one any more. Open, use and close are steps of their own.
  */
 import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
+import { BLOCK } from "../../../abi/calls.ts"
 import {
   type Files,
   FileType,
@@ -14,10 +15,9 @@ import {
   type StoreStat,
   USER,
 } from "../../../core.ts"
-import { above, fromStore } from "./paths.ts"
+import { fromStore } from "./paths.ts"
+import { Rights, ROOT } from "./rights.ts"
 
-/** Whom a step acts for. */
-export const ROOT = 0
 /** The runtime ends without calls that take longer than this. Only a disk that no longer answers does that. */
 const LAST_CALLS_MS = 5_000
 
@@ -49,6 +49,11 @@ export function failure(errno: number, name: string): VfsErrnoError {
   const [code, words] = FAILURES.get(errno) ?? [Errno.EIO, `Unknown error ${errno} of the store`]
   return new VfsErrnoError(code, `${words}: ${fromStore(name)}`)
 }
+/** What a step has answered, unless that is an errno. */
+export function must(result: number, name: string): number {
+  if (result < 0) throw failure(-result, name)
+  return result
+}
 export const isErrno = (error: unknown, ...codes: readonly number[]): error is VfsErrnoError =>
   isVfsErrnoError(error) && codes.includes(error.errno)
 /** Nothing instead of "there is no such file". */
@@ -73,7 +78,11 @@ export class Steps {
   private isOver = false
   private isCut = false
 
-  constructor(readonly files: Files) {}
+  readonly rights: Rights
+
+  constructor(readonly files: Files) {
+    this.rights = new Rights(files)
+  }
 
   /** A call of the page, which the end of the runtime waits for. */
   async admit<T>(call: () => Promise<T>): Promise<T> {
@@ -109,11 +118,38 @@ export class Steps {
   }
   /** The same, but an errno is thrown. `name` says what it was about. */
   async step(name: string, work: () => number, user = ROOT): Promise<number> {
-    const result = await this.attempt(work, user)
-    if (result < 0) throw failure(-result, name)
-    return result
+    return must(await this.attempt(work, user), name)
   }
 
+  /**
+   * Looks and then changes something, all in one hold of the lock, so nobody can come between. `look` answers whom `change`
+   * acts for, or an errno when there is nothing to do. `change` finds that this Worker has the lock already.
+   */
+  inOneHold(look: () => number, change: () => number): Promise<number> {
+    const { files } = this
+    return this.attempt(() => {
+      files.begin()
+      try {
+        const user = look()
+        // A long lookup takes the lock for itself, and gives it back at its end.
+        if (!files.lock.held()) return BLOCK
+        if (user < 0) return user
+        files.actFor(user, user)
+        return change()
+      } finally {
+        if (files.lock.held()) files.abort(0)
+      }
+    })
+  }
+
+  /** Changes names, and not what they stand for. */
+  changeNames(names: readonly string[], change: () => number): Promise<number> {
+    return this.inOneHold(() => this.rights.at(names), change)
+  }
+  /** Changes the file that has this name. */
+  changeFile(name: string, change: () => number): Promise<number> {
+    return this.inOneHold(() => this.rights.toChange(name), change)
+  }
   /**
    * Acts as the programs' user, so modes count. Only what belongs to the system is the page's all the same, as it is its
    * owner. For a new name, that is said of its directory.
@@ -122,13 +158,12 @@ export class Steps {
     const result = await this.attempt(work, USER)
     if (result >= 0) return result
     if (result !== -StoreErrno.ACCES) throw failure(-result, name)
-    const thing = (await this.look(name, true)) ?? (await this.look(above(name), true))
-    if (thing?.uid !== ROOT) throw failure(-result, name)
-    return this.step(name, work)
+    return must(await this.inOneHold(() => this.rights.asOwner(name), work), name)
   }
-  /** What root has made for the page belongs to the programs' user from now on. */
-  async giveAway(name: string): Promise<void> {
-    await this.step(name, () => this.files.chown(ROOT_INO, name, USER, USER))
+  /** What root has made for the page belongs to the programs' user from now on, if it still has this name. */
+  async giveAway(name: string, made: StoreStat): Promise<void> {
+    const chown = (): number => this.files.chown(ROOT_INO, name, USER, USER)
+    must(await this.inOneHold(() => this.rights.toTake(name, made), chown), name)
   }
 
   async statOpen(handle: number, name: string): Promise<StoreStat> {
