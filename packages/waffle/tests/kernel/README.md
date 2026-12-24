@@ -94,7 +94,7 @@ While the kernel's core exists in TypeScript and in Rust, two suites try both. `
 
 `p.call` takes the name of any import in `kernel/lane/shapes.ts` and its arguments. Texts and results get their place in the program's memory by themselves. What only the host asks for is on `p.kernel`.
 
-Each case runs as it is, with a shared memory and with a disk. Both answers must be the same, and so must the program's memory, all tables, what is in the pipes and who was woken. Then the Worker ends at each step of the call, in both versions, and another Worker clears up. Rust may leave only tables that TypeScript can leave too. `isLost` is for the end of a process: there the other Worker ends all programs of the lost one.
+Each case runs as it is, with a shared memory and with a disk. Both answers must be the same, and so must the program's memory, all tables, what is in the pipes and who was woken. Then, but for the program with a shared memory, the Worker ends at each step of the call, in both versions, and another Worker clears up. Rust may leave only tables that TypeScript can leave too. `isLost` is for the end of a process: there the other Worker ends all programs of the lost one.
 
 ```sh
 bun scripts/build-kernel.ts /tmp/core                                           # the Rust modules, as they are and for tests

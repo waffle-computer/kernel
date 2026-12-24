@@ -52,8 +52,8 @@ Workers, making instances and memories, suspending a program, timers, the disk a
   `packages/waffle/tooling/kernel-tables.ts` writes them down for Rust, and `bun run check:kernel-tables` fails when the two
   differ. Both sides also carry a checksum of the list, so a module for other tables does not start.
 - **One core in the end.** The two versions exist side by side only while calls move over. A call that Rust does not have
-  yet goes on in TypeScript, on the same tables and under the same lock. The suite `compare` makes each call on both, stops
-  both at every step, and compares all tables.
+  yet goes on in TypeScript, on the same tables and under the same lock. The suite `compare` makes each call on both and
+  compares all tables. For programs with a memory of their own it also stops both at every step.
 
 ### How it is built and loaded
 
