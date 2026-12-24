@@ -63,33 +63,33 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   const data = nearlyFull()
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
+  const file = {
+    isLost: false,
+    read: data.read.bind(data),
+    write: data.write.bind(data),
+    flush: data.flush.bind(data),
+    getSize: data.getSize.bind(data),
+    truncate: data.truncate.bind(data),
+    close: () => {},
+    isCurrent: async () => true,
+    reopen: async () => true,
+  }
+  const disk = openVolume(memory, at, DISK, file)
+  disk.loader.names(ROOT_INO)
   const store = new SharedStore(memory, at, 1)
   const { w } = store
   const seen: Seen = { lastFlushes: 0, lastQuestions: 0, asked: 0 }
   const isGivenUp = (): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO
-  const flush = (): void => {
+  file.flush = () => {
     data.flush()
     if (!isGivenUp()) return
     seen.lastFlushes++
     duringLastFlush?.(store)
   }
-  const isCurrent = async (): Promise<boolean> => {
+  file.isCurrent = async () => {
     if (isGivenUp()) seen.lastQuestions++
     return true
   }
-  const file = {
-    isLost: false,
-    read: data.read.bind(data),
-    write: data.write.bind(data),
-    flush,
-    getSize: data.getSize.bind(data),
-    truncate: data.truncate.bind(data),
-    close: () => {},
-    isCurrent,
-    reopen: async () => true,
-  }
-  const disk = openVolume(memory, at, DISK, file)
-  disk.loader.names(ROOT_INO)
   // Whoever asks the disk Worker for room waits until the file is back. Here that counts as not written.
   store.onSync = () => {
     seen.asked++
