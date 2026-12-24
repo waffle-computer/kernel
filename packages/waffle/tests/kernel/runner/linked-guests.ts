@@ -1,4 +1,4 @@
-/** C programs with libraries that are joined to them when they are loaded, as `ld.so` does it on Linux. */
+/** C programs whose libraries are joined to them, as `ld.so` does it on Linux. */
 import { basename, join } from "node:path"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
 import { CONSTRUCTORS, describeProgram, RESERVE } from "./linked-members.ts"
@@ -46,7 +46,7 @@ export function wantedBy(libraries: readonly Library[]): string[] {
   }
   return Array.from(wanted, (name) => `-Wl,--export=${name}`).concat("-Wl,--export-table")
 }
-/** One program of a prepared one and its libraries, which nobody prepares. */
+/** One program of a core and its libraries. It is prepared like any other afterwards, so the libraries' loops are checked too. */
 export const linked = (core: Uint8Array, libraries: readonly Library[]): Uint8Array<ArrayBuffer> =>
   mergeLinked(
     describeProgram(

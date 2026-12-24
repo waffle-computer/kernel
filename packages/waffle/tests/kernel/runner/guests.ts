@@ -12,7 +12,6 @@ import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { loadWafflify } from "../../../interrupt/wafflify-prepare.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../../scripts/fixture-sysroot.ts"
 import { buildLibrary, libraryName, linked, wantedBy } from "./linked-guests.ts"
-import { buildMember, isMember } from "./member-guests.ts"
 import { fetchedSource, PACKAGE, type Remote } from "./places.ts"
 
 /** A C program for a test. */
@@ -25,7 +24,7 @@ export interface Guest {
   readonly source: string | Remote
   /** More files that belong to it. */
   readonly support?: readonly string[]
-  /** Libraries that are joined to it when it is loaded. */
+  /** Libraries that become one module with it. */
   readonly libraries?: readonly string[]
   readonly flags?: readonly string[]
   /** When its source includes the headers for threads and yet has none, or the other way round. */
@@ -96,11 +95,6 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
   return onAll(guests, async (guest) => {
     const source = await placeOf(guest)
     const text = await Bun.file(source).text()
-    if (isMember(text)) {
-      const clang = [join(sdk, "bin/clang"), `--target=${PLAIN}`]
-      await buildMember(source, clang, join(out, `${guest.name}.wasm`), compile)
-      return { guest, receipt: undefined }
-    }
     const target = (guest.isThreaded ?? isThreaded(text)) ? THREADS : PLAIN
     const isOther = guest.sysroot !== undefined && target === PLAIN
     const sysroot = isOther ? join(guest.sysroot, target) : await sysrootFor(target)
@@ -128,17 +122,13 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
         ["-o", raw],
       ),
     )
-    const made = await Bun.file(raw).bytes()
+    const core = await Bun.file(raw).bytes()
+    const made = libraries.length > 0 ? linked(core, libraries) : core
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
     const { bytes, receipt } = guest.isUnprepared
       ? { bytes: made, receipt: undefined }
       : await prepare(made, profile)
-    const file = join(out, `${guest.name}.wasm`)
-    if (libraries.length > 0) {
-      await Bun.write(file, linked(bytes, libraries))
-      return { guest, receipt: undefined }
-    }
-    await Bun.write(file, bytes)
+    await Bun.write(join(out, `${guest.name}.wasm`), bytes)
     return { guest, receipt }
   })
 }
