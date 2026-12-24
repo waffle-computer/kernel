@@ -339,6 +339,8 @@ export class SharedDisk {
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     while (this.held.count > HELD_MOST && this.flushAgain());
+    // Nobody needs room before the file is back, and whoever closes it should not wait for more flushes.
+    if (!this.space.mayGrow) return this.letNobodyAdd()
     if (!this.isRefusing) return
     // Before anybody is refused, a tree gives back all of the log that is older.
     if (needsRoom && !this.hurryTree()) return
@@ -407,6 +409,7 @@ export class SharedDisk {
       // Before any of these pages can be changed again: programs may fill all pages before the next commit, and what
       // they were told is written must fit on the disk. With less room than that, calls that add something fail from now on.
       this.refuse(this.makeSure())
+      this.letNobodyAdd()
     } catch (error) {
       if (error instanceof NotWritten) this.refuse(error.errno)
       throw error
@@ -462,7 +465,7 @@ export class SharedDisk {
   /** Room for that and for more log. 0, or why not. */
   private makeSure(): number {
     const { space, promised } = this
-    // With the file closed nothing is written. Once it is back, the next save sees to it.
+    // The last save leaves that to the first one after the file is back.
     if (!space.mayGrow && !space.hasRoom(promised)) return this.w[Head.FULL]!
     return space.ensure(promised)
   }
@@ -489,6 +492,19 @@ export class SharedDisk {
     const canAsk = errno === Errno.NOSPC && this.isWaitingForRoom
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - (canAsk ? 1 : 0)
     Atomics.store(w, Head.FULL, errno)
+  }
+
+  /**
+   * The file does not grow in its last save, so there can be less room afterwards than programs could still fill. From then
+   * on they have to ask, and wait until the file is back. If they just went on, more could be waiting for the disk than it
+   * has room for, and then nothing could be saved any more, not even that a file is gone.
+   */
+  private letNobodyAdd(): void {
+    const { w, space } = this
+    if (space.mayGrow || this.isRefusing || w[Head.FAILED] !== 0 || space.hasRoom(this.promised))
+      return
+    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - 1
+    Atomics.store(w, Head.FULL, Errno.NOSPC)
   }
 
   private planRetry(): void {
