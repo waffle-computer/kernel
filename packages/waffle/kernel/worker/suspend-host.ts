@@ -444,7 +444,7 @@ export class SuspendHost extends Host {
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
     this.resumed()
-    void this.launchLater(p, program, this.image.bytesOf(program.id))
+    void this.launchLater(p, program)
     return undefined
   }
   protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
@@ -457,17 +457,32 @@ export class SuspendHost extends Host {
       await this.pause(p)
       bytes = file.readAll(p.slot)
     }
+    let lent = typeof bytes === "number" ? undefined : file.lend()
+    file.forget()
     this.kernel.closeProgram(p.slot)
-    await this.launchLater(p, program, bytes)
+    const load = (): void => {
+      if (lent) this.loadFile(program, lent)
+      lent = undefined
+    }
+    if (lent) await this.compiledLater(p, program, load)
+    // Another process may have brought the same program meanwhile.
+    lent?.back()
+    this.launchCompiled(p, program)
   }
-  /** Start `p` once `program` is compiled from these bytes, or can't be. An errno says why they are not there. */
-  private async launchLater(p: Task, program: Program, bytes: Uint8Array | number): Promise<void> {
-    const isMissing = (): boolean => !program.toRun.module && !program.failure
-    while (typeof bytes !== "number" && isMissing() && !this.calls.gone(p)) {
-      this.load(program, bytes)
+  private async launchLater(p: Task, program: Program): Promise<void> {
+    await this.compiledLater(p, program, () => this.load(program, this.image.bytesOf(program.id)))
+    this.launchCompiled(p, program)
+  }
+  /** Until `program` is compiled, or can't be, or `p` is gone. `load` begins that, if it still has the bytes. */
+  private async compiledLater(p: Task, program: Program, load: () => void): Promise<void> {
+    while (!program.toRun.module && !program.failure && !this.calls.gone(p)) {
+      if (!program.work) load()
+      if (!program.work) return
       this.waitFor(p, program)
       await this.pause(p)
     }
+  }
+  private launchCompiled(p: Task, program: Program): void {
     const image = this.startCompiled(p, program)
     if (image) this.enter(image)
     else this.suspended()
