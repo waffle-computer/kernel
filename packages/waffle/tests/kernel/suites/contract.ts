@@ -9,9 +9,7 @@ import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runn
 import type { TestRun } from "../runner/test-run.ts"
 
 const tryHere = (part: Part): ReturnType<typeof tryPart> =>
-  seesAllStores(part)
-    ? withStoresChecked(() => tryPart(part, coreFile))
-    : tryPart(part, coreFile)
+  seesAllStores(part) ? withStoresChecked(() => tryPart(part, coreFile)) : tryPart(part, coreFile)
 
 async function contract(run: TestRun): Promise<void> {
   const chosen = run.choose(shareOf(run, ALL_PARTS))
