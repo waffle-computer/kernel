@@ -7,7 +7,7 @@ use super::screen::visible;
 use super::sessions::{
     self, NOBODY, Size, WhenDeaf, in_foreground, may_set_foreground, own, resize, set_foreground,
 };
-use crate::calls::{Caller, begin};
+use crate::calls::{Caller, begin, is_stored};
 use crate::held::{Step, opened};
 use crate::waits::wait_in;
 use abi::layout::{Errno, FileKind, FlowCall, Flush, Master, ioctl as request, termios};
@@ -27,11 +27,14 @@ const WORD: u32 = 4;
 pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        if me.thread.uses().is(None) && me.descriptor(fd).is_none() {
+            return Err(Errno::EBADF.into());
+        }
         let file = opened(me, fd, Step(how))?;
         let is_master = match file.row().kind().get() {
             Some(FileKind::Master) => true,
             Some(FileKind::Tty) => false,
-            _ => return Err(Refusal::NotHere.into()),
+            kind => return Err(of_no_terminal(kind, asked)),
         };
         can_signal(locked, file, asked == request::TIOCNOTTY)?;
         let terminal = file.row().terminal().get();
@@ -55,6 +58,16 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
         }
     })
     .into()
+}
+/// What `isatty` hears about files and pipes. How many bytes can be read, and what sockets are asked, is for TypeScript.
+#[inline(always)]
+fn of_no_terminal(kind: Option<FileKind>, asked: u32) -> Stop {
+    let is_plain =
+        is_stored(kind) || matches!(kind, Some(FileKind::PipeRead | FileKind::PipeWrite));
+    if is_plain && asked != request::FIONREAD {
+        return Errno::ENOTTY.into();
+    }
+    Refusal::NotHere.into()
 }
 #[derive(Clone, Copy)]
 struct Control<'held> {
