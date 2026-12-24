@@ -254,9 +254,10 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const [sought, sized] = [opened("/open/file"), opened("/open/sized", Open.CREAT, READ_WRITE)]
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
-    "stat, a relative name": stat("open/file"),
+    // The program works in `/open`.
+    "stat, a relative name": stat("file"),
     // Another thread could go to another directory meanwhile, so the file is looked for under the lock.
-    "stat, a relative name with two threads": stat("open/file", threaded),
+    "stat, a relative name with two threads": stat("file", threaded),
     fstat: { calls: [program.call("fd_filestat_ext", file, out, STAT_BYTES)] },
     access: { calls: [program.call("path_access", AT_CWD, ...here, 0, FOLLOW)] },
     chmod: { calls: [program.call("path_filestat_set_mode", AT_CWD, ...here, FOLLOW, MODE)] },
