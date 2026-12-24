@@ -353,6 +353,25 @@ const cases: Readonly<Record<string, Case>> = {
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
     f.isWhole(h)
   },
+  // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
+  "a quiet change of the mask runs no handler, and the next call does"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    const handled = handles(h, program, RAN)
+    const signal = 1n << BigInt(Signal.INT - 1)
+    const change = (what: string, how: number, runs: number): void => {
+      f.equal(what, program.mask(how, signal), 0)
+      f.equal(`handlers that ran after ${what}`, handled(), runs)
+    }
+    change("a mask that holds it back", MaskChange.Block, 0)
+    send(h)
+    change("the same mask once more", MaskChange.Block, 0)
+    change("a quiet mask that lets it in", MaskChange.Unblock | NO_DISPATCH, 0)
+    writes(f, program, 1, OLD)
+    f.equal("handlers that ran after the write", handled(), 1)
+    f.isWhole(h)
+  },
   // Whoever adds a call adds nothing here.
   async "every call that Rust has asks for handlers when it is over"(f) {
     const h = new Hand(false)
