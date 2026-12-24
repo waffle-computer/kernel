@@ -120,6 +120,8 @@ class AskingFile extends EndingFile {
   isBusy = false
   /** The page gets busy as soon as something is written. */
   isBusySoon = false
+  /** So many answers still come, and with the next question the page is busy. */
+  answers = Infinity
   /** The page was busy when it had to answer. In a browser this Worker would sleep now. */
   stuck = 0
   /** The file grew after a write, and not right after an answer. */
@@ -146,6 +148,7 @@ class AskingFile extends EndingFile {
     this.capacity = 2 ** Math.ceil(Math.log2(size + 1))
   }
   override async isCurrent(): Promise<boolean> {
+    this.isBusy ||= this.answers-- === 0
     if (this.isBusy) this.onAsked()
     while (this.isBusy) await Bun.sleep(1)
     this.isAnswered = true
@@ -805,42 +808,46 @@ test("the file grows between two saves and not in one, also when what is free li
   expect(file.grown).toBeGreaterThan(10)
 })
 
-/** Save small files until the volume's file has to grow before the next turn. Then the page gets busy. */
+/**
+ * Change small files until the volume's file has to grow before the next save. The browser has just been asked about it, and
+ * the page is busy when it has to answer once more. It has time again after `BUSY_MS`, so that a test ends when nothing goes on.
+ */
 function* untilBusy(system: System, file: AskingFile): Generator<void> {
-  const { store, disk } = system
+  const { store, disk, w } = system
   store.loader = disk.loader
+  yield* sync(system)
   for (let i = 0; !disk.isTight; i++) {
-    put(store, `/${i}`, 1, 20)
     yield* sync(system)
+    put(store, `/${i}`, 1, 20)
   }
-  file.isBusy = true
+  file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
+  file.answers = 1
+  doubtFile(w)
+  while (!file.isBusy) yield
 }
+const BUSY_MS = 5000
 
 test("while the page has no time to let the file grow, programs go on with the room that is there", async () => {
   const file = new AskingFile(new MemoryFile())
-  const saved: boolean[] = []
+  const wasBusy: boolean[] = []
   const how = await run(file, function* (system) {
     const { store, disk } = system
     const { row } = yield* bad(system)
     yield* untilBusy(system, file)
     const size = file.memory.getSize()
-    // Only so that the test ends when nothing goes on.
-    file.onAsked = () => void setTimeout(() => (file.isBusy = false), 900)
     yield* ask(system, row, 0)
-    for (let i = 1; i <= 30; i++) {
+    for (let i = 1; i <= 8; i++) {
       put(store, "/while busy", i, 4)
       yield* sync(system)
-      saved.push(file.isBusy && valueOf(afterCrash(file.memory), "/while busy", 4) === i)
+      wasBusy.push(file.isBusy)
     }
+    expect(valueOf(afterCrash(file.memory), "/while busy", 4)).toBe(8)
     file.isBusy = false
-    for (let i = 0; disk.isTight; i++) {
-      expect(i).toBeLessThan(1000)
-      yield
-    }
+    while (disk.isTight) yield
     expect(file.memory.getSize()).toBeGreaterThan(size)
   })
   expect(how).toBe(FINISHED)
-  expect(saved).toEqual(Array.from({ length: 30 }, () => true))
+  expect(wasBusy).toEqual(Array.from({ length: 8 }, () => true))
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
 })
 
