@@ -1,13 +1,8 @@
 /** One connection from the page to a server in here, for code that is called back instead of waiting. */
 import type { ConnectionSink } from "../../preview/connection.ts"
-import { Errno, NetErrno, newAddress, Option, Shut, Socket } from "../core.ts"
-import { type Connection, type Outside, SocketError } from "../sockets/outside.ts"
+import { Errno, NetErrno, Option, Shut, Socket } from "../core.ts"
+import { type Connection, type Outside, type Server, SocketError } from "../sockets/outside.ts"
 
-/** One listener. Its number is never used again, so it tells it from another one that has the port later. */
-export interface Listener {
-  readonly port: number
-  readonly number: number
-}
 enum State {
   Open,
   /** What was written still goes out. Nobody hears of more bytes or the end, only when some of it was lost. */
@@ -23,10 +18,6 @@ const MESSAGES: Readonly<Record<number, string>> = {
 const messageOf = (error: unknown): string =>
   error instanceof SocketError ? (MESSAGES[error.errno] ?? error.message) : String(error)
 
-/** Whether it still listens. Without the lock this is only true for the moment. */
-export const isThere = ({ sockets }: Outside, { port, number }: Listener): boolean =>
-  sockets.listeners().some((one) => one.port === port && one.number === number)
-
 /** `sink` hears of its end once, by `end` or by `error`. */
 export class Line {
   private state = State.Open
@@ -37,7 +28,7 @@ export class Line {
 
   constructor(
     private readonly outside: Outside,
-    private readonly listener: Listener,
+    private readonly listener: Server,
     private readonly sink: ConnectionSink,
   ) {
     const opening = this.open()
@@ -73,19 +64,12 @@ export class Line {
     this.leave(false)
   }
 
-  private async open(): Promise<Connection> {
-    const { outside, listener } = this
-    const { sockets, slot } = outside
-    const connection = await outside.socket()
-    this.connection = connection
-    // It was given up before it had a socket.
-    if (this.isClosed()) await outside.close(connection)
-    await outside.wait(connection, (file) =>
-      isThere(outside, listener)
-        ? sockets.connect(slot, file, { ...newAddress(), port: listener.port }, false)
-        : -NetErrno.CONNREFUSED,
-    )
-    return connection
+  private open(): Promise<Connection> {
+    return this.outside.dial(this.listener, (connection) => {
+      this.connection = connection
+      // It was given up before it had a socket.
+      if (this.isClosed()) connection.close().catch(() => {})
+    })
   }
   /** The next bytes are read when the sink has taken the last ones, so a slow one slows the server. */
   private async receive(connection: Connection): Promise<void> {

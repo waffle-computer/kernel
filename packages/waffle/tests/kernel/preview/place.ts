@@ -1,7 +1,7 @@
 /** A page and a Worker on the same tables, without programs. The test says what a server there does, one call at a time. */
 import { addedTo } from "../../../kernel/core-install.ts"
-import type { Listener } from "../../../kernel/preview/line.ts"
-import { Outside } from "../../../kernel/sockets/outside.ts"
+import { listeningIn } from "../../../kernel/sockets/listening.ts"
+import { Outside, type Server as Listener } from "../../../kernel/sockets/outside.ts"
 import {
   Domain,
   Errno,
@@ -89,7 +89,7 @@ export class Server {
     this.file = kernel.file(slot, fd)
     const { sockets } = addedTo(kernel)
     // The newest one.
-    this.listener = sockets.listeners().reduce((one, two) => (one.number > two.number ? one : two))
+    this.listener = listeningIn(sockets).at(-1)!
   }
   /** The next connection, once there is one. */
   async accept(): Promise<Peer> {
