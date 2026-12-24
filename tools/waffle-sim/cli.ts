@@ -5,7 +5,7 @@ import { parseSeed, type Seed } from "./random.ts"
 import { JobKind, runWorker, suiteNamed, WORKER_ARGUMENT, type Job, type Usage } from "./shard.ts"
 import type { Suite } from "./suite.ts"
 import { parseTrace } from "./trace.ts"
-import { runInWorker } from "./worker-process.ts"
+import { endOnSignals, runInWorker } from "./worker-process.ts"
 
 const USAGE = `Usage: bun run sim [options]
 
@@ -37,7 +37,7 @@ function parseSeeds(text: string): readonly Seed[] {
   return Array.from({ length: Number(last - first) + 1 }, (_, index) => first + BigInt(index))
 }
 
-function parseJobs(text: string): number {
+export function parseJobs(text: string): number {
   const jobs = Number(text)
   if (Number.isInteger(jobs) && jobs > 0) return jobs
   throw new Error(`Not a number of processes: ${text}`)
@@ -135,6 +135,7 @@ async function runCommand(options: CliOptions, args: readonly string[]): Promise
 export async function main(options: CliOptions): Promise<void> {
   const [first, second] = process.argv.slice(2)
   if (first === WORKER_ARGUMENT) return runWorker(allSuites(options), JSON.parse(second!) as Job)
+  endOnSignals()
   try {
     if (!(await runCommand(options, process.argv.slice(2)))) process.exitCode = 1
   } catch (error) {

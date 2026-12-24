@@ -50,6 +50,7 @@ export const seedsOf = (suite: Suite, count: number): Part => ({
   async run(run) {
     const { seed, jobs, out } = run
     const reached = new Set<string>()
+    const checked = new Set<string>()
     const known = new Map<string, number>()
     let isRight = true
     const done = await inBatches(run, count, async (from, size) => {
@@ -63,31 +64,37 @@ export const seedsOf = (suite: Suite, count: number): Part => ({
         requireCoverage: false,
       })
       for (const [state, witness] of report.witnesses) if (witness !== "") reached.add(state)
+      for (const { coverage } of report.runs)
+        for (const check of Object.keys(coverage.always)) checked.add(check)
       for (const [state, count] of Array.from(report.unasked).filter(([state]) => isKnown(state)))
         known.set(state, (known.get(state) ?? 0) + count)
       isRight = report.problems.length === 0
       if (!isRight) printCampaign(suite.name, report)
       return isRight
     })
-    const missing = suite.sometimes.filter((state) => !reached.has(state))
+    const missing = suite.sometimes
+      .filter((state) => !reached.has(state))
+      .concat(suite.always.filter((check) => !checked.has(check)))
     console.log(`  ${done} seeds from ${formatSeed(seed)} pass`)
     for (const [state, seeds] of known) console.log(`  met ${state} with ${seeds} of them`)
-    if (!isRight || done < count || missing.length === 0) return isRight
-    console.log(`  FAILED: never reached ${missing.join(", ")}`)
+    if (!isRight || done === 0) return false
+    if (done < count || missing.length === 0) return true
+    console.log(`  FAILED: never reached or checked ${missing.join(", ")}`)
     return false
   },
 })
 
 /** Some of the first `most` seeds find a planted fault. They are always the same ones, so only a change of the code can miss it. */
-export const faultIn = (suite: Suite, fault: string, most: number): Part => ({
+export const faultIn = (suite: Suite, fault: string, most: number, main = MAIN): Part => ({
   name: `${suite.name} finds ${fault}`,
   async run(run) {
     const { jobs, out } = run
     const { caughtBy } = suite.mutants.find(({ name }) => name === fault)!
     let found: string | undefined
+    let isRight = true
     const done = await inBatches(run, most, async (from, size) => {
       const report = await runCampaign({
-        main: MAIN,
+        main,
         suite,
         mutant: fault,
         seeds: seedsFrom(BigInt(from), size),
@@ -97,8 +104,11 @@ export const faultIn = (suite: Suite, fault: string, most: number): Part => ({
         maxShrinkRuns: 0,
       })
       found = report.failures.find(({ violation }) => violation.property === caughtBy)?.seed
-      return found === undefined
+      isRight = report.unfinished.length === 0
+      if (!isRight) printCampaign(`${suite.name} with ${fault}`, report)
+      return isRight && found === undefined
     })
+    if (!isRight || (done === 0 && found === undefined)) return false
     console.log(found ? `  first with seed ${found}` : `  ${done} seeds do not find it`)
     return found !== undefined || done < most
   },

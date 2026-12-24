@@ -127,7 +127,7 @@ async function show(point: string): Promise<void> {
 
 const isDone = (failed: number): boolean => isOver() || (failed > 0 && !values.all)
 
-/** True when nothing was wrong. */
+/** True when it has looked, and nothing was wrong. */
 async function sweep(names: readonly string[]): Promise<boolean> {
   const [part = 0, parts = 1] = values.part.split("/").map(Number)
   const all = names.flatMap((name) =>
@@ -144,7 +144,7 @@ async function sweep(names: readonly string[]): Promise<boolean> {
     if (isDone(failed)) break
   }
   console.log(`  ${code}: ${failed} of ${points} points fail, ${seconds()} s`)
-  return failed === 0
+  return points > 0 && failed === 0
 }
 
 if (values.show) await show(values.show)

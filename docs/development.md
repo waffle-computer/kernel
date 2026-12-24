@@ -96,7 +96,7 @@ version. Never let a program reach the host.
 
 `bun run sim:long` is for a new version of the volume or of its lock. It runs many more seeds of
 every disk suite, every pair of torn root records, and every fixed case again with one more crash or
-failure at each of its steps. That is about five hours of work for one process. It stops at the first
+failure at each of its first 100 steps. That is about five hours of work for one process. It stops at the first
 failure and prints the seed or the case, and the command that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated

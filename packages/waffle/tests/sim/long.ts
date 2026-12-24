@@ -1,7 +1,7 @@
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { diskNote, diskParts } from "./disk/long.ts"
-import { parseSeed, type Seed } from "./engine.ts"
+import { endOnSignals, parseJobs, parseSeed, type Seed } from "./engine.ts"
 import { type Part, runParts } from "./long-run.ts"
 
 const USAGE = `Usage: bun run sim:long [options]
@@ -17,7 +17,19 @@ const parts: readonly Part[] = diskParts
 /** A whole name is that part alone. */
 function partsFor(word: string): readonly Part[] {
   const named = parts.filter(({ name }) => name === word)
-  return named.length > 0 ? named : parts.filter(({ name }) => name.includes(word))
+  const found = named.length > 0 ? named : parts.filter(({ name }) => name.includes(word))
+  if (word === "" || found.length === 0) throw new Error(`No part has "${word}" in its name`)
+  return found
+}
+function chosenParts(only: string | undefined): readonly Part[] {
+  if (only === undefined) return parts
+  const wanted = only.split(",").flatMap(partsFor)
+  return parts.filter((part) => wanted.includes(part))
+}
+function parseSeconds(text: string): number {
+  const seconds = Number(text)
+  if (seconds > 0) return seconds
+  throw new Error(`Not a number of seconds: ${text}`)
 }
 
 /** As many digits of a hash as fit into a seed, with room to count on. */
@@ -38,28 +50,22 @@ async function main(): Promise<boolean> {
     options: {
       seed: { type: "string" },
       jobs: { type: "string", default: "4" },
-      only: { type: "string", default: "" },
+      only: { type: "string" },
       seconds: { type: "string", default: "Infinity" },
       list: { type: "boolean", default: false },
       out: { type: "string", default: join(import.meta.dir, "failures") },
       help: { type: "boolean", default: false },
     },
   })
-  const wanted = values.only.split(",").flatMap(partsFor)
-  const chosen = parts.filter((part) => wanted.includes(part))
+  const chosen = chosenParts(values.only)
   if (values.help) console.log(USAGE)
   else if (values.list) console.log(chosen.map(({ name }) => name).join("\n"))
   if (values.help || values.list) return true
-  if (chosen.length === 0) throw new Error(`No part has ${values.only} in its name`)
+  const [jobs, seconds] = [parseJobs(values.jobs), parseSeconds(values.seconds)]
+  const seed = values.seed === undefined ? await seedOfCommit() : parseSeed(values.seed)
   console.log(diskNote)
-  return runParts(chosen, {
-    seed: values.seed === undefined ? await seedOfCommit() : parseSeed(values.seed),
-    jobs: Number(values.jobs),
-    seconds: Number(values.seconds),
-    out: values.out,
-  })
+  return runParts(chosen, { seed, jobs, seconds, out: values.out })
 }
 
-// Whoever stops this also stops the processes that it has started.
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => process.exit(1))
+endOnSignals()
 if (!(await main())) process.exitCode = 1

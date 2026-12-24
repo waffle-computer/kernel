@@ -32,6 +32,8 @@ export interface CampaignReport {
   /** States that the suite does not ask for, and how many seeds reached each. A suite can note a fault that way that is known. */
   readonly unasked: ReadonlyMap<string, number>
   readonly usages: readonly Usage[]
+  /** Processes and seeds that did not get to their end. Then the rest proves nothing, not even about a planted fault. */
+  readonly unfinished: readonly string[]
   /** Why the campaign does not pass. Empty when it does. */
   readonly problems: readonly string[]
 }
@@ -147,6 +149,7 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRep
     caughtBy === undefined
       ? failures.map(({ seed, violation }) => `seed ${seed} failed ${violation.property}`)
       : mutantProblems(caughtBy, failures)
+  const unfinished = workerProblems(results).concat(unfinishedSeeds(options, runs))
   const witnesses = suite.sometimes.map((name) => [name, firstWitness(runs, name) ?? ""] as const)
   return {
     runs,
@@ -155,8 +158,8 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRep
     unasked: unaskedStates(suite, runs),
     hash: sha256(runs.map(({ seed, hash }) => `${seed} ${hash}\n`).join("")),
     usages: results.flatMap(({ usage }) => usage ?? []),
-    problems: workerProblems(results).concat(
-      unfinishedSeeds(options, runs),
+    unfinished,
+    problems: unfinished.concat(
       verdictProblems,
       coverageGaps(options, runs),
       await checkMinimized(options, failures),

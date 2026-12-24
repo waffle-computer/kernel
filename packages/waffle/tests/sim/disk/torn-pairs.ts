@@ -70,7 +70,7 @@ const code = values.with ?? "as it is"
 const subject = await prepareSubject(diskSuiteWith(code, ...chosenDefects(values.with)))
 const run = (number: number) => runInput(subject, inputs[number]!())
 
-/** True when nothing was wrong. */
+/** True when it has looked, and nothing was wrong. */
 async function all(): Promise<boolean> {
   const [part = 0, parts = 1] = values.part.split("/").map(Number)
   const found = new Map<string, number[]>()
@@ -93,7 +93,7 @@ async function all(): Promise<boolean> {
     console.log(`    line by line: bun ${import.meta.path} ${mode}--show ${numbers[0]}`)
   }
   console.log(`  ${code}: ${runs} of ${inputs.length} runs`)
-  return found.size === 0
+  return runs > 0 && found.size === 0
 }
 
 async function show(number: number): Promise<void> {
