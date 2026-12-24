@@ -505,28 +505,33 @@ export abstract class Host implements Lifecycle {
     if (!image || image.number === NONE || image.program.id === NONE || !this.alone(image))
       return -EAGAIN
     p.threaded = true
-    this.kernel.setRunning(p.slot, true)
     const thread = this.kernel.spawnThread(p.slot, image.program.id, argument)
     if (this.kernel.queued > 0) this.missed()
     return thread
   }
-  /** Says that a thread waits, so that another one may copy their memory. */
+  /** Says that a thread runs no code of its program, so that another one may copy their memory, and its parent hear of a stop. */
   protected standStill(p: Task): void {
+    this.kernel.setRunning(p.slot, false)
+    this.tellStill(p)
+  }
+  /** Whoever waits until the threads of `p` stand still looks again. */
+  protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    kernel.setRunning(p.slot, false)
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
+    if (kernel.mustHold(p.home)) kernel.tellHolder(p.slot)
+    kernel.stoodStill(p.home)
     kernel.parkedAt = seen
   }
   /**
-   * Says that the thread runs, and then looks whether it may. Who holds the threads does it the other way around, so
-   * one of the two always sees the other.
+   * Says that the thread runs, and then looks whether it may. Who holds the threads or stops them does it the other way
+   * around, so one of the two always sees the other.
    */
   protected mayRun(p: Task): boolean {
     const { kernel } = this
     kernel.setRunning(p.slot, true)
     kernel.blockUntil(p.slot)
-    if (!kernel.mustHold(p.home) || this.calls.gone(p)) return true
+    const mayRun = !kernel.mustHold(p.home) && !kernel.isStopped(p.slot)
+    if (mayRun || this.calls.gone(p)) return true
     this.standStill(p)
     return false
   }
@@ -1021,6 +1026,7 @@ export abstract class Host implements Lifecycle {
     const { kernel } = this
     const only = this.onlyIn(program)
     this.stopClock(p)
+    this.standStill(p)
     if (only === NONE) kernel.dispatchJob(p.slot, job, true)
     else kernel.giveJob(p.slot, only, job)
     if (kernel.queued > 0) this.missed()
@@ -1202,6 +1208,7 @@ export abstract class Host implements Lifecycle {
     }
     const request = this.request(p, p.slot, program, job, payload)
     if (!request) return false
+    this.standStill(p)
     const moved = kernel.dispatchJob(p.slot, request, queue)
     if (!moved) kernel.releaseBlocks(request.block, request.bytes)
     if (!moved || kernel.queued > 0) this.missed()
