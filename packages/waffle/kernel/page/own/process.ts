@@ -187,6 +187,8 @@ export class PageProcess {
       if (signal.aborted || ending.aborted) return 0
       // A program gets the gateway of the process that starts it. The page makes no connections itself.
       kernel.set(rowOf(slot) + P.Gateway, plan.gateway ?? 0)
+      // The start is an update of its own, which would begin by undoing this.
+      kernel.savepoint()
       const pid = startFor(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid

@@ -50,7 +50,7 @@ class Far {
 
 interface World extends Made {
   /** How many files are open, with those of the page. */
-  files(): number
+  open(): number
 }
 const made: Made[] = []
 afterEach(async () => {
@@ -70,8 +70,8 @@ function world(): World {
     return Promise.resolve()
   })
   made.push(all)
-  const files = (): number => new Kernel(place!.memory, place!.at, PAGE_OWNER).counts().files
-  return { ...all, files }
+  const open = (): number => new Kernel(place!.memory, place!.at, PAGE_OWNER).counts().files
+  return { ...all, open }
 }
 async function asked(kernel: Kernel, { slot, argv }: FakeProgram): Promise<string> {
   const { sockets } = addedTo(kernel)
@@ -143,22 +143,22 @@ test("the way is as it was when the command was made, and what isn't one is refu
   expect(started).toEqual([REACH])
 })
 test("a way is closed after its command, whether that ends by itself or is killed", async () => {
-  const { runtime, started, files } = world()
+  const { runtime, started, open } = world()
   const { way } = new Far("far")
   await runtime.network()
-  const before = files()
+  const before = open()
   await runtime.run(REACH, ["1", "x"], { networkEgress: way })
-  await until(() => files() === before)
+  await until(() => open() === before)
   const command = runtime.spawn(SLEEP, [], { networkEgress: way })
   await until(() => started.includes(SLEEP))
-  expect(files()).toBeGreaterThan(before)
+  expect(open()).toBeGreaterThan(before)
   await command.kill()
-  await until(() => files() === before)
+  await until(() => open() === before)
 })
 test("a kill while the way is being opened is answered at once, and the way is closed later", async () => {
-  const { runtime, started, files } = world()
+  const { runtime, started, open } = world()
   await runtime.network()
-  const before = files()
+  const before = open()
   const asked = Promise.withResolvers<void>()
   const go = Promise.withResolvers<void>()
   const { gateway } = Outside.prototype
@@ -179,7 +179,7 @@ test("a kill while the way is being opened is answered at once, and the way is c
   await closed.mock.results[0]!.value
   spy.mockRestore()
   closed.mockRestore()
-  expect(files()).toBe(before)
+  expect(open()).toBe(before)
   expect(started).toEqual([])
 })
 test("a command that finds no room for its way can't start, and the next one can", async () => {
