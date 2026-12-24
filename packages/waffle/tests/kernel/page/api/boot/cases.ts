@@ -3,27 +3,21 @@ import type { BootedSystem } from "../../../../../kernel/page/types/boot.ts"
 import { addDevices } from "../../../../../../../lab/terminals/devices.ts"
 import { DASH, ENV, type PageCase, type Place, sleep } from "../case.ts"
 import { Looking, messageOf, type } from "../terminals/looking.ts"
+import { FIRST, hasPrinted, LETTERS, NOTE, STOPPED, outputOf } from "./tools.ts"
 
-const FIRST = "/usr/bin/first"
 /** As much as a terminal keeps for its reader. */
 const QUEUE = 32_768
-const NOTE = "/tmp/printed"
 const PROMPT = "$ "
-const LOOK_MS = 5
 const EXITS_WITH = 42
 const exited = (code: number): object => ({
   kind: "init-exited",
   exit: { kind: "exited", code, status: code },
 })
-const STOPPED = { kind: "stopped" }
 
 const printing = ({ runtime }: Place, end: string, terminal?: string): Promise<BootedSystem> =>
   runtime.boot(FIRST, {
-    args: ["letters", String(QUEUE), end, NOTE].concat(terminal ?? []),
+    args: [LETTERS, String(QUEUE), end, NOTE].concat(terminal ?? []),
   })
-async function hasPrinted({ runtime }: Place): Promise<void> {
-  while ((await runtime.filesystem.readText(NOTE)) === undefined) await sleep(LOOK_MS)
-}
 /** Reads what is left until the output ends. */
 const rest = (terminal: BootedSystem["console"]): Promise<string> =>
   new Looking(terminal).letters(Infinity)
@@ -57,7 +51,7 @@ export const bootCases: readonly PageCase[] = [
     async got({ runtime }) {
       const options = { args: ["about", "given"], cwd: "/tmp", env: { NAME: "value" } }
       const system = await runtime.boot(FIRST, options)
-      const said = await new Response(system.console.output).text()
+      const said = await outputOf(system.console)
       return [said, await system.console.ready, await system.result]
     },
   },
@@ -73,11 +67,11 @@ export const bootCases: readonly PageCase[] = [
     async got(place) {
       const { runtime } = place
       const system = await runtime.boot(FIRST, { args: ["console"] })
-      await hasPrinted(place)
+      await hasPrinted(place.runtime)
       await system.console.closeAndDrain()
       const { slavePath } = await system.openTerminal().ready
       await runtime.filesystem.writeFile("/tmp/go", "")
-      return [await rest(system.console), slavePath, await system.result]
+      return [await outputOf(system.console), slavePath, await system.result]
     },
   },
   {
@@ -85,18 +79,18 @@ export const bootCases: readonly PageCase[] = [
     right: ["c-console-ok\r\n", { kind: "power-action", action: "poweroff" }],
     async got({ runtime }) {
       const { console, result } = await runtime.boot("/usr/bin/pid1-boot-guest")
-      return [await rest(console), await result]
+      return [await outputOf(console), await result]
     },
   },
   outputAfter("it has exited", "exit", exited(EXITS_WITH)),
   outputAfter("its crash", "crash", exited(1)),
   outputAfter("the system is off", "off", { kind: "power-action", action: "poweroff" }),
   outputAfter("the page has stopped it", "stay", STOPPED, async (system, place) => {
-    await hasPrinted(place)
+    await hasPrinted(place.runtime)
     await system.forceStop()
   }),
   outputAfter("the end of its runtime", "stay", STOPPED, async (_, place) => {
-    await hasPrinted(place)
+    await hasPrinted(place.runtime)
     await place.runtime.dispose()
   }),
   {
@@ -114,7 +108,7 @@ export const bootCases: readonly PageCase[] = [
       const system = await place.runtime.boot(DASH, {
         args: [
           "-c",
-          `while ! test -e /tmp/go; do sleep 0.01; done; exec ${FIRST} letters ${QUEUE} exit ${NOTE} /dev/pts/1`,
+          `while ! test -e /tmp/go; do sleep 0.01; done; exec ${FIRST} ${LETTERS} ${QUEUE} exit ${NOTE} /dev/pts/1`,
         ],
         env: ENV,
       })

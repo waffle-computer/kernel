@@ -34,6 +34,7 @@ static int letters(char **args) {
   close(open(args[2], O_WRONLY | O_CREAT, 0644));
   if (strcmp(args[1], "crash") == 0) __builtin_trap();
   if (strcmp(args[1], "off") == 0) reboot(RB_POWER_OFF);
+  if (strcmp(args[1], "restart") == 0) reboot(RB_AUTOBOOT);
   while (strcmp(args[1], "stay") == 0) pause();
   return EXITS_WITH;
 }
