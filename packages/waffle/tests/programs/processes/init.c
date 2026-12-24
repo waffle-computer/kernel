@@ -34,7 +34,8 @@ static void immune(char **args) {
     _exit(0);
   }
   printf("the one that sent: %s\n", end_of(attacker));
-  printf("the other: %s, and number 1 heard nothing: %d\n", end_of(other), handled == 0);
+  const char *end = end_of(other);
+  printf("the other: %s, and number 1 heard nothing: %d\n", end, handled == 0);
   printf("itself: %s\n", answer(kill(getpid(), SIGTERM)));
   printf("raise: %d\n", raise(SIGHUP));
 }

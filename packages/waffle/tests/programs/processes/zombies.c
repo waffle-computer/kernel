@@ -129,10 +129,33 @@ static void parent_ends(char **args) {
   printf("without a parent it goes: %d\n", waited < PATIENCE_MS);
 }
 
+/* Its parent has ended, so it has another one, and `/proc` has to name the same as `getppid`. */
+static void orphan(char **args) {
+  (void)args;
+  int line[2], go[2];
+  two_ends(line);
+  two_ends(go);
+  pid_t child = checked(fork());
+  if (child == 0) {
+    pid_t above = getpid();
+    if (checked(fork()) != 0) _exit(0);
+    close(go[1]);
+    hear(go[0]);
+    static char text[TEXT];
+    read_path("/proc/self/status", text, sizeof text);
+    printf("it has another parent: %d, the same in /proc: %d\n", getppid() != above, atoi(field_of(text, "PPid:\t")) == getppid());
+    _exit(0);
+  }
+  puts(end_of(child));
+  close(line[1]);
+  close(go[1]);
+  hear(line[0]);
+}
+
 int main(int count, char **args) {
   (void)count;
   return play((const struct scene[]){{"waiting", waiting}, {"one", one}, {"look", look}, {"parent-execs", parent_execs},
                                      {"cmdline", cmdline},
-                                     {"parent-ends", parent_ends}, {0}},
+                                     {"parent-ends", parent_ends}, {"orphan", orphan}, {0}},
               args);
 }

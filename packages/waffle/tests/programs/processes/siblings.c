@@ -5,7 +5,7 @@
 #include <spawn.h>
 #include <stdatomic.h>
 
-enum { OPENED = 7, MARKED = 8, OUT = 9, ROUNDS = 60 };
+enum { OPENED = 7, MARKED = 8, OUT = 9, ROUNDS = 60, WHILE = 200000 };
 extern char **environ;
 static int out[2];
 
@@ -66,19 +66,26 @@ static void execed(char **args) {
   pthread_join(thread, NULL);
 }
 
-/* One thread changes what 7 is, over and over, while another starts programs. Each gets one of the states, never a mix. */
-static atomic_int is_over;
+/*
+ * One thread changes what 7 is, over and over, while another starts programs. Each gets one of the states, never a mix:
+ * the first file, one that is marked and so is closed for it, or none.
+ */
+static atomic_int is_over, turns;
+/* So that a program can meet each state, and not only the change. */
+static void stay(void) {
+  for (volatile int step = 0; step < WHILE; step++) continue;
+}
 static void *changes(void *unused) {
   (void)unused;
   int first = (int)must(open("first", O_RDONLY), "open"), second = (int)must(open("second", O_RDONLY | O_CLOEXEC), "open");
   while (!atomic_load(&is_over)) {
-    dup2(first, OPENED);
-#ifdef __linux__
-    dup3(second, OPENED, O_CLOEXEC);
-#else
+    must(dup2(first, OPENED), "dup2");
+    stay();
     close(OPENED);
-#endif
+    must(fcntl(second, F_DUPFD_CLOEXEC, OPENED), "the marked one");
+    stay();
     close(OPENED);
+    atomic_fetch_add(&turns, 1);
   }
   return NULL;
 }
@@ -94,9 +101,12 @@ static void raced(char **args) {
   write_path("first", "1", 0644);
   write_path("second", "2", 0644);
   pthread_t thread;
-  int seen[4] = {0};
+  int seen[4] = {0}, round = 0;
   pthread_create(&thread, NULL, changes, NULL);
-  for (int round = 0; round < ROUNDS; round++) {
+  /* The programs could all be over before the thread begins. */
+  long long end = now_ms() + PATIENCE_MS;
+  while (atomic_load(&turns) == 0 && now_ms() < end) rest(1);
+  for (; round < ROUNDS || ((seen[0] == 0 || seen[1] == 0) && now_ms() < end); round++) {
     char *command[] = {"siblings", "which", NULL};
     pid_t child;
     int status = 0;
@@ -106,7 +116,8 @@ static void raced(char **args) {
   }
   atomic_store(&is_over, 1);
   pthread_join(thread, NULL);
-  printf("all of them had the first file or none: %d\n", seen[0] + seen[1] == ROUNDS);
+  printf("all of them had the first file or none: %d, and both came: %d\n", seen[0] + seen[1] == round,
+         seen[0] > 0 && seen[1] > 0);
 }
 
 int main(int count, char **args) {

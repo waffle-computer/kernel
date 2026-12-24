@@ -3,7 +3,7 @@
 #include <signal.h>
 
 static const char *const files[] = {"uptime", "loadavg", "stat", "meminfo", "cpuinfo", "sys/kernel/osrelease"};
-enum { FILES = sizeof files / sizeof *files };
+enum { FILES = sizeof files / sizeof *files, LOOKS_MS = 11000 };
 static const char *path_at(const char *name) {
   static char path[64];
   snprintf(path, sizeof path, "/proc/%s", name);
@@ -39,7 +39,38 @@ static void folders(char **args) {
     printf("%s: folder %d, mode %o, links %d\n", names[at], S_ISDIR(about.st_mode), about.st_mode & 07777, (int)about.st_nlink);
   }
 }
-/* Whatever ours says is said as Linux says it: these names in this order, and each number ends in the same column. */
+/* The last number of `loadavg` is that of the newest process, and `processes` of `stat` counts all that began. */
+static long newest(void) {
+  static char text[TEXT];
+  read_path("/proc/loadavg", text, sizeof text);
+  const char *last = strrchr(text, ' ');
+  return last ? atol(last) : -1;
+}
+static long begun(void) {
+  static char text[TEXT];
+  read_path("/proc/stat", text, sizeof text);
+  return atol(field_of(text, "processes "));
+}
+static void counts(char **args) {
+  (void)args;
+  pid_t child = checked(fork());
+  if (child == 0) _exit(0);
+  until_zombie(child);
+  long count = begun();
+  printf("the newest process is the child: %d\n", newest() == child);
+  end_of(child);
+  printf("and still when it is collected: %d, fewer began: %d\n", newest() == child, begun() < count);
+}
+/* Linux looks every 5 seconds how many want a processor. */
+static void load(char **args) {
+  (void)args;
+  static char text[TEXT];
+  long long end = now_ms() + LOOKS_MS;
+  do read_path("/proc/loadavg", text, sizeof text);
+  while (atof(text) == 0 && now_ms() < end);
+  printf("somebody computes, and the load is above 0: %d\n", atof(text) > 0);
+}
+/* Whatever ours says is said as Linux says it: these names in this order, and each number below 100 GiB ends in the same column. */
 static void memory(char **args) {
   (void)args;
   static const char *const order[] = {"MemTotal", "MemFree", "MemAvailable", "Buffers", "Cached", "SwapCached", "Active",
@@ -55,7 +86,8 @@ static void memory(char **args) {
     if (line < last) printf("%s is out of order\n", order[at]);
     last = line;
     if (*line == '\n') line++;
-    if (strcspn(line, "\n") != 27 || strncmp(line + 24, " kB", 3) != 0) printf("%s has another form\n", order[at]);
+    size_t length = strcspn(line, "\n");
+    if (length < 27 || strncmp(line + length - 3, " kB", 3) != 0) printf("%s has another form\n", order[at]);
   }
   long total = atol(field_of(text, "MemTotal:")), free_now = atol(field_of(text, "MemFree:"));
   long available = atol(field_of(text, "MemAvailable:"));
@@ -65,5 +97,6 @@ static void memory(char **args) {
 
 int main(int count, char **args) {
   (void)count;
-  return play((const struct scene[]){{"modes", modes}, {"ends", ends}, {"folders", folders}, {"memory", memory}, {0}}, args);
+  return play((const struct scene[]){{"modes", modes}, {"ends", ends}, {"folders", folders}, {"memory", memory}, {"counts", counts},
+                                     {"load", load}, {0}}, args);
 }

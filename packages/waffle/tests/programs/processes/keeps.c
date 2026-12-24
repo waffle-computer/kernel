@@ -25,7 +25,6 @@ static void second(char **args) {
 }
 static void first(void) {
   static char number[12];
-  setpgid(0, 0);
   int hold[2];
   two_ends(hold);
   pid_t child = checked(fork());
@@ -47,6 +46,8 @@ static void first(void) {
 static void watch(char **args) {
   (void)args;
   close_others();
+  /* The child is in this group and leads none, so that a group of its own would be seen. */
+  must(setpgid(0, 0), "setpgid");
   int up[2], down[2];
   two_ends(up);
   two_ends(down);
@@ -60,7 +61,7 @@ static void watch(char **args) {
   close(up[1]);
   FILE *said = fdopen(up[0], "r");
   char line[96], name[16], expected[64];
-  snprintf(expected, sizeof expected, "%d %d %d %d\n", (int)child, (int)getpid(), (int)child, (int)getsid(0));
+  snprintf(expected, sizeof expected, "%d %d %d %d\n", (int)child, (int)getpid(), (int)getpid(), (int)getsid(0));
   while (fgets(line, sizeof line, said)) {
     sscanf(line, "%15s", name);
     int status = 0;

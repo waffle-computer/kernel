@@ -132,6 +132,20 @@ static void flags(char **args) {
   run("copies and files of their own", "in-flags", NULL);
 }
 
+/* 3 is the lowest one that is free. A C library that has to move the file there could forget the mark. */
+static void in_marks(char **args) {
+  (void)args;
+  printf("marked 3: %s, 9: %s\n", answer(fcntl(3, F_GETFD)), answer(fcntl(9, F_GETFD)));
+}
+static void marks(char **args) {
+  (void)args;
+  close_others();
+  fresh();
+  add_open(3, "/dev/null", O_RDONLY | O_CLOEXEC);
+  add_open(9, "/dev/null", O_RDONLY);
+  run("files that a spawn opens", "in-marks", NULL);
+}
+
 /* Named pipes: such an open waits for the other side. */
 
 static void nobody_reads(char **args) {
@@ -146,7 +160,7 @@ static void nobody_reads(char **args) {
 }
 static void in_meets(char **args) {
   (void)args;
-  printf("0 reads %c, and 3 is %s\n", hear(0), answer(fcntl(3, F_GETFD)));
+  printf("0 reads %c\n", hear(0));
 }
 static volatile sig_atomic_t handled;
 static void on_signal(int signal) {
@@ -174,8 +188,7 @@ static void meets(char **args) {
   struct itimerval often = {{0, 5000}, {0, 5000}}, never = {0};
   fresh();
   add_open(9, "once", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC);
-  /* It is the lowest one that is free. A C library that has to move it there forgets the flag. */
-  add_open(before, "pipe", O_RDONLY | O_CLOEXEC);
+  add_open(before, "pipe", O_RDONLY);
   posix_spawn_file_actions_adddup2(&actions, before, 0);
   if (is_signalled) setitimer(ITIMER_REAL, &often, NULL);
   pid_t child;
@@ -192,7 +205,7 @@ int main(int count, char **args) {
   (void)count;
   return play((const struct scene[]){{"nothing", nothing}, {"in-usual", in_usual}, {"usual", usual}, {"errors", errors},
                                      {"in-names", in_names}, {"names", names}, {"emptied", emptied}, {"in-flags", in_flags},
-                                     {"flags", flags}, {"nobody-reads", nobody_reads}, {"in-meets", in_meets},
+                                     {"flags", flags}, {"in-marks", in_marks}, {"marks", marks}, {"nobody-reads", nobody_reads}, {"in-meets", in_meets},
                                      {"meets", meets}, {0}},
               args);
 }

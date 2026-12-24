@@ -145,7 +145,7 @@ static void aliases(char **args) {
   length = readlink(wanted, link, sizeof link - 1);
   printf("its files: %d, its user: ", length > 5 && strncmp(link, "pipe:", 5) == 0);
   read_path("status", text, sizeof text);
-  printf("%d\n", (uid_t)atoi(field_of(text, "Uid:\t")) == getuid() || strstr(text, "Uid") == NULL);
+  printf("%d\n", (uid_t)atoi(field_of(text, "Uid:\t")) == getuid());
   must(chdir("/"), "chdir");
   DIR *all = opendir("/proc");
   int found = 0;

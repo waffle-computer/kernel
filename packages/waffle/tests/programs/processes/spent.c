@@ -63,7 +63,8 @@ static void collected(char **args) {
   printf("the wait takes it: %s\n", end_of(child));
   long got = children_ms();
   printf("the time of the child and of its child: %s\n", about(got, 2 * SOME_MS, begun));
-  printf("again: %s, and nothing more: %d\n", end_of(child), children_ms() == got);
+  const char *again = end_of(child);
+  printf("again: %s, and nothing more: %d\n", again, children_ms() == got);
 }
 static void told(char **args) {
   (void)args;
@@ -81,7 +82,9 @@ static void uncollected(char **args) {
     work();
     _exit(0);
   }
-  printf("ended by itself: %s, the parent got %ld\n", end_of(child), children_ms());
+  /* Two steps, because a compiler may look at the time before the child has ended. */
+  const char *end = end_of(child);
+  printf("ended by itself: %s, the parent got %ld\n", end, children_ms());
   signal(SIGCHLD, SIG_DFL);
   int line[2];
   two_ends(line);
@@ -145,10 +148,67 @@ static void told_stopped(char **args) {
   puts(end_of(child));
 }
 
+static void say_times(const char *when) {
+  long own = used_ms(0), children = children_ms();
+  printf("%s: its own %s, its children's %s\n", when, own >= SOME_MS ? "kept" : "none", children >= SOME_MS ? "kept" : "none");
+}
+static void after(char **args) {
+  (void)args;
+  say_times("the next program");
+}
+static void kept(char **args) {
+  (void)args;
+  pid_t child = checked(fork());
+  if (child == 0) {
+    work();
+    _exit(0);
+  }
+  end_of(child);
+  work();
+  say_times("before");
+  child = checked(fork());
+  if (child == 0) {
+    say_times("a forked child");
+    _exit(0);
+  }
+  puts(end_of(child));
+  char *command[] = {"spent", "after", NULL};
+  execv(path_of("spent"), command);
+  give_up("execv");
+}
+/* When this process began, in ticks since the start of the machine. */
+static long long began(void) {
+  static char text[TEXT];
+  long long ticks = -1;
+  read_path("/proc/self/stat", text, sizeof text);
+  sscanf(strrchr(text, ')') + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %lld", &ticks);
+  return ticks;
+}
+static void began_then(char **args) {
+  printf("its next program: the same time: %d\n", began() == atoll(args[0]));
+}
+static void begins(char **args) {
+  (void)args;
+  long long parent = began();
+  rest(SOME_MS);
+  pid_t child = checked(fork());
+  if (child == 0) {
+    static char text[24];
+    printf("a forked child began later: %d\n", began() - parent >= SOME_MS / TICK_MS - 1);
+    snprintf(text, sizeof text, "%lld", began());
+    rest(SOME_MS);
+    char *command[] = {"spent", "began-then", text, NULL};
+    execv(path_of("spent"), command);
+    _exit(FAULT);
+  }
+  puts(end_of(child));
+}
+
 int main(int count, char **args) {
   (void)count;
   return play((const struct scene[]){{"collected", collected}, {"uncollected", uncollected}, {"told", told}, {"stopped", stopped},
                                      {"told-stopped", told_stopped},
-                                     {"asleep", asleep}, {0}},
+                                     {"asleep", asleep}, {"kept", kept}, {"after", after}, {"begins", begins},
+                                     {"began-then", began_then}, {0}},
               args);
 }

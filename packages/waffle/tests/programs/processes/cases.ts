@@ -234,6 +234,11 @@ const BROKEN = {
     text: "AGFzbQEAAAABBQFgAX8AAwIBAAUDAQABBxMCBm1lbW9yeQIABl9zdGFydAAACgQBAgAL",
     isStarted: true,
   },
+  legacy: {
+    about: "uses the old encoding of exceptions",
+    text: "AGFzbQEAAAABBAFgAAADAgEABQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAAKCQEHAAZAARkLCw==",
+    isStarted: false,
+  },
   memory: {
     about: "has no memory",
     text: "AGFzbQEAAAABBAFgAAADAgEABwoBBl9zdGFydAAACgQBAgAL",
@@ -243,6 +248,9 @@ const BROKEN = {
 /** Catches everything around `proc_exit(7)`, and then would exit with 99. */
 const CATCHING =
   "AGFzbQEAAAABCAJgAX8AYAAAAiQBFndhc2lfc25hcHNob3RfcHJldmlldzEJcHJvY19leGl0AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKFwEVAAJAH0ABAgBBBxAACw8LQeMAEAALABsEbmFtZQEHAQAEZXhpdAMLAQEBAAZjYXVnaHQ="
+/** It has shared memory and no threads, and nobody has prepared it for the kernel. */
+const SHARED =
+  "AGFzbQEAAAABBAFgAAACEAEDZW52Bm1lbW9yeQIDAQEDAgEABxMCBm1lbW9yeQIABl9zdGFydAAACgQBAgAL"
 const NO_WASM = "it runs no WebAssembly"
 /** `docs/host-abi.md`: a trap ends a program with status 1 and one message. On Linux it is a signal without one. */
 const NO_MESSAGE = "a signal ends it, and nobody writes a message"
@@ -269,6 +277,13 @@ const failures: readonly Case[] = [
     script: `nodes program catches ${CATCHING}; try ./catches`,
     out: lines(...refused("exited with 7")),
     fails: { linux: NO_WASM },
+  },
+  {
+    // `docs/cpp.md` builds programs like this one.
+    name: "a program with shared memory runs without preparation",
+    script: `nodes program shared ${SHARED}; try ./shared`,
+    out: lines(...refused(OK)),
+    fails: { linux: NO_WASM, new: "it is refused with ENOEXEC" },
   },
   {
     name: "a trap ends the program with status 1, and what it wrote stays",
@@ -519,11 +534,17 @@ const starts: readonly Case[] = [
     out: lines("a writer that doesn't wait: ENXIO", "a reader that doesn't wait: ok"),
     fails: { new: "a spawn opens such a pipe for writing although nobody reads" },
   },
+  {
+    name: "a spawn closes a file that it opened with O_CLOEXEC when the program starts",
+    script: "actions marks",
+    out: lines("marked 3: EBADF, 9: ok", "files that a spawn opens: ok"),
+    fails: { new: "the spawn forgets the mark" },
+  },
   ...["", " signals"].map((more): Case => ({
     name: `a spawn waits for the other side of a named pipe${more && ", also when signals come"}`,
     script: `actions meets${more}`,
     out: lines(
-      "0 reads x, and 3 is EBADF",
+      "0 reads x",
       `start: ok, ${OK}`,
       OK,
       `the parent's 3 is still open: ok, handlers ran: ${more ? 1 : 0}`,
@@ -560,7 +581,7 @@ const starts: readonly Case[] = [
     scene(
       `the memory of a program grows while it waits in ${way}`,
       `grows in ${way}`,
-      `grown: 1, poll ${way === "poll" ? 1 : 0} says 1, read 1: --------x-------`,
+      `grown in the call: 1, poll ${way === "poll" ? 1 : 0} says 1, read 1: --------x-------`,
       OK,
     ),
   ),
@@ -611,6 +632,21 @@ const spent: readonly Case[] = [
     "spent stopped",
     "stopped by 19, nothing for the parent yet: 1",
     "at its end: right",
+  ),
+  scene(
+    "exec keeps the time of a process and of its children, and a forked child begins with none",
+    "spent kept",
+    "before: its own kept, its children's kept",
+    "a forked child: its own none, its children's none",
+    OK,
+    "the next program: its own kept, its children's kept",
+  ),
+  scene(
+    "a forked child has its own time of beginning, and exec keeps it",
+    "spent begins",
+    "a forked child began later: 1",
+    "its next program: the same time: 1",
+    OK,
   ),
   scene(
     "sleeping takes no time of the processor",
@@ -709,6 +745,12 @@ const proc: readonly Case[] = [
     "Z (zombie)",
     OK,
     "without a parent it goes: 1",
+  ),
+  scene(
+    "/proc names the parent that a process has after the end of its first one",
+    "zombies orphan",
+    OK,
+    "it has another parent: 1, the same in /proc: 1",
   ),
   scene(
     "a file of /proc is one text from its start to its end",
@@ -818,6 +860,22 @@ const proc: readonly Case[] = [
     ),
     fails: { new: "it counts two links, and nobody may write pid_max" },
   },
+  {
+    name: "/proc still counts a process that has been collected",
+    script: "machine counts",
+    out: lines(
+      "the newest process is the child: 1",
+      "and still when it is collected: 1, fewer began: 0",
+    ),
+    fails: { new: "it says the highest number that is alive" },
+  },
+  {
+    name: "the load in /proc rises while a program computes",
+    script: "machine load",
+    out: lines("somebody computes, and the load is above 0: 1"),
+    limitMs: HANG_MS,
+    fails: { new: "it is always 0.00" },
+  },
   scene(
     "the memory in /proc has the form of Linux",
     "machine memory",
@@ -842,7 +900,7 @@ const threads: readonly Case[] = [
   scene(
     "a program gets a descriptor as it was at one moment while another thread changes it",
     "siblings raced",
-    "all of them had the first file or none: 1",
+    "all of them had the first file or none: 1, and both came: 1",
   ),
   scene(
     "a thread goes on after the first one has ended: it starts programs and hears of them",
