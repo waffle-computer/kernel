@@ -14,6 +14,9 @@ import { Threads } from "./threads.ts"
 const noPrograms = (): Promise<ImageData> => loadImage([], nothing)
 const nothing = (): Promise<never> => Promise.reject(new Error("there is no program"))
 
+const stillThere = (threads: number): string =>
+  `${threads} threads of the runtime still run. If the process doesn't end by itself, call process.exit()`
+
 /** With these programs from the start. */
 export const startWithPrograms =
   (firstPrograms: () => Promise<ImageData>): StartMachine =>
@@ -23,7 +26,7 @@ export const startWithPrograms =
     const threads = new Threads(ask)
     const whenEnded = async (): Promise<void> => {
       const left = await threads.ended()
-      if (left > 0) onError(new Error(`${left} threads of the runtime don't end`))
+      if (left > 0) onError(new Error(stillThere(left)))
     }
     const around = {
       sources: { program: () => threads.start(PROGRAM) },

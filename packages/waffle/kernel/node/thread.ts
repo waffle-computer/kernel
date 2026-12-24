@@ -61,10 +61,6 @@ export class HostWorker extends EventTarget implements Worker {
     this.isOver = true
     void this.thread.terminate()
   }
-  /** The process may end although this thread doesn't. */
-  unref(): void {
-    this.thread.unref()
-  }
 
   get onmessage(): Worker["onmessage"] {
     return this.onMessage.get()

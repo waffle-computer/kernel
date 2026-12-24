@@ -5,9 +5,10 @@
 import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
+import type { apps } from "../page/api/node/apps.ts"
 import type { Answer, HostSetup, Question } from "../page/api/node/host.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
-import { guestOf } from "../runner/guests.ts"
+import { type Guest, guestOf } from "../runner/guests.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
@@ -17,8 +18,11 @@ import type { TestRun } from "../runner/test-run.ts"
 import { checkOutput, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
-const SCRIPT = join(PACKAGE, "tests/kernel/page/api/node/host.ts")
+type Host = (typeof Host)[keyof typeof Host]
 const API = join(PACKAGE, "tests/kernel/page/api")
+const Script = { Host: "host", Apps: "apps" } as const
+type Script = (typeof Script)[keyof typeof Script]
+const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
 /** One case starts 30 runtimes one after the other, which takes a busy computer longer than half a minute. */
 const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
@@ -36,13 +40,51 @@ const ONLY_IN_PAGE: readonly string[] = [
   "observe: a page with a limit hears what still fits",
   "terminals: nothing is left of any terminal after dispose()",
 ]
+/** What the groups' cases run beside the system's programs. */
+const OWN = [
+  "commands/tree.c",
+  "network/dials.c",
+  "rooted/rival.c",
+  "streams/yes.c",
+  "terminals/glass.c",
+]
 /** The cases bring these themselves. */
 const APART = ["plain", "forker"]
+const ENDLESS: Guest = {
+  ...guestOf(join(API, "node/endless.c")),
+  isUnprepared: true,
+  isApart: true,
+}
+interface AppCase {
+  readonly app: keyof typeof apps
+  readonly name: string
+  /** All that it prints, and how its process ends. */
+  readonly right: Readonly<Record<Host, string>>
+  /** What is among its errors. */
+  readonly reports?: string
+}
+const APPS: readonly AppCase[] = [
+  {
+    app: "endless",
+    name: "a program that never looks for signals ends with its runtime, but in Bun dispose() reports it, and the process has to exit",
+    right: {
+      node: "disposed\nended with 0",
+      bun: "Error: 1 threads of the runtime still run. If the process doesn't end by itself, call process.exit()\ndisposed\nthe process is still there\nended with 0",
+    },
+  },
+  {
+    app: "listener",
+    name: "what a listener throws is reported, and the runtime goes on",
+    // Bun counts it as an error of the process.
+    right: { node: "written\ndisposed\nended with 0", bun: "written\ndisposed\nended with 1" },
+    reports: "the listener's own",
+  },
+]
 /** Helpers that no app gets. */
 const TEST_CODE = /^(tests|testing|\.\.\/\.\.\/lab)\//
 /** It hands on all of the core. Bun's bundler can't do that for a file that it leaves outside. */
 const CORE_FOR_TESTS = "tests/kernel/core.ts"
-const nodeScript = (folder: string): string => join(folder, "host/host.js")
+const nodeScript = (folder: string, script: Script): string => join(folder, "host", `${script}.js`)
 
 /** The cases, as Node can read them. They get the runtime from the files that the package gives to Node. */
 const shipped: BunPlugin = {
@@ -62,13 +104,13 @@ async function build(folder: string): Promise<void> {
   // What Node gets may be from another commit.
   await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
   const built = await Bun.build({
-    entrypoints: [SCRIPT],
+    entrypoints: Object.values(Script).map(sourceOf),
     target: "node",
     format: "esm",
-    outdir: dirname(nodeScript(folder)),
+    outdir: dirname(nodeScript(folder, Script.Host)),
     plugins: [shipped],
   })
-  if (!built.success) throw new AggregateError(built.logs, `cannot build ${SCRIPT}`)
+  if (!built.success) throw new AggregateError(built.logs, "cannot build the scripts for Node")
 }
 
 /** One process, which is asked over its channel. */
@@ -133,7 +175,7 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const listed = async (name: string) => Bun.file(await programFile(plan, name)).json()
   const { programs: rows } = await listed(MANIFEST)
   const receipts = await listed(RECEIPTS)
-  const names = (rows as HostSetup["rows"]).map(({ id }) => id).concat(APART)
+  const names = (rows as HostSetup["rows"]).map(({ id }) => id).concat(APART, ENDLESS.name)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
@@ -145,11 +187,31 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   return path
 }
 
+/** Lets an app run to its end, and answers what is wrong with that. */
+async function runApp(
+  run: TestRun,
+  command: readonly string[],
+  { app, right, reports = "" }: AppCase,
+): Promise<string | undefined> {
+  const child = Bun.spawn(command.concat(app), { cwd: PACKAGE, stdout: "pipe", stderr: "pipe" })
+  run.closers.push(async () => child.kill("SIGKILL"))
+  const [printed, errors] = await Promise.all(
+    [child.stdout, child.stderr].map((from) => new Response(from).text()),
+  )
+  const got = `${printed}ended with ${await child.exited}`
+  const wanted = right[run.plan.part as Host]
+  if (got !== wanted) return `got ${got}, not ${wanted}\n${errors}`
+  return errors!.includes(reports) ? undefined : `no ${reports} in ${errors}`
+}
+
 async function hostCalls(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const setup = await setupOf(run)
-  const command =
-    part === Host.Node ? ["node", nodeScript(folder), setup] : [process.execPath, SCRIPT, setup]
+  const commandFor = (script: Script): string[] =>
+    part === Host.Node
+      ? ["node", nodeScript(folder, script), setup]
+      : [process.execPath, sourceOf(script), setup]
+  const command = commandFor(Script.Host)
   let host = new HostProcess(run, command)
   run.closers.push(async () => host.end())
   await host.ready
@@ -167,7 +229,11 @@ async function hostCalls(run: TestRun): Promise<void> {
     name: `run: ${program.name}`,
     work: () => checkOutput(program, (path) => host.ask<string>("start", path)),
   }))
-  const cases = calls.concat(programs)
+  const alone = APPS.map((app) => ({
+    name: `app: ${app.name}`,
+    work: () => runApp(run, commandFor(Script.Apps), app),
+  }))
+  const cases = calls.concat(programs, alone)
   const last = { name: "the process ends by itself after all runtimes", work: () => host.leave() }
   for (const { name, work } of run.choose(cases.concat(last)))
     if (!(await run.test(name, work, { limitMs: HANG_MS, describe: () => host.ask("describe") })))
@@ -184,9 +250,8 @@ const suite: Suite = {
   guests: async () =>
     guestsApart(...APART).concat(
       kernelGuests("clock"),
-      ["commands/tree.c", "rooted/rival.c", "streams/yes.c", "terminals/glass.c"].map((file) =>
-        guestOf(join(API, file)),
-      ),
+      ENDLESS,
+      OWN.map((file) => guestOf(join(API, file))),
       (await olderPrograms()).map(({ guest }) => guest),
     ),
   build,

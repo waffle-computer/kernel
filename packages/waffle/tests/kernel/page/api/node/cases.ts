@@ -6,8 +6,9 @@ import { Worker as Thread } from "node:worker_threads"
 import type { PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { DASH, ENV, type PageCase, Place, textOf } from "../case.ts"
+import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { endBusy } from "../terminals/cases.ts"
+import { running } from "./running.ts"
 
 /** Compiled programs beside those of the system. */
 export interface Outside {
@@ -60,6 +61,10 @@ async function refusal(place: Place, options: RuntimeOptions): Promise<string> {
   await runtime.dispose()
   return `${error.name}: ${error.message}`
 }
+
+/** A start takes less, and its first thread is there for most of it. */
+const START_MS = 100
+const STEP_MS = 10
 
 const RUNTIMES = 30
 /** The engines first keep some memory for what comes next. */
@@ -182,6 +187,21 @@ export const hostCases: readonly PageCase[] = [
       await runtime.dispose()
       await ended
       return ["ended", runtime.disposed ? "disposed" : "alive"]
+    },
+  },
+  {
+    name: "a runtime that ends in the middle of its start has ended its threads by then",
+    right: [],
+    async got(place) {
+      await place.runtime.dispose()
+      const left: string[] = []
+      for (let ms = 0; ms < START_MS; ms += STEP_MS) {
+        const { runtime } = new Place()
+        await sleep(ms)
+        await runtime.dispose()
+        if (running.size > 0) left.push(`${running.size} threads after ${ms} ms`)
+      }
+      return left
     },
   },
   {

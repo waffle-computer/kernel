@@ -150,6 +150,15 @@ export const threadCases: readonly PageCase[] = [
       }),
   },
   {
+    name: "a thread that ends by itself is an error",
+    right: ["error the thread has ended with status 3"],
+    got: (place) =>
+      withThread(place, "process.exit(3)", async ({ worker, heard }) => {
+        await worker.exited
+        return heard
+      }),
+  },
+  {
     name: "nothing is heard of a thread any more once it was told to end",
     right: { before: 0, after: 0 },
     got: (place) =>
@@ -166,7 +175,7 @@ export const threadCases: readonly PageCase[] = [
   },
   {
     name: "a lock is taken as long as its thread changes memory, and free afterwards",
-    right: { isTaken: true, changes: 0, isTakenAfterwards: false },
+    right: { isTaken: true, hasEnded: true, changes: 0, isTakenAfterwards: false },
     got: (place) =>
       withThread(
         place,
@@ -182,12 +191,20 @@ export const threadCases: readonly PageCase[] = [
           await hears(1)
           const taken = await isTaken(locks, LOCK)
           const gone = whenReleased(locks, LOCK)
+          let isOver = false
+          void worker.exited.then(() => (isOver = true))
           worker.terminate()
           await gone
+          const hasEnded = isOver
           const count = Atomics.load(words, COUNT)
           await sleep(MOMENT_MS)
           const changes = Atomics.load(words, COUNT) - count
-          return { isTaken: taken, changes, isTakenAfterwards: await isTaken(locks, LOCK) }
+          return {
+            isTaken: taken,
+            hasEnded,
+            changes,
+            isTakenAfterwards: await isTaken(locks, LOCK),
+          }
         },
       ),
   },

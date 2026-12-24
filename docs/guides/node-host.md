@@ -30,9 +30,17 @@ address of a file on this computer or of a server. See
 `dispose()` settles when all threads of the runtime have ended. Then nothing of it is left, the
 process can end by itself, and you can create the next runtime. Only one can be alive at a time.
 
-Bun can't stop a thread that computes in WebAssembly and never looks for signals. Prepared programs
-look for them. If a thread is still there after 5 seconds, `dispose()` settles without it, and the
-error is reported.
+Bun can't stop a thread that computes in WebAssembly and never looks for signals. Programs do look for
+them: their build adds that, or the runtime when it loads them. If a thread is still there after
+5 seconds, `dispose()` settles without it and tells the option `onError`. You can create the next
+runtime then, but the thread keeps the process alive, so your script has to call `process.exit()`.
+Node stops such a thread.
+
+`network().listenLocal()` gives you a `port`. Close it yourself after the listener: an open port can
+keep the process alive.
+
+What one of your listeners throws is printed, and the runtime goes on. In Bun such an error goes to the
+process's `uncaughtException` listener. Without one, the process ends with status 1.
 
 If you bundle your own code for Node or Bun, leave `@waffle-os/runtime` out of the bundle. Its
 threads load their files from the installed package.

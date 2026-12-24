@@ -2,19 +2,20 @@
  * A process of Node or Bun that uses the runtime without a page. The suite `host-calls` starts it and asks it for one case after
  * another. The groups' cases are the ones that a page runs, but for those that need its disk or its server.
  */
-import { subscribe } from "node:diagnostics_channel"
 import { readFile } from "node:fs/promises"
-import { isMainThread, parentPort, type Worker as Thread, workerData } from "node:worker_threads"
+import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-image.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
+import { networkCases } from "../network/cases.ts"
 import { observeCases } from "../observe/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
+import { running } from "./running.ts"
 import { threadCases } from "./thread-cases.ts"
 
 /** What the suite writes into a file for this process. */
@@ -40,7 +41,8 @@ const bytesOf = async (id: string): Promise<Uint8Array> =>
 let loading: Promise<unknown> = Promise.resolve()
 Place.start = startWithPrograms(() => {
   const image = loadImage(setup.rows, bytesOf)
-  loading = image
+  // It keeps none of the programs.
+  loading = Promise.all([loading, image]).then(() => {})
   return image
 })
 outside.all = setup
@@ -57,6 +59,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   files: filesCases,
   host: hostCases,
+  network: networkCases,
   observe: observeCases,
   rooted: rootedCases,
   streams: streamCases,
@@ -75,13 +78,6 @@ let place: Place | undefined
 void [process.stdout, process.stderr]
 /** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
 const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
-/** All threads that this one has started and that haven't ended. Node tells of each. Bun doesn't. */
-const threads = new Set<Thread>()
-subscribe("worker_threads", (message) => {
-  const { worker } = message as { worker: Thread }
-  threads.add(worker)
-  worker.once("exit", () => threads.delete(worker))
-})
 /**
  * Node closes the ports of a thread soon after its end. And the kernel looks after an ended Worker with a timer of at most 250 ms,
  * of which the last one may still run and finds nobody any more.
@@ -89,7 +85,7 @@ subscribe("worker_threads", (message) => {
 const CLOSING_MS = 500
 async function leftSince(before: string): Promise<string | undefined> {
   // `dispose()` has waited for them.
-  if (threads.size > 0) return `${threads.size} threads still run after dispose()`
+  if (running.size > 0) return `${running.size} threads still run after dispose()`
   await loading
   const until = performance.now() + CLOSING_MS
   while (resources() !== before && performance.now() < until) await sleep(1)
