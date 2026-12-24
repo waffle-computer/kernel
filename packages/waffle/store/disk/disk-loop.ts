@@ -26,7 +26,7 @@ const QUIET_MS = 40
 const LATEST_MS = 5000
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
-/** While the browser has not answered yet, look this often whether the file is to be given up. */
+/** While the browser has not answered yet, look this often whether it has, and whether the file is to be given up. */
 const LOOK_MS = 5
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often whether programs have changed something. */
 const LOOK_FOR_CHANGES_MS = 250
@@ -190,10 +190,50 @@ class DiskLoop {
    */
   private async growFirst(): Promise<boolean> {
     const { disk, file } = this.job
-    const isAnswered = await this.unlessGivenUp(this.ask())
+    const trustedUntil = this.askedAt + ASK_EVERY_MS
+    const answer = this.unlessGivenUp(this.ask())
+    await this.workUntil(answer, trustedUntil)
+    const isAnswered = await answer
     if (!isAnswered || this.isGivenUp || file.isLost) return false
     disk.growAhead()
     return true
+  }
+
+  /**
+   * Programs go on while the page has no time to answer: they get what they read, and their syncs are done as long as that
+   * fits into the file as it is. As always, no sync is answered later than `trustedUntil` without asking about the file.
+   */
+  private async workUntil(answer: Promise<boolean>, trustedUntil: number): Promise<void> {
+    const { file } = this.job
+    let isOver = false
+    const over = (): void => void (isOver = true)
+    const answered = answer.then(over, over)
+    // Mostly it comes at once.
+    await Promise.race([answered, after(LOOK_MS)])
+    while (!isOver && !file.isLost) {
+      const end = performance.now() + LOOK_MS
+      while (performance.now() < end && !file.isLost) this.workOnce(end, trustedUntil)
+      // The answer reaches this Worker only between two tasks.
+      await after(0)
+    }
+  }
+  private workOnce(end: number, trustedUntil: number): void {
+    const { w, disk, file } = this.job
+    const wake = Atomics.load(w, Head.DISK_WAKE)
+    Atomics.store(w, Head.DISK_IDLE, DiskState.GATHERING)
+    // Without a commit, which could make the file grow.
+    disk.serveLoads(false)
+    const want = Atomics.load(w, Head.SYNC_WANT)
+    const isAsked = want !== Atomics.load(w, Head.SYNC_DONE)
+    const now = performance.now()
+    if (!isAsked || now > trustedUntil || !disk.canSaveNow)
+      return this.rest(wake, Math.max(0, end - now))
+    disk.save(true, true)
+    this.tellUnsaved()
+    // What did not work is tried again once the browser has answered.
+    if (file.isLost || disk.isRefused) return
+    disk.answer(want)
+    this.calm.reset()
   }
 
   private async settleDoubt(): Promise<void> {
@@ -324,6 +364,8 @@ class DiskLoop {
     setFileState(w, FileState.OPEN)
   }
 }
+
+const after = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Milliseconds until a commit is due. */
 function timeLeft(w: Int32Array, unsaved: boolean, calm: Calm): number {
