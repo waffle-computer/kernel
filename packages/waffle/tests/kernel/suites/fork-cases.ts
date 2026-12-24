@@ -47,22 +47,34 @@ function taken(program: Program, what: string, isLate: boolean): ForkCase["work"
   }
 }
 
+const LINES = [
+  "x=$(echo first)",
+  "echo got $x",
+  "(echo below)",
+  "x=$(echo second)",
+  "echo then $x",
+  "echo end",
+]
 /**
- * A shell with a prompt goes on after a command that failed. The other shell runs it, and has all of its own copies. The
- * lines come one by one, because `dash` forgets what it has already read when a command fails.
+ * A shell with a prompt goes on after a command that failed. The other shell runs it, and has all of its own copies. It
+ * types a line when the next prompt is there, because `dash` forgets what it has already read from a pipe when a command
+ * fails.
  */
-const talk = (forks: ForkPage, program: Program) => {
-  const lines = [
-    "x=$(echo first)",
-    "echo got $x",
-    "(echo below)",
-    "x=$(echo second)",
-    "echo then $x",
-    "echo end",
-  ]
-  const typed = lines.map((line) => `echo '${line}'; sleep 0.2`).join("; ")
-  return forks.sh(`{ ${typed}; } | ${program} -i; echo "status $?"`, OTHER[program])
-}
+const talk = (forks: ForkPage, program: Program) =>
+  forks.sh(
+    `: >said; prompts=0
+for line in ${LINES.map((line) => `'${line}'`).join(" ")}; do
+  prompts=$((prompts + 1))
+  until [ "$(grep -c '^ready$' said)" -ge $prompts ]; do
+    if grep -q '^over$' said; then exit; fi
+    sleep 0.02
+  done
+  echo "$line"
+done | { PS1='ready
+' ${program} -i 2>>said; echo "status $?"; echo over >>said; }
+cat said >&2`,
+    OTHER[program],
+  )
 const onlySecond = (program: Program): Partial<Record<Program, string>> => ({
   [program]: FOR_SUBSTITUTION[program],
   [OTHER[program]]: Files.Whole,
