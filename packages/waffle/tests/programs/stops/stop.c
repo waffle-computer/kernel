@@ -1,5 +1,6 @@
 /*
- * stop WHERE WHAT SIGNAL: ends a busy program eight times, and prints how it ended and whether that was soon.
+ * stop WHERE WHAT SIGNAL: ends a busy program eight times, and prints how it ended and, for a fill or a copy of 1 GiB,
+ * whether that was soon.
  *
  * With `times` behind it, it prints for each how long that took and how long a round is, in microseconds.
  */
@@ -62,6 +63,8 @@ int main(int count, char **args) {
   /* It gives back the memory page by page before the program has ended, which takes as long as a round. */
   soon = TIMES;
 #endif
+  /* A thread moves less. Its round takes 8 ms in some browsers, and on a busy computer any signal can take that long. */
+  if (strcmp(args[1], "thread") == 0) return 0;
   if (is_long) puts(soon >= ENOUGH ? "soon" : "at the end of its round");
   return 0;
 }
