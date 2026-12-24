@@ -1,16 +1,16 @@
 /** Files of a page without a volume, with the Worker that keeps them played in the same thread. */
 import { expect, test } from "bun:test"
-import { letGo } from "../../../store/disk/disk-hold.ts"
 import { askLoad, runDisk } from "../../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
-import { formatInMemory, untilNeeded } from "../../../kernel/page/memory-files.ts"
+import { formatInMemory, type Starter, startWhenNeeded } from "../../../kernel/page/memory-files.ts"
 import {
   check,
   Files,
   FIRST_VOLUME,
   Head,
   kernelLayout,
+  type Layout,
   LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
@@ -30,6 +30,8 @@ import {
 const PROGRAMS = 1
 const KEEPER = 9
 const SIZES = { inodes: 64, dentries: 128, handles: 16, pages: 128 }
+/** For many files at once. */
+const MORE = { inodes: 1024, dentries: 4096, handles: 16, pages: 1024 }
 /** The shared pages have room for less than a third of this. */
 const LIMIT = 400
 /** 16 MiB, which is several parts of the file. */
@@ -41,8 +43,8 @@ const LEEWAY = 40
 const MAKE = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 
 /** The Worker comes with the first question, and finds what was made before that. */
-function world(file = new FileInMemory(), limit = LIMIT) {
-  const at = layoutOf(SIZES)
+function world(file = new FileInMemory(), limit = LIMIT, sizes = SIZES) {
+  const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
   formatInMemory(memory, at, limit)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -59,7 +61,11 @@ function world(file = new FileInMemory(), limit = LIMIT) {
     names: (directory) => ask(directory, LOAD_NAMES, 0),
     room: (pages) => ask(0, LOAD_ROOM, pages),
   }
-  store.onSync = () => keeper().commit()
+  let syncs = 0
+  store.onSync = () => {
+    syncs++
+    return keeper().commit()
+  }
   /** Adds pages until there is no room, or there are `most`. Each says which one it is. */
   const fill = (path: string, most = Infinity): { pages: number; answer: number } => {
     const handle = store.open(ROOT_INO, path, MAKE, 0o644)
@@ -83,7 +89,8 @@ function world(file = new FileInMemory(), limit = LIMIT) {
     store.close(handle)
     return wrong
   }
-  return { w, at, memory, keeper, store, file, asked: () => asked, fill, wrongPages }
+  const counts = () => ({ asked, syncs })
+  return { w, at, memory, keeper, store, file, counts, fill, wrongPages }
 }
 
 test("files have the limit again and again, and keep what is in them", () => {
@@ -106,6 +113,64 @@ test("the Worker gives its memory back when files go", () => {
   // One save is enough. When nobody changes anything after that, there is no other.
   keeper().commit()
   expect(file.used).toBeLessThanOrEqual(MOST_WHEN_EMPTY)
+})
+
+/** The same numbers in each run. */
+function numbers(): (below: number) => number {
+  let state = 1
+  return (below) => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0
+    return (state >>> 8) % below
+  }
+}
+/** Beside the contents: the volume's lists and its log, and what goes only with the next save. */
+const MOST_BESIDE = 8 << 20
+test.each([1, 7])(
+  "many files that go leave no memory behind for one that stays: 1 page and %p",
+  (going) => {
+    const { store, keeper, file } = world(new FileInMemory(), LARGE_LIMIT, MORE)
+    const page = new Uint8Array(PAGE).fill(7)
+    const wanted = LARGE_LIMIT / 2
+    const pagesOfRound = 256
+    let kept = 0
+    for (let round = 0; kept < wanted; round++) {
+      const [stays, goes] = [`/s${round}`, `/g${round}`].map((path) =>
+        store.open(ROOT_INO, path, MAKE, 0o644),
+      ) as [number, number]
+      for (let i = 0; i < pagesOfRound; i++) {
+        if (i % (going + 1) === 0) {
+          expect(store.write(stays, page, -1)).toBe(PAGE)
+          kept++
+        } else expect(store.write(goes, page, -1)).toBe(PAGE)
+      }
+      store.close(stays)
+      store.close(goes)
+      keeper().commit()
+      expect(store.unlink(ROOT_INO, `/g${round}`)).toBe(0)
+      expect(file.used).toBeLessThan(kept * PAGE + MOST_BESIDE)
+    }
+  },
+)
+test("files that come and go at random never take much more memory than they may have", () => {
+  const { store, keeper, file, fill } = world(new FileInMemory(), LARGE_LIMIT, MORE)
+  const below = numbers()
+  const there: string[] = []
+  let peak = 0
+  for (let made = 0; made < 12_000; made++) {
+    const path = `/d${made >> 6}/f${made}`
+    if (made % 64 === 0) expect(store.mkdir(ROOT_INO, `/d${made >> 6}`, 0o755)).toBe(0)
+    expect(fill(path, 1).pages).toBe(1)
+    there.push(path)
+    if (there.length < 0.8 * LARGE_LIMIT) continue
+    for (let gone = there.length >> 1; gone > 0; gone--) {
+      const [one] = there.splice(below(there.length), 1)
+      expect(store.unlink(ROOT_INO, one!)).toBe(0)
+    }
+    keeper().commit()
+    peak = Math.max(peak, file.used)
+  }
+  expect(peak).toBeLessThan(LARGE_LIMIT * PAGE + MOST_BESIDE / 2)
+  expect(check(store)).toEqual([])
 })
 
 test("a volume that is mounted has as much room as the page allows", () => {
@@ -152,7 +217,7 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
 })
 
 test("programs hear about the same room before the Worker is there and after", () => {
-  const { store, keeper, fill, asked } = world(new FileInMemory(), LARGE_LIMIT)
+  const { store, keeper, fill, counts } = world(new FileInMemory(), LARGE_LIMIT)
   const room: Room = { kind: RoomKind.OTHER, blocks: 0, free: 0, available: 0 }
   const taken = (): number => {
     store.room(FIRST_VOLUME, room)
@@ -165,9 +230,9 @@ test("programs hear about the same room before the Worker is there and after", (
   }
   expect(taken()).toBe(0)
   fill("/a", 32)
-  expect([taken(), asked()]).toEqual([32, 0])
+  expect([taken(), counts().asked]).toEqual([32, 0])
   fill("/b", 1000)
-  expect(asked()).toBeGreaterThan(0)
+  expect(counts().asked).toBeGreaterThan(0)
   keeper().commit()
   expect(Math.abs(taken() - 1032)).toBeLessThan(LEEWAY)
   expect(fill("/c").answer).toBe(-Errno.NOSPC)
@@ -177,20 +242,28 @@ test("programs hear about the same room before the Worker is there and after", (
 })
 
 test("nothing waits for a save, and nothing is called saved", () => {
-  const { store, asked, fill } = world()
+  const { store, counts, fill } = world()
   fill("/a", 3)
   expect(store.sync()).toBe(0)
-  expect(asked()).toBe(0)
+  expect(counts()).toEqual({ asked: 0, syncs: 0 })
   const at = kernelLayout()
   const memory = newMemory(at)
   formatInMemory(memory, at, LIMIT)
   expect(new Files(memory, at, PROGRAMS).isDurable).toBe(false)
 })
 
+/** Resolves when the page would start its Worker. */
+const needed = (w: Int32Array, at: Layout, signal = new AbortController().signal): Promise<true> =>
+  startWhenNeeded<true>(w, at, signal, {
+    start: () => Promise.resolve(true),
+    isOver: () => false,
+    wake: () => Promise.resolve(),
+  })
+
 test("the Worker is needed before the last page is gone, and not for a few", async () => {
   const { w, at, store, fill } = world()
   let isNeeded = false
-  const needed = untilNeeded(w, at, new AbortController().signal).then(() => (isNeeded = true))
+  const starting = needed(w, at).then(() => (isNeeded = true))
   // The page makes its own changes like this.
   store.lock.mayPark = false
   await store.whenTaken(() => store.mkdir(ROOT_INO, "/made", 0o755))
@@ -201,7 +274,7 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   expect(isNeeded).toBe(false)
   fill("/more", SIZES.pages / 4)
   expect(w[Head.PAGES_LEFT]).toBeGreaterThan(0)
-  await needed
+  await starting
 })
 
 test("a full table of files needs the Worker too, also while there are pages enough", async () => {
@@ -212,22 +285,66 @@ test("a full table of files needs the Worker too, also while there are pages eno
   }
   const askRoom = (pages: number): number => askLoad(w, PROGRAMS, 0, LOAD_ROOM, pages, waitForEver)
   store.loader = { load: waitForEver, names: waitForEver, room: askRoom }
-  const needed = untilNeeded(w, at, new AbortController().signal)
+  const starting = needed(w, at)
   const fillTable = (): void => {
     for (let made = 0; store.mkdir(ROOT_INO, `/d${made}`, 0o755) === 0; made++);
   }
   expect(fillTable).toThrow(waits)
   expect(w[Head.PAGES_LEFT]).toBeGreaterThan(SIZES.pages / 2)
   expect(w[Head.LOADS + PROGRAMS * LoadField.WORDS + LoadField.STATE]).toBe(LoadState.ASKED)
-  await needed
+  await starting
+})
+
+/** A page whose Worker can't begin `failures` times, and a program that asks for room again as soon as it hears that there is none. */
+async function failingStarts(failures: number, isOver = false) {
+  const { w, at } = world()
+  const state = Head.LOADS + PROGRAMS * LoadField.WORDS + LoadField.STATE
+  const ask = (): void => {
+    Atomics.store(w, state, LoadState.ASKED)
+    Atomics.add(w, Head.DISK_WAKE, 1)
+    Atomics.notify(w, Head.DISK_WAKE)
+  }
+  const answers: number[] = []
+  let starts = 0
+  const starter: Starter<true> = {
+    start: async () => (++starts > failures ? true : undefined),
+    isOver: () => isOver,
+    async wake() {
+      expect(Atomics.load(w, state)).toBe(LoadState.DONE)
+      answers.push(w[state - LoadField.STATE + LoadField.ERRNO]!)
+      // It writes less for a while, and then more again.
+      setTimeout(ask, 50)
+    },
+  }
+  const ending = new AbortController()
+  const starting = startWhenNeeded(w, at, ending.signal, starter)
+  ask()
+  return { starting, answers, starts: () => starts, end: () => ending.abort("the end") }
+}
+test("while no Worker can begin, whoever asks hears that there is no room, and another one is tried later", async () => {
+  const started = performance.now()
+  const { starting, answers, starts } = await failingStarts(2)
+  expect(await starting).toBe(true)
+  expect(starts()).toBe(3)
+  // Each pause is as long as it takes for several answers.
+  expect(answers.length).toBeGreaterThan(2)
+  expect(new Set(answers)).toEqual(new Set([-Errno.NOSPC]))
+  expect(performance.now() - started).toBeGreaterThan(700)
+})
+test("when no Worker can be started any more, none is tried, and everybody still gets an answer", async () => {
+  const { starting, answers, starts, end } = await failingStarts(Infinity, true)
+  while (answers.length < 8) await Bun.sleep(10)
+  expect(starts()).toBe(1)
+  end()
+  expect(await starting.catch(String)).toBe("the end")
 })
 
 test("a page that ends stops the wait for a need, and the Worker", async () => {
   const { w, at, keeper, file } = world()
   const ending = new AbortController()
-  const needed = untilNeeded(w, at, ending.signal)
-  ending.abort()
-  await needed
+  const starting = needed(w, at, ending.signal)
+  ending.abort("the end")
+  expect(await starting.catch(String)).toBe("the end")
   const isOver = Promise.withResolvers<void>()
   const giveLockBack = (): Promise<never> => {
     isOver.resolve()
@@ -235,7 +352,6 @@ test("a page that ends stops the wait for a need, and the Worker", async () => {
   }
   const takeLock = (): Promise<void> => Promise.resolve()
   const sleep = (): never => expect.unreachable("it sleeps")
-  letGo(w)
   void runDisk({ w, at, owner: KEEPER, disk: keeper(), file, sleep, takeLock, giveLockBack })
   await isOver.promise
 })

@@ -42,8 +42,8 @@ import {
   type TellStage,
 } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { formatInMemory, untilNeeded } from "./memory-files.ts"
-import { DISK_ENDED, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
+import { formatInMemory, startWhenNeeded } from "./memory-files.ts"
+import { DISK_ENDED, type DiskHooks, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
@@ -370,29 +370,45 @@ export class System {
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
-  /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended, or none can start. */
+  /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
   private async keepInMemory(): Promise<void> {
-    const { memory, at, options, pageLock, bell } = this
-    const { name: life } = pageLock
-    const { memoryPlaces: places = MEMORY_PLACES } = options
+    const { undertaker, starts } = this
     const { signal } = this.ended
-    const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
     let failure: unknown
     try {
-      await untilNeeded(this.files.w, at, signal)
-      signal.throwIfAborted()
-      const own = await startOwn(setup, { ...options, tellStage: undefined, signal }, pageLock)
+      const own = await startWhenNeeded(this.files.w, this.at, signal, {
+        start: () => this.startKeeper(signal),
+        isOver: () => starts.isOver,
+        wake: () => undertaker.wakeDiskWaiters(),
+      })
       this.own = own
       // The end came in the same moment, and found none to end.
       if (signal.aborted) return await own.end()
-      await whenReleased(this.locks, lifeLock(life))
+      await whenReleased(this.locks, lifeLock(this.pageLock.name))
       failure = errorOf(own.trouble ?? FILES_LOST)
     } catch (error) {
       failure = error
     }
     if (this.stopped) return
-    await this.undertaker.loseDisk(DISK_OWNER)
+    await undertaker.loseDisk(DISK_OWNER)
     this.tellFailure(failure)
+  }
+  /** `undefined` when it could not even begin. */
+  private async startKeeper(signal: AbortSignal): Promise<OwnDisk | undefined> {
+    const { memory, at, options, pageLock, bell } = this
+    const { name: life } = pageLock
+    const { memoryPlaces: places = MEMORY_PLACES } = options
+    const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
+    let hasBegun = false
+    const onGoAhead = (): void => void (hasBegun = true)
+    try {
+      const quiet = { ...options, tellStage: undefined, signal, onGoAhead }
+      return await startOwn(setup, quiet, pageLock)
+    } catch (error) {
+      if (hasBegun || signal.aborted) throw error
+      this.tellFailure(error)
+      return undefined
+    }
   }
   private async tellDiskLost(): Promise<void> {
     if (this.stopped) return
@@ -893,9 +909,10 @@ async function openFiles(
   const own = await startOwn({ ...setup, patience }, options, pageLock)
   return { own }
 }
+type OwnOptions = SystemOptions & Pick<DiskHooks, "onGoAhead">
 async function startOwn(
   setup: OwnDiskSetup | MemorySetup,
-  options: SystemOptions,
+  options: OwnOptions,
   pageLock: KeptLock,
 ): Promise<OwnDisk> {
   let own: OwnDisk | undefined
@@ -906,18 +923,18 @@ async function startOwn(
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
 async function tryOwn(
   setup: OwnDiskSetup | MemorySetup,
-  options: SystemOptions,
+  options: OwnOptions,
   pageLock: KeptLock,
   startLimit: StartLimit,
 ): Promise<OwnDisk | undefined> {
   const { tellStage = () => {}, onError = console.error, signal } = options
-  const { locks = navigator.locks } = options
+  const { locks = navigator.locks, onGoAhead } = options
   const whenGone = (over: AbortSignal): Promise<void> =>
     whenReleased(locks, lifeLock(setup.life), over)
   const { changes } = pageLock
   try {
     const source = sourcesOf(options.sources).disk
-    const hooks = { source, tellStage, onError, signal, startLimit, whenGone }
+    const hooks = { source, tellStage, onError, signal, startLimit, whenGone, onGoAhead }
     return await OwnDisk.start(setup, hooks)
   } catch (error) {
     if (error !== OTHER_LOCKS) throw error

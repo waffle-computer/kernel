@@ -13,7 +13,6 @@ import {
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
-import { Errno } from "../../../vfs/errno.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
@@ -121,18 +120,15 @@ test("a page without a volume that is given up while its disk Worker starts make
   await Bun.sleep(QUIET_MS)
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
 })
-const SAID = "it could not begin"
-test.each([
-  // Nobody has its lock here, as if it had ended right after that.
-  ["has ended", { ready: 0, lostSince: undefined }, "The files in memory are lost"],
-  ["can't start", { trouble: { errno: Errno.EIO, message: SAID } }, SAID],
-])("a page without a volume hears that its disk Worker %s", async (_, answer, message) => {
+test("a page without a volume loses nothing when the script of its disk Worker doesn't load, and asks for it again", async () => {
   const told: unknown[] = []
   const system = await needingWorker({ onError: (error) => told.push(error) })
-  workers[1]!.onmessage!({ data: answer })
-  await system.diskLost
-  expect(told.map(String).join()).toContain(message)
-  expect(system.files.isLost).toBe(true)
+  workers[1]!.onerror!({ message: "" })
+  await until(() => workers.length === 3)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true, false])
+  expect(told.map(String).join()).toContain("disk Worker")
+  expect(system.files.isLost).toBe(false)
+  system.files.putNow("/small", new Uint8Array(1))
   await system.stop()
   expect(told).toHaveLength(1)
 })

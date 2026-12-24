@@ -27,6 +27,8 @@ export interface DiskHooks {
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
+  /** From now on the Worker may touch the store. Before that, whatever ends it changes nothing there. */
+  readonly onGoAhead?: (() => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
   /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
@@ -71,6 +73,7 @@ export class OwnDisk {
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
+      hooks.onGoAhead?.()
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
       void disk.watch(over.signal)
       await disk.opened.promise

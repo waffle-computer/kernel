@@ -37,9 +37,16 @@ interface Counted {
   Worker: typeof Worker
   madeForDisk: number
 }
-/** How long the site takes to answer when a page asks for the script of the disk Worker. */
-interface SlowScript {
+/** How the site answers a page that asks for the script of the disk Worker. */
+interface Script {
+  /** It takes so long. */
   ms: number
+  /** It fails so many times. */
+  failures: number
+}
+interface Holding {
+  /** Sends what was held back. */
+  goAhead?: () => void
 }
 
 // These run in the page.
@@ -70,6 +77,19 @@ function countMade(): void {
   }
 }
 const readMade = (): number => (globalThis as unknown as Counted).madeForDisk
+
+/** From here on the page can't tell a Worker that it may touch the store. */
+function holdGoAhead(): void {
+  const { postMessage } = Worker.prototype
+  Worker.prototype.postMessage = function (this: Worker, message: unknown): void {
+    const send = (): void => postMessage.call(this, message)
+    if (!Object.hasOwn(message as object, "goAhead")) return send()
+    ;(globalThis as Holding).goAhead = send
+    Worker.prototype.postMessage = postMessage
+  }
+}
+const isHeld = (): boolean => (globalThis as Holding).goAhead !== undefined
+const letGoAhead = (): void => (globalThis as Holding).goAhead!()
 
 /** As a browser says it when somebody looks at another tab. Browsers under test never hide a page themselves. */
 function setHidden(isHidden: boolean): void {
@@ -110,7 +130,7 @@ const zeros = (file: string): Step =>
 interface MemoryCase {
   readonly name: string
   readonly options?: BootOptions
-  work(page: KernelPage, script: SlowScript): Promise<string>
+  work(page: KernelPage, script: Script): Promise<string>
 }
 /** Fills everything twice: what a removed file had is there for the next one. */
 const fillsUp =
@@ -303,6 +323,34 @@ const CASES: readonly MemoryCase[] = [
     },
   },
   {
+    name: "a script that fails to load loses nothing, and is asked for again",
+    options: TIGHT,
+    async work(page, script) {
+      script.failures = 1
+      // A page without the Worker has room for 2 MB.
+      const first = await page.sh("echo kept >b; head -c 20000000 /dev/zero >a; echo $?; rm a")
+      const small = await prints(page, step("cat b; echo small >c; cat c", "kept\nsmall\n"))
+      await untilObserved(() => Promise.resolve(script.failures < 0), "another question")
+      const large = await prints(page, numbers("a"), step("cat b c", "kept\nsmall\n"))
+      const isFull = first.out === "1\n" && first.err.includes("No space left on device")
+      return [isFull ? "" : first.out + first.err, small, large].filter(Boolean).join("\n")
+    },
+  },
+  {
+    name: "a Worker touches nothing before the page lets it",
+    options: TIGHT,
+    async work(page) {
+      await page.tab.evaluate(holdGoAhead, undefined)
+      let isDone = false
+      const writing = prints(page, numbers("a")).finally(() => (isDone = true))
+      await untilObserved(() => page.tab.evaluate(isHeld, undefined), "a Worker that waits")
+      await Bun.sleep(QUIET_MS)
+      const early = isDone ? "it did not wait" : ""
+      await page.tab.evaluate(letGoAhead, undefined)
+      return [early, await writing].filter(Boolean).join("\n")
+    },
+  },
+  {
     name: "a page that is given up while the Worker starts makes no other one",
     options: TIGHT,
     async work(page, script) {
@@ -336,12 +384,13 @@ const CASES: readonly MemoryCase[] = [
 async function memoryFiles(run: TestRun): Promise<void> {
   const chosen = run.choose(CASES)
   if (chosen.length === 0) return
-  const script: SlowScript = { ms: 0 }
+  const script: Script = { ms: 0, failures: 0 }
   const page = await KernelPage.open(run, {
-    respond: (path) =>
-      path.includes("disk-worker") && script.ms > 0
-        ? Bun.sleep(script.ms).then(() => undefined)
-        : undefined,
+    async respond(path) {
+      if (path !== DISK_SCRIPT) return undefined
+      if (script.ms > 0) await Bun.sleep(script.ms)
+      return script.failures-- > 0 ? new Response("", { status: 503 }) : undefined
+    },
   })
   for (const { name, options = {}, work } of chosen) {
     const bootAndWork = async (): Promise<string> => {

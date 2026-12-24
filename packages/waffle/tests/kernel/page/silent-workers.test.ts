@@ -3,10 +3,12 @@ import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/core.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { Saving } from "../../../kernel/page/own/files/saving.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
+import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { Head, HOME, Kernel, PAGE, SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
@@ -236,12 +238,17 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   end()
   await system.stop()
 })
-test("a silent Worker for files in memory is replaced too, and never hears that it may touch the store", async () => {
-  const booting = boot({ pages: PAGES })
+/** A system without a volume whose files need the disk Worker. */
+async function needingDisk(options: SystemOptions = {}): Promise<System> {
+  const booting = boot({ pages: PAGES, ...options })
   ;(await started(workers, 1)).says(READY)
   const system = await booting
   expect(disks).toEqual([])
   system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+  return system
+}
+test("a silent Worker for files in memory is replaced too, and never hears that it may touch the store", async () => {
+  const system = await needingDisk()
   const disk = await started(disks, 2)
   expect(endedOf(disks)).toEqual([true, false])
   const { end } = lives(disk)
@@ -250,7 +257,30 @@ test("a silent Worker for files in memory is replaced too, and never hears that 
   disk.says({ ready: 1, lostSince: undefined })
   await system.stop()
   end()
+  // It was ready in the same moment.
+  await system.diskLost
   expect(endedOf(disks)).toEqual([true, true])
+})
+const SAID = "it could not go on"
+test.each([
+  ["has ended", { ready: 0, lostSince: undefined }, "The files in memory are lost"],
+  ["fails after it may touch the store", { trouble: { errno: Errno.EIO, message: SAID } }, SAID],
+])("a page without a volume loses its files when their Worker %s", async (_, answer, message) => {
+  const told: unknown[] = []
+  const system = await needingDisk({ onError: (error) => told.push(error) })
+  const disk = await started(disks, 1)
+  const { end } = lives(disk)
+  while (disk.told.length < 2) await Bun.sleep(1)
+  disk.says(answer)
+  await Bun.sleep(1)
+  end()
+  await system.diskLost
+  expect(told.map(String).join()).toContain(message)
+  expect(system.files.isLost).toBe(true)
+  const saving = new Saving(system.files, { admit: (work) => work() })
+  expect(await saving.all().catch((error: VfsErrnoError) => error.errno)).toBe(Errno.EIO)
+  await system.stop()
+  expect([told.length, disks.length]).toEqual([1, 1])
 })
 test("a disk Worker that ends while it waits for the volume ends the start", async () => {
   const word = wordOf(boot({ volume: "one" }))

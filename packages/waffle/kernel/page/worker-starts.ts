@@ -16,7 +16,8 @@ const isLackOfMemory = (error: unknown): boolean =>
  * other failure, such as a script that did not load, may be over in a moment, so the page tries again, later each time.
  */
 export class WorkerStarts {
-  private isOver = false
+  /** No Worker can be started any more. */
+  isOver = false
   private isFull = false
   /** Since the last one that could be started. */
   failures = 0
