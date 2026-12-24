@@ -6,10 +6,10 @@ use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::path::{Name, charge_links};
+use crate::path::{Name, Who, charge_links};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
-use abi::layout::{Errno, FileType, area, store};
+use abi::layout::{Errno, FileType, area, may, store};
 use abi::{Answer, Refusal, Small};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
@@ -18,6 +18,7 @@ use ground::host;
 use ground::ids::{EntryId, InodeId};
 use ground::lock::{Outside, Quiet};
 use ground::tables::area::{Area, Side};
+use ground::tables::processes::Uid;
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
@@ -295,6 +296,9 @@ fn add_name(
         if !is_same_volume(inode, parent) {
             return Err(Errno::EXDEV.into());
         }
+        if !may_name_again(second.who, inode) {
+            return Err(Errno::EPERM.into());
+        }
         may_add(second.who, parent, name)?;
         if is_directory(inode) {
             return Err(Errno::EPERM.into());
@@ -312,6 +316,22 @@ fn add_name(
         touch_directory(edit, parent, times);
         Ok(())
     })
+}
+/// Only the owner of a file may give it another name, or whoever can read and write it anyway. Otherwise a program could keep a file
+/// of the system by a name of its own after an update has removed it, together with the mistake that the update repairs. Linux has
+/// this as `protected_hardlinks`, and all large distributions turn it on.
+#[inline(always)]
+fn may_name_again(who: Who, inode: InodeId) -> bool {
+    const SET_USER: u32 = 0o4000;
+    const SET_GROUP_AND_RUN: u32 = 0o2010;
+    let row = inode.row();
+    let mode = row.mode().get();
+    if who.uid == Uid::ROOT || row.uid().is(who.uid) {
+        return true;
+    }
+    let runs_as_owner =
+        mode.bits() & SET_USER != 0 || mode.bits() & SET_GROUP_AND_RUN == SET_GROUP_AND_RUN;
+    mode.is(FileType::File) && !runs_as_owner && who.may(row, mode, may::READ | may::WRITE)
 }
 impl Aside {
     /// Puts it where a walk reads it. What the first path named must be found by then.

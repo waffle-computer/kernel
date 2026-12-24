@@ -1,7 +1,8 @@
 /** Random programs that work with files and names, for `together.ts`. */
 import { Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, STAT_BYTES, type Task } from "../core.ts"
+import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
+import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
 import {
   BUFFER,
@@ -178,6 +179,15 @@ function through(
   }
 }
 
+/** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
+const mayName = ({ runners }: Side, { slot }: Now, path: string): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const uid = worker.kernel.proc(task.home, P.Uid)
+  const found = new Stat()
+  const errno = worker.calls.letGo(task, worker.calls.stat(task, AT_CWD, path, false, found))
+  const isFile = found.type === FileType.FILE && (found.mode & 0o6666) === 0o666
+  return errno !== 0 || uid === 0 || found.uid === uid || isFile
+}
 const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boolean): boolean => {
   const { worker, task } = runners.get(slot)!
   const found = new Stat()
@@ -269,7 +279,9 @@ const withTwoPaths =
     const flags = name === "link" ? [0] : []
     const to = [directoryFor(now, path, from), PATH, path.length]
     const args = [[AT_CWD], flags, [OTHER, from.length], to].flat()
-    return call(now, name, args, `${from}, ${path}`, putTexts(path, from))
+    const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
+    if (name === "rename") return step
+    return { ...step, run: (at) => (mayName(at, now, from) ? step : stat(now)).run(at) }
   }
 const chdir: Make = (now) =>
   through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))

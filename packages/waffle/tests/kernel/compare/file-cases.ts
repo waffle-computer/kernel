@@ -3,6 +3,7 @@ import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
   COLD_MAP,
   DiskState,
+  FIRST_VOLUME,
   InodeField,
   ModeFlag,
   MountField,

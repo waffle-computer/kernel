@@ -756,6 +756,36 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(what, got, 0)
     f.isWhole(h)
   },
+  "a file that somebody neither owns nor may write gets no other name"(f) {
+    const h = new Hand(false)
+    const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
+    h.open("/open/set-user", { flags: Open.CREAT, write: true })
+    h.chmod("/open/set-user", 0o4777)
+    h.open("/open/set-group", { flags: Open.CREAT, write: true })
+    h.chmod("/open/set-group", 0o2676)
+    symlink(h, "a", "/open/way")
+    const { ACCES, PERM } = Errno
+    for (const [user, path, want] of [
+      [STRANGER, "/etc/passwd", PERM],
+      [STRANGER, "/open/a", 0],
+      [STRANGER, "/open/set-user", PERM],
+      [STRANGER, "/open/set-group", PERM],
+      [STRANGER, "/open/way", PERM],
+      [STRANGER, "/dev/null", PERM],
+      [OWNER, "/home/u/ro", 0],
+      [ROOT, "/etc/shadow", 0],
+      [ROOT, "/open/set-user", 0],
+    ] as const)
+      f.equal(
+        `${path} for user ${user}`,
+        link(h.as(user), path, `/open/${user}${path.length}`),
+        want,
+      )
+    h.as(STRANGER)
+    f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
+    f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
+    f.isWhole(h)
+  },
   // A reader sees all of a write or nothing. With a change for each piece it would see a part.
   "a list of pieces goes into a file as one change"(f) {
     const h = new Hand(true)
@@ -896,6 +926,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "an open that empties a file tells the time, also of one that was empty",
   "a new file has all bits of its mode that the mask leaves",
   "only a directory has a name with a slash at its end",
+  "a file that somebody neither owns nor may write gets no other name",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
