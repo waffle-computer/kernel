@@ -80,7 +80,8 @@ const take = (): void => first.finishJob(first.nextJob())
 function shares(waitedMs: number): boolean {
   const { words, procHigh } = first
   const now = words.slice(QUEUE_BASE, QUEUE_BASE + procHigh)
-  for (let slot = 0; slot < procHigh; slot++) words[QUEUE_BASE + slot]! -= waitedMs
+  for (let slot = 0; slot < procHigh; slot++)
+    words[QUEUE_BASE + slot]! += first.queueTime(slot) - waitedMs
   const answer = first.mayShare
   words.set(now, QUEUE_BASE)
   return answer
