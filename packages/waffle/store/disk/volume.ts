@@ -195,6 +195,7 @@ function mountFrom(
     (group) => follow(group, index, space, held),
     isWhole,
   )
+  held.takenByLog(found.segments)
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
   // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends
@@ -205,6 +206,7 @@ function mountFrom(
   const loss = lossOf(found, highest, index, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
+  if (loss) held.takenByLog(loss.later.segments)
   const kept = new Kept(space, loss?.later, log.segments)
   held.fit()
   space.fit()

@@ -1,6 +1,6 @@
 import { PAGE } from "../../kernel/core.ts"
 import { isThereFrom } from "./flushes.ts"
-import type { Space } from "./space.ts"
+import { SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
  * Blocks that the last commits gave up. When the last few flushes are missing, a mount goes back to a commit that still
@@ -45,6 +45,13 @@ export class Held {
       if (this.space.isUsed(i))
         this.release(this.lists.findIndex(({ blocks }) => blocks.includes(i)) + 1)
     }
+  }
+  /**
+   * The same for the segments of a log. This mount has counted a flush for each commit, but whoever wrote them may have had
+   * more: for a new tree, on a full disk, and each time the file was open again.
+   */
+  takenByLog(segments: Iterable<number>): void {
+    for (const segment of segments) this.takenAgain(segment * SEGMENT_BLOCKS, SEGMENT_BLOCKS)
   }
   /** After a mount: the file was made shorter, so what lay behind its end was free already. */
   fit(): void {
