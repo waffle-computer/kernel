@@ -280,6 +280,12 @@ const cases: Readonly<Record<string, Case>> = {
     readsFile(f, program, file)
     program.close(h.open("/open/b"))
     tells(f, program, fd, "only that", "2:10 b")
+    const tree = Change.READ | Bit.RECURSIVE | Bit.ONESHOT
+    for (const path of ["/", "/home"]) program.observe(fd, path, tree)
+    const below = h.open("/home/u/file")
+    for (let i = 0; i < 2; i++) readsFile(f, program, below)
+    const once = "4:1 u/file, 4:8000, 3:1 home/u/file, 3:8000"
+    tells(f, program, fd, "once for each tree", once)
     isGood(f, h)
   },
   "more than a reader takes"(f) {

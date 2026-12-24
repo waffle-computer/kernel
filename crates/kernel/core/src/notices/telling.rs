@@ -57,10 +57,10 @@ fn tell_watchers(me: Locked, change: i32, inode: InodeId, entry: Option<EntryId>
         tell_above(me, change, what, entry, pair);
     }
     if change & TOLD_TO_ITSELF != 0 {
-        tell_here(me, inode, change, what, pair, None);
+        tell_here(me, inode, change, what, pair, None, false);
     }
 }
-/// Tells all who watch this file or directory.
+/// Tells all who watch this file or directory, or only those who do so together with all below it.
 fn tell_here(
     me: Locked,
     inode: InodeId,
@@ -68,12 +68,13 @@ fn tell_here(
     what: i32,
     pair: i32,
     entry: Option<EntryId>,
+    only_trees: bool,
 ) {
     let mut next = watches_on(inode);
     while let Some(watch) = next {
         next = after(watch, inode);
         let heard = watch.row().mask().get();
-        if !heard.hears(change) {
+        if !heard.hears(change) || only_trees && !heard.is_for_tree() {
             continue;
         }
         note(me, watch, what, pair, entry);
@@ -93,7 +94,7 @@ fn tell_above(me: Locked, change: i32, what: i32, entry: EntryId, pair: i32) {
     } else {
         None
     };
-    tell_here(me, parent, change, what, pair, Some(entry));
+    tell_here(me, parent, change, what, pair, Some(entry), false);
     let Some(top) = top else {
         return;
     };
@@ -103,17 +104,7 @@ fn tell_above(me: Locked, change: i32, what: i32, entry: EntryId, pair: i32) {
             return;
         };
         directory = above;
-        tell_tree(me, directory, change, what, pair, entry);
-    }
-}
-/// Tells those who watch this directory together with all below it.
-fn tell_tree(me: Locked, directory: InodeId, change: i32, what: i32, pair: i32, entry: EntryId) {
-    let mut next = watches_on(directory);
-    while let Some(watch) = next {
-        next = after(watch, directory);
-        if hears_tree(watch, change) {
-            note(me, watch, what, pair, Some(entry));
-        }
+        tell_here(me, directory, change, what, pair, Some(entry), true);
     }
 }
 #[inline(always)]

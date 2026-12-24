@@ -315,16 +315,17 @@ export class FileWatches implements FileType, Witness {
     }
   }
 
-  /** Tells all who watch `ino`. */
-  private tellHere(ino: number, change: Change, what: number, pair: number, isNamed: boolean): void {
+  /** Tells all who watch `ino` with all of `bits`. */
+  private tellHere(ino: number, change: Change, what: number, pair: number, isNamed: boolean, bits = 0): void {
     const { words } = this.kernel
     for (let watch = this.follow(words[listOf(ino)]!, ino); watch !== 0; ) {
-      const at = this.watchAt(watch)
-      const next = this.follow(words[at + W.NextHere]!, ino)
+      const told = watch
+      const at = this.watchAt(told)
       const mask = words[at + W.Mask]!
-      if (mask & change) this.note(at, what, pair, isNamed)
-      if (mask & change && mask & Bit.ONESHOT) this.drop(watch)
-      watch = next
+      watch = this.follow(words[at + W.NextHere]!, ino)
+      if (!(mask & change) || (mask & bits) !== bits) continue
+      this.note(at, what, pair, isNamed)
+      if (mask & Bit.ONESHOT) this.drop(told)
     }
   }
   /** Tells those who watch the directory in which this name is, and those who watch a whole tree with it. */
@@ -341,7 +342,7 @@ export class FileWatches implements FileType, Witness {
       const above = w[at.inode + directory * N.WORDS + N.PARENT]!
       this.putName(this.nameOf(directory, true))
       directory = above
-      this.tellTree(directory, change, what, pair)
+      this.tellHere(directory, change, what, pair, true, Bit.RECURSIVE)
     }
   }
   /** The highest directory from `directory` on that somebody watches together with all below it, or 0. */
@@ -361,13 +362,6 @@ export class FileWatches implements FileType, Witness {
       if ((mask & bits) === bits && mask & change) return true
     }
     return false
-  }
-  private tellTree(ino: number, change: Change, what: number, pair: number): void {
-    const { words } = this.kernel
-    for (let watch = this.follow(words[listOf(ino)]!, ino); watch !== 0; watch = this.follow(words[this.watchAt(watch) + W.NextHere]!, ino)) {
-      const at = this.watchAt(watch)
-      if (words[at + W.Mask]! & Bit.RECURSIVE && words[at + W.Mask]! & change) this.note(at, what, pair, true)
-    }
   }
 
   // Names
