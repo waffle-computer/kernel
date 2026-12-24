@@ -94,7 +94,7 @@ test("a program may have as much data in pieces as an engine lets it", () => {
 const budget = (checked: boolean): { readonly kernel: Kernel; readonly budget: MemoryBudget } => {
   const at = kernelLayout({})
   const kernel = new Kernel(newMemory(at), at, 0)
-  return { kernel, budget: new MemoryBudget(kernel, LIMITS, checked) }
+  return { kernel, budget: new MemoryBudget(kernel, () => {}, LIMITS, checked) }
 }
 /** An instance of which only the size counts. */
 const withPages = (pages: number): Image =>

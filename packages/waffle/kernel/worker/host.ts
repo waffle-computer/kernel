@@ -82,7 +82,7 @@ import {
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
 import { SCRIPT_LINE, Starting } from "./starting.ts"
-import { MemoryBudget } from "./memory-budget.ts"
+import { MemoryBudget, ROOM_TRIES } from "./memory-budget.ts"
 import { type Counters, type HostOptions, Spread } from "./options.ts"
 import { Slots } from "./slots.ts"
 import { traced } from "./traced.ts"
@@ -90,8 +90,7 @@ import type { SystemImage } from "../late/system-image.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
-/** How often and how long to wait for other Workers to give up memories when the engine has no room. */
-const ROOM_TRIES = 8
+/** How long to wait for other Workers to give up memories when there is no room. */
 const ROOM_WAIT_MS = 25
 /** The tables count a program's time in units of 0.01 ms. */
 const TIME_UNITS = 100
@@ -154,7 +153,7 @@ export abstract class Host implements Lifecycle {
   ) {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
-    this.budget = new MemoryBudget(kernel, options.memory, options.checked)
+    this.budget = new MemoryBudget(kernel, () => this.makeRoom(), options.memory, options.checked)
     const { core, coreOf = usualCore } = options
     this.core = core && coreOf(core, kernel)
     kernel.core = this.core
@@ -326,9 +325,8 @@ export abstract class Host implements Lifecycle {
     // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
     this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
   }
-  /** The same for a program from a file. */
-  protected loadFile(program: Program, lent: Lent): void {
-    if (program.work) return lent.back()
+  /** The same for a program from a file, for which nothing is under way. */
+  private loadFile(program: Program, lent: Lent): void {
     this.loadWith(program, (signal) =>
       this.identify(program, lent.bytes, signal).finally(() => lent.back()),
     )
@@ -473,6 +471,12 @@ export abstract class Host implements Lifecycle {
       }
     return image
   }
+  /** Give up what nobody uses, and wait a moment for the other Workers to do the same. */
+  private makeRoom(): void {
+    this.counters.starved++
+    this.slots.makeRoom()
+    this.kernel.starve(ROOM_WAIT_MS)
+  }
   /** The errno for the last program that got none. */
   private whyNoInstance = ENOMEM
   /** An instance for `program` in process `p` with room for `pages`, or undefined when the engine has none. */
@@ -487,9 +491,7 @@ export abstract class Host implements Lifecycle {
         throw new RangeError("no memory left")
       } catch (error) {
         if (error instanceof RangeError && tries < ROOM_TRIES) {
-          this.counters.starved++
-          this.slots.makeRoom()
-          this.kernel.starve(ROOM_WAIT_MS)
+          this.makeRoom()
           continue
         }
         this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
@@ -528,18 +530,17 @@ export abstract class Host implements Lifecycle {
     const program = p.next!
     p.next = undefined
     const image = this.instance(program, p)
-    if (!image) {
-      p.over = isBeginning(this.kernel, p.slot)
-        ? notStarted(this.whyNoInstance)
-        : signaled(Signal.KILL)
-      this.finish(p)
-      return undefined
-    }
+    if (!image) return this.notLaunched(p, this.whyNoInstance)
     image.start = image.main
     this.occupy(image, p)
     hasBegun(this.kernel, p.slot)
     if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
+  }
+  /** The program before it is gone, so only a command of the page can still say why. */
+  private notLaunched(p: Task, errno: number): undefined {
+    p.over = isBeginning(this.kernel, p.slot) ? notStarted(errno) : signaled(Signal.KILL)
+    this.finish(p)
   }
   private openIn(slot: number): number[] {
     const words = Array.from({ length: this.kernel.fdHigh(slot) }, (_, fd) =>
@@ -1035,7 +1036,7 @@ export abstract class Host implements Lifecycle {
     return this.await(asker, program, () => this.image.bytesOf(program.id))
   }
   /** `BLOCK` while `program` is read and compiled, or why it can't be read. */
-  private compileFile(p: Task, program: Program, file: ProgramFile): number {
+  protected compileFile(p: Task, program: Program, file: ProgramFile): number {
     const bytes = file.readAll(p.slot)
     if (typeof bytes === "number") return bytes
     this.loadFile(program, file.lend())
@@ -1444,14 +1445,16 @@ export abstract class Host implements Lifecycle {
   }
   /** Start `p` when its program is there and compiled. Answers its instance if that is at once. */
   protected abstract compileFor(p: Task, program: Program, file: ProgramFile): Image | undefined
-  /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
-  protected startCompiled(p: Task, program: Program): Image | undefined {
-    const { same } = program
-    if (same) p.next = same
-    const next = same ?? program
-    if (!next.module) this.failureOf(program)
-    if (!this.calls.gone(p)) return this.leaves(p, next) ? undefined : this.launch(p)
+  /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. `errno` says why its file could not be read. */
+  protected startCompiled(p: Task, program: Program, errno: number): Image | undefined {
+    const next = program.toRun
+    const why = next.module ? 0 : errno || this.failureOf(program)
     p.next = undefined
+    if (!this.calls.gone(p)) {
+      if (why !== 0) return this.notLaunched(p, why)
+      p.next = next
+      return this.leaves(p, next) ? undefined : this.launch(p)
+    }
     this.conclude(p, LEAVE)
     this.finish(p)
     return undefined
