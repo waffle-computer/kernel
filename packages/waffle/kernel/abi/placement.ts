@@ -46,6 +46,13 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
   request: undefined,
   notes: [],
 })
+/** In place of a call's first answer: it has not been made, and handlers run before it. */
+const NOT_MADE = -0x10003
+/**
+ * How often such a call looks for handlers. After a stop it looks again, because the next one may come before they run.
+ * Not for ever, since a program can leave a signal where it is.
+ */
+const LOOKS = 3
 /** So many calls before a placement that does not count them has to count anew. */
 export const ENDLESS = 0x7fffffff
 
@@ -97,6 +104,12 @@ export interface BlockingImport {
   readonly call: SystemCall
   /** Answers like `call` where that is all there is to it: no handler is due and the program goes on. Otherwise it does nothing and answers `SLOW`. */
   readonly quick?: SystemCall
+  /**
+   * Whether the handlers that are due run before the call is made, because it would hold their signals back. Elsewhere a
+   * signal interrupts a program, so one that has come is handled before the next call. Nothing interrupts a Worker. A
+   * program that is stopped goes on first.
+   */
+  readonly holdsBack?: (a: number, b: number, c: number, d: number, e: number) => boolean
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
@@ -207,6 +220,19 @@ function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
   return restart === Restart.SYS && (ran & (SA_RESTART | NO_RESTART)) === SA_RESTART
 }
+/** Make a call after handlers that ran before it. The C library says no when its thread is to be cancelled, which ends a wait. */
+function madeAfter(
+  ran: number,
+  { call, interrupted, restart }: BlockingImport,
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+): number {
+  const mayBegin = restart === Restart.NOINTR || (ran & NO_RESTART) === 0
+  return mayBegin ? call(a, b, c, d, e) : interrupted(a, b, c, d, e)
+}
 /** Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and makes the call again. */
 function isCut<P>(
   calls: Calls<P>,
@@ -276,6 +302,23 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     for (const restore of restores) restore()
     return first
   }
+  /** The first try of a call that would hold signals back, see `holdsBack`. */
+  async function afterHandlers(
+    seat: Seat<P>,
+    spec: BlockingImport,
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    e: number,
+  ): Promise<number> {
+    let ran = 0
+    for (let left = LOOKS; left > 0 && spec.holdsBack!(a, b, c, d, e); left--) {
+      if (calls.spent(seat.proc)) await rest(seat.proc)
+      ran = join(ran, await handlers(seat))
+    }
+    return madeAfter(ran, spec, a, b, c, d, e)
+  }
   async function finish(
     seat: Seat<P>,
     spec: BlockingImport,
@@ -287,7 +330,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     e: number,
   ): Promise<number> {
     try {
-      let result = first
+      let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
       while (result === BLOCK) {
         // The signal that ended it may have come before the call could note that it waits.
         if (calls.gone(seat.proc)) throw LEAVE
@@ -326,6 +369,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     d: number,
     e: number,
   ): number | Promise<number> {
+    if (spec.holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
     const result = begin(seat, spec.call, a, b, c, d, e)
     if (result === GONE) throw LEAVE
     if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
@@ -435,7 +479,7 @@ export function jspiPlacement<P>(
         "i",
       ),
     blocking(seat, spec) {
-      const { call, quick } = spec
+      const { call, quick, holdsBack } = spec
       const signature = signatureOf(spec)
       if (quick)
         return gate(
@@ -447,6 +491,10 @@ export function jspiPlacement<P>(
       // Nothing else runs in this Worker before what is left of the call takes it.
       let first = 0
       const once: SystemCall = (a, b, c, d, e) => {
+        if (holdsBack?.(a, b, c, d, e)) {
+          first = NOT_MADE
+          return SLOW
+        }
         const result = begin(seat, call, a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc))
@@ -492,6 +540,23 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     for (const restore of restores) restore()
     return first
   }
+  /** As above. */
+  function afterHandlers(
+    seat: Seat<P>,
+    spec: BlockingImport,
+    a: number,
+    b: number,
+    c: number,
+    d: number,
+    e: number,
+  ): number {
+    let ran = 0
+    for (let left = LOOKS; left > 0 && spec.holdsBack!(a, b, c, d, e); left--) {
+      rest(seat.proc)
+      ran = join(ran, handlers(seat))
+    }
+    return madeAfter(ran, spec, a, b, c, d, e)
+  }
   function finish(
     seat: Seat<P>,
     spec: BlockingImport,
@@ -503,7 +568,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     e: number,
   ): number {
     try {
-      let result = first
+      let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
       while (result === BLOCK) {
         // As above.
         if (calls.gone(seat.proc)) throw LEAVE
@@ -557,10 +622,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         return 0
       }) as WebAssembly.ImportValue),
     blocking(seat, spec) {
-      const { call, quick } = spec
+      const { call, quick, holdsBack } = spec
       return narrow(signatureOf(spec), (a: number, b: number, c: number, d: number, e: number) => {
         const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
+        if (holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
         const result = begin(seat, call, a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK) rest(seat.proc)
