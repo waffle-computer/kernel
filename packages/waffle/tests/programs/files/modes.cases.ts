@@ -244,18 +244,16 @@ const cases: readonly ScriptCase[] = [
       "open none O_WRONLY: EACCES",
     ),
   },
-  // docs/permissions.md: nobody else is there, so the bits are ENOTSUP and not ignored.
   {
-    name: "bits for another user or group are refused",
+    name: "bits for another user or group are kept",
     script: "modes special-bits",
     out: lines(
-      'chmod("file", 04755): ENOTSUP',
-      'chmod("file", 02755): ENOTSUP',
-      'chmod("dir", 02755): ENOTSUP',
-      "file is 0644",
-      "dir is 0755",
+      'chmod("file", 04755): ok',
+      'chmod("file", 02755): ok',
+      'chmod("dir", 02755): ok',
+      "file is 2755",
+      "dir is 2755",
     ),
-    fails: { linux: "Linux has programs that run as somebody else", new: "chmod sets these bits" },
   },
   {
     name: "listing a folder asks for the right to read, and changing it for the right to write",

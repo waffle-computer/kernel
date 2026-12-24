@@ -3367,9 +3367,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3448,7 +3447,7 @@ it, including after a failed exec. A root process starts with `022`.
 operation, so no observer sees another mode and no second call needs the set-mode right:
 
 - the permission bits are `mode & 0777 & ~umask`;
-- a file never gets set-user-ID, set-group-ID or sticky bits from the request;
+- a new file takes the set-user-ID, set-group-ID and sticky bits of the request too, as on Linux;
 - a directory keeps a requested sticky bit, and gets set-group-ID only when its parent has it,
   together with the parent's group.
 
@@ -3474,7 +3473,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
+set-group-ID and sticky bits in the request are dropped: the filesystem keeps
 set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
 them on a FIFO with `ENOTSUP`. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
