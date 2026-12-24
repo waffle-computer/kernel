@@ -65,8 +65,10 @@ way to return several values, and waking a sleeping thread.
 Two more builds are only for tests. `crates/kernel/pauses` is a program for the developer's computer that adds a call to
 JavaScript before every access to shared memory, so that a test can stop a Worker there.
 
-The page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
-`SystemOptions.core` a function that gets their bytes.
+A page loads one file, `kernel.wasm`, at the same time as its programs. `bridge` is in it twice, as custom sections: one for
+programs with a memory of their own, one for those that share it between threads. Each file more would delay the start. The
+page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
+`SystemOptions.core` a function that gets the bytes of the file.
 
 ### What a consumer's install never has
 
@@ -81,7 +83,9 @@ The page compiles the modules once and sends them to its Workers. Nothing in the
 - A second language has to agree with the first about every number in the tables. The generated list and the checksum are
   there for that.
 - A CI job of its own builds the crates and runs their tests. It runs only when the core, its tests or its tools change.
-- A new page pays for the modules once. In WebKit it started about 7 ms later (between 0 and 12), and its first pipeline
-  took up to 4 ms longer. That engine has fast places for only eight memories, and the tables take one of them for good.
+- A new page pays for the modules once. In WebKit it takes about 12 ms more processor time, most of it on threads of the
+  engine. No difference was seen in when the page is ready: −0.2 ms, between −5.8 and +4.6. Its first pipeline took about
+  10 ms longer (between 3 and 17). That engine has fast places for only eight memories, and the tables take one of them for
+  good.
 - Browsers can't show Rust source in their debuggers without debug information, which the build leaves out. The builds with
   pauses say which function of the module they are in.
