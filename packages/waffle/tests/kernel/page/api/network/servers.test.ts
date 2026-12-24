@@ -1,9 +1,10 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import type {
   RuntimeNetwork,
   RuntimeNetworkListener,
 } from "../../../../../kernel/page/types/network.ts"
+import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { APP_BASE, App, Domain, Kernel, newAddress, P, SocketType } from "../../../core.ts"
@@ -123,6 +124,36 @@ test("whoever listens hears of each change until it stops, whatever others do", 
   expect(others).toBe(3)
 })
 
+test("the page looks for changes only while somebody listens", async () => {
+  const { network } = await world()
+  const { watch } = Notices.prototype
+  let open = 0
+  const spy = spyOn(Notices.prototype, "watch").mockImplementation(function (
+    this: Notices,
+    ...given
+  ) {
+    const leave = watch.apply(this, given)
+    open++
+    return () => {
+      open--
+      leave()
+    }
+  })
+  const seen = [1, 2].map(() => {
+    const stops = [network.subscribeListeners(() => {}), network.subscribeListeners(() => {})]
+    return [open].concat(
+      stops.map((stop) => {
+        stop()
+        return open
+      }),
+    )
+  })
+  spy.mockRestore()
+  expect(seen).toEqual([
+    [1, 1, 0],
+    [1, 1, 0],
+  ])
+})
 test("a route leads to one listener, and to nobody once that is closed", async () => {
   const { network, program } = await world()
   const server = program()
