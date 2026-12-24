@@ -87,7 +87,7 @@ const ops = {
   },
   describe: async (): Promise<string> => JSON.stringify(place?.counts()),
   /** Nobody ends this process. It has to end by itself, once nothing of a runtime is left. */
-  leave: async (): Promise<void> => void setTimeout(() => process.disconnect(), 0),
+  leave: async (): Promise<void> => void setTimeout(() => process.disconnect!(), 0),
 }
 const tell = (answer: Answer): void => void process.send!(answer)
 function listen(): void {
