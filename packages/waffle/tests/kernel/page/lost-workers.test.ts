@@ -1,9 +1,9 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { HOME, Kernel, LANES, P, ProcState } from "../core.ts"
-import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
+import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 const SECOND = 1
 /** So long nothing happens by itself. */
@@ -31,7 +31,7 @@ async function ready(count: number): Promise<void> {
   await until(() => workers.length >= count)
   workers[count - 1]!.onmessage!(READY)
 }
-/** With two Workers for programs. */
+/** With two Workers for programs, or as many as `warm` says. */
 async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {}): Promise<void> {
   const program = (): Worker => {
     const worker = new PlayedWorker()
@@ -46,7 +46,7 @@ async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {
     onError: (error) => failures.push(String(error)),
     ...options,
   })
-  const count = options.host?.lanes ? 3 : 2
+  const count = (options.warm ?? 2) + Number(options.host?.lanes !== undefined)
   for (let worker = 1; worker <= count; worker++) await ready(worker)
   system = await booting
 }
@@ -145,4 +145,181 @@ test("an error in a Worker that goes on is reported", async () => {
   expect(failures).toHaveLength(1)
   expect(failures[0]).toContain("RangeError: boom")
   expect(numbers()).toEqual([HOME, SECOND])
+})
+
+/** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
+const FEWEST: SystemOptions = { warm: 1, workers: 1 }
+const KINDS: readonly [string, number, SystemOptions][] = [
+  ["only Worker for programs", HOME, FEWEST],
+  ["Worker that answers lanes", LANES, { ...FEWEST, host: { lanes: ["none"] } }],
+]
+const SHORT_MS = 250
+const LONGEST_MS = 10_000
+
+/** Ends Workers of a system that has a played clock, and looks how long it waits before it starts the next one. */
+class Losses {
+  readonly clock = new PlayedClock()
+  private readonly kills = spyOn(system, "kill")
+  /** Workers that there were when the last one ended. */
+  private before = 0
+  constructor(private readonly number: number) {}
+  /** The page looks at what it has to do now and then, and always when somebody asks for a Worker. */
+  private async look(): Promise<void> {
+    const { looks } = this.clock
+    system.kernel.demandWorker()
+    await until(() => this.clock.looks > looks)
+  }
+  /** Until the page is done with the last one of this number, which `end` ends. */
+  async lose(): Promise<void> {
+    const { length } = this.kills.mock.calls
+    this.before = workers.length
+    workers.at(-1)!.vanish()
+    await until(() => this.kills.mock.calls.length > length)
+    await this.kills.mock.results.at(-1)!.value
+  }
+  async failStart(message: string): Promise<void> {
+    this.before = workers.length
+    workers.at(-1)!.onerror!({ message })
+    await until(() => !system.remotes.has(this.number))
+    await Bun.sleep(0)
+  }
+  /** How far the clock has to go on until there is another Worker. */
+  async pause(): Promise<number> {
+    const start = this.clock.now
+    await this.look()
+    while (workers.length === this.before && this.clock.now - start < 2 * LONGEST_MS) {
+      this.clock.now += SHORT_MS
+      await this.look()
+    }
+    return this.clock.now - start
+  }
+  async ready(): Promise<void> {
+    workers.at(-1)!.onmessage!(READY)
+    await until(() => system.remotes.get(this.number)?.works === true)
+  }
+  end(): void {
+    this.clock.end()
+  }
+}
+const inRow = (count: number, reason: string): string =>
+  `Error: ${count} Workers in a row have ended or could not be started. The last one: ${reason}`
+
+test.each(KINDS)(
+  "when each new %s ends at once, the pause before the next one grows, and few of them are reported",
+  async (_kind, number, options) => {
+    await boot(options)
+    const losses = new Losses(number)
+    try {
+      const pauses: number[] = []
+      for (let count = 0; count < 8; count++) {
+        await losses.lose()
+        pauses.push(await losses.pause())
+        await losses.ready()
+      }
+      expect(pauses).toEqual([SHORT_MS, 500, 1000, 2000, 4000, 8000, LONGEST_MS, LONGEST_MS])
+      const reason = lost(number).replace("Error: ", "")
+      expect(failures).toEqual([lost(number), inRow(7, reason), inRow(8, reason)])
+      // This one lives for long.
+      losses.clock.now += LONGEST_MS + 1
+      await losses.lose()
+      expect(await losses.pause()).toBe(SHORT_MS)
+      expect(failures.slice(3)).toEqual([lost(number)])
+    } finally {
+      losses.end()
+    }
+  },
+)
+test.each(KINDS)(
+  "the %s comes back also when the first one that is to replace it can't be started",
+  async (_kind, number, options) => {
+    await boot(options)
+    const losses = new Losses(number)
+    try {
+      await losses.lose()
+      const pauses = [await losses.pause()]
+      await losses.failStart("RangeError: Out of memory")
+      pauses.push(await losses.pause())
+      await losses.ready()
+      expect(pauses).toEqual([SHORT_MS, 500])
+      expect(failures).toEqual([lost(number)])
+    } finally {
+      losses.end()
+    }
+  },
+)
+test("a call to a Worker that can't be started fails", async () => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const call = answered()
+    await losses.failStart("no script")
+    expect(await call).toBe("Worker 0: no script")
+  } finally {
+    losses.end()
+  }
+})
+const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
+const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
+/** Somebody wants a file whose contents have just come. */
+async function bringLate(signal = new AbortController().signal): Promise<number> {
+  const { files, pending } = system
+  const { bytes, source } = LATE
+  expect(await files.patient(() => files.imageFile("/late", source, bytes.length))).toBe(0)
+  const stat = newStat()
+  files.stat(ROOT_INO, "/late", true, stat)
+  return pending.bringContents(stat.row, source, signal)
+}
+/** The Worker is asked to write them, and has. */
+async function fill(worker: PlayedWorker): Promise<void> {
+  await until(() => worker.asked.length > 0)
+  const { id, op } = worker.asked[0]!
+  expect(op).toBe("fillPending")
+  worker.onmessage!({ data: { id, value: 0 } })
+}
+test("while the first Worker is away, another one writes contents that come late", async () => {
+  await boot(WITH_LATE)
+  const losses = new Losses(HOME)
+  try {
+    workers[HOME]!.vanish()
+    await until(() => !system.remotes.has(HOME))
+    const brought = bringLate()
+    await fill(workers[SECOND]!)
+    expect(await brought).toBe(0)
+  } finally {
+    losses.end()
+  }
+})
+test("contents that come late wait for the next Worker when there is none, also for more than a second", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    const calls = spyOn(system, "call")
+    const brought = bringLate()
+    // Twenty times in a second.
+    await until(() => calls.mock.calls.length > 20)
+    await losses.pause()
+    await losses.ready()
+    await fill(workers.at(-1)!)
+    expect(await brought).toBe(0)
+  } finally {
+    losses.end()
+  }
+})
+test("contents that nobody wants any more wait for no Worker", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  const wish = new AbortController()
+  try {
+    await losses.lose()
+    const calls = spyOn(system, "call")
+    const brought = bringLate(wish.signal)
+    await until(() => calls.mock.calls.length > 0)
+    wish.abort()
+    await expect(brought).rejects.toThrow("there is no Worker 0 now")
+  } finally {
+    losses.end()
+  }
 })

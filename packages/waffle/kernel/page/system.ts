@@ -41,7 +41,7 @@ import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { fetchBytes, fetchJson, type Load, loading } from "./runtime-files.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
-import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
+import { WorkerStarts } from "./worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
@@ -198,8 +198,8 @@ export class System {
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   private readonly starts = new WorkerStarts()
-  /** The first Worker has ended by itself at some time. */
-  private isHomeLost = false
+  /** Those that were lost and that no other one can stand in for: calls go to the first Worker, and lanes to theirs. */
+  private readonly lost = new Set<number>()
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
@@ -246,7 +246,8 @@ export class System {
       this.kernel,
       this.files,
       options.supplier ?? {},
-      (ino, source, bytes) => this.call("fillPending", [ino, source, bytes]),
+      (ino, source, bytes) =>
+        this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber),
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))
@@ -343,6 +344,12 @@ export class System {
     ).length
     this.kernel.room = this.starts.isPossible ? Math.max(0, this.limit - working) : 0
   }
+  /** The first Worker, or another one for programs while that one is away. */
+  private get anyNumber(): number {
+    if (this.remotes.get(HOME)?.works) return HOME
+    const others = Array.from(this.remotes.values())
+    return others.find(({ works, number }) => works && number !== LANES)?.number ?? HOME
+  }
   /** How many Workers for programs there are, or were a moment ago. */
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
@@ -396,7 +403,7 @@ export class System {
     this.remotes.set(number, remote)
     this.lockNames.add(lockName)
     worker.onerror = (event) => {
-      const error = new WorkerFailure(`Worker ${number}: ${reasonOf(source, event)}`)
+      const error = new Error(`Worker ${number}: ${reasonOf(source, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
       if (this.remotes.get(number) !== remote) return
@@ -437,10 +444,7 @@ export class System {
       else this.send(remote, { setup })
       isReady = await this.whenReady(remote, limit)
       if (isReady) {
-        remote.works = this.remotes.get(number) === remote
-        this.starts.succeeded()
-        this.sayRoom()
-        if (remote.works) void this.watchOver(remote)
+        if (this.remotes.get(number) === remote) this.welcome(remote)
         return true
       }
       await excuse(pageLock, changes)
@@ -448,6 +452,13 @@ export class System {
     } finally {
       if (!isReady) this.drop(remote)
     }
+  }
+  private welcome(remote: Remote): void {
+    remote.works = true
+    this.lost.delete(remote.number)
+    this.starts.succeeded()
+    this.sayRoom()
+    void this.watchOver(remote)
   }
   /**
    * As `Remote.ready`. The browser may end a Worker without a word before it can speak, and it has no lock yet that would tell. One
@@ -485,6 +496,7 @@ export class System {
     this.forkTool.forget(remote.worker)
     if (this.remotes.get(remote.number) !== remote) return
     this.remotes.delete(remote.number)
+    this.fail(new Error(`Worker ${remote.number} could not be started`), remote.number)
     // Programs no longer wait for it.
     this.kernel.allow(remote.number, NO_BIRTH)
   }
@@ -546,7 +558,6 @@ export class System {
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
     this.lockNames.delete(lockName)
-    this.starts.freed()
     this.sayRoom()
     this.startMissing()
     return burial
@@ -560,13 +571,11 @@ export class System {
     try {
       await whenReleased(this.locks, lockName, this.ended.signal)
       if (this.isEnding || this.remotes.get(number) !== remote) return
+      if (number === HOME || number === LANES) this.lost.add(number)
       const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)
-      // The next one could end the same way, so it doesn't come at once.
-      this.starts.failed(error)
-      this.tellFailure(error)
-      if (number === LANES) return await this.replaceLanes()
-      this.isHomeLost ||= number === HOME
-      await this.kill(number)
+      this.tellSetback(this.starts.lost(error))
+      // Whoever heard of it may have ended this system.
+      if (!this.isEnding) await this.kill(number)
     } catch (error) {
       if (!this.isEnding) this.tellFailure(error)
     }
@@ -591,35 +600,46 @@ export class System {
       await changeOrLook(words, G.Demand, now, LOOK_MS)
     }
   }
-  /** One for each process in the queue, or a spare one. All start at the same time. */
+  /** One for each process in the queue, or a spare one, and those that were lost. All start at the same time. */
   private startMissing(): void {
     if (!this.starts.isPossible || this.isEnding) return
+    if (this.lacks(LANES)) void this.startOrPause(LANES)
     const free = this.limit - this.count
-    const needed = Math.max(Number(this.lacksHome), this.kernel.missingWorkers(this.starting))
+    const needed = Math.max(Number(this.lacks(HOME)), this.kernel.missingWorkers(this.starting))
     const missing = Math.min(free, needed)
     for (let i = 0; i < missing; i++) void this.startOne()
   }
-  /** Calls go to the first Worker, also when no program waits for one. */
-  private get lacksHome(): boolean {
-    return this.isHomeLost && !this.remotes.has(HOME) && !this.burying.has(HOME)
+  /** Also when no program waits for it. */
+  private lacks(number: number): boolean {
+    return this.lost.has(number) && !this.remotes.has(number) && !this.burying.has(number)
   }
   private async startOne(): Promise<void> {
     const number = this.freeNumber()
     const asked = performance.now()
     this.starting++
     try {
-      await this.start(number)
-      this.added.push(performance.now() - asked)
-    } catch (error) {
-      if (this.isEnding) return
-      this.starts.failed(error)
-      this.sayRoom()
-      this.tellFailure(error)
+      if (await this.startOrPause(number)) this.added.push(performance.now() - asked)
     } finally {
       this.starting--
     }
     // It was ended before it could take anything, so somebody still needs one.
     if (!this.remotes.has(number)) this.startMissing()
+  }
+  /** False when it could not be started. Whoever needs it still does after the pause. */
+  private async startOrPause(number: number): Promise<boolean> {
+    try {
+      await this.start(number)
+      return true
+    } catch (error) {
+      if (this.isEnding) return false
+      if (error instanceof NeedsReload) this.tellFailure(error)
+      else this.tellSetback(this.starts.failed(error))
+      return false
+    }
+  }
+  private tellSetback(news: unknown): void {
+    this.sayRoom()
+    if (news !== undefined) this.tellFailure(news)
   }
   /** No program can be ended without the Worker that answers lanes. If it does not come back, its programs end with it, and a new one starts. */
   private lookAtLanes(): void {
@@ -629,12 +649,9 @@ export class System {
     if (pid === NONE || pid !== this.dying.pid) this.dying = { pid, looks: 0, at: now }
     if (pid === NONE || now - this.dying.at < LOOK_MS) return
     this.dying = { pid, looks: this.dying.looks + 1, at: now }
-    if (this.dying.looks >= DEAF_LOOKS) void this.replaceLanes()
-  }
-  private async replaceLanes(): Promise<void> {
-    await this.kill(LANES)
-    if (this.isEnding) return
-    await this.startNeeded(LANES).catch((error: unknown) => this.tellFailure(error))
+    if (this.dying.looks < DEAF_LOOKS) return
+    this.lost.add(LANES)
+    void this.kill(LANES)
   }
   /** Programs go on in the Workers that there are. */
   private tellFailure(error: unknown): void {

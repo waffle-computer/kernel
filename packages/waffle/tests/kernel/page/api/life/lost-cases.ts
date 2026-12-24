@@ -17,8 +17,19 @@ const LOOP = ["-c", "while :; do :; done"]
 /** Runs until the file is there. */
 const WAIT = ["-c", `until test -e ${GO}; do :; done; echo through`]
 
+/** What the name of a Worker ends with that ends as soon as it can take programs. */
+const SHORT_LIVED = " ends at once"
+/** Pauses of 250 ms, 500 ms and 1 s fit into this time, and the next one doesn't. */
+const LOSSES_MS = 3_000
+const MOST_STARTS = 3
+
 /** The kernel's own Worker, which also does what the page tells it by its number. */
 const script = `import ${JSON.stringify(new URL("/worker.js", globalThis.location?.href ?? "http://nowhere").href)}
+const say = globalThis.postMessage.bind(globalThis)
+if (self.name.endsWith("${SHORT_LIVED}")) globalThis.postMessage = (message, more) => {
+  say(message, more)
+  if ("ready" in message) setTimeout(close, 1)
+}
 new BroadcastChannel("${ORDERS}").onmessage = ({ data: [number, order] }) => {
   if (String(number) !== self.name) return
   if (order === "${Order.Close}") return close()
@@ -30,6 +41,8 @@ interface Breakable {
   /** How many Workers can take programs, or could until they ended. */
   readonly ready: () => number
   tell(number: number, order: Order): void
+  /** From now on each new Worker ends at once, or no longer. Answers how many there have been. */
+  shorten(isShort: boolean): number
 }
 /** Its Workers count from 0, in the order in which the page starts them. */
 async function withBreakable<T>(
@@ -39,9 +52,9 @@ async function withBreakable<T>(
   const failures: string[] = []
   const channel = new BroadcastChannel(ORDERS)
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  let [made, ready] = [0, 0]
+  let [made, ready, end] = [0, 0, ""]
   const program = (): Worker => {
-    const worker = new Worker(url, { type: "module", name: String(made++) })
+    const worker = new Worker(url, { type: "module", name: `${made++}${end}` })
     worker.addEventListener("message", ({ data }) => void (ready += Number("ready" in data)))
     return worker
   }
@@ -51,9 +64,13 @@ async function withBreakable<T>(
     onError: (error) => void failures.push(String(error)),
   }
   const tell = (number: number, order: Order): void => channel.postMessage([number, order])
+  const shorten = (isShort: boolean): number => {
+    end = isShort ? SHORT_LIVED : ""
+    return made
+  }
   try {
     return await withRuntime(options, (runtime) =>
-      use(runtime, { options, failures, ready: () => ready, tell }),
+      use(runtime, { options, failures, ready: () => ready, tell, shorten }),
     )
   } finally {
     channel.close()
@@ -92,6 +109,28 @@ export const lostCases: readonly PageCase[] = [
           tell(0, Order.Close)
           said.push(await endOf(busy))
           said.push(await inTime(sh(runtime, "echo next")), failures)
+        }),
+      )
+      return said.concat(left)
+    },
+  },
+  {
+    name: "when each new Worker ends by itself at once, few are started, and commands go on once one stays",
+    right: [true, true, [lost(0)], {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const left = await leftBy(() =>
+        withBreakable(async (runtime, { failures, tell, shorten }) => {
+          await sh(runtime, "true")
+          const before = shorten(true)
+          tell(0, Order.Close)
+          await sleep(LOSSES_MS)
+          const starts = shorten(false) - before
+          said.push(starts > 0 && starts <= MOST_STARTS)
+          // The last one of them may still take a command with it.
+          const next = async (): Promise<boolean> => (await sh(runtime, "echo next")) === "next\n"
+          said.push(await until(next), failures)
         }),
       )
       return said.concat(left)

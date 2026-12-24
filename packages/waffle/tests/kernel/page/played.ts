@@ -34,15 +34,36 @@ export class PlayedLocks implements Locks {
   }
 }
 
+/** What `performance.now` says. It stands still until a test puts it forward, so that no test depends on how fast it runs. */
+export class PlayedClock {
+  now = 0
+  /** How often somebody has looked at it. */
+  looks = 0
+  private readonly spy = spyOn(performance, "now").mockImplementation(() => {
+    this.looks++
+    return this.now
+  })
+  end(): void {
+    this.spy.mockRestore()
+  }
+}
+
 /** Says nothing, unless a test speaks for it. It has its Web Lock from when it hears its name until it ends. */
 export class PlayedWorker extends EventTarget {
   isEnded = false
+  /** What the page has asked it. */
+  readonly asked: { readonly id: number; readonly op: string }[] = []
   private readonly life = Promise.withResolvers<void>()
   onmessage: ((event: Pick<MessageEvent, "data">) => void) | null = null
   onerror: ((event: Pick<ErrorEvent, "message">) => void) | null = null
   postMessage(message?: unknown): void {
-    const { setup } = (message ?? {}) as { setup?: Pick<WorkerSetup, "lockName"> }
+    const { setup, id, op } = (message ?? {}) as {
+      setup?: Pick<WorkerSetup, "lockName">
+      id?: number
+      op?: string
+    }
     if (setup) void PlayedLocks.ofPage?.request(setup.lockName, {}, () => this.life.promise)
+    if (id !== undefined && op !== undefined) this.asked.push({ id, op })
   }
   terminate(): void {
     this.isEnded = true

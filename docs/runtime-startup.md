@@ -15,9 +15,13 @@ A start gives up on what stays silent, and `ready()` then rejects. The limits do
 - **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, or the first one can't be ended in that time, the start fails.
 - **The disk.** It has 20 seconds to answer once the workspace is open. How long a start waits for a workspace that another page holds is up to `onBusy`, `reloadGraceMs` and `handoffTimeoutMs`.
 
-A Worker that programs ask for later has the same limit. They share the others until another one comes, and `onError` hears of it.
+A Worker that programs ask for later has the same limit. They share the others until another one comes.
 
-A browser can also end a Worker later, while its programs run. The runtime notices that, and starts another one. The programs of the lost Worker end as if somebody had killed them, so a command ends with the status 137. Programs in other Workers go on, files keep what was written, and `onError` gets an error that says which Worker it was.
+A browser can also end a Worker later, while its programs run. The runtime notices that, and starts another one. The programs of the lost Worker end as if somebody had killed them, so a command ends with the status 137. Programs in other Workers go on, and files keep what was written.
+
+The next Worker comes after a pause, because it could end the same way. The pause is the same after a Worker that could not be started. It is a quarter of a second at first and doubles each time, up to ten seconds. Once a Worker has lived for longer than that, the pause is short again. The runtime never stops trying while programs need a Worker. If there is no other one, commands wait until it is there.
+
+`onError` gets an error that says which Worker was lost or why it could not be started. When several follow each other like this, it hears of the first one, and then once for each pause of ten seconds, with their number.
 
 ## Files that fail to load later
 
