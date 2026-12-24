@@ -188,7 +188,8 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   const core = kernel.core as RustCore | undefined
   const forkAndEnd = (): number => {
     if (!core) kernel.end(kernel.fork(task.slot), 0)
-    else if (!core.end(core.fork(task.slot)!, 0)) throw new Error("the end is not made in Rust")
+    else if (core.end(core.fork(task.slot)!, 0) === undefined)
+      throw new Error("the end is not made in Rust")
     return 0
   }
   const made = program.text("/open/made")
