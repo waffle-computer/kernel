@@ -37,11 +37,11 @@ fn start_listening(me: Locked, row: &Socket, backlog: i32) -> Result<(), Errno> 
     if !is_unix && row.port().is(0) {
         me.set(row.port(), free_port(me, SocketType::Stream));
     }
-    me.set(
-        row.backlog(),
-        backlog.clamp(1, SocketId::MOST as i32) as u32,
-    );
+    // One more than the program says, as on Linux. There a number below zero is a large one too.
+    me.set(row.backlog(), (backlog as u32).min(SocketId::MOST) + 1);
     if !is_new {
+        // There may be room now for one that waits.
+        wake_waiters(me, row.wait());
         return Ok(());
     }
     let number = Network::number().get().wrapping_add(1);

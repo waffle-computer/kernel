@@ -356,7 +356,7 @@ const alone: readonly Case[] = [
     name: "a queue for N connections takes one more",
     script: "backlog size",
     out: lines("0: 1 wait", "1: 2 wait", "2: 3 wait", "3: 4 wait"),
-    fails: { new: "it takes N, except for 0" },
+    fails: { typescript: "it takes N, except for 0" },
   },
   {
     name: "a connect waits for room in a full queue",
@@ -370,7 +370,7 @@ const alone: readonly Case[] = [
     name: "a second listen with more room lets one in that waits",
     script: "backlog longer",
     out: "it waits: 1, until the queue is longer: c, exited with 0\n".repeat(3),
-    fails: { new: "nobody wakes those that wait" },
+    fails: { typescript: "nobody wakes those that wait" },
   },
   {
     name: "a second listen with less room lets nobody in until there is some",

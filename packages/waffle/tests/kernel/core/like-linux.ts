@@ -4,13 +4,14 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/like-linux.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { OptionLevel, SocketOption } from "../../../kernel/abi/socket-wire.ts"
-import { Domain, NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Errno, P } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
 import { inet, putAddress, unix, VALUE } from "./socket-steps.ts"
-import { isInRust, Talker } from "./talker.ts"
+import { isInRust, onWaits, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const [PORT, OTHER_PORT] = [5000, 5001] as const
@@ -87,6 +88,41 @@ const cases: Cases = {
     )
     talker.program.close(listener)
     f.equal("the name of the listener", bindErrno(talker, talker.socket(Domain.UNIX), there), 0)
+    f.isWhole(h)
+  },
+  "a queue takes one connection more than its listener asks for"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    for (const [backlog, most] of [
+      [0, 1],
+      [1, 2],
+      [3, 4],
+    ] as const) {
+      const name = unix(`\0takes ${most}`)
+      talker.listener(name, backlog)
+      const comes = (): number | undefined => {
+        const client = talker.socket(Domain.UNIX, SocketType.STREAM | TypeFlag.NONBLOCK)
+        return talker.connect(client, name)
+      }
+      for (let i = 0; i < most; i++) f.equal(`${backlog}: connection ${i}`, comes(), 0)
+      f.equal(`${backlog}: one more`, comes(), Errno.AGAIN)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "listen", "connect")
+  },
+  "a longer queue lets one in that waits"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(HERE, 0)
+    f.equal("the one that has room", client.connect(client.socket(), HERE), 0)
+    const { kernel } = h.world
+    let wakes = 0
+    onWaits(client, () => {
+      const before = kernel.proc(h.task.slot, P.Wake)
+      server.must("listen", listener, 4)
+      wakes = kernel.proc(h.task.slot, P.Wake) - before
+    })
+    f.equal("one that waits", client.connect(client.socket(), HERE), 0)
+    f.isTrue("nobody woke it", wakes !== 0)
     f.isWhole(h)
   },
 }
