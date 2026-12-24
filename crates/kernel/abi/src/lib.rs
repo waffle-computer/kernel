@@ -206,6 +206,27 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
+/// As an [`Answer`], for a result that doesn't fit into one: a place in a file, or two numbers. It is below 2⁶³.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+#[must_use]
+pub struct LongAnswer(i64);
+impl LongAnswer {
+    /// As whoever made the call takes it.
+    #[inline(always)]
+    pub const fn result(self) -> Result<u64, RefusalOf<Failure>> {
+        match Answer(self.0 as i32).result() {
+            Err(refusal) if self.0 < 0 => Err(refusal),
+            _ => Ok(self.0 as u64),
+        }
+    }
+}
+impl From<Result<u64, Refusal>> for LongAnswer {
+    #[inline(always)]
+    fn from(result: Result<u64, Refusal>) -> LongAnswer {
+        LongAnswer(result.map_or_else(|refusal| refusal.number() as i64, |value| value as i64))
+    }
+}
 /// A result that fits beside the errors: a number below 2³¹, or none.
 pub trait Small {
     fn small(self) -> u32;

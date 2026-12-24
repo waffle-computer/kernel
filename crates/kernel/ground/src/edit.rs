@@ -22,6 +22,8 @@ pub enum Names {
     Come,
     /// One goes away or moves, so a path that led somewhere may not do so any more.
     Move,
+    /// They stay, but other users may search a directory now, so a path may lead somewhere else for them.
+    Stay,
 }
 /// The bits of `Area::at_end`.
 mod at_end {
@@ -128,8 +130,8 @@ impl Edit<'_> {
     #[inline(always)]
     pub fn open_names(self, names: Names, one: InodeId, two: InodeId) {
         let (words, seq, other) = (head(), one.row().seq(), two.row().seq());
-        let opens_moved = names == Names::Move && is_even(words.moved());
-        let opens_names = is_even(words.names());
+        let opens_moved = names != Names::Come && is_even(words.moved());
+        let opens_names = names != Names::Stay && is_even(words.names());
         let opens_one = is_even(seq);
         let opens_two = two != one && is_even(other);
         let mut notes = self.notes();
@@ -162,7 +164,7 @@ impl Edit<'_> {
             bump(other);
             self.remember(two);
         }
-        settle(words.names());
+        settle(seq);
     }
     #[inline(always)]
     fn remember(self, inode: InodeId) {

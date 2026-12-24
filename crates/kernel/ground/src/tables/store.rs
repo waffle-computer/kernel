@@ -308,6 +308,14 @@ row! {
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
+        /// How often somebody has asked for everything to be saved, and up to which of these the disk Worker has done that.
+        sync_want: Word<i32> = SYNC_WANT;
+        sync_done: Word<i32> = SYNC_DONE;
+        /// What went wrong the last time.
+        sync_errno: Word<i32> = SYNC_ERRNO;
+        is_committing: Word<bool> = COMMITTING;
+        /// No other tab can take back what this one has found on the disk.
+        is_marked: Word<bool> = MARKED;
         is_full: Word<bool> = FULL;
         changes: Word<i32> = CHANGES;
         /// How often the disk Worker has saved everything.
@@ -382,6 +390,12 @@ impl Mode {
     #[inline(always)]
     pub fn has(self, flag: i32) -> bool {
         self.0 & flag as u32 != 0
+    }
+    /// The same file with these permissions. Whatever else the word says stays.
+    #[inline(always)]
+    pub fn permitting(self, permissions: u32) -> Mode {
+        const ALL: u32 = store::PERMISSIONS as u32;
+        Mode(self.0 & !ALL | permissions & ALL)
     }
     #[inline(always)]
     pub fn without(self, flag: i32) -> Mode {
