@@ -1,0 +1,84 @@
+/** The parts of a program with libraries come when somebody first runs it. */
+import { expect, test } from "bun:test"
+import { linkedSource } from "../../../kernel/linking/linked-source.ts"
+import { mergeLinked } from "../../../kernel/linking/merge.ts"
+import { core, coreMember, library, member } from "./members.ts"
+
+const RESERVE = "reserve"
+const never = new AbortController().signal
+const whole = (): Uint8Array =>
+  mergeLinked({
+    core: coreMember(core()),
+    libraries: [member("library", library())],
+    reserve: RESERVE,
+  })
+
+test("nothing is loaded before the first run, and then all parts at the same time", async () => {
+  const asked: string[] = []
+  const gate = Promise.withResolvers<void>()
+  const later = (id: string, bytes: Uint8Array) => async () => {
+    asked.push(id)
+    await gate.promise
+    return bytes
+  }
+  const load = linkedSource({
+    core: { ...coreMember(core()), source: later("core", core()) },
+    libraries: [{ ...member("library", library()), source: later("library", library()) }],
+    reserve: RESERVE,
+  })
+  expect(asked).toEqual([])
+  const loading = load(never)
+  expect(asked).toEqual(["core", "library"])
+  gate.resolve()
+  expect(await loading).toEqual(whole())
+})
+test("bytes that the app changes after it has registered the program make no difference", async () => {
+  const mine = library()
+  const load = linkedSource({
+    core: coreMember(core()),
+    libraries: [member("library", mine)],
+    reserve: RESERVE,
+  })
+  mine.fill(0)
+  expect(await load(never)).toEqual(whole())
+})
+test("when one part cannot be had, the others are told to stop, and the next run tries again", async () => {
+  const stopped: unknown[] = []
+  let isBroken = true
+  const load = linkedSource({
+    core: {
+      ...coreMember(core()),
+      source: async (signal) => {
+        if (!isBroken) return core()
+        const stop = Promise.withResolvers<never>()
+        signal.addEventListener("abort", () => {
+          stopped.push(signal.reason)
+          stop.reject(signal.reason)
+        })
+        return stop.promise
+      },
+    },
+    libraries: [
+      {
+        ...member("library", library()),
+        source: async () => {
+          if (isBroken) throw new TypeError("offline")
+          return library()
+        },
+      },
+    ],
+    reserve: RESERVE,
+  })
+  await expect(load(never)).rejects.toThrow("offline")
+  expect(stopped.map(String)).toEqual(["TypeError: offline"])
+  isBroken = false
+  expect(await load(never)).toEqual(whole())
+})
+test("a load that nobody wants any more gives no program", async () => {
+  const load = linkedSource({
+    core: coreMember(core()),
+    libraries: [member("library", library())],
+    reserve: RESERVE,
+  })
+  await expect(load(AbortSignal.abort(new Error("gone")))).rejects.toThrow("gone")
+})

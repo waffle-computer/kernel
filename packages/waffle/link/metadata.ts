@@ -580,7 +580,7 @@ function readSections(bytes: Uint8Array, member: string) {
   return { sections, linking }
 }
 
-/** A relocatable image shares the core's stack, table and memory; its segments fit dylink.0. */
+/** A relocatable image shares the core's table and memory, and its stack if it needs one; its segments fit dylink.0. */
 function relocatableLayout(
   sections: ReadonlyMap<number, Reader>,
   memory: MemoryInfo,
@@ -591,8 +591,6 @@ function relocatableLayout(
   const base = (name: string) =>
     globalImports.find((entry) => entry.module === WasmImportModule.Env && entry.name === name)
       ?.index
-  if (base("__stack_pointer") === undefined)
-    invalid(member, "side must import the core stack pointer")
   for (const id of [WasmSection.Table, WasmSection.Memory]) {
     const section = sections.get(id)
     if (section && section.u32() !== 0) invalid(member, "side cannot define tables or memory")
