@@ -1,13 +1,5 @@
 import { isObservablePlaceholder, observeClear } from "./visible-clear.js"
 import { OutputResult, type ShmOutput } from "./shm-output.js"
-export type {
-  ShmBatch,
-  ShmChange,
-  ShmImage,
-  ShmOutput,
-  ShmPlacement,
-  ShmTarget,
-} from "./shm-output.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
   graphicsSessionOwner,
@@ -16,7 +8,7 @@ import {
   type GraphicsSession,
 } from "./eligibility.js"
 export type { GraphicsSession } from "./eligibility.js"
-export type { DisplayGpuClient, DisplayGpuBinding } from "./gpu-bindings.js"
+export type { DisplayGpuClient } from "./gpu-bindings.js"
 import {
   createServiceReaders,
   type ServiceReaderFence,
@@ -54,14 +46,7 @@ import {
 } from "../worker/source.js"
 
 export type { DisplayRevisionCommit } from "./revision-latch.js"
-export {
-  DisplayPixelFormat,
-  DisplayShmError,
-  DisplayShmErrorCode,
-  type DisplayPackedRect,
-  type DisplayRect,
-  type DisplayShmFrame,
-} from "./protocol.js"
+export { DisplayPixelFormat, type DisplayShmFrame } from "./protocol.js"
 
 export interface DisplaySurfaceOptions {
   /** Optional image owner identifier for per-image software surface ceilings (32/image). */

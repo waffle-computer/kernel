@@ -1,9 +1,12 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
 import type { WorkerSetup } from "../worker/join.ts"
-import type { BellOf } from "../core.ts"
+import { type BellOf, MAX_WORKERS } from "../core.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Bell, L } from "./layout.ts"
 import type { RunnerInit, ToLaneWorker } from "./messages.ts"
+
+/** The number of the Worker that answers all lanes. The others count from 0 up. */
+export const LANES = MAX_WORKERS - 1
 
 interface Running {
   readonly worker: Worker

@@ -8,12 +8,13 @@ import {
   RECORD_RING_HEADER_BYTES,
 } from "../../../browser/display/protocol.ts"
 import { RecordRing } from "../../../browser/gpu/ring.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Guest } from "../../../kernel/abi/guest.ts"
 import { NO_DEADLINE } from "../../../kernel/abi/placement.ts"
 import type { Caller } from "../../../kernel/graphics/calls.ts"
 import { Connection } from "../../../kernel/graphics/connection.ts"
 import type { Link } from "../../../kernel/graphics/messages.ts"
-import { known } from "../../../kernel/graphics/questions.ts"
+import { known, page } from "../../../kernel/graphics/questions.ts"
 import { P, PROC_BASE } from "../core.ts"
 import { makeWorld, WORKER } from "../world.ts"
 
@@ -46,6 +47,9 @@ export function connect() {
     seat: { proc: { slot, pid, deadline: Infinity }, deadline },
     guest,
     calls: { kernel, tick: () => 0 },
+    page,
+    BLOCK,
+    NO_DEADLINE,
   })
   return {
     link,

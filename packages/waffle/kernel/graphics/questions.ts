@@ -1,7 +1,8 @@
 /** A Worker's questions to the page about the graphics card. A process that waits for an answer makes its call again when it is there. */
-import { type Kernel, type Task } from "../core.ts"
+import { appOf, type Kernel, P, type Task } from "../core.ts"
 import {
   type Answer,
+  Ask,
   type GraphicsReply,
   type GraphicsRequest,
   type News,
@@ -20,15 +21,28 @@ interface Open extends Asked {
 const open = new Map<number, Open>()
 let questions = 0
 
-export const post = (message: GraphicsRequest): void => postMessage(message)
-export const tell = (graphics: News): void => post({ graphics })
+const post = (message: GraphicsRequest): void => postMessage(message)
+const tell = (graphics: News): void => post({ graphics })
 
-export function ask(kernel: Kernel, graphics: Question): Asked {
+function ask(kernel: Kernel, graphics: Question): Asked {
   const number = ++questions
   const asked: Open = { kernel, answer: undefined, waiting: new Set() }
   open.set(number, asked)
   post({ graphics, number })
   return asked
+}
+/** Which processes have connections that this Worker knows. */
+export const known = new Map<number, unknown>()
+/** What the calls of programs ask of the page. */
+export const page = {
+  known,
+  open(kernel: Kernel, { slot, pid }: Pick<Task, "slot" | "pid">): Asked {
+    const home = kernel.proc(slot, P.Home)
+    return ask(kernel, { kind: Ask.Open, pid, slot: home, app: appOf(kernel, home) })
+  },
+  find: (kernel: Kernel, pid: number, id: number): Asked =>
+    ask(kernel, { kind: Ask.Find, pid, id }),
+  close: (pid: number, id: number): void => tell({ kind: Tell.Close, pid, id }),
 }
 /** For the Worker's `onmessage`. */
 export function takeGraphics({ graphics, number }: GraphicsReply): void {
@@ -39,8 +53,6 @@ export function takeGraphics({ graphics, number }: GraphicsReply): void {
   for (const slot of asked.waiting) asked.kernel.wakeProcess(slot)
 }
 
-/** Which processes have connections that this Worker knows. */
-export const known = new Map<number, unknown>()
 /** A thread or process has ended. Its connection ends with the process. */
 export function programEnded({ pid }: Task): void {
   if (known.delete(pid)) tell({ kind: Tell.Ended, pid })

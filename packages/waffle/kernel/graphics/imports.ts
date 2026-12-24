@@ -1,19 +1,24 @@
 /** `runtime_gpu`: see docs/host-abi.md. What the calls do is loaded when a program first makes one. */
-import { type BlockingImport, Restart, type Seat } from "../abi/placement.ts"
+import { BLOCK } from "../abi/calls.ts"
+import { type BlockingImport, NO_DEADLINE, Restart, type Seat } from "../abi/placement.ts"
 import { EBADF, EIO, ENODEV, type Guest } from "../abi/wire.ts"
 import type { AddedImport, CombinedCalls, Kernel, Task } from "../core.ts"
-import { LANES } from "../lane-number.ts"
 import type * as Calls from "./calls.ts"
+import { page } from "./questions.ts"
 
 type GpuCalls = typeof Calls
+type Load = () => Promise<GpuCalls>
+/** Only a Worker that runs programs and hears the page has it. A lane's Worker sleeps, and the page runs no programs. */
+let loader: Load | undefined
+export const loadGraphicsWith = (load: Load): void => void (loader = load)
 let loaded: GpuCalls | undefined
 /** Processes that wait for it, and why it could not be loaded for them. */
 const waiting = new Map<number, Kernel>()
 const failed = new Set<number>()
 
-async function load(): Promise<void> {
+async function load(from: Load): Promise<void> {
   try {
-    loaded = await import("./calls.ts")
+    loaded = await from()
   } catch {
     for (const slot of waiting.keys()) failed.add(slot)
   }
@@ -22,10 +27,10 @@ async function load(): Promise<void> {
   for (const [slot, kernel] of woken) kernel.wakeProcess(slot)
 }
 /** That it waits, or why there is no hope. The next call tries again. */
-function awaited({ kernel }: CombinedCalls, { slot }: Task): number {
+function awaited({ kernel }: CombinedCalls, { slot }: Task, from: Load): number {
   if (failed.delete(slot)) return -EIO
   const asleep = kernel.blockUntil(slot)
-  if (waiting.size === 0) void load()
+  if (waiting.size === 0) void load(from)
   waiting.set(slot, kernel)
   return asleep
 }
@@ -35,12 +40,10 @@ export function gpuImports(
   guest: Guest,
   calls: CombinedCalls,
 ): Readonly<Record<string, AddedImport>> {
-  const caller: Calls.Caller = { seat, guest, calls }
-  /** A program behind a lane has no graphics card: the Worker that answers for it sleeps and would not hear the page. */
-  const isInLane = calls.kernel.worker === LANES
+  const caller: Calls.Caller = { seat, guest, calls, page, BLOCK, NO_DEADLINE }
   const made = (none: number, work: (gpu: GpuCalls) => number): number => {
-    if (isInLane) return none
-    return loaded ? work(loaded) : awaited(calls, seat.proc)
+    if (!loader) return none
+    return loaded ? work(loaded) : awaited(calls, seat.proc, loader)
   }
   /** No signal ends one. A handler that is due runs while it waits. */
   const waits = (signature: string, call: BlockingImport["call"]): BlockingImport => ({

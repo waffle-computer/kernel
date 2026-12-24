@@ -42,6 +42,20 @@ for (const entry of [
       ).toEqual([])
   })
 }
+// A bundler that makes one file would wrap every module of the kernel that a late file imports: see tests/kernel/worker/later.test.ts.
+test("the calls of the graphics card bring no part of the kernel along", async () => {
+  const built = await Bun.build({
+    entrypoints: [fileURLToPath(new URL("../kernel/graphics/calls.ts", import.meta.url))],
+    metafile: true,
+    target: "browser",
+  })
+  const inputs = Object.keys(built.metafile!.inputs).filter((path) => /kernel\//.test(path))
+  expect(inputs.map((path) => posix.basename(path)).toSorted()).toEqual([
+    "calls.ts",
+    "connection.ts",
+    "sleepers.ts",
+  ])
+})
 for (const entry of ["kernel/worker/worker.ts", "kernel/graphics/calls.ts"]) {
   test(`${entry} never reaches the page display owner or GPU service, including dynamic imports`, async () => {
     const result = await Bun.build({

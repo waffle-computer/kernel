@@ -1,18 +1,19 @@
 /**
- * What programs ask of the graphics card. They write commands into a ring of their connection and read replies from another one,
+ * What programs ask of the graphics card. It loads later, so what it needs of the kernel comes with the `Caller`: an import would
+ * make a bundle of one file wrap modules that every call uses. They write commands into a ring of their connection and read replies from another one,
  * and the display's Worker is at the other end. The page only hears of a connection when it begins and ends.
  */
 import { GPU_ERRNO, GPU_TERMINAL } from "../../browser/display/protocol.ts"
 import { GpuResourceError, type Handle } from "../../browser/gpu/protocol.ts"
 import { LogicalAppend } from "../../browser/gpu/transport.ts"
-import { BLOCK } from "../abi/calls.ts"
-import { NO_DEADLINE, type Seat } from "../abi/placement.ts"
-import { EBUSY, EINVAL, EPIPE, type Guest } from "../abi/wire.ts"
+import { EBUSY, EINVAL, EPIPE } from "../../core/control/errno.ts"
+import type { BLOCK } from "../abi/calls.ts"
+import type { NO_DEADLINE, Seat } from "../abi/placement.ts"
+import type { Guest } from "../abi/wire.ts"
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.ts"
-import { appOf, type Kernel, P, type Task } from "../core.ts"
+import type { Kernel, Task } from "../core.ts"
 import { Connection } from "./connection.ts"
-import { Ask, Tell } from "./messages.ts"
-import { ask, type Asked, known, tell } from "./questions.ts"
+import type { Asked, page } from "./questions.ts"
 
 const WORD_BYTES = 4
 const HANDLE_BYTES = 8
@@ -33,8 +34,8 @@ const reading = new WeakMap<Asker, Connection>()
 
 /** The connections of one process, by their numbers, and those that this Worker has asked about. */
 type Connections = Map<number, Connection | Asked>
-const all = known as Map<number, Connections>
-function connectionsOf(pid: number): Connections {
+function connectionsOf({ page: { known } }: Caller, pid: number): Connections {
+  const all = known as Map<number, Connections>
   const found = all.get(pid)
   if (found) return found
   const made: Connections = new Map()
@@ -47,21 +48,21 @@ export interface Caller {
   readonly seat: Pick<Seat<Asker>, "proc" | "deadline">
   readonly guest: Guest
   readonly calls: { readonly kernel: Kernel; tick(proc: Asker): number }
+  readonly page: typeof page
+  readonly BLOCK: typeof BLOCK
+  readonly NO_DEADLINE: typeof NO_DEADLINE
 }
 
-export function open(
-  { seat: { proc }, guest, calls: { kernel } }: Caller,
-  flags: number,
-  out: number,
-): number {
+export function open(caller: Caller, flags: number, out: number): number {
+  const { guest, page } = caller
+  const { proc } = caller.seat
+  const { kernel } = caller.calls
   // Before anything is looked at, so that no wake-up is missed.
   const asleep = kernel.blockUntil(proc.slot)
   let opening = openings.get(proc)
   if (!opening) {
     if (!guest.holds(out, WORD_BYTES) || flags !== 0) return -EINVAL
-    const slot = kernel.proc(proc.slot, P.Home)
-    const app = appOf(kernel, slot)
-    opening = { asked: ask(kernel, { kind: Ask.Open, pid: proc.pid, slot, app }) }
+    opening = { asked: page.open(kernel, proc) }
     openings.set(proc, opening)
   }
   const { answer, waiting } = opening.asked
@@ -81,19 +82,21 @@ export function open(
   }
   openings.delete(proc)
   if (status < 0) return status
-  connectionsOf(proc.pid).set(connection.id, connection)
+  connectionsOf(caller, proc.pid).set(connection.id, connection)
   guest.view.setUint32(out, connection.id, true)
   return 0
 }
 
 /** The connection, `BLOCK` while the page says whether another thread has opened it, or a negative errno. */
-function find({ seat: { proc }, calls: { kernel } }: Caller, id: number): Connection | number {
+function find(caller: Caller, id: number): Connection | number {
+  const { proc } = caller.seat
+  const { kernel } = caller.calls
   const asleep = kernel.blockUntil(proc.slot)
-  const connections = connectionsOf(proc.pid)
+  const connections = connectionsOf(caller, proc.pid)
   let found = connections.get(id)
   if (found instanceof Connection) return found
   if (!found) {
-    found = ask(kernel, { kind: Ask.Find, pid: proc.pid, id })
+    found = caller.page.find(kernel, proc.pid, id)
     connections.set(id, found)
   }
   const { answer, waiting } = found
@@ -122,7 +125,7 @@ export function append(caller: Caller, id: number, ptr: number, length: number):
     else if (connection.failure !== 0) return connection.failure
     else writing = new LogicalAppend(connection.commands, bytes)
     const result = write(caller, connection, writing)
-    if (result === BLOCK) appends.set(proc, writing)
+    if (result === caller.BLOCK) appends.set(proc, writing)
     else appends.delete(proc)
     return result
   } catch (error) {
@@ -161,7 +164,7 @@ export function completions(
   ns: number,
   out: number,
 ): number {
-  const { seat, guest } = caller
+  const { seat, guest, BLOCK, NO_DEADLINE } = caller
   const { proc } = seat
   if (!guest.holds(ptr, length) || !guest.holds(out, WORD_BYTES)) return -EINVAL
   const connection = reading.get(proc) ?? find(caller, id)
@@ -222,7 +225,7 @@ export function close(caller: Caller, id: number): number {
   // One that was closed before is no error.
   if (typeof connection === "number") return connection === -EPIPE ? 0 : connection
   connection.end(GPU_TERMINAL.closed)
-  connectionsOf(pid).delete(id)
-  tell({ kind: Tell.Close, pid, id })
+  connectionsOf(caller, pid).delete(id)
+  caller.page.close(pid, id)
   return 0
 }

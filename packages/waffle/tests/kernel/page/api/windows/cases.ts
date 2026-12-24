@@ -76,7 +76,7 @@ interface Desk {
   readonly session: GraphicsSession
   readonly clients: DisplayGpuClient[]
   /** Its lines, and how it has ended. */
-  card(...steps: readonly string[]): Promise<readonly [string[], number | undefined]>
+  card(...steps: readonly string[]): Promise<readonly [string[], number | null | undefined]>
   start(...steps: readonly string[]): RunningCommand
 }
 async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>): Promise<T> {

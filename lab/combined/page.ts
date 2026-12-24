@@ -23,7 +23,13 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options })
+    system = await System.boot({
+      guests: GUEST_NAMES,
+      locks,
+      onNeedsReload: ({ message }) => console.error(message),
+      ...pageCore,
+      ...options,
+    })
     return performance.now() - started
   },
   async disk() {
@@ -51,7 +57,11 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Whether the page would notice that this Worker lives: its lock must be refused to the page. */
   async seesAlive(number: number) {
-    return navigator.locks.request(system!.remotes.get(number)!.lockName, { ifAvailable: true }, (lock) => lock === null)
+    return navigator.locks.request(
+      system!.remotes.get(number)!.lockName,
+      { ifAvailable: true },
+      (lock) => lock === null,
+    )
   },
   /** End a Worker, and suspend the page while it waits for proof. */
   async killSuspended(number: number, mark: boolean) {
@@ -64,9 +74,20 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** What the Workers found in kept instances, with the option `checked`, and how many they kept. */
   async leftovers() {
-    const all = await Promise.all(Array.from(system!.remotes.keys()).filter((number) => number !== LANES).map((number) => system!.call<SlotCounts>("memories", [], undefined, number)))
-    const sum = (what: "made" | "reused" | "dropped" | "checked"): number => all.reduce((total, counts) => total + counts[what], 0)
-    return { made: sum("made"), reused: sum("reused"), dropped: sum("dropped"), checked: sum("checked"), wrong: all.flatMap(({ wrong }) => wrong) }
+    const all = await Promise.all(
+      Array.from(system!.remotes.keys())
+        .filter((number) => number !== LANES)
+        .map((number) => system!.call<SlotCounts>("memories", [], undefined, number)),
+    )
+    const sum = (what: "made" | "reused" | "dropped" | "checked"): number =>
+      all.reduce((total, counts) => total + counts[what], 0)
+    return {
+      made: sum("made"),
+      reused: sum("reused"),
+      dropped: sum("dropped"),
+      checked: sum("checked"),
+      wrong: all.flatMap(({ wrong }) => wrong),
+    }
   },
   /** Where every Worker is, for one that does not answer. */
   async whereabouts() {
@@ -84,10 +105,16 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Run a script on the driver without waiting for it, and keep what it prints for `printed`. */
   async begin(script: string) {
     printed = ""
-    void system!.call<{ status: number; err: string }>("stream", [["-c", script], "/work"], (text) => (printed += text)).then(
-      ({ status, err }) => (printed += `status ${status} ${err}`),
-      (error: unknown) => (printed += String(error)),
-    )
+    void system!
+      .call<{ status: number; err: string }>(
+        "stream",
+        [["-c", script], "/work"],
+        (text) => (printed += text),
+      )
+      .then(
+        ({ status, err }) => (printed += `status ${status} ${err}`),
+        (error: unknown) => (printed += String(error)),
+      )
   },
   async printed() {
     return printed
@@ -108,5 +135,6 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
 }
 Object.assign(globalThis, {
-  lab: (op: string, ...args: unknown[]): Promise<unknown> => (ops[op] ? ops[op](...(args as never[])) : system!.call(op, args)),
+  lab: (op: string, ...args: unknown[]): Promise<unknown> =>
+    ops[op] ? ops[op](...(args as never[])) : system!.call(op, args),
 })

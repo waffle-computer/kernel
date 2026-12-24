@@ -285,6 +285,7 @@ test("the end of a connection leaves a picture that somebody else has shown sinc
   await shown(f)
   const newer = new Bitmap() as unknown as ImageBitmap
   f.display.presentBitmap(1, newer, 16, 8)
+  f.connection.close()
   f.surfaces.dispose()
   expect(f.visible.currentBitmap()).toBe(newer)
 })

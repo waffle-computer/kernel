@@ -1,5 +1,5 @@
 /** The Worker that answers all lanes is ended while programs wait for it: they end, and nothing of theirs stays. */
-import { LANES } from "../../../kernel/lane-number.ts"
+import { LANES } from "../../../kernel/lane/runners.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 import type { Script } from "../suites/script-cases.ts"
