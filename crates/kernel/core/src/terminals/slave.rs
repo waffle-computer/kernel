@@ -297,17 +297,22 @@ pub fn wait_to_print(locked: Locked, terminal: TerminalId) -> &'static WaitList 
 
 // The end of a call
 
-/// The call of this thread is over, or a handler runs in the middle of it. On Linux too, a `read` that is made again after that
-/// begins anew, and others may print meanwhile.
+/// The call of this thread is over: it has its answer, a handler runs in the middle of it, its process is stopped, or the thread
+/// has left. On Linux too, a `read` that is made again after that begins anew, and others may print meanwhile.
 #[inline(always)]
 pub fn end_call(locked: Locked, thread: Slot) {
     if !thread.row().at_terminal().is(AtTerminal::Nothing) {
-        thread_left(locked, thread);
+        leave_terminal(locked, thread);
     }
 }
-/// The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends a `write` too.
-pub fn thread_left(locked: Locked, thread: Slot) {
-    forget(locked, thread.row());
+#[inline(never)]
+fn leave_terminal(locked: Locked, thread: Slot) {
+    let row = thread.row();
+    let has_turn = row.at_terminal().is(AtTerminal::Writes);
+    forget(locked, row);
+    if !has_turn {
+        return;
+    }
     for terminal in TerminalId::first(TerminalId::MOST).map(TerminalId::row) {
         if terminal.writer().is(Some(thread)) {
             pass_on(locked, terminal);

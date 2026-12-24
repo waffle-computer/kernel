@@ -329,6 +329,9 @@ export class Terminals implements FileType {
     if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))
     return NOTHING
   }
+  private callOf(slot: number): TtyCall {
+    return this.kernel.proc(slot, P.TtyCall)
+  }
   /** What a `read` of this thread has begun with, or 0. A process that was stopped begins it anew. */
   private readOf(slot: number): number {
     const call = this.kernel.proc(slot, P.TtyCall)
@@ -372,8 +375,8 @@ export class Terminals implements FileType {
       const writer = this.get(terminal, Y.Writer)
       if (writer !== 0 && writer !== slot + 1) return nonblocking ? -Errno.AGAIN : kernel.waitOn(slot, row + Y.RoomWait)
       const count = this.line(terminal).write(from) || (nonblocking ? 0 : this.writeLate(terminal, from, Math.min(from.length * 2, WRITER_ROOM)))
-      if (count === from.length && !goesOn) this.passOn(terminal)
-      else if (count > 0 || !nonblocking) this.put(terminal, Y.Writer, slot + 1)
+      if (count === from.length && !goesOn) this.giveTurn(slot, terminal)
+      else if (writer === 0 && (count > 0 || !nonblocking)) this.takeTurn(slot, terminal)
       if (count > 0) {
         this.show(terminal)
         return count
@@ -388,12 +391,24 @@ export class Terminals implements FileType {
   /** Its `write` ends here, with whatever it has written. */
   endWrite(slot: number, terminal: number): void {
     this.kernel.update(() => {
-      if (this.isWriting(slot, terminal)) this.passOn(terminal)
+      if (this.isWriting(slot, terminal)) this.giveTurn(slot, terminal)
     })
+  }
+  /** The row of the thread says so too. Then nobody has to look at every terminal when a thread ends. */
+  private takeTurn(slot: number, terminal: number): void {
+    this.put(terminal, Y.Writer, slot + 1)
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.WRITES)
+  }
+  private giveTurn(slot: number, terminal: number): void {
+    this.passOn(terminal)
+    if (this.callOf(slot) !== TtyCall.NOTHING) this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
   }
   /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew. */
   private callLeft(slot: number): void {
-    this.endRead(slot, 0)
+    const call = this.callOf(slot)
+    if (call === TtyCall.NOTHING) return
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+    if (call !== TtyCall.WRITES) return
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) if (this.isWriting(slot, terminal)) this.passOn(terminal)
   }
   private passOn(terminal: number): void {
@@ -752,6 +767,7 @@ export class Terminals implements FileType {
       if (this.get(terminal, Y.Slaves) !== open[terminal]) wrong.push(`terminal ${terminal}: ${this.get(terminal, Y.Slaves)} files noted, ${open[terminal]} open`)
       const writer = this.get(terminal, Y.Writer) - 1
       if (writer >= 0 && (words[procRow(writer) + P.State] !== ProcState.Running || this.kernel.isStopped(writer))) wrong.push(`terminal ${terminal}: row ${writer} holds up all others who write`)
+      if (writer >= 0 && this.callOf(writer) !== TtyCall.WRITES) wrong.push(`terminal ${terminal}: row ${writer} doesn't say that it writes`)
       const line = this.line(terminal)
       if (line.waiting < 0 || line.visible < 0 || line.room < 0 || line.readable < 0) wrong.push(`terminal ${terminal}: waiting ${line.waiting}, visible ${line.visible}, room ${line.room}, readable ${line.readable}`)
     }

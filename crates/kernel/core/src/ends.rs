@@ -18,7 +18,7 @@ use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
 use ground::tables::global;
-use ground::tables::processes::{Lives, Pid, Process, Reason, Signal, SignalSet, Status};
+use ground::tables::processes::{Controls, Lives, Pid, Process, Reason, Signal, SignalSet, Status};
 use ground::word::{OrZero, Word};
 
 /// The program of a thread is over. With `THREAD_OVER` only the thread is, or else its whole process. `NotHere` when something
@@ -48,18 +48,48 @@ fn can_leave(quiet: Quiet, me: Caller) -> bool {
     if !is_plain || global::locks().get() || is_watched() {
         return false;
     }
+    let files = closing_of(me.process);
     can_drop(quiet, me.thread.uses().get())
         && can_drop(quiet, me.thread.uses_too().get())
-        && can_close_all(me.process)
-        && can_others_end(quiet)
+        && files != Closing::NotHere
+        && (!may_end_others(me, files) || can_others_end(quiet))
 }
-fn can_close_all(process: &Process) -> bool {
-    let fds = 0..process.fd_high().get();
-    can_close(process.cwd().get())
-        && can_close(process.program().get())
-        && fds
-            .map(|fd| process.fds().at(fd).get())
-            .all(|descriptor| can_close(descriptor.map(Descriptor::file)))
+/// Whether the end of the caller's process can send a signal that ends another one. That is seldom.
+#[inline(always)]
+fn may_end_others(me: Caller, files: Closing) -> bool {
+    files == Closing::HangsUp
+        || !global::stopped().is(0)
+        || global::first().is(Some(me.thread.home().get()))
+        || terminals::leads(me.process) && !me.process.terminal().is(Controls::Nothing)
+}
+/// What it means to close all files of a process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// One of them is for TypeScript.
+    NotHere,
+    Quiet,
+    /// A terminal may be hung up.
+    HangsUp,
+}
+fn closing_of(process: &Process) -> Closing {
+    if !can_close(process.cwd().get()) || !can_close(process.program().get()) {
+        return Closing::NotHere;
+    }
+    let mut closing = Closing::Quiet;
+    for fd in 0..process.fd_high().get() {
+        let file = process.fds().at(fd).get().map(Descriptor::file);
+        if !can_close(file) {
+            return Closing::NotHere;
+        }
+        if file.is_some_and(is_master) {
+            closing = Closing::HangsUp;
+        }
+    }
+    closing
+}
+#[inline(always)]
+fn is_master(file: FileId) -> bool {
+    file.row().kind().is(FileKind::Master)
 }
 /// The end of a process sends signals: SIGHUP to stopped groups that nobody looks after any more, and to those of its terminal, and
 /// that of number 1 sends SIGKILL to everybody. A hang-up and a typed key send some too. Most only hear of it. But one whose first
@@ -70,7 +100,7 @@ pub fn can_others_end(quiet: Quiet) -> bool {
     for slot in rows_in_use(quiet) {
         let row = slot.row();
         let may_end_here = !row.state().is(ProcessState::Free) && row.first_left().get();
-        if may_end_here && !(row.held_by().is(None) && can_close_all(row)) {
+        if may_end_here && !(row.held_by().is(None) && closing_of(row) != Closing::NotHere) {
             return false;
         }
     }
@@ -79,8 +109,7 @@ pub fn can_others_end(quiet: Quiet) -> bool {
 /// Whether an open file can close here, whoever else has it. There is nothing against closing none.
 #[inline(always)]
 pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
-    let hangs_up = file.is_some_and(|file| file.row().kind().is(FileKind::Master));
-    can_close(file) && (!hangs_up || can_others_end(quiet))
+    can_close(file) && (!file.is_some_and(is_master) || can_others_end(quiet))
 }
 /// The same, but for what a hang-up does to others.
 #[inline(always)]
@@ -202,7 +231,7 @@ fn leave(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
-    terminals::thread_left(me, slot);
+    terminals::end_call(me, slot);
     drop_from(me, row.uses());
     drop_from(me, row.uses_too());
     let is_over = slot == home && row.threads().is(0);

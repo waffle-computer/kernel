@@ -1,7 +1,7 @@
 //! What a signal does to a process, as far as the end of another one can send it: SIGCHLD to a parent, and SIGHUP and SIGCONT
 //! to stopped groups that nobody looks after any more. Everything here runs with the lock held.
 use crate::ends::{dismiss, finish_when_left};
-use crate::terminals::thread_left;
+use crate::terminals::end_call;
 use abi::layout::{ChildNews, Job, Over, ProcessState};
 use ground::ids::Slot;
 use ground::lock::{Locked, Quiet};
@@ -231,7 +231,7 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
     me.set(row.stopped(), Some(signal));
     me.add(global::stopped(), 1);
     for thread in threads_of(me.quiet(), home) {
-        thread_left(me, thread);
+        end_call(me, thread);
     }
     me.set(row.news(), ChildNews::Stopping);
     // Without the lock, a thread says that it runs and then looks for a stop, or that it doesn't and then whether somebody wants
