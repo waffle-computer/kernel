@@ -321,8 +321,12 @@ export const IS_RETIRED = 1
 export const ownerWord = (number: number, life: number): number => ((life >>> 1) << TURN_SHIFT | number) & LOCK_OWNER
 export const END = -1
 export const NO_CUT = 0x7fffffff
-/** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
-export const UNDO_PAIRS = 8192
+/**
+ * Pairs of address in the whole memory and old value. An operation changes fewer words than this. One change can wake every
+ * `epoll` for everything that it watches, which is half of them. The other half is for what else it changes. A power of two,
+ * because Rust cuts an index to it.
+ */
+export const UNDO_PAIRS = 16384
 /**
  * Names that one bucket of the name table can have. There are as many buckets as names, so by chance it is hardly ever
  * more than eight. A program can choose names for one bucket, and every lookup there would take long under the lock.

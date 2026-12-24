@@ -4,6 +4,8 @@
  */
 import { Worker } from "node:worker_threads"
 import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import {
   COLD_MAP,
@@ -11,6 +13,13 @@ import {
   LoadField,
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import {
+  Epoll,
+  EPOLL_BASE,
+  MAX_EPOLLS,
+  MAX_WATCHES,
+} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
@@ -26,12 +35,13 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
+import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -40,6 +50,10 @@ const LONG = 16384
 const OWN = 0x41
 const FOREIGN = 0x53
 const GIB = 2 ** 30
+/** The largest system, where lists of who waits are longest. */
+const MOST_PROCESSES = 1024
+const CACHE_PAGES = 256
+const FIRST_COPY = 10
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -630,6 +644,27 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
     f.isWhole(h)
   },
+  "a write wakes every epoll for everything that it watches"(f) {
+    const h = new Hand(false).with(makeWorld(false, CACHE_PAGES, MOST_PROCESSES))
+    const [program, watching] = [new Program(h), new Watching(h)]
+    const { calls, kernel, words } = h.world
+    program.pipe()
+    const copies = Array.from({ length: MAX_WATCHES / MAX_EPOLLS }, (_, i) =>
+      calls.dup(h.task, 0, FIRST_COPY + i, false, false),
+    )
+    for (let i = 0; i < MAX_EPOLLS; i++) {
+      const epoll = watching.create()
+      for (const fd of copies) watching.control(epoll, Ctl.ADD, fd, Ready.In)
+      // Threads stay on a list when something else has woken them, so in the end each of its words has somebody.
+      const list = EPOLL_BASE + i * Epoll.WORDS + Epoll.Wait
+      words.fill(1, list, list + MASK_WORDS)
+    }
+    program.fill(OWN)
+    program.list([BUFFER, 1])
+    f.equal("write", program.write(1), 0)
+    kernel.update(() => {})
+    f.isWhole(h)
+  },
   "somebody may be sending a signal while a program blocks it"(f) {
     const h = new Hand(false)
     const { kernel, tasks } = h.world
@@ -658,6 +693,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "waitid that does not ask for ended children",
   "a list of which the pipe has room for a part",
   "a handler runs while a part of a write is out",
+  "a write wakes every epoll for everything that it watches",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
