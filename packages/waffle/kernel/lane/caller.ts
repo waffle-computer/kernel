@@ -1,10 +1,12 @@
 /** The program's end of a lane: its imports, which copy what a call needs into the window and ask the kernel's end. */
 import { now } from "../../store/clock.ts"
 import type { StringBlock } from "../abi/calls.ts"
-import { Clock, timeOf } from "../abi/clocks.ts"
+import { timeOf } from "../abi/clocks.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import {
+  Clock,
+  clockErrno,
   E2BIG,
   EFAULT,
   EINVAL,
@@ -249,6 +251,8 @@ export class Caller implements LaneCalls {
       // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get":
         () => (clock: number, _precision: bigint, out: number) => {
+          const errno = clockErrno(guest, clock, out)
+          if (errno !== 0) return errno
           writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? timeOf(clock) : now())
           return 0
         },

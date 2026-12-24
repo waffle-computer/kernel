@@ -1,12 +1,7 @@
-/** The clocks that a program can name, and what they say. */
+/** What the clocks say that a program can name. */
 import { ofShared, ofWall, sharedNow, wallNow } from "../../store/clock.ts"
+import { Clock } from "./wire.ts"
 
-export enum Clock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-  PROCESS_CPU = 2,
-  THREAD_CPU = 3,
-}
 /** Milliseconds of the first two. */
 export const timeOf = (clock: number): number =>
   clock === (Clock.REALTIME as number) ? wallNow() : sharedNow()

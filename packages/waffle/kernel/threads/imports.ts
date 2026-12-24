@@ -1,6 +1,6 @@
 /** The imports that a program with threads needs beside those of `abi/imports.ts`, and a few that `git` calls. */
 import { BLOCK } from "../abi/calls.ts"
-import { Clock, timeOf } from "../abi/clocks.ts"
+import { timeOf } from "../abi/clocks.ts"
 import {
   type BlockingImport,
   NO_DEADLINE,
@@ -9,7 +9,15 @@ import {
   type Seat,
   type SystemCall,
 } from "../abi/placement.ts"
-import { EFAULT, EINVAL, type GuestMemory, writeNs, writeU64 } from "../abi/wire.ts"
+import {
+  Clock,
+  clockErrno,
+  EFAULT,
+  EINVAL,
+  type GuestMemory,
+  writeNs,
+  writeU64,
+} from "../abi/wire.ts"
 import { type CombinedCalls, WaitResult, type Task } from "../core.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
@@ -74,7 +82,8 @@ export function threadImports(
     guest.isStill64(at, expected as unknown as bigint)
 
   function clock(which: number, _precision: bigint, out: number): number {
-    if (!guest.holds(out >>> 0, 8)) return EFAULT
+    const errno = clockErrno(guest, which, out)
+    if (errno !== 0) return errno
     const cpu = which === Clock.PROCESS_CPU || which === Clock.THREAD_CPU
     writeNs(
       guest.view,
@@ -93,8 +102,9 @@ export function threadImports(
   ): number {
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
-    if (!guest.holds(out, bytes)) return EFAULT
-    const missing = calls.access(seat.proc, dir, guest.path(ptr, len), 0, (flags & FOLLOW) !== 0)
+    const path = guest.path(ptr, len)
+    if (path === undefined || !guest.holds(out, bytes)) return EFAULT
+    const missing = calls.access(seat.proc, dir, path, 0, (flags & FOLLOW) !== 0)
     if (missing < 0) return -missing
     const { view } = guest
     guest.bytes.fill(0, out, out + bytes)

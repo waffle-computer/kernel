@@ -4,6 +4,7 @@ import { GOES_ON } from "../abi/imports.ts"
 import { resultOf as code } from "../abi/results.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import {
+  clockErrno,
   EBADF,
   EFAULT,
   EINVAL,
@@ -79,8 +80,6 @@ export function moreImports(
   guest: GuestMemory,
   calls: CombinedCalls,
 ): Readonly<Record<string, MoreImport>> {
-  const path = (ptr: number, len: number): string => guest.path(ptr, len)
-
   function setTimes(
     dirfd: number,
     flags: number,
@@ -90,19 +89,12 @@ export function moreImports(
     mtime: bigint,
     which: number,
   ): number {
-    if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
+    const path = guest.path(ptr, len)
+    if (path === undefined) return EFAULT
     const accessed = pickTime(which, SetTime.ATIME, SetTime.ATIME_NOW, atime)
     const modified = pickTime(which, SetTime.MTIME, SetTime.MTIME_NOW, mtime)
     return code(
-      setPathTimes(
-        calls,
-        seat.proc,
-        dirfd,
-        path(ptr, len),
-        (flags & FOLLOW) !== 0,
-        accessed,
-        modified,
-      ),
+      setPathTimes(calls, seat.proc, dirfd, path, (flags & FOLLOW) !== 0, accessed, modified),
     )
   }
 
@@ -150,14 +142,15 @@ export function moreImports(
       "iIIi",
       (fd: number, _from: bigint, _length: bigint, advice: number) => {
         if (calls.kernel.file(seat.proc.home, fd) < 0) return EBADF
-        return advice > MAX_ADVICE ? EINVAL : 0
+        return advice >>> 0 > MAX_ADVICE ? EINVAL : 0
       },
     ],
     "wasi_snapshot_preview1.path_filestat_set_times": ["iiiiIIi", setTimes, GOES_ON],
     "wasi_snapshot_preview1.clock_res_get": [
       "ii",
-      (_clock: number, out: number) => {
-        if (!guest.holds(out >>> 0, 8)) return EFAULT
+      (clock: number, out: number) => {
+        const errno = clockErrno(guest, clock, out)
+        if (errno !== 0) return errno
         writeU64(guest.view, out >>> 0, RESOLUTION_NS)
         return 0
       },
@@ -171,10 +164,9 @@ export function moreImports(
     "runtime_fs.path_truncate": [
       "iiiI",
       (dirfd: number, ptr: number, len: number, size: bigint) => {
-        if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
-        return size < 0n
-          ? EINVAL
-          : code(truncatePath(calls, seat.proc, dirfd, path(ptr, len), Number(size)))
+        const path = guest.path(ptr, len)
+        if (path === undefined) return EFAULT
+        return size < 0n ? EINVAL : code(truncatePath(calls, seat.proc, dirfd, path, Number(size)))
       },
       GOES_ON,
     ],
