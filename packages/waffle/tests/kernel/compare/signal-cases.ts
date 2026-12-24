@@ -326,6 +326,8 @@ const THREADS: Cases = {
 
 /** The tables of both versions say the same then, however long one took. */
 const NEVER_MS = Infinity
+/** So long that no beat has been missed, whenever this runs. */
+const BEAT_MS = 1e13
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
 /** Answers what there was before. */
 function alarm(p: Program, { slot = p.task.slot, left = NEVER_MS, every = 0 } = {}): string {
@@ -372,7 +374,7 @@ const ALARMS: Cases = {
   "the alarm rings, and will again": {
     prepare: (p) => {
       handled(p, KernelSignal.ALRM)
-      overdue(p, { every: NEVER_MS })
+      overdue(p, { every: BEAT_MS })
     },
     call: ring,
   },

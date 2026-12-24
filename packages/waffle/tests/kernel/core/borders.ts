@@ -125,6 +125,24 @@ const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
   readAlarm(kernel, slot, now)
   return now
 }
+/** The process has one thread that sees to its alarm and leaves, and then two others. `begun` says which of them has a Worker. */
+function leaveOneRunning(f: Findings, what: string, begun: readonly [boolean, boolean]): void {
+  const h = new Hand(false)
+  const { kernel } = h.world
+  const process = childOf(h, h.task)
+  const setter = thread(h, process, true)
+  const others = begun.map((isBegun) => thread(h, process, isBegun))
+  const running = others[begun.indexOf(true)]!
+  const waiting = others[begun.indexOf(false)]!
+  const keepers = (): string => others.filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+  setLater(h, setter)
+  kernel.end(process.slot, THREAD_OVER)
+  kernel.end(setter, THREAD_OVER)
+  f.equal(`${what}: who sees to it`, keepers(), String(running))
+  kernel.end(running, THREAD_OVER)
+  f.equal(`${what}: who sees to it when no other runs`, keepers(), String(waiting))
+  f.isWhole(h)
+}
 const setLater = ({ world: { kernel } }: Hand, slot: number): void =>
   setAlarm(kernel, slot, LATER, { left: 0, every: 0 })
 /** All orders in which a process loses its first thread and two others. */
@@ -614,21 +632,8 @@ const cases: Readonly<Record<string, Case>> = {
     for (const order of ORDERS) for (const setter of order) leaveWithAlarm(f, order, setter)
   },
   "the alarm goes to a thread that runs, and not to one that still waits for a Worker"(f) {
-    const h = new Hand(false)
-    const { kernel } = h.world
-    const process = childOf(h, h.task)
-    const { slot: first } = process
-    const [setter, running] = [thread(h, process, true), thread(h, process, true)]
-    const waiting = thread(h, process, false)
-    const keepers = (slots: readonly number[]): string =>
-      slots.filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
-    setLater(h, setter)
-    kernel.end(first, THREAD_OVER)
-    kernel.end(setter, THREAD_OVER)
-    f.equal("who sees to it", keepers([running, waiting]), String(running))
-    kernel.end(running, THREAD_OVER)
-    f.equal("who sees to it when no other runs", keepers([waiting]), String(waiting))
-    f.isWhole(h)
+    leaveOneRunning(f, "an older one waits", [false, true])
+    leaveOneRunning(f, "a newer one waits", [true, false])
   },
   "a child begins without an alarm"(f) {
     const h = new Hand(false)
