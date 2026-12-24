@@ -41,3 +41,5 @@ export const Step = {
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
 } as const
+/** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
+export const NEEDS_MORE = 1 << 30

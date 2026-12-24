@@ -680,13 +680,11 @@ export class Line {
 
   // Reading
 
-  /** A program's read. `expired` says that its timer has run out. */
-  read(into: Uint8Array, expired: boolean, nonblocking: boolean): number {
+  /** What a program's read gets: a line, or outside line mode the bytes there are, when there are as many as it needs. */
+  read(into: Uint8Array, least: number): number {
     if (into.length === 0) return 0
     if (this.isLineMode) return this.finishedLines > 0 ? this.readLine(into) : NOTHING
-    const least = this.key(Cc.MIN)
-    if (this.readable === 0) return least === 0 && (expired || this.key(Cc.TIME) === 0) ? 0 : NOTHING
-    if (!nonblocking && !expired && this.readable < Math.min(into.length, least)) return NOTHING
+    if (this.readable === 0 || this.readable < Math.min(into.length, least)) return NOTHING
     return this.copyIn(into, this.readable)
   }
   private readLine(into: Uint8Array): number {
@@ -700,11 +698,6 @@ export class Line {
     const left = (end - s[L.ReadTail]!) | 0
     if (into.length >= left) s[L.LineTail]!++
     return this.copyIn(into, left)
-  }
-  /** What a read still gets when the other side has gone away, or NOTHING. */
-  readLast(into: Uint8Array): number {
-    if (this.isLineMode) return this.finishedLines > 0 ? this.readLine(into) : NOTHING
-    return this.readable > 0 ? this.copyIn(into, this.readable) : NOTHING
   }
   private copyIn(into: Uint8Array, held: number): number {
     const { s, store: { bytes } } = this

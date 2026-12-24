@@ -59,9 +59,32 @@ export interface ReadState {
   until: number
   /** The arrivals that it has seen, for a limit between two bytes. */
   arrived: number
-  waits: boolean
 }
-export const newRead = (): ReadState => ({ until: Infinity, arrived: 0, waits: false })
+export const newRead = (): ReadState => ({ until: Infinity, arrived: -1 })
+/**
+ * What `P.TtyCall` says of a thread. A `read` that waits keeps what it has begun with until it is over, as on Linux, whatever new
+ * settings say and whoever comes into the foreground: so many bytes at least, or 0 for a line, and the longest time between two of
+ * them in tenths of a second.
+ */
+export enum TtyCall {
+  NOTHING = 0,
+  WRITES = 1,
+  READS = 2,
+  KIND = 3,
+  LEAST_SHIFT = 2,
+  TENTHS_SHIFT = 10,
+}
+const BYTE = 0xff
+const leastOf = (call: number): number => (call >> TtyCall.LEAST_SHIFT) & BYTE
+const tenthsOf = (call: number): number => (call >> TtyCall.TENTHS_SHIFT) & BYTE
+/** What a `read` that begins now keeps. */
+function readFrom(line: Line): number {
+  if (line.isLineMode) return TtyCall.READS
+  const least = line.key(Cc.MIN)
+  // Without a least count the time runs from the start, so any byte ends it.
+  if (least === 0) return TtyCall.READS | (1 << TtyCall.LEAST_SHIFT)
+  return TtyCall.READS | (least << TtyCall.LEAST_SHIFT) | (line.key(Cc.TIME) << TtyCall.TENTHS_SHIFT)
+}
 
 const PTY_FLAGS = PtyFlag.CLOEXEC | PtyFlag.NONBLOCK | PtyFlag.NOCTTY | PtyFlag.RDONLY | PtyFlag.WRONLY
 const NONBLOCK = 4
@@ -101,7 +124,7 @@ export class Terminals implements FileType {
     kernel.onRecovered = () => this.noteAll()
     kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)
     kernel.giveTerminal = (slot, terminal) => (this.isOpen(terminal) ? this.takeControl(slot, terminal, false) : -Errno.NOTTY)
-    kernel.onAway = (slot) => this.writerLeft(slot)
+    kernel.onAway = (slot) => this.callLeft(slot)
   }
 
   // Rows
@@ -282,36 +305,55 @@ export class Terminals implements FileType {
   read(slot: number, file: number, nonblocking: boolean, into: Uint8Array, state: ReadState): number {
     return this.kernel.update(() => {
       const terminal = this.kernel.fileWord(file, F.Target)
-      if (this.get(terminal, Y.Master) === Master.NOBODY) return this.readHungUp(terminal, into, state)
-      const held = this.background(slot, terminal, Signal.TTIN, -Errno.IO)
-      if (held !== 0) return held
-      const line = this.line(terminal)
-      const count = line.read(into, performance.now() >= state.until, nonblocking)
-      if (count !== NOTHING) {
-        this.goOn(terminal)
-        return count
-      }
-      if (nonblocking) return -Errno.AGAIN
-      this.setLimit(line, state)
-      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)
+      const begun = this.readOf(slot)
+      const count = this.get(terminal, Y.Master) === Master.NOBODY ? this.readHungUp(terminal, into, begun !== 0) : this.readOn(slot, terminal, begun, nonblocking, into, state)
+      if (count === NOTHING) return nonblocking ? this.endRead(slot, -Errno.AGAIN) : this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)
+      return this.endRead(slot, count)
     })
   }
+  private readOn(slot: number, terminal: number, begun: number, nonblocking: boolean, into: Uint8Array, state: ReadState): number {
+    const held = begun === 0 ? this.background(slot, terminal, Signal.TTIN, -Errno.IO) : 0
+    if (held !== 0) return held
+    const line = this.line(terminal)
+    const read = begun || readFrom(line)
+    if (begun === 0 && !line.isLineMode && line.key(Cc.MIN) === 0) state.until = performance.now() + line.key(Cc.TIME) * TENTH_MS
+    const isLate = performance.now() >= state.until
+    const count = line.read(into, nonblocking || isLate ? 1 : leastOf(read))
+    if (count !== NOTHING) {
+      this.goOn(terminal)
+      return count
+    }
+    if (isLate) return 0
+    if (nonblocking) return NOTHING
+    if (read !== begun) this.kernel.set(procRow(slot) + P.TtyCall, read)
+    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))
+    return NOTHING
+  }
+  /** What a `read` of this thread has begun with, or 0. A process that was stopped begins it anew. */
+  private readOf(slot: number): number {
+    const call = this.kernel.proc(slot, P.TtyCall)
+    return (call & TtyCall.KIND) === (TtyCall.READS as number) ? call : 0
+  }
+  private endRead(slot: number, result: number): number {
+    if (this.readOf(slot) !== 0) this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+    return result
+  }
+  /** Its `read` is over without an answer, or a handler runs in the middle of it. */
+  forgetRead(slot: number): void {
+    if (this.readOf(slot) !== 0) this.kernel.update(() => this.endRead(slot, 0))
+  }
   /** A read that was waiting gets what there is, or an error. A new one gets the end of the file. */
-  private readHungUp(terminal: number, into: Uint8Array, state: ReadState): number {
-    if (!state.waits) return 0
-    const count = this.line(terminal).readLast(into)
+  private readHungUp(terminal: number, into: Uint8Array, waits: boolean): number {
+    if (!waits) return 0
+    const count = this.line(terminal).read(into, 1)
     return count === NOTHING ? -Errno.IO : count
   }
-  private setLimit(line: Line, state: ReadState): void {
+  /** The time runs only between bytes, and each begins it anew. */
+  private setLimit(line: Line, state: ReadState, tenths: number): void {
     const { arrived } = line
-    const time = line.isLineMode ? 0 : line.key(Cc.TIME)
-    const isFresh = !state.waits || state.arrived !== arrived
-    state.waits = true
+    if (line.readable === 0) state.until = Infinity
+    else if (state.arrived !== arrived) state.until = performance.now() + tenths * TENTH_MS
     state.arrived = arrived
-    if (time === 0) state.until = Infinity
-    // With a least count the time runs only between bytes. Without one it runs from the start of the read.
-    else if (line.key(Cc.MIN) > 0) state.until = line.readable === 0 ? Infinity : isFresh ? performance.now() + time * TENTH_MS : state.until
-    else if (state.until === Infinity) state.until = performance.now() + time * TENTH_MS
   }
   /** One step of a program's `write`. Until its last one, nobody else can write there. `goesOn` says that `from` isn't all of it. */
   write(slot: number, file: number, nonblocking: boolean, from: Uint8Array, goesOn: boolean): number {
@@ -349,8 +391,9 @@ export class Terminals implements FileType {
       if (this.isWriting(slot, terminal)) this.passOn(terminal)
     })
   }
-  /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too. */
-  private writerLeft(slot: number): void {
+  /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew. */
+  private callLeft(slot: number): void {
+    this.endRead(slot, 0)
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) if (this.isWriting(slot, terminal)) this.passOn(terminal)
   }
   private passOn(terminal: number): void {

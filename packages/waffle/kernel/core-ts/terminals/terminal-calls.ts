@@ -85,6 +85,7 @@ export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedC
   const { kernel } = calls
   const forget = (): void => {
     reads.delete(seat.proc)
+    terminals.forgetRead(seat.proc.slot)
     seat.proc.writeEnds()
   }
   // As on Linux, a read that is made again after a handler has its whole time limit again, and others may write meanwhile.

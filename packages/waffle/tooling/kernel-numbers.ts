@@ -10,7 +10,7 @@
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
+import { Answer, Caller, NEEDS_MORE, Step } from "../kernel/core/shared-numbers.ts"
 import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
@@ -71,7 +71,7 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { Master, PTY_MAJOR, TtyCall, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
@@ -250,6 +250,7 @@ const features: readonly Numbers[] = [
   values("local_flag", Lflag),
   // The words of the settings that a terminal begins with.
   values("new_termios", Object.fromEntries(newTermios)),
+  unsigned("terminal_call", TtyCall),
   states("Flush", Flush),
   states("FlowCall", FlowCall),
   states("Flow", Flow),
@@ -323,6 +324,7 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
+  unsigned("moved", { NEEDS_MORE }),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

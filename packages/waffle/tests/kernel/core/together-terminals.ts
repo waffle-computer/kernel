@@ -110,14 +110,17 @@ const ASKED = [
 
 const some = (dice: Dice, bits: readonly number[]): number =>
   bits.reduce((all, bit) => (dice.rarely(4) ? all ^ bit : all), 0)
-/** The settings of a new terminal with a few changes. No time limits: the two cores would look at the clock one after the other. */
+/**
+ * The settings of a new terminal with a few changes. No time limits: the two cores would look at the clock one after the other. And no
+ * least count above one: a `read` that has some of its bytes keeps them in Rust, as on Linux, and TypeScript leaves them to others.
+ */
 function settingsFrom(dice: Dice): Uint8Array {
   const words = defaultTermios()
   words[TermiosWord.IFLAG]! ^= some(dice, INPUT_BITS)
   words[TermiosWord.OFLAG]! ^= some(dice, OUTPUT_BITS)
   words[TermiosWord.LFLAG]! ^= some(dice, LOCAL_BITS)
   const bytes = new Uint8Array(words.buffer)
-  if (dice.rarely(4)) bytes[CC_BYTE + Cc.MIN] = dice.of([0, 1, 5, 200])
+  if (dice.rarely(4)) bytes[CC_BYTE + Cc.MIN] = dice.of([0, 1])
   if (dice.rarely(6)) bytes[CC_BYTE + Cc.EOL] = 0x3b
   if (dice.rarely(12)) bytes[CC_BYTE + dice.of([Cc.INTR, Cc.ERASE, Cc.STOP, Cc.EOF])] = 0
   return bytes

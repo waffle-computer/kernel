@@ -236,6 +236,105 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "a handler ends a raw read with the bytes that it has"(f) {
+    const h = new Hand(false)
+    const [program, typist] = [new Program(h), new Program(h)]
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.ioctl(slave, Ioctl.TCSETS, raw(4, 0))
+    const handled = handles(h, program, USR1, RAN_AND_RESTARTS)
+    onWaits(
+      program,
+      () => void typist.writeText(master, "ab"),
+      () => void h.world.kernel.kill(h.task.pid, USR1),
+    )
+    f.equal("read", program.readText(slave), "ab")
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("type", typist.writeText(master, "cdef"), 0)
+    f.equal("the next read", program.readText(slave), "cdef")
+    f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a stopped process begins a read without bytes anew, and one with bytes ends"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [program, other] = [new Program(h), new Program(h)]
+    const [master, slave] = other.terminal(PtyFlag.NOCTTY)
+    const child = (program.by = childOf(h, h.task, WORKER))
+    const stops = (then: () => void) => () => {
+      kernel.kill(child.pid, Signal.STOP)
+      then()
+      kernel.kill(child.pid, Signal.CONT)
+    }
+    other.ioctl(slave, Ioctl.TCSETS, raw(4, 0))
+    onWaits(
+      program,
+      stops(() => {
+        other.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+        other.writeText(master, "a")
+      }),
+    )
+    f.equal("with the settings that it finds afterwards", program.readText(slave), "a")
+    other.ioctl(slave, Ioctl.TCSETS, raw(4, 0))
+    onWaits(
+      program,
+      () => void other.writeText(master, "ab"),
+      stops(() => {}),
+    )
+    f.equal("with two of four", program.readText(slave), "ab")
+    f.equal("what the calls leave", left(h, child), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a read that waits keeps the least count and the time that it began with"(f) {
+    const h = new Hand(false)
+    const [program, other] = [new Program(h), new Program(h)]
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    const changes = (least: number, tenths: number) => () => {
+      other.ioctl(slave, Ioctl.TCSETS, raw(least, tenths))
+      other.writeText(master, "a")
+    }
+    program.ioctl(slave, Ioctl.TCSETS, raw(3, 0))
+    onWaits(program, changes(1, 0), changes(0, 1), () => {
+      f.equal("until when it waits", h.task.deadline, Infinity)
+      other.writeText(master, "bc")
+    })
+    f.equal("three at least", program.readText(slave), "aabc")
+    program.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    onWaits(program, changes(200, 0))
+    f.equal("one at least", program.readText(slave), "a")
+    program.ioctl(slave, Ioctl.TCSETS, raw(3, LONGEST))
+    onWaits(program, changes(3, 0), () => {
+      f.isTrue("its time is not its own", isAbout(sleepsFor(h.task), LONGEST * TENTH_MS))
+      other.writeText(master, "bc")
+    })
+    f.equal("three at least, with a time", program.readText(slave), "abc")
+    f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a read that began in the foreground stays the first in the line"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const shell = new Program(h)
+    kernel.setsid(h.task.slot)
+    const [master, slave] = shell.terminal()
+    const job = childOf(h, h.task, WORKER)
+    kernel.setpgid(h.task.slot, job.slot, job.pid)
+    const program = new Program(h)
+    program.by = job
+    f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
+    // The shell takes the foreground back from the background, where that would stop it.
+    kernel.dispose(h.task.slot, Signal.TTOU, Disposition.Ignore, false)
+    onWaits(program, () => {
+      f.equal("back", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(h.task.pid)), 0)
+      f.equal("type", shell.writeText(master, "one\r"), 0)
+    })
+    f.equal("read", program.readText(slave), "one\n")
+    f.equal("nobody stopped it", kernel.isStopped(job.slot), false)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
   "a hang-up ends a read and a write that wait"(f) {
     const h = new Hand(false)
     const [reader, writer, typist] = [new Program(h), new Program(h), new Program(h)]

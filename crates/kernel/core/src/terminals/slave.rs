@@ -6,7 +6,7 @@ use super::sessions::{WhenDeaf, in_foreground};
 use crate::calls::Caller;
 use crate::held::{Step, hold, keep};
 use crate::waits::{look_again_at, wait_alone, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, Master, control_character as key, local_flag, ring};
+use abi::layout::{Errno, Master, control_character as key, local_flag, moved, ring};
 use abi::times::{Milliseconds, Moment};
 use abi::{Refusal, Stop};
 use ground::ids::{FileId, Slot, TerminalId};
@@ -14,7 +14,7 @@ use ground::lock::Locked;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::WaitList;
 use ground::tables::processes::{Process, Signal};
-use ground::tables::terminals::{Arrivals, AtTerminal, Terminal};
+use ground::tables::terminals::{AtTerminal, Needs, Settings, Terminal};
 
 /// A writer who waits goes on when there is this much room, so that it isn't woken for each byte that somebody reads.
 const WRITER_ROOM: u32 = ring::OUT / 2;
@@ -25,9 +25,20 @@ const TENTH: f64 = 100.0;
 
 /// Whether a `read` of this file has to know what time it is. It takes a call of JavaScript to find out, and not under the lock.
 #[inline(always)]
-pub fn needs_clock(me: Caller, file: FileId) -> bool {
+pub fn needs_clock(me: Caller, file: FileId, step: Step) -> bool {
+    if let Some(needs) = begun(me, step) {
+        return needs.tenths > 0 || !me.thread.reads_until().is(None);
+    }
     let settings = file.row().terminal().get().row().settings();
-    !is_line_mode(settings) && settings.key(key::TIME) > 0 || !me.thread.reads_until().is(None)
+    !is_line_mode(settings) && settings.key(key::TIME) > 0
+}
+/// What the call has begun with, if it has waited already. A process that was stopped meanwhile begins anew.
+#[inline(always)]
+fn begun(me: Caller, step: Step) -> Option<Needs> {
+    match me.thread.at_terminal().get() {
+        AtTerminal::Reads(needs) if step.goes_on() => Some(needs),
+        _ => None,
+    }
 }
 /// What there is to read, up to `bytes` of it, goes onto the stage. In line mode that is at most one line.
 #[inline(always)]
@@ -40,184 +51,136 @@ pub fn read(
     now: Option<Moment>,
 ) -> Result<u32, Stop> {
     // Somebody has changed the settings since the caller looked.
-    if now.is_none() && needs_clock(me, file) {
+    if now.is_none() && needs_clock(me, file, step) {
         return Err(Refusal::Busy.into());
     }
-    let row = file.row().terminal().get().row();
-    let reading = Reading {
-        me,
-        file,
-        row,
-        bytes: bytes.min(STAGE_BYTES),
-        step,
-    };
-    if row.master().is(Master::Nobody) {
-        return Ok(reading.last(locked)?);
-    }
-    // What a call has got already it may keep.
-    if !step.is_later() {
-        in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)?;
-    }
-    if is_line_mode(row.settings()) {
-        return reading.line(locked);
-    }
-    reading.raw(locked, now)
-}
-#[derive(Clone, Copy)]
-struct Reading {
-    me: Caller,
-    file: FileId,
-    row: &'static Terminal,
-    bytes: u32,
-    step: Step,
-}
-impl Reading {
-    /// The arrivals of input that the call has seen so far, if it has waited for any.
-    #[inline(always)]
-    fn seen(self) -> Option<Arrivals> {
-        match self.me.thread.at_terminal().get() {
-            AtTerminal::Reads(seen) if self.step.goes_on() => Some(seen),
-            _ => None,
-        }
-    }
-    #[inline(always)]
-    fn line(self, locked: Locked) -> Result<u32, Stop> {
-        let row = self.row;
-        if self.step.is_later() && self.is_at_start() {
+    let terminal = file.row().terminal().get();
+    let row = terminal.row();
+    let begun = begun(me, step);
+    let is_hung_up = is_hung_up(row);
+    let there = there(row);
+    if begun.is_none() {
+        // What a call has got already it may keep.
+        if step.is_later() && (there == 0 || !step.has_more()) || is_hung_up {
             return Ok(0);
         }
-        if finished_lines(row.line()) > 0 {
-            let count = self.take_line(locked);
-            go_on(locked, self.file.row().terminal().get());
-            return Ok(count);
+        if !step.is_later() {
+            in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)?;
         }
-        if self.step.is_later() {
-            return Ok(0);
-        }
-        self.wait(locked, None)
     }
-    /// Whether the last step has read all of its line. The next one is for the next call.
-    #[inline(always)]
-    fn is_at_start(self) -> bool {
-        let line = self.row.line();
-        let before = line.line_tail().get().wrapping_sub(1);
-        self.row.line_ends().at(before) == line.read_tail().get()
-    }
-    #[inline(always)]
-    fn raw(self, locked: Locked, now: Option<Moment>) -> Result<u32, Stop> {
-        let (settings, there) = (self.row.settings(), readable(self.row.line()));
-        let least = settings.key(key::MIN) as u32;
-        let until = self
-            .me
-            .thread
-            .reads_until()
-            .get()
-            .filter(|_| self.seen().is_some());
-        let is_late = until.zip(now).is_some_and(|(until, now)| now >= until);
-        let is_enough = self.step.is_later()
-            || if there == 0 {
-                least == 0 && (is_late || settings.key(key::TIME) == 0)
-            } else {
-                is_late || self.is_nonblocking() || there >= self.bytes.min(least)
-            };
-        if is_enough {
-            let count = self.take(locked, there, false);
-            go_on(locked, self.file.row().terminal().get());
-            return Ok(count);
+    let settings = row.settings();
+    let needs = begun.unwrap_or(needs_of(settings));
+    if there == 0 {
+        if is_hung_up {
+            return Err(Errno::EIO.into());
         }
-        self.wait(locked, self.limit(now, until))
-    }
-    #[inline(always)]
-    fn is_nonblocking(self) -> bool {
-        self.file.row().flags().get().is_nonblocking()
-    }
-    /// When a call that waits looks again. With a least count the time runs only between bytes, and each begins it anew. Without one
-    /// it runs from the start of the read.
-    #[inline(always)]
-    fn limit(self, now: Option<Moment>, until: Option<Moment>) -> Option<Moment> {
-        let (settings, line) = (self.row.settings(), self.row.line());
-        let time = settings.key(key::TIME);
-        if time == 0 {
-            return None;
-        }
-        let anew = now.map(|now| now.after(Milliseconds(time as f64 * TENTH)));
-        if settings.key(key::MIN) == 0 {
-            return until.or(anew);
-        }
-        if readable(line) == 0 {
-            return None;
-        }
-        if self.seen() == Some(Arrivals::of(line)) {
-            until
+        let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;
+        let until = if begun.is_some() {
+            me.thread.reads_until().get()
         } else {
-            anew
-        }
-    }
-    #[inline(always)]
-    fn wait(self, locked: Locked, until: Option<Moment>) -> Result<u32, Stop> {
-        let Reading { me, file, row, .. } = self;
-        let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
-        let reads = AtTerminal::Reads(Arrivals::of(row.line()));
-        if !me.thread.at_terminal().is(reads) {
-            locked.set(me.thread.at_terminal(), reads);
-        }
-        if !me.thread.reads_until().is(until) {
-            locked.set(me.thread.reads_until(), until);
-        }
-        Err(look_again_at(me, seen, until))
-    }
-    /// Nobody types any more. A call that has waited gets what there is, or an error. A new one gets the end of the file.
-    #[inline(always)]
-    fn last(self, locked: Locked) -> Result<u32, Errno> {
-        let is_later = self.step.is_later();
-        if !is_later && self.seen().is_none() {
-            return Ok(0);
-        }
-        let line = self.row.line();
-        let is_line_mode = is_line_mode(self.row.settings());
-        let there = if is_line_mode {
-            finished_lines(line)
-        } else {
-            readable(line)
+            now.filter(|_| runs_from_start)
+                .map(|now| later(now, settings.key(key::TIME)))
         };
-        let is_over = there == 0 || is_later && is_line_mode && self.is_at_start();
-        if is_over {
-            return if is_later { Ok(0) } else { Err(Errno::EIO) };
+        let is_late = until.zip(now).is_some_and(|(until, now)| now >= until);
+        if is_late || begun.is_none() && runs_from_start && until.is_none() {
+            return Ok(0);
         }
-        Ok(if is_line_mode {
-            self.take_line(locked)
-        } else {
-            self.take(locked, there, false)
-        })
+        let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
+        remember(locked, me.thread, needs, until);
+        return Err(look_again_at(me, seen, until));
     }
-    #[inline(always)]
-    fn take_line(self, locked: Locked) -> u32 {
-        let line = self.row.line();
-        let end = self.row.line_ends().at(line.line_tail().get());
-        let left = end.wrapping_sub(line.read_tail().get());
-        self.take(locked, left, self.bytes >= left)
-    }
-    /// Hands over the first of `there` bytes.
-    #[inline(always)]
-    fn take(self, locked: Locked, there: u32, ends_line: bool) -> u32 {
-        let Reading { me, file, row, .. } = self;
-        let line = row.line();
-        let count = self.bytes.min(there);
-        let stage = me.area().stage();
-        let (first, rest) = row.input().parts(line.read_tail().get(), count);
-        stage.take(first);
-        stage.part(first.len(), rest.len()).take(rest);
-        keep(locked, me, file, self.step);
+    let is_line = is_line_mode(settings);
+    let there = there - is_line as u32;
+    let count = bytes.min(STAGE_BYTES).min(there);
+    let is_over = count >= needs.least as u32
+        || count == bytes
+        || is_hung_up
+        || step.is_later() && begun.is_none()
+        || file.row().flags().get().is_nonblocking();
+    if is_over {
         forget(locked, me.thread);
-        if ends_line {
-            locked.add(line.line_tail(), 1);
-        }
-        if count > 0 {
-            locked.add(line.read_tail(), count as i32);
-        }
-        // Before anybody types into the room that this leaves.
-        row.save(locked, shown_end(row));
+        keep(locked, me, file, step);
+    } else {
+        let left = Needs {
+            least: needs.least - count as u8,
+            tenths: needs.tenths,
+        };
+        let until = now
+            .filter(|_| needs.tenths > 0)
+            .map(|now| later(now, needs.tenths));
+        remember(locked, me.thread, left, until);
+        hold(locked, me, file);
+    }
+    take(locked, me, row, count, is_line && count == there);
+    go_on(locked, terminal);
+    Ok(if is_over {
         count
+    } else {
+        count | moved::NEEDS_MORE
+    })
+}
+#[inline(always)]
+fn later(now: Moment, tenths: u8) -> Moment {
+    now.after(Milliseconds(tenths as f64 * TENTH))
+}
+/// What a `read` that begins now keeps. Without a least count any byte ends it, and its time runs from the start.
+#[inline(always)]
+fn needs_of(settings: &Settings) -> Needs {
+    if is_line_mode(settings) {
+        return Needs {
+            least: 0,
+            tenths: 0,
+        };
+    }
+    match settings.key(key::MIN) {
+        0 => Needs {
+            least: 1,
+            tenths: 0,
+        },
+        least => Needs {
+            least,
+            tenths: settings.key(key::TIME),
+        },
+    }
+}
+/// How many bytes there are for the next step, and in line mode one more than the first line has, because that may be empty.
+#[inline(always)]
+fn there(row: &Terminal) -> u32 {
+    let line = row.line();
+    if !is_line_mode(row.settings()) {
+        return readable(line);
+    }
+    if finished_lines(line) == 0 {
+        return 0;
+    }
+    let end = row.line_ends().at(line.line_tail().get());
+    end.wrapping_sub(line.read_tail().get()) + 1
+}
+/// Hands over the first `count` bytes of the input.
+#[inline(always)]
+fn take(locked: Locked, me: Caller, row: &Terminal, count: u32, ends_line: bool) {
+    let line = row.line();
+    let stage = me.area().stage();
+    let (first, rest) = row.input().parts(line.read_tail().get(), count);
+    stage.take(first);
+    stage.part(first.len(), rest.len()).take(rest);
+    if ends_line {
+        locked.add(line.line_tail(), 1);
+    }
+    if count > 0 {
+        locked.add(line.read_tail(), count as i32);
+    }
+    // Before anybody types into the room that this leaves.
+    row.save(locked, shown_end(row));
+}
+#[inline(always)]
+fn remember(locked: Locked, thread: &Process, needs: Needs, until: Option<Moment>) {
+    let reads = AtTerminal::Reads(needs);
+    if !thread.at_terminal().is(reads) {
+        locked.set(thread.at_terminal(), reads);
+    }
+    if !thread.reads_until().is(until) {
+        locked.set(thread.reads_until(), until);
     }
 }
 #[inline(always)]
@@ -345,8 +308,11 @@ pub fn end_call(locked: Locked, thread: Slot) {
     thread_left(locked, thread);
     forget(locked, row);
 }
-/// The thread doesn't go on with its `write`: it has left, or its process is stopped. On Linux that ends the `write` too.
+/// The thread doesn't go on with its `write`: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew.
 pub fn thread_left(locked: Locked, thread: Slot) {
+    if let AtTerminal::Reads(_) = thread.row().at_terminal().get() {
+        forget(locked, thread.row());
+    }
     for terminal in TerminalId::first(TerminalId::MOST).map(TerminalId::row) {
         if terminal.writer().is(Some(thread)) {
             pass_on(locked, terminal);

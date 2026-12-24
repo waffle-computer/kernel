@@ -540,7 +540,7 @@ const READING: Cases = {
     prepare: (p) => {
       terminal(p)
       raw(p, 10)
-      type(p, "abcdef")
+      type(p, "abcdefghij")
     },
     call: (p) => p.read(SLAVE, 100),
   },

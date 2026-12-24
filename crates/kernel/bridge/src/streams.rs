@@ -9,7 +9,7 @@ use crate::program::{Pieces, Span};
 use crate::turns::{Call, Done, caller, elsewhere, finish, spend, turns, turns_after};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host};
-use abi::layout::{Errno, area, kernel as limits, step, wire};
+use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 
 mod kernel {
     use abi::Reply;
@@ -113,11 +113,18 @@ fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Mo
             Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };
+        let needs_more = came & moved::NEEDS_MORE != 0;
+        let came = came & !moved::NEEDS_MORE;
         let placed = pieces.scatter(came);
         done += placed;
         if placed < came {
             // Another thread has changed the list. What had no place is lost, and the call says so if nothing had one.
             break Some(Err(Errno::EFAULT.into()));
+        }
+        if needs_more {
+            // It waits next, and that gives others their turn.
+            tries.has_done_a_part();
+            continue;
         }
         if came < wanted.min(area::STAGE_BYTES) || done == total {
             break Some(Ok(()));

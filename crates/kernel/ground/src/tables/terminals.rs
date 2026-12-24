@@ -5,7 +5,8 @@
 use super::files::WaitList;
 use super::processes::{Pid, Uid};
 use crate::abi::layout::{
-    Flow, Master, kernel, new_termios, pty, ring, terminal, terminal_line, termios,
+    Flow, Master, kernel, new_termios, pty, ring, terminal, terminal_call as call, terminal_line,
+    termios,
 };
 use crate::abi::stored::Stored;
 use crate::bytes::Bytes;
@@ -347,26 +348,23 @@ impl Deref for Edit<'_> {
 }
 
 /// How far the `read` or `write` of a thread at a terminal has come. It is over with the call, and a handler that runs meanwhile
-/// begins with nothing.
+/// begins with nothing. In the bits of `layout::terminal_call`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AtTerminal {
     Nothing,
     /// It is the one who writes there.
     Writes,
-    /// It waits for input, and has seen so many arrivals of it.
-    Reads(Arrivals),
+    /// It waits for input.
+    Reads(Needs),
 }
-/// The last digits of `Line::arrived`. A terminal holds fewer bytes than these can count, so no two that somebody has to tell
-/// apart are the same.
+/// What a `read` has begun with. As on Linux, it keeps that until it is over, whatever new settings say, and whoever comes into the
+/// foreground meanwhile.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct Arrivals(u32);
-impl Arrivals {
-    const KIND_BITS: u32 = 2;
-    #[inline(always)]
-    pub fn of(line: &Line) -> Arrivals {
-        Arrivals(line.arrived().get() & (u32::MAX >> Arrivals::KIND_BITS))
-    }
+pub struct Needs {
+    /// It is over with so many more bytes. With 0 it is over with a line, or with whatever there is.
+    pub least: u8,
+    /// Once it has some bytes it waits so long for the next one, in tenths of a second, or without end for 0.
+    pub tenths: u8,
 }
 impl Stored for AtTerminal {
     type Bits = i32;
@@ -374,18 +372,26 @@ impl Stored for AtTerminal {
     type Written = AtTerminal;
     #[inline(always)]
     fn read(bits: i32) -> AtTerminal {
-        match bits & 3 {
-            0 => AtTerminal::Nothing,
-            1 => AtTerminal::Writes,
-            _ => AtTerminal::Reads(Arrivals(bits as u32 >> Arrivals::KIND_BITS)),
+        let bits = bits as u32;
+        match bits & call::KIND {
+            call::NOTHING => AtTerminal::Nothing,
+            call::WRITES => AtTerminal::Writes,
+            _ => AtTerminal::Reads(Needs {
+                least: (bits >> call::LEAST_SHIFT) as u8,
+                tenths: (bits >> call::TENTHS_SHIFT) as u8,
+            }),
         }
     }
     #[inline(always)]
     fn bits(at: AtTerminal) -> i32 {
-        match at {
-            AtTerminal::Nothing => 0,
-            AtTerminal::Writes => 1,
-            AtTerminal::Reads(Arrivals(seen)) => (seen << Arrivals::KIND_BITS | 2) as i32,
-        }
+        let bits = match at {
+            AtTerminal::Nothing => call::NOTHING,
+            AtTerminal::Writes => call::WRITES,
+            AtTerminal::Reads(Needs { least, tenths }) => {
+                let least = (least as u32) << call::LEAST_SHIFT;
+                call::READS | least | (tenths as u32) << call::TENTHS_SHIFT
+            }
+        };
+        bits as i32
     }
 }

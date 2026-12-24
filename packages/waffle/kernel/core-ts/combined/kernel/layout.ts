@@ -220,7 +220,7 @@ export enum P {
   AfterMask = 68,
   /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
   TtyUntil = 74,
-  /** How far its `read` or `write` on a terminal has come, or 0 for none. Only Rust knows what it says. */
+  /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall` in `terminals/kernel/tty.ts`. */
   TtyCall = 76,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
