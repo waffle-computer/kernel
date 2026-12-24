@@ -164,7 +164,7 @@ For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run
 ordinary commands in a shell or in `git` and prints the names as JSON:
 
 ```sh
-bun tests/kernel/fork-functions.ts dist/bash.wasm named/bash-named.wasm
+bun tests/kernel/runner/fork-functions.ts dist/bash.wasm named/bash-named.wasm
 ```
 
 ## Optional symbol sidecars
