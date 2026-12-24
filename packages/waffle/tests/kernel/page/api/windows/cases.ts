@@ -53,6 +53,8 @@ async function until(isSo: () => boolean): Promise<boolean> {
 const isRed = (canvas: HTMLCanvasElement) => () => String(seen(canvas)) === String(RED)
 const isClear = (canvas: HTMLCanvasElement) => () => seen(canvas).every((part) => part === 0)
 
+/** A connection has more shared memory than this, and the rest that a page makes meanwhile has less. */
+const CONNECTION_BYTES = 4 * 1024 * 1024
 /** Shared memory that the page counts, in bytes. */
 function counted(): number {
   const platform = defaultSharedMemoryPlatform
@@ -176,7 +178,7 @@ export const windowsCases: readonly PageCase[] = [
       }),
   },
   {
-    name: "more commands than the ring holds all arrive",
+    name: "each of many questions gets its answer, and their rings begin again",
     right: [["open 0", "often 0"], 0],
     got: (place) => withCard(place, ({ card }) => card("open", "often")),
   },
@@ -225,18 +227,18 @@ export const windowsCases: readonly PageCase[] = [
   },
   {
     name: "a killed program leaves no connection and no memory, and its session goes on",
-    right: [true, true, ["open 0", "ask 0"]],
+    right: [true, true, true, ["open 0", "ask 0"]],
     got: (place) =>
       withCard(place, async ({ card, start, clients }) => {
-        await card("open")
         const before = counted()
         const program = start("open", "wait")
-        await until(() => clients.length === 2)
+        await until(() => clients.length === 1)
+        const hasMemory = counted() - before > CONNECTION_BYTES
         await program.kill()
-        const isOver = await until(() => clients[1]!.signal.aborted)
-        const isFree = await until(() => counted() === before)
+        const isOver = await until(() => clients[0]!.signal.aborted)
+        const isFree = await until(() => counted() - before < CONNECTION_BYTES)
         const [lines] = await card("open", "ask")
-        return [isOver, isFree, lines]
+        return [hasMemory, isOver, isFree, lines]
       }),
   },
   {
@@ -259,9 +261,9 @@ export const windowsCases: readonly PageCase[] = [
   },
   {
     name: "commands that mean nothing end the connection, and nobody else's",
-    right: [["open 0", "bad 0", "wait -64", "close 0", "open 0", "ask 0"], 0],
+    right: [["open 0", "bad 0", "wait 24", "wait -64", "close 0", "open 0", "ask 0"], 0],
     got: (place) =>
-      withCard(place, ({ card }) => card("open", "bad", "wait", "close", "open", "ask")),
+      withCard(place, ({ card }) => card("open", "bad", "wait", "wait", "close", "open", "ask")),
   },
   {
     name: "the end of a runtime whose program waits for the card leaves no Worker and no memory",
@@ -286,6 +288,7 @@ export const windowsCases: readonly PageCase[] = [
     right: [true, true, true, true],
     async got(place) {
       if (!isInFrame()) {
+        await place.runtime.dispose()
         const { frame, answer } = await beside(HIDDEN)
         const wrong = await answer
         frame.remove()

@@ -3,6 +3,7 @@
  * replies go through that memory between the program's Worker and the display's, and never through the page.
  */
 import { gpuPayloadLayout } from "../../../../browser/display/generated/graphics-layout.ts"
+import { isRevoked } from "../../../../browser/display/eligibility.ts"
 import type {
   createDisplayOwner,
   GraphicsGrant,
@@ -83,12 +84,13 @@ export class GraphicsDesk implements Desk {
   private open({ pid, slot, app }: OpenQuestion): Answer {
     const session = this.sessions.get(app)
     if (!session) return -ENODEV
+    if (isRevoked(session)) return -EPIPE
     const image = this.images.get(pid) ?? this.meet(pid, slot)
     if (image.current !== NO_CONNECTION) return -EMFILE
     try {
       image.grant ??= this.grantFor(image, pid, session)
     } catch {
-      // The session has ended, or the display has.
+      // The runtime ends.
       return -EPIPE
     }
     const link = this.linkFor(image.lastId + 1)

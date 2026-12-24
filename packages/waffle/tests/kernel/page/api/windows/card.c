@@ -13,7 +13,8 @@ GPU_IMPORT("completions") extern int32_t gpu_completions(uint32_t, void *, uint3
 GPU_IMPORT("payload") extern int32_t gpu_payload(uint32_t, const void *, void *, uint32_t);
 GPU_IMPORT("close") extern int32_t gpu_close(uint32_t);
 
-enum { NOBODYS = 77, FAR = 0x7ffffff0, MANY = 20000 };
+enum { NOBODYS = 77, FAR = 0x7ffffff0, MANY = 20000,
+       FIRST_HANDLE = 2, AT_ONCE = 32 };
 #define SOON_NS 1000000
 
 /* A whole record of a kind that nobody knows. */
@@ -24,9 +25,27 @@ static uint32_t token;
 static uint8_t replies[8192];
 static uint8_t commands[4096];
 
+/* How often each handle has been used on this connection. */
+static uint32_t generations[AT_ONCE];
+
+/* Asks for an adapter. Each answer has a handle of its own, which is given back before it is used again. */
 static int32_t ask(uint32_t id) {
   WaffleGpuWriter writer = {commands, sizeof(commands), 0, 0};
-  gpu_adapter(&writer, ++token);
+  uint32_t at = ++token % AT_ONCE;
+  uint32_t handle = FIRST_HANDLE + at;
+  size_t start;
+  if (generations[at]) {
+    start = waffle_gpu_begin(&writer, WAFFLE_GPU_OP_RELEASE);
+    waffle_gpu_u32(&writer, WAFFLE_GPU_OBJECT_ADAPTER);
+    waffle_gpu_handle(&writer, handle, generations[at]);
+    waffle_gpu_end(&writer, start);
+  }
+  start = waffle_gpu_begin(&writer, WAFFLE_GPU_OP_INSTANCE_REQUEST_ADAPTER);
+  waffle_gpu_handle(&writer, handle, ++generations[at]);
+  waffle_gpu_token(&writer, token);
+  waffle_gpu_handle(&writer, WAFFLE_GPU_ROOT_ID, WAFFLE_GPU_ROOT_GENERATION);
+  waffle_gpu_u32(&writer, 0); /* absent options */
+  waffle_gpu_end(&writer, start);
   return gpu_append(id, commands, (uint32_t)writer.offset);
 }
 /* The bytes that came, or why there are none. */
@@ -44,16 +63,17 @@ static int32_t answered(void) {
       if (gpu_read_u32(replies + at + 8) == token) return 0;
   }
 }
-/* More than the ring holds, so that it has to wait for room. */
+/* Several at once, and in all more replies than their ring holds. */
 static int32_t ask_often(void) {
   for (int i = 0; i < MANY; i++) {
     int32_t status = ask(connection);
     if (status) return status;
-    if (i % 32 == 31 && (status = answered())) return status;
+    if (i % AT_ONCE == AT_ONCE - 1 && (status = answered())) return status;
   }
   return 0;
 }
 static int32_t open_card(void) {
+  memset(generations, 0, sizeof(generations));
   return gpu_open(0, &connection);
 }
 static int32_t step(const char *what) {

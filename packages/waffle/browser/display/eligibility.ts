@@ -21,6 +21,12 @@ export function sessionEnded(owner: SessionOwner): boolean {
   return owner.ends.some((end) => end.aborted)
 }
 
+/** Its programs get no connection any more, though the last one may not be closed yet. */
+export function isRevoked(session: GraphicsSession): boolean {
+  const owner = sessions.get(session)
+  return !owner || sessionEnded(owner)
+}
+
 /** Throws for a session of another display, and for one that has ended. */
 export function graphicsSessionOwner(session: GraphicsSession, display: object): SessionOwner {
   const owner = sessions.get(session)
