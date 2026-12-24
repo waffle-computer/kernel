@@ -302,13 +302,14 @@ const failures: readonly Case[] = [
   },
   {
     name: "a trap ends the program with status 1 also when nobody can read its message",
-    script: `crash 2>&-; echo status $?; mkfifo line; (exec 3<line; read go <line) & exec 4>line; echo go >&4; wait $!; crash 2>&4; echo status $?`,
+    script:
+      "crash 2>&-; echo status $?; { { sleep 0.5; crash 2>&1 >&3; echo status $? >&3; } | true; } 3>&1",
     out: lines("before", "status 1", "before", "status 1"),
     fails: { linux: NO_MESSAGE },
   },
   {
     name: "nobody has to wait for long for a program whose message nobody reads",
-    script: `mkfifo line; sleep ${LONG_S} <line & exec 4>line; head -c ${PIPE_BYTES} /dev/zero >&4; crash 2>&4; echo status $?; kill $!`,
+    script: `{ { head -c ${PIPE_BYTES} /dev/zero; crash 2>&1 >&3; echo status $? >&3; kill $(cat pid); } | sh -c 'echo $$ >pid; exec sleep ${LONG_S}'; } 3>&1; rm pid`,
     out: lines("before", "status 1"),
     fails: { linux: NO_MESSAGE },
   },
