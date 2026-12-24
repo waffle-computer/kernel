@@ -1,6 +1,7 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { wrapped } from "../../../kernel/abi/gate.ts"
+import { Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -80,9 +81,14 @@ export class Program {
     readonly h: Hand,
     pages = 4,
     shared?: WebAssembly.Memory,
+    /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
+    isPromised = false,
   ) {
     const { world } = h
-    const placement = parkPlacement(world.calls as Calls<Task>, () => this.onPark())
+    const calls = world.calls as Calls<Task>
+    const placement = isPromised
+      ? jspiPlacement(calls, async () => this.onPark())
+      : parkPlacement(calls, () => this.onPark())
     const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: pages }
     const core = world.kernel.core as RustCore | undefined
@@ -117,15 +123,23 @@ export class Program {
     const count = this.view.getUint32(OUT, true)
     return count === COUNT_UNTOUCHED ? undefined : count
   }
-  /** `undefined` when the program would sleep. */
-  private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
+  private begin(module: string, name: string): WebAssembly.ImportValue {
     const { task } = this
     this.place.seat.proc = task
     this.place.beside?.enter(task.slot)
     this.view.setUint32(OUT, COUNT_UNTOUCHED, true)
-    const call = this.place.imports[module]![name] as unknown as (
-      ...args: (number | bigint)[]
-    ) => number
+    return this.place.imports[module]![name] as WebAssembly.ImportValue
+  }
+  /** A call of a program that gets its answers from promises. */
+  promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
+    return Jspi.promising(wrapped("iiii", this.begin(WASI, name)))(fd, LIST, this.pieces, OUT)
+  }
+  promisedIoctl(fd: number, request: Ioctl): Promise<number> {
+    return Jspi.promising(wrapped("iii", this.begin(PROC, "tty_ioctl")))(fd, request, OUT)
+  }
+  /** `undefined` when the program would sleep. */
+  private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
+    const call = this.begin(module, name) as unknown as (...args: (number | bigint)[]) => number
     try {
       return call(...args)
     } catch (error) {

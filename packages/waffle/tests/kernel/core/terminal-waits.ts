@@ -15,6 +15,7 @@ import {
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { clearSeat } from "../../../kernel/abi/placement.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Disposition, Errno, P, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -114,6 +115,15 @@ const left = (h: Hand, { slot }: Task): string =>
     .map((field) => h.world.kernel.proc(slot, field))
     .join()
 const NOTHING_LEFT = "0,0,0,0"
+/** What a call answers, or that its program ends there. */
+async function answerOf(call: Promise<number>): Promise<number | string> {
+  try {
+    return await call
+  } catch (error) {
+    if (error === LEAVE) return "it leaves"
+    throw error
+  }
+}
 /** An exception has ended the program's call, and the program goes on. */
 function cutOff({ place: { seat } }: Program): void {
   clearSeat(seat)
@@ -584,6 +594,31 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(grandchild.slot, 0)
     f.equal("the terminals that are left at last", terminalsOf(kernel).isOpen(FIRST), false)
     f.isWhole(h)
+  },
+  async "a program that a hang-up has ended gets no answer from its next call"(f) {
+    const calls: Readonly<Record<string, (program: Program, fd: number) => Promise<number>>> = {
+      read: (program, fd) => program.promised("fd_read", fd),
+      write: (program, fd) => program.promised("fd_write", fd),
+      ioctl: (program, fd) => program.promisedIoctl(fd, Ioctl.TCGETS),
+    }
+    for (const [name, call] of Object.entries(calls)) {
+      const h = new Hand(false)
+      const [shell, starter] = [new Program(h), new Program(h)]
+      const program = new Program(h, 4, undefined, true)
+      const [master, slave] = shell.terminal(PtyFlag.NOCTTY)
+      const leader = byChild(h, starter)
+      program.by = leader
+      h.world.kernel.setsid(leader.slot)
+      f.equal("TIOCSCTTY", starter.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
+      starter.close(master)
+      f.equal("type", shell.writeText(master, "ab\r"), 0)
+      program.list([BUFFER, 1])
+      f.equal(`${name} before that`, await answerOf(call(program, slave)), 0)
+      f.equal("close", shell.close(master), 0)
+      f.equal(name, await answerOf(call(program, slave)), "it leaves")
+      f.isWhole(h)
+      isInRust(f, h)
+    }
   },
   "a poll hears of a terminal"(f) {
     const h = new Hand(false)
