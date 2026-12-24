@@ -25,7 +25,8 @@ row! {
         reply: [Own<i32>; 4] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file.
+        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
+        /// meanwhile.
         position: Own<f64> = POSITION;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;

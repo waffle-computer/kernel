@@ -19,6 +19,8 @@ mod kernel {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn file_over(caller: u32);
+        pub safe fn left_at(caller: u32) -> f64;
+        pub safe fn go_on_from(caller: u32, position: f64);
         pub safe fn let_go(caller: u32) -> Answer;
     }
 }
@@ -77,6 +79,15 @@ fn wait(done: u32, seen: Seen) -> Result<(), Failure> {
     } else {
         host::wait(seen)
     }
+}
+/// Waits for the disk. Meanwhile other programs of this Worker run, and their reads leave the position of another file where a
+/// later step of this one looks for its own.
+#[inline(always)]
+fn wait_for_disk(done: u32, seen: Seen) -> Result<(), Failure> {
+    let position = kernel::left_at(caller());
+    let waited = wait(done, seen);
+    kernel::go_on_from(caller(), position);
+    waited
 }
 /// The import that was there before goes on behind what is moved already, in the same open file.
 #[inline(always)]
@@ -153,7 +164,7 @@ fn read_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
             Err(StopOf::FromDisk(_)) if loads == MOST_LOADS => break None,
             Err(StopOf::FromDisk(seen)) => {
                 loads += 1;
-                wait(done, seen)
+                wait_for_disk(done, seen)
             }
             Err(StopOf::Refused(RefusalOf::Busy)) => {
                 host::wait_for_lock();

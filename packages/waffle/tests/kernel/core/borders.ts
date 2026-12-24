@@ -3,7 +3,7 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
-import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import {
@@ -185,6 +185,47 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
     )
     f.equal(`${bytes} bytes, lock ${k}: a kept file`, kernel.proc(h.task.slot, P.Uses), 0)
   }
+}
+/**
+ * The parent reads much of a file, and in the middle a page of it is only on disk. While it waits, its child reads `theirs` bytes
+ * of the file at `path`, or without one of the same open file. Whatever the parent gets has to be one piece of the file.
+ */
+function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
+  const MUCH = 40_000
+  const h = new Hand(true)
+  const { words, at } = h.world
+  const [reader, child] = [new Program(h), new Program(h)]
+  const numbers = (program: Program, bytes: number): Uint32Array =>
+    new Uint32Array(program.view.buffer, BUFFER, bytes / Uint32Array.BYTES_PER_ELEMENT)
+  const fd = h.open("/open/long", { flags: Open.CREAT, write: true })
+  numbers(reader, MUCH).forEach((_, index, all) => void (all[index] = index))
+  reader.list([BUFFER, MUCH])
+  f.equal("the file gets", reader.write(fd) === 0 ? reader.moved : 0, MUCH)
+  reader.seekTo(fd, 0)
+  const from = path === undefined ? fd : h.open(path)
+  child.by = childOf(h, h.task, WORKER)
+  const w = words.subarray(at.base)
+  const page = at.inode + h.look("/open/long").ino * InodeField.WORDS + InodeField.DIRECT + 2
+  const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
+  const kept = w[page]!
+  w[page] = COLD_MAP
+  let parks = 0
+  reader.onPark = () => {
+    parks++
+    w[page] = kept
+    w[question + LoadField.STATE] = LoadState.DONE
+    child.list([BUFFER, theirs])
+    f.equal("the read of the child", child.read(from), 0)
+  }
+  reader.fill(0xff, MUCH)
+  f.equal("read", reader.read(fd), 0)
+  f.equal("waits", parks, 1)
+  const got = numbers(reader, reader.moved!)
+  const jump = got.findIndex((value, index) => value !== got[0]! + index)
+  f.equal(`where the ${reader.moved} bytes have a gap`, jump, -1)
+  // Somebody else's position is none of its business.
+  if (path !== undefined) f.equal("its count", reader.moved, MUCH)
+  f.isWhole(h)
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -708,6 +749,11 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
     f.isWhole(h)
   },
+  "a child reads on in the same open file while a long read waits for the disk"(f) {
+    for (const theirs of [AREA.STAGE_BYTES, 400]) readWhileOneWaits(f, theirs)
+  },
+  "another process reads a file of its own while a long read waits for the disk": (f) =>
+    readWhileOneWaits(f, 100, "/etc/passwd"),
   "somebody may be sending a signal while a program blocks it"(f) {
     const h = new Hand(false)
     const { kernel, tasks } = h.world

@@ -38,6 +38,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take: "bytes from the stage",
   take_long: "bytes from the stage",
   file_over: "the row for questions to the disk, which is the process's own",
+  left_at: "a number of the Worker's own",
+  go_on_from: "the same number",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
