@@ -2,7 +2,7 @@
 import { failures, type StartFailure } from "../../../proc/start-errno.ts"
 import type { ProcessExit, ProcessExitKind } from "../../../proc/types.ts"
 import { ChildCode } from "../../abi/wire.ts"
-import { codeOf, valueOf } from "../../core.ts"
+import { codeOf, startErrnoOf, valueOf } from "../../core.ts"
 
 const Kind = {
   EXITED: "exited",
@@ -14,6 +14,8 @@ const SIGNALED = 128
 
 /** `status` is the word that the tables keep for a process that is over. */
 export function exitOf(status: number): ProcessExit {
+  const errno = startErrnoOf(status)
+  if (errno !== 0) return startFailure(errno)
   const code = valueOf(status)
   if (codeOf(status) === ChildCode.EXITED) return { kind: Kind.EXITED, code, status: code }
   return { kind: Kind.SIGNALED, code, status: SIGNALED + code }
