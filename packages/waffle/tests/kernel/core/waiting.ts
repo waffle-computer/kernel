@@ -213,8 +213,11 @@ const HANDLERS = "handlers"
 const CLOCK = "pause"
 /** What a call asks for when it sleeps, by what ends that. */
 const WAITS: ReadonlySet<string> = new Set(["wait", "wait_once", "wait_on"])
-/** The mask has a budget of its own. */
 const MASK = "runtime_proc.signal_mask"
+/** With it a program takes a signal whose handler it calls by itself. */
+const CLAIMS = "runtime_proc.claim_signal"
+/** These two have a budget of their own. */
+const OF_HANDLERS: ReadonlySet<string> = new Set([MASK, CLAIMS])
 /** So many changes of the mask, or calls of others, are one turn of a program. */
 const A_TURN = 256
 /** No descriptor, process, clock or kind of anything has this number. */
@@ -894,6 +897,10 @@ const cases: Readonly<Record<string, Case>> = {
     for (const [name, call] of Object.entries(offered)) {
       f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
       send(h)
+      if (name === CLAIMS) {
+        f.equal("a claim with a handler due", call(BUDGETS[0]).join(), "")
+        continue
+      }
       for (const budget of BUDGETS) {
         const said = call(budget)
         f.isTrue(`${name} with a budget of ${budget}: ${said.join()}`, isEnd(said))
@@ -914,20 +921,21 @@ const cases: Readonly<Record<string, Case>> = {
   async "every call looks at the clock when its turn is over, and goes on"(f) {
     const offered = await besideAlone(new Hand(false))
     for (const [name, call] of Object.entries(offered)) {
-      if (name === MASK) continue
+      if (OF_HANDLERS.has(name)) continue
       // Also when it finds at once that there is nothing to do.
       for (const first of [0, UNKNOWN]) {
         const [inTurn, after] = BUDGETS.map((budget) => call(budget, first).join())
         f.equal(`${name} with ${first}`, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
       }
     }
-    const mask = offered[MASK]!
-    const said = Array.from({ length: 2 * A_TURN }, () => mask(BUDGETS[0]).join())
-    f.equal(
-      "what changes of the mask say",
-      said.filter((what) => what !== "").join(),
-      "pause,pause",
-    )
+    for (const name of OF_HANDLERS) {
+      const said = Array.from({ length: 2 * A_TURN }, () => offered[name]!(BUDGETS[0]).join())
+      f.equal(
+        `what two turns of ${name} say`,
+        said.filter((what) => what !== "").join(),
+        "pause,pause",
+      )
+    }
   },
   "a program that calls for more than one turn stays in Rust"(f) {
     const h = new Hand(false)

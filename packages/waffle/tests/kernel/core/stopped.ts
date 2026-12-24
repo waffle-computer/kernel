@@ -1173,6 +1173,15 @@ const ends: Readonly<Record<string, End>> = {
     status: THREAD_OVER,
   },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
+  "leave with a signal whose handler has not begun": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      kernel.kill(h.task.pid, Signal.INT)
+      kernel.claimSignal(h.task.slot)
+      goesOn(h, h.task)
+    },
+  },
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
@@ -1309,7 +1318,9 @@ const FREES_LATER = [
   "rmdir where somebody works",
   "move a file to the number of another",
 ]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER))
+/** It sets the soft limit and then the hard one, without the lock. */
+const SETS_BOTH = ["set the limit of descriptors"]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH))
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {

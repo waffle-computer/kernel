@@ -10,7 +10,6 @@ import {
   endEverybody,
   forceStop,
   hasBegun,
-  Job,
   MaskChange,
   NONE,
   P,
@@ -20,23 +19,14 @@ import {
 } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf } from "./relatives.ts"
 
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
-const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
-const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 
 /** The caller handles SIGINT, and one has come. */
 function isSignaled({ task, world: { kernel } }: Hand): void {
   kernel.dispose(task.slot, Signal.INT, Disposition.Handle, false)
   kernel.kill(task.pid, Signal.INT)
-}
-/** Another thread of the caller has started a program, and the caller has still to leave. */
-function goesOn(h: Hand): void {
-  const { kernel } = h.world
-  const slot = thread(h, h.task, true)
-  kernel.replace(slot, START, NEXT)
-  kernel.end(slot, 0)
 }
 const MASKS: Readonly<Record<string, Stop>> = {
   "another mask": {
@@ -77,14 +67,6 @@ const MASKS: Readonly<Record<string, Stop>> = {
       kernel.kill(h.task.pid, Signal.INT)
     },
     call: (h) => takeSignal(h, Signal.INT),
-  },
-  "leave with a signal whose handler has not begun": {
-    prepare: (h) => {
-      isSignaled(h)
-      h.world.kernel.claimSignal(h.task.slot)
-      goesOn(h)
-    },
-    call: (h) => h.world.kernel.end(h.task.slot, 0),
   },
   "say again that a thread was woken": { call: (h) => h.world.kernel.wakeAgain(h.task.slot) },
   "the last thread of a stopped program stands still": {
