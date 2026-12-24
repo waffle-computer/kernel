@@ -283,7 +283,23 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
         wake_waiters(me, pipe.row().write_wait());
     }
     wake_all(me, row);
+    // Whoever writes to a local socket that doesn't read any more hears of it at once.
+    if how.has(Shut::READ)
+        && row.domain().is(Domain::Unix)
+        && let Some(peer) = row.peer().get()
+    {
+        end_writing(me, peer.row());
+    }
     Ok(())
+}
+/// Nobody will read what this one sends. What it has sent stays there.
+#[inline(always)]
+fn end_writing(me: Locked, row: &Socket) {
+    me.set(row.shut(), row.shut().get().and(Shut::WRITE));
+    if let Some(pipe) = row.outgoing().get() {
+        wake_waiters(me, pipe.row().write_wait());
+    }
+    wake_all(me, row);
 }
 
 // Closing them

@@ -134,6 +134,20 @@ export const socketCases: Cases = {
     f.equal("of no socket", asks("getsockname", 77, 0, ADDRESS_ROOM), Errno.BADF)
     f.isWhole(h)
   },
+  "a local socket that doesn't read any more ends the sends of the other side"(f) {
+    const [h, writer, other] = two(f)
+    const [one, there] = ends(writer, Domain.UNIX)
+    f.equal("send", writer.send(one, ONE), 0)
+    onWakes(writer, () => other.must("shutdown", there, Shut.READ))
+    const sent = writer.send(one, ONE, TOO_MUCH, Message.NOSIGNAL)
+    f.equal("a send that has a part out", sent, 0)
+    f.equal("a send", writer.send(one, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    other.receives(there, ONE, 100)
+    onWakes(writer, () => other.must("shutdown", there, Shut.WRITE))
+    f.equal("poll", writer.program.poll(forErrors(one)), 0)
+    f.equal("what poll says", writer.program.heard, "1 hup")
+    f.isWhole(h)
+  },
   "a datagram that nobody takes ends a receive and a poll of another thread"(f) {
     const [h, waiter, other] = two(f)
     const fd = waiter.socket(Domain.INET4, SocketType.DGRAM)
