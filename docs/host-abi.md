@@ -406,15 +406,16 @@ at most 25 microseconds apart. Every later read is local to the Worker.
 
 A reading never decreases within a Worker. One taken after another process's pipe write is below the
 writer's by 200 microseconds at most, coarse browser timers included. When the page or the computer is
-too busy to answer quickly, the Worker comes back up to three times and then keeps the best bounds it
-has. It moves its clock only as far as those bounds prove it is off. wasi-libc maps `CLOCK_BOOTTIME`
-to MONOTONIC. An absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep` or
+too busy to answer quickly, the Worker comes back for up to 64 visits in all and then keeps the best
+bounds it has. It sets its clock to the middle of the bounds. wasi-libc maps `CLOCK_BOOTTIME` to
+MONOTONIC. An absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep` or
 `timerfd_settime` names the same instant in every process.
 
 REALTIME starts from the same reading, so two processes agree on it too, and then follows the
 computer's clock. When that is set, or ran on while the machine slept, programs see it at most 10
-milliseconds later, and MONOTONIC stays as it is. A deadline on REALTIME is converted when the call is
-made, so a clock that is set afterwards does not move it.
+milliseconds later, and MONOTONIC stays as it is. A deadline on REALTIME is converted when the wait
+begins, so a clock that is set afterwards does not move it. Only `poll_oneoff` converts it again, each
+time something wakes it before its time.
 
 ### CPU time
 
