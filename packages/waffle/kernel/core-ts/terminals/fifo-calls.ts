@@ -33,8 +33,8 @@ export function fifoImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   return {
     "runtime_fs.path_mkfifo": {
       seldom(dirfd: number, at: number, length: number, mode: number) {
-        if (!guest.holds(at >>> 0, length >>> 0)) return EFAULT
         const path = guest.path(at, length)
+        if (path === undefined) return EFAULT
         if (path.length === 0) return ENOENT
         const dir = calls.base(seat.proc, dirfd, path)
         const made = dir < 0 ? dir : files.node(dir, path, FileType.FIFO, mode & PERMISSIONS & ~kernel.proc(seat.proc.home, P.Umask), () => 0)
