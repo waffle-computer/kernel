@@ -66,7 +66,8 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
   or a volume that is nearly full.
 - `disk-turns` and its variants have three tabs that take the volume from each other. `disk-roots` has
   the two root records alone.
-- `disk-fixed` and `disk-left-out` try every power cut in a few short histories.
+- `disk-fixed` and `disk-left-out` try every power cut in a few short histories, some of them on a full
+  volume.
 
 `known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
 is gone, so that the repair takes it off the list.

@@ -175,5 +175,74 @@ export const fixedMutants: readonly FixedMutant[] = [
   },
   { ...LEFT_OUT_RECORD_STAYS, caughtBy: FixedCheck.GONE, foundIn: FixedSearch.TREE_WRITTEN_TWICE },
   { ...GAP_NOT_TOLD, caughtBy: FixedCheck.TOLD, foundIn: FixedSearch.BIG_COMMIT },
+  {
+    // What is left of a first save can lie behind them.
+    name: "only-two-segments-tell-of-a-lost-first-save",
+    file: ROOT,
+    find: "segment * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
+    replace: "segment < 2; segment++)\n    if (!isBlank(",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+  },
+  {
+    // The log still ends at the gap then, and the next mount leaves out what comes after that.
+    name: "change-goes-behind-the-gap",
+    file: DISK,
+    find: "const copies = this.mustStartOver ? [] : this.takeChanges()\n",
+    replace: "const copies = this.takeChanges()\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.CHANGE_DURING_SYNC,
+  },
+  {
+    // More can wait for the disk then than it has room for.
+    name: "programs-write-on-after-the-last-save",
+    file: DISK,
+    find: "    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - 1\n    Atomics.store(w, Head.FULL, Errno.NOSPC)\n",
+    replace: "",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+  },
+  {
+    name: "only-the-clock-brings-the-next-try",
+    file: diskFile("retries.ts"),
+    find: "    return this.isRefused && this.isChanged\n",
+    replace: "    return false\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.ROOM_AFTER_DELETION,
+  },
+  {
+    name: "deletion-does-not-wake-a-full-disk",
+    file: diskFile("disk-loop.ts"),
+    find: "const isGathering = unsaved && !disk.retries.waitsForNews\n",
+    replace: "const isGathering = unsaved\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.ROOM_AFTER_DELETION,
+  },
+  {
+    // The blocks are written over while a power cut can still bring back the commits that name them.
+    name: "flush-while-idle-counts-as-two",
+    file: DISK,
+    find: "      if (!this.flushAgain()) this.pausedUntil =",
+    replace: "      this.held.flushed()\n      if (!this.flushAgain()) this.pausedUntil =",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    name: "nobody-flushes-while-idle",
+    file: DISK,
+    find: "    return held.count > space.unused &&",
+    replace: "    return held.count < 0 &&",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    // The log since that tree began takes whole segments, and nothing gives them back in time.
+    name: "one-tree-has-to-do-for-all-of-the-log",
+    file: DISK,
+    find: "    if (this.w[Head.FAILED] === 0 && this.begin()) this.finishTree()\n",
+    replace: "    else if (this.begin()) this.finishTree()\n",
+    caughtBy: FixedCheck.ROOM,
+    foundIn: FixedSearch.ONE_MORE_TREE,
+  },
 ]
 export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]

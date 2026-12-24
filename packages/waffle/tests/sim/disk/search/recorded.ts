@@ -3,6 +3,7 @@ import {
   PAGE,
   ROOT_INO,
   type SharedStore,
+  StoreErrno as Errno,
   type StoreSizes,
 } from "../../../kernel/core.ts"
 import { APART, R, readRoot } from "../../../../store/disk/root.ts"
@@ -25,35 +26,57 @@ export function tabOn(file: DiskFile, sizes: StoreSizes = SIZES): Mounted {
 }
 export const storeOn = (file: DiskFile): SharedStore => tabOn(file).store
 
-export function write(store: SharedStore, path: string, value: number): void {
+/** 0, or why not all of it could be written. */
+export function put(store: SharedStore, path: string, value: number, pages = 1): number {
   const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, MODE)
-  store.write(h, new Uint8Array(PAGE).fill(value), 0)
+  if (h < 0) return h
+  const bytes = new Uint8Array(pages * PAGE).fill(value)
+  const wrote = store.write(h, bytes, 0)
   store.close(h)
+  return wrote === bytes.length ? 0 : Math.min(wrote, -Errno.NOSPC)
 }
+export const write = (store: SharedStore, path: string, value: number): void =>
+  void put(store, path, value)
 export function save(store: SharedStore, path: string, value: number): void {
   write(store, path, value)
   const errno = store.sync()
   if (errno !== 0) throw new Error(`${path} is not saved: ${errno}`)
 }
+export function remove(store: SharedStore, path: string): void {
+  const errno = store.unlink(ROOT_INO, path)
+  if (errno !== 0) throw new Error(`${path} is not deleted: ${errno}`)
+}
 /** No file is filled with that. */
 const MIXED = 0
-/** What fills a file of one page, or the error. */
-export function look(store: SharedStore, path: string): number {
+/** Four at a time, because some histories look at gigabytes. */
+function isOneByte(bytes: Uint8Array): boolean {
+  const four = Math.imul(bytes[0]!, 0x0101_0101)
+  for (const word of new Int32Array(bytes.buffer)) if (word !== four) return false
+  return true
+}
+/** What fills a file of so many pages, or the error. */
+export function look(store: SharedStore, path: string, pages = 1): number {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return h
-  const page = new Uint8Array(PAGE)
-  const count = store.read(h, page, 0)
-  const isWhole = count === PAGE && page.every((byte) => byte === page[0])
-  const isAll = isWhole && store.read(h, new Uint8Array(PAGE), PAGE) === 0
+  const bytes = new Uint8Array(pages * PAGE)
+  const count = store.read(h, bytes, 0)
+  const isWhole = count === bytes.length && isOneByte(bytes)
+  const isAll = isWhole && store.read(h, new Uint8Array(PAGE), bytes.length) === 0
   store.close(h)
   if (count < 0) return count
-  return isAll ? page[0]! : MIXED
+  return isAll ? bytes[0]! : MIXED
 }
 
 /** The writes since the last flush, or before the `step`th one. */
 export const lastStep = ({ steps }: Recorder): number => steps.length - 1
 /** The first flush that can be missing after so many. */
 export const firstLoose = (flushes: number): number => Math.max(0, flushes - APART)
+
+/** Every row of so many answers. */
+export function rowsOf<T>(answers: readonly T[], length: number): readonly (readonly T[])[] {
+  if (length === 0) return [[]]
+  return rowsOf(answers, length - 1).flatMap((row) => answers.map((one) => row.concat(one)))
+}
 
 /** `/old` is 1 and was saved long ago. `/new` has been saved again and again since. */
 export function settled(): { readonly file: Recorder; readonly store: SharedStore } {

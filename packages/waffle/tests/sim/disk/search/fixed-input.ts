@@ -7,6 +7,12 @@ export const FixedSearch = {
   BIG_COMMIT: "big commit",
   ONLY_LOOKS: "only looks",
   SYNC_WITHOUT_ROOM: "sync without room",
+  BIG_FIRST_SAVE: "big first save",
+  CHANGE_DURING_SYNC: "change during a sync",
+  LAST_SAVE_WITHOUT_ROOM: "last save without room",
+  ROOM_AFTER_DELETION: "room after a deletion",
+  IDLE_FLUSHES: "idle flushes",
+  ONE_MORE_TREE: "one more tree",
 } as const
 export type FixedSearch = (typeof FixedSearch)[keyof typeof FixedSearch]
 export interface FixedInput {
