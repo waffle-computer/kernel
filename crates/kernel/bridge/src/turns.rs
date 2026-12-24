@@ -52,7 +52,8 @@ global!(masks set_masks "masks");
 #[inline(always)]
 pub fn caller() -> u32 {
     let value: u32;
-    // SAFETY: as above. The host changes it only between two calls, so one look is as good as two.
+    // SAFETY: as above. While a call waits, another process may borrow the instance. The host sets this back before the call goes
+    // on, so within a call one look is as good as two.
     unsafe {
         asm!("global.get current", "local.set {}", out(local) value, options(pure, readonly, nostack))
     };
@@ -146,9 +147,16 @@ pub enum Call {
     Pipe = 9,
     Wait = 10,
     Sleep = 11,
-    Poll = 12,
-    Terminal = 13,
-    OpenTerminal = 14,
+    MakeDirectory = 12,
+    MakeDirectoryPrivately = 13,
+    Link = 14,
+    RemoveDirectory = 15,
+    Rename = 16,
+    Symlink = 17,
+    Unlink = 18,
+    Poll = 19,
+    Terminal = 20,
+    OpenTerminal = 21,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

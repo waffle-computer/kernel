@@ -179,7 +179,7 @@ export enum P {
   Turns = 46,
   /** For a process: its threads may not go on, because one is copying its memory. */
   Still = 47,
-  /** The thread runs code of its program. Kept only for a process with several. */
+  /** The thread runs code of its program, or may begin to. Kept only by Workers in which a program can suspend. */
   Active = 48,
   /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
   Cpu = 49,
@@ -214,8 +214,10 @@ export enum P {
   CpuChildren = 65,
   /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
   Pages = 66,
+  /** The command or app that it belongs to, as a row number plus one, or 0. Its children get the same. See `apps.ts`. */
+  App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
-  AfterMask = 67,
+  AfterMask = 68,
   /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
   TtyUntil = 74,
   /** How far its `read` or `write` on a terminal has come, or 0 for none. Only Rust knows what it says. */
@@ -239,6 +241,8 @@ export enum ChildNews {
   NONE = 0,
   STOPPED = 1,
   CONTINUED = 2,
+  /** It was told to stop, and one of its threads still runs. Its parent hears of it when none does. */
+  STOPPING = 3,
 }
 export enum ProcState {
   Free = 0,
@@ -256,6 +260,8 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
+  /** Start what a request of the page names, see `startFor`. Whoever takes it looks the program up, as `exec` does. */
+  Begin = 5,
 }
 
 /** An open file description. */

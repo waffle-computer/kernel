@@ -3,18 +3,17 @@
 use crate::abi::layout::{FileKind, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
-use crate::change::Change;
 use crate::ids::{
-    EntryId, EpollId, EventId, FileId, HandleId, InodeId, PipeId, SignalFileId, Slot, TerminalId,
-    TimerId, WatchId,
+    EntryId, EpollId, EventId, FileId, HandleId, InodeId, PageId, PipeId, SignalFileId, Slot,
+    TerminalId, TimerId, WatchId,
 };
-use crate::lock::Quiet;
+use crate::lock::{Locked, Quiet};
 use crate::tables::events::{Epoll, Event, SignalFile, Timer};
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
-use crate::tables::store::{Entry, Handle, Inode, head};
+use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
 use crate::tables::terminals::Terminal;
-use crate::undo::{Marked, Noted};
+use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
 
 /// Ids that lead to a row of this type.
@@ -49,6 +48,7 @@ tables! {
     TimerId: Timer;
     SignalFileId: SignalFile;
     EpollId: Epoll;
+    PageId: PageRow;
 }
 impl HasState for Slot {
     /// A Worker that was told to stop may still write where its last process was.
@@ -192,6 +192,7 @@ listed! {
     InodeId: inode_free inode_high inode_count next_free;
     EntryId: entry_free entry_high dentry_count next;
     HandleId: handle_free handle_high handle_count next;
+    PageId: page_free page_high page_count next;
 }
 
 /// The first free row of such a table, and what taking it changes.
@@ -228,11 +229,17 @@ impl<Id: Listed> Free<Id> {
     }
     /// Writes down that it is free.
     #[inline(always)]
-    pub fn note(self, change: &mut Change) -> Taking {
+    pub fn note(self, notes: &mut Notes) -> Taking {
         Taking {
-            from: change.note(self.from),
+            from: notes.note(self.from),
             next: self.next,
         }
+    }
+    /// Takes it now.
+    #[inline(always)]
+    pub fn take(self, locked: Locked) -> Fresh<Id> {
+        locked.set(self.from, self.next);
+        Fresh(self.id)
     }
 }
 /// A free row that can be taken now.

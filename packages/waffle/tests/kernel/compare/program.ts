@@ -22,8 +22,8 @@ export interface At {
   readonly length?: number
 }
 /**
- * What a call gets, by its shape in `lane/shapes.ts`: a number, a text or bytes to read, how many bytes to write, or `null`
- * for no pointer. Room for a result can be left out at the end.
+ * What a call gets, by its shape in `lane/shapes.ts`: a number, a text or bytes to read, how many values it may write, or
+ * `null` for no pointer. Room for a result can be left out at the end.
  */
 export type Given = number | string | Uint8Array | null | At | undefined
 
@@ -50,10 +50,14 @@ const encoder = new TextEncoder()
 class MustWait extends Error {}
 
 const isPointer = (given: Given): given is At =>
-  typeof given === "object" && given !== null && "at" in given
+  typeof given === "object" && given !== null && !(given instanceof Uint8Array) && "at" in given
 function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
   for (const module of SPACES) {
-    const parts = SHAPES.get(`${module}.${name}`) ?? MORE_SHAPES.get(`${module}.${name}`)
+    const full = `${module}.${name}`
+    const more = MORE_SHAPES.get(full)
+    if (more) return { module, parts: more }
+    // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
+    const parts = SHAPES.get(full)?.parts.toSorted((one, other) => one.at - other.at)
     if (parts) return { module, parts }
   }
   throw new Error(`lane/shapes.ts knows no call ${name}`)
@@ -185,18 +189,19 @@ export class Program {
   private passed({ kind, bytes }: Part, given: Given): readonly (number | bigint)[] {
     if (kind === Kind.I32) return [given as number]
     if (kind === Kind.I64) return [BigInt(given as number)]
+    if (kind === Kind.Sized) throw new Error("no case has passed a length by its address yet")
     const hasLength = kind !== Kind.Fixed
     if (given === null) return hasLength ? [0, 0] : [0]
     if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
     if (kind === Kind.Input) {
       const text = typeof given === "string" ? encoder.encode(given) : (given as Uint8Array)
-      return [this.put(text), text.length]
+      return [this.put(text), text.length / bytes]
     }
     if (given instanceof Uint8Array) return [this.put(given)]
-    const length = kind === Kind.Output ? (given as number) : bytes
-    const at = this.room(length)
+    const count = hasLength ? (given as number) : 1
+    const at = this.room(count * bytes)
     this.out ||= at
-    return hasLength ? [at, length] : [at]
+    return hasLength ? [at, count] : [at]
   }
   private placeOf(module: string, name: string): Place {
     const known = this.places.get(name)

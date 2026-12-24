@@ -1,0 +1,3 @@
+the handler is woken: 1, then the wait around it: 1
+the other wake-up ends the handler: 0, both end: 1
+handlers that never end: 0, signals of their own that are lost: 0

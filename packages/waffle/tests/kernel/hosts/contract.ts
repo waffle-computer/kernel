@@ -3,10 +3,12 @@ import { PARTS, type PartResult, runPart } from "../../../../../lab/combined/cor
 import type { BytesOf } from "../core.ts"
 import { between } from "../core/between.ts"
 import { Core } from "../core/builds.ts"
+import { elsewhere } from "../core/elsewhere.ts"
 import { noted } from "../core/noted.ts"
 import { stopped } from "../core/stopped.ts"
+import { FILES } from "../core/together-files.ts"
 import { TERMINALS } from "../core/together-terminals.ts"
-import { together } from "../core/together.ts"
+import { type Subject, together } from "../core/together.ts"
 import { chooseCore } from "../core/version.ts"
 import { stopClock } from "../world.ts"
 
@@ -18,10 +20,17 @@ export interface Part {
 const Kind = {
   Noted: "noted",
   Between: "between",
+  Elsewhere: "elsewhere",
   Stopped: "stopped",
   Together: "together",
+  Files: "files",
   Terminals: "terminals",
 } as const
+/** What `together` tries besides processes and pipes. */
+const SUBJECTS: ReadonlyMap<string, Subject> = new Map([
+  [Kind.Files, FILES],
+  [Kind.Terminals, TERMINALS],
+])
 /** These take longest, so they are spread over several parts. */
 const SHARES = 6
 const SEEDS = 8
@@ -34,11 +43,9 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
   [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted),
   [Core.CHECKED]: PARTS.concat(
     Kind.Noted,
-    spread(Kind.Stopped),
-    spread(Kind.Together),
-    spread(Kind.Terminals),
+    [Kind.Stopped, Kind.Together, Kind.Files, Kind.Terminals].flatMap(spread),
   ),
-  [Core.LOADS]: [Kind.Between],
+  [Core.LOADS]: [Kind.Between, Kind.Elsewhere],
 }
 export const ALL_PARTS: readonly Part[] = Object.values(Core).flatMap((core) =>
   TRIED[core].map((part) => ({ name: `${core}, ${part}`, core, part })),
@@ -49,15 +56,16 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   stopClock()
   const [kind, number] = part.split(" ")
   const share = Number(number) - 1
-  if (kind === Kind.Together || kind === Kind.Terminals) {
+  const subject = SUBJECTS.get(kind!)
+  if (kind === Kind.Together || subject) {
     // It has TypeScript beside it.
     await chooseCore(Core.TYPESCRIPT, bytesOf)
-    const subject = kind === Kind.Terminals ? TERMINALS : undefined
     const choose = (): Promise<void> => chooseCore(core, bytesOf)
     return together(share * SEEDS + 1, SEEDS, STEPS, choose, false, subject)
   }
   await chooseCore(core, bytesOf)
   if (kind === Kind.Noted) return noted()
   if (kind === Kind.Between) return between()
+  if (kind === Kind.Elsewhere) return elsewhere()
   return kind === Kind.Stopped ? stopped(share, SHARES) : runPart(part)
 }

@@ -1,9 +1,15 @@
-import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ownerWord } from "./layout.ts"
-import { sleep } from "./sleep.ts"
+import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ONE_TURN, ownerWord, PAGE_WAITS } from "./layout.ts"
+import { nextTurn, sleep } from "./sleep.ts"
 
 const SPINS = 200
 /** Longer than it takes to wake up, which is up to 50 microseconds. */
 const ASIDE_SPINS = 2000
+/** So long at the most it waits for somebody to have their turn: on a busy computer, whoever is woken does not run at once. */
+const ASIDE_MS = 1
+/** The same for a page, which may be busy, or wait for a timer. WebKit has one every eight milliseconds. */
+const ASIDE_FOR_PAGE_MS = 10
+/** So long a page looks again whenever it has nothing else to do. Whoever still has the lock then may have been ended with it. */
+const EAGER_MS = 10
 /** A sleeper looks again this often, in case the holder was ended before it could wake anyone. */
 const PARK_MS = 50
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
@@ -83,7 +89,11 @@ export class SharedLock {
   take(): boolean {
     const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
     if (before !== 0) {
-      if ((before & LOCK_OWNER) === this.mine) return true
+      if ((before & LOCK_OWNER) === this.mine) {
+        // It may have been cut short before it noted its work, or after it noted the end.
+        this.noteWork(this.owner)
+        return true
+      }
       this.win()
     }
     if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()
@@ -143,8 +153,7 @@ export class SharedLock {
     if (!isChecked) return
     this.mustHold()
     const before = Atomics.exchange(this.words, Head.AT_WORK, 0) & LOCK_NUMBER
-    // Nobody is there when a full stack has cut an earlier try short between here and the exchange that frees the lock.
-    if (before !== 0 && before !== this.owner) this.onMisused(`${this.owner} gives the lock back, and ${before} is at work under it`)
+    if (before !== this.owner) this.onMisused(`${this.owner} gives the lock back, and ${before} is at work under it`)
   }
   /** A page has given the lock back before anything else runs there. This comes right after the code that took it. */
   private watchPage(): void {
@@ -172,6 +181,7 @@ export class SharedLock {
       throw new LockTaken(`the lock is with ${this.holder}`)
     }
     while (!this.tryAsWaiter()) this.park()
+    this.countTurn()
   }
 
   /** Others may be asleep too, and only one of them was woken: the bit says so to whoever gives the lock back next. */
@@ -184,6 +194,15 @@ export class SharedLock {
     if (seen !== 0 && (Atomics.load(w, Head.RETIRED + (seen & LOCK_NUMBER)) & IS_RETIRED) === 0) return false
     this.chaos?.()
     return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen
+  }
+
+  /** False while this waits for somebody who takes the lock after it and has a turn then. */
+  countsTurns = true
+  /** This one had to wait, and has the lock now. Whoever has stepped aside can go on. */
+  private countTurn(): void {
+    if (!this.countsTurns) return
+    Atomics.add(this.words, Head.TURNS, ONE_TURN)
+    Atomics.notify(this.words, Head.TURNS)
   }
 
   /** Tell the holder that somebody waits, so that it steps aside between two steps. Answers the word, or 0 when it has just changed. */
@@ -213,17 +232,48 @@ export class SharedLock {
   whenTaken<T>(change: UnderLock<T>): Promise<T>
   whenTaken<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined>
   async whenTaken<T>(change: UnderLock<T>, limitMs = Infinity, isPointless = (): boolean => false): Promise<T | undefined> {
-    const end = performance.now() + limitMs
+    const begin = performance.now()
+    let hasLooked = false
     while (!this.tryAsWaiter()) {
-      if (performance.now() > end || isPointless()) return undefined
-      this.noteWaiter()
-      await new Promise((resolve) => setTimeout(resolve))
+      if (performance.now() - begin > limitMs || isPointless()) {
+        if (hasLooked) this.endLooking()
+        return undefined
+      }
+      hasLooked = true
+      await this.nextLook(begin)
       // This is a new turn. If the lock is still ours, an earlier change threw and could not be undone. `change` finds that out like any other.
       if (this.held()) break
     }
+    if (hasLooked) this.endLooking()
     // After an earlier change that threw, this Worker is at work already.
     this.noteWork(this.owner)
     return change()
+  }
+  /** A page has found the lock taken, also when it looked first, at `begin`. This ends when it should look again. */
+  nextLook(begin: number): Promise<void> {
+    Atomics.or(this.words, Head.TURNS, PAGE_WAITS)
+    this.noteWaiter()
+    if (performance.now() - begin < EAGER_MS) return nextTurn()
+    return new Promise((resolve) => setTimeout(resolve))
+  }
+  /** For a page that has found the lock taken: does `work` again until that answers something. Meanwhile a long write steps aside for it. */
+  async again<T>(work: () => T | undefined): Promise<T> {
+    const begin = performance.now()
+    try {
+      for (;;) {
+        await this.nextLook(begin)
+        const result = work()
+        if (result !== undefined) return result
+      }
+    } finally {
+      // Also when `work` throws, or a writer steps aside for a page that doesn't come.
+      this.endLooking()
+    }
+  }
+  /** After `nextLook` the page has had the lock, or it doesn't want it any more. */
+  endLooking(): void {
+    Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)
+    this.countTurn()
   }
   /**
    * Takes the lock from Worker `gone`, which is proven stopped. If that worked, its half-made change comes with it, and only
@@ -240,17 +290,50 @@ export class SharedLock {
   drop(): void {
     this.noteEnd()
     this.hadWaiters = (Atomics.exchange(this.words, Head.LOCK, 0) & LOCK_WAITERS) !== 0
-    if (this.hadWaiters) Atomics.notify(this.words, Head.LOCK, 1)
+    if (this.hadWaiters) this.wakeOne()
     this.onDropped?.()
   }
+  private wakeOne(): void {
+    this.turns = Atomics.load(this.words, Head.TURNS)
+    this.hasWoken = Atomics.notify(this.words, Head.LOCK, 1) > 0
+  }
   private hadWaiters = false
+  /** After the last `drop` that had somebody to wake: whether anybody slept, and `Head.TURNS` before that. */
+  private hasWoken = false
+  private turns = 0
   /**
-   * After `drop`, for work that takes the lock again and again: wait until somebody else has it, if anybody slept.
+   * After `drop`, for work that takes the lock again and again: wait until somebody who waited has had it.
    * Waking up takes much longer than taking a lock, so without this the one who works would win every time.
+   *
+   * The lock is free meanwhile. Linux, Go and parking_lot give it straight to somebody who has waited for long. Here everybody
+   * else, and the page, would then wait for a Worker that may have no processor, or be ended before it runs.
    */
   stepAside(): void {
     if (!this.hadWaiters) return
-    for (let i = 0; i < ASIDE_SPINS && Atomics.load(this.words, Head.LOCK) === 0; i++) pause()
+    for (let i = 0; i < ASIDE_SPINS; i++) {
+      if (this.isOver(Atomics.load(this.words, Head.TURNS))) return
+      pause()
+    }
+    const forPage = (Atomics.load(this.words, Head.TURNS) & PAGE_WAITS) !== 0
+    if (!this.mayPark || (!this.hasWoken && !forPage)) return
+    if (this.awaitTurn(forPage ? ASIDE_FOR_PAGE_MS : ASIDE_MS)) return
+    // Whoever was woken may never come. If there are others, the next one can. A page has to ask again.
+    Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)
+    Atomics.notify(this.words, Head.LOCK, 1)
+  }
+  private awaitTurn(limitMs: number): boolean {
+    const end = performance.now() + limitMs
+    for (;;) {
+      const turns = Atomics.load(this.words, Head.TURNS)
+      if (this.isOver(turns)) return true
+      const left = end - performance.now()
+      if (left <= 0) return false
+      sleep(this.words, Head.TURNS, turns, left)
+    }
+  }
+  /** Since the last `drop` somebody who waited has had the lock, and no page waits. Another writer that takes back a page's mark is no turn. */
+  private isOver(turns: number): boolean {
+    return ((turns ^ this.turns) & ~PAGE_WAITS) !== 0 && (turns & PAGE_WAITS) === 0
   }
   wakeAll(): void {
     Atomics.notify(this.words, Head.LOCK)
@@ -264,6 +347,8 @@ export class SharedLock {
   }
   /** Worker `number` is proven stopped, and its number can be used again. Only who has the lock says so. */
   admit(number: number): void {
+    // It is read and then written, so of two at once one would lose a turn.
+    if (isChecked && !this.held()) this.onMisused(`${this.owner} lets ${number} begin again, and ${this.holder} has the lock`)
     const at = Head.RETIRED + number
     Atomics.store(this.words, at, (Atomics.load(this.words, at) | IS_RETIRED) + 1)
   }

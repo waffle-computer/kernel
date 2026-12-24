@@ -6,13 +6,12 @@ import type { CombinedCalls } from "../core-ts/combined/calls.ts"
 import { P } from "../core-ts/combined/kernel/layout.ts"
 import type { Task } from "../core-ts/combined/task.ts"
 
-const nothing = (): void => {}
-
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
 export type Waits = Readonly<
   Record<
     | "wait"
     | "wait_once"
+    | "wait_on"
     | "called"
     | "now"
     | "origin"
@@ -28,20 +27,23 @@ const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
   const { kernel } = calls
   const letGo = (): void => kernel.releaseFiles(seat.proc.slot)
+  // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
+  // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
+  // exception between the two the next wait is over at once, and its call only looks once more.
+  let isAsked = false
   seat.notes.push({
-    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux.
+    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux. And
+    // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
     putAside() {
       const { slot } = seat.proc
       const keepsNothing = kernel.proc(slot, P.Uses) === 0 && kernel.proc(slot, P.TtyCall) === 0
       if (!keepsNothing && !kernel.core?.letGo(slot)) letGo()
-      return nothing
+      const was = isAsked
+      isAsked = false
+      return () => void (isAsked = was)
     },
-    forget: nothing,
+    forget: () => void (isAsked = false),
   })
-  // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
-  // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. When a
-  // handler or an exception has come between the two, the next wait is over at once, and its call only looks once more.
-  let isAsked = false
   const ask = ((seen: number, until: number, isForChild: number): number => {
     isAsked = !isAsked
     if (!isAsked) return 0
@@ -59,6 +61,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
   return {
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
+    wait_on: wait(Restart.NOINTR),
     // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
     called: placement.blocking(seat, {
       arity: 0,
@@ -68,7 +71,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     }),
     now: (() => performance.now()) as WebAssembly.ImportValue,
     origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
-    wait_for_lock: (() => calls.kernel.update(nothing)) as WebAssembly.ImportValue,
+    wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,

@@ -1,8 +1,9 @@
 /** A program can catch an exception that comes out of a call. What the call has noted for itself ends with it. */
 import { expect, test } from "bun:test"
 import { BLOCK, type Calls } from "../../../kernel/abi/calls.ts"
-import { gate, SLOW } from "../../../kernel/abi/gate.ts"
+import { SLOW } from "../../../kernel/abi/gate.ts"
 import {
+  type BlockingImport,
   Jspi,
   jspiPlacement,
   newSeat,
@@ -22,20 +23,21 @@ const calls = {
   tick: () => 0,
   cutShort: () => false,
 } as unknown as Calls<Nobody>
-/** How a program waits, and how it calls an import that may wait. */
+/** How a program waits, how it calls an import that may wait, and what else such a call has. */
 interface Way {
   readonly placement: Placement<Nobody>
   readonly run: (call: WebAssembly.ImportValue) => Promise<unknown>
+  readonly more?: Partial<BlockingImport>
 }
 const WAYS: Readonly<Record<string, Way>> = {
   "a stack that is put aside": {
     placement: jspiPlacement(calls, async () => {}),
     run: (call) => Jspi.promising(call)(),
   },
-  "a stack that is put aside, without a gate": {
-    placement: jspiPlacement(calls, async () => {}, false),
-    // The gate stands in for the program: only WebAssembly can call what may put its stack aside.
-    run: (call) => Jspi.promising(gate("", () => SLOW, call))(),
+  "a stack that is put aside, after a quick try": {
+    placement: jspiPlacement(calls, async () => {}),
+    run: (call) => Jspi.promising(call)(),
+    more: { quick: () => SLOW },
   },
   "a Worker that stops": {
     placement: parkPlacement(calls, () => {}),
@@ -57,7 +59,7 @@ async function callThatThrows(way: Way, tries: number, error: unknown): Promise<
     if (++asked === tries) throw error
     return BLOCK
   }
-  const spec = { arity: 0, restart: Restart.SYS, interrupted: () => 0, call }
+  const spec = { arity: 0, restart: Restart.SYS, interrupted: () => 0, call, ...way.more }
   const thrown = await way.run(way.placement.blocking(seat, spec)).catch((caught) => caught)
   expect(thrown).toBe(error)
   return noted

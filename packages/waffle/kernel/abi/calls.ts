@@ -9,6 +9,8 @@
  * - `GONE`: the calling program is over (it exited, was killed, or replaced itself). The import
  *   leaves the guest.
  */
+import type { LentBytes, LentView } from "./guest.ts"
+
 export const BLOCK = -0x10000
 export const GONE = -0x10001
 
@@ -99,7 +101,7 @@ export type FileAction =
     }
   | { readonly kind: FileActionKind.DUP2; readonly source: number; readonly fd: number }
   | { readonly kind: FileActionKind.CHDIR; readonly path: string }
-/** What the child does before its program starts: the signals, then the file actions, then the search. */
+/** What the child does before its program starts: the signals, its session, its group, the file actions, then the search. */
 export interface SpawnRequest extends ExecRequest {
   /** Directories to look in, separated by colons, when `executable` is a bare name. */
   readonly search: string | undefined
@@ -108,6 +110,10 @@ export interface SpawnRequest extends ExecRequest {
   readonly signalMask: bigint | undefined
   /** The signals to stop ignoring. */
   readonly signalDefault: bigint
+  /** The child begins a session, and with it a group. */
+  readonly beginsSession: boolean
+  /** The group it goes to, or 0 for one of its own. Undefined leaves it in that of its parent. */
+  readonly group: number | undefined
 }
 
 export interface Calls<P> {
@@ -126,9 +132,9 @@ export interface Calls<P> {
   environ(p: P): StringBlock
   exit(p: P, code: number): number
 
-  read(p: P, fd: number, into: Uint8Array): number
-  /** May write a part. A caller that must write everything calls again with the rest. */
-  write(p: P, fd: number, from: Uint8Array): number
+  read(p: P, fd: number, into: LentBytes): number
+  /** May write a part. A caller that must write everything calls again with the rest. With `goesOn` more comes right after it. */
+  write(p: P, fd: number, from: LentBytes, goesOn?: boolean): number
   close(p: P, fd: number): number
   seek(p: P, fd: number, offset: number, whence: number): number
   fstat(p: P, fd: number, out: Stat): number
@@ -147,7 +153,7 @@ export interface Calls<P> {
   cloexec(p: P, fd: number, mode: number): number
   /** The reading end in the low 16 bits, the writing end above. */
   pipe(p: P, flags: number): number
-  ioctl(p: P, fd: number, request: number, arg: number, view: DataView): number
+  ioctl(p: P, fd: number, request: number, arg: number, view: LentView): number
   /** With `isMasked` a signal that is due goes before the clock. */
   poll(p: P, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number
 

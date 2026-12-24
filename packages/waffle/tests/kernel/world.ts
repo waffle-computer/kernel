@@ -12,10 +12,12 @@ import {
   type Layout,
   PAGE_WORDS,
   PageField,
+  PageState,
   SharedStore,
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
+  type BellOf,
   CombinedCalls,
   type Lifecycle,
   Device,
@@ -171,8 +173,9 @@ export function newWorker(
   tasks: Task[],
   step?: () => void,
   lifecycle: Lifecycle = idle,
+  bell?: BellOf,
 ): World {
-  const kernel = new Kernel(memory, at, worker)
+  const kernel = new Kernel(memory, at, worker, bell)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step
@@ -386,6 +389,20 @@ function freeNames({ at, store }: Tables): Set<number> {
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
   return free
 }
+/** Where the pages begin that no file has. A change that was taken back may have left bytes in them, and those mean nothing. */
+export function unusedPages({ at, store }: Tables): Set<number> {
+  const wordOf = (page: number, field: PageField): number =>
+    store[at.pageTable + page * PageField.WORDS + field]!
+  const unused = new Set<number>()
+  const add = (page: number): void => void unused.add(at.page + page * PAGE_WORDS)
+  for (let page = store[Head.PAGE_FREE]!; page !== 0; page = wordOf(page, PageField.NEXT)) add(page)
+  for (let page = store[Head.PAGE_HIGH]!; page < at.pages; page++) add(page)
+  // These are still on the list for the disk.
+  for (let page = 1; page < store[Head.PAGE_HIGH]!; page++)
+    if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
+  return unused
+}
+const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
@@ -404,6 +421,9 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
   const [freeA, freeB] = undone
     ? [freeNames(a), freeNames(b)]
+    : [new Set<number>(), new Set<number>()]
+  const [unusedA, unusedB] = undone
+    ? [unusedPages(a), unusedPages(b)]
     : [new Set<number>(), new Set<number>()]
   const tables: readonly Table[] = [
     {
@@ -530,6 +550,8 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: at.page,
       rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!),
       words: PAGE_WORDS,
+      idle: PAGE_FIELDS,
+      isFree: (table, row) => (table === a.store ? unusedA : unusedB).has(row),
     },
   ]
   const bad: string[] = []

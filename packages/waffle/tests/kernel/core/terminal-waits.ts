@@ -7,6 +7,7 @@ import {
   Cc,
   CC_BYTE,
   defaultTermios,
+  Flush,
   Ioctl,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
@@ -84,6 +85,16 @@ function raw(least: number, tenths: number): Uint8Array {
   bytes[CC_BYTE + Cc.MIN] = least
   bytes[CC_BYTE + Cc.TIME] = tenths
   return bytes
+}
+/** What a new terminal has. */
+const settings = (): Uint8Array => new Uint8Array(defaultTermios().buffer)
+/** The descriptor of a terminal that the page shows. */
+function pageTerminal({ task, world: { kernel } }: Hand, takes: boolean): number {
+  const terminals = terminalsOf(kernel)
+  return kernel.update(() => {
+    terminals.create(Master.PAGE, 24, 80)
+    return terminals.open(task.slot, FIRST, 3 << FILE_ACCESS, 0, takes)
+  })
 }
 const word = (value: number): Uint8Array => new Uint8Array(Int32Array.of(value).buffer)
 /** Until when the program sleeps, in milliseconds from now on. */
@@ -378,15 +389,32 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "new settings throw away what was typed, but not its Ctrl-C"(f) {
+    for (const request of [Ioctl.TCSETSF, Ioctl.TCFLSH]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const program = new Program(h)
+      kernel.setsid(h.task.slot)
+      const fd = pageTerminal(h, true)
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      // The page types without the lock, so nobody has looked at these keys when the call begins.
+      const keys = new TextEncoder().encode("lost\x03kept?")
+      terminalsOf(kernel).line(FIRST).type(keys)
+      const arg = request === Ioctl.TCSETSF ? settings() : Flush.INPUT
+      f.equal("ioctl", program.ioctl(fd, request, arg), 0)
+      f.equal("the signal", kernel.claimSignal(h.task.slot), Signal.INT)
+      program.ioctl(fd, Ioctl.TCSETS, raw(0, 0))
+      f.equal("what is left of the input", program.readText(fd), "")
+      f.isWhole(h)
+      isInRust(f, h)
+    }
+  },
   "the page makes room while somebody waits to print"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
     const program = new Program(h)
     const terminals = terminalsOf(kernel)
-    const fd = kernel.update(() => {
-      terminals.create(Master.PAGE, 24, 80)
-      return terminals.open(h.task.slot, FIRST, 3 << FILE_ACCESS, 0, false)
-    })
+    const fd = pageTerminal(h, false)
     program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
     program.list([BUFFER, OUT_RING + 100])
     const waits = onWaits(program, () => {

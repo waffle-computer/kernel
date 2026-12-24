@@ -1,13 +1,15 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
-use crate::path::{Miss, Walk, Who};
+use crate::calls::{Caller, Given};
+use crate::path::{Miss, Walk, Who, charge_links};
 use abi::Refusal;
-use abi::layout::{FileType, area, file_system, store};
+use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
 use ground::ids::InodeId;
+use ground::lock::{self, Outside};
 use ground::tables::area::{Area, Found, Kept, Led, Side};
 use ground::tables::processes::{Gid, Uid};
-use ground::tables::store::head;
+use ground::tables::store::{Inode, head};
 
 const TRIES: u32 = 64;
 const PIECE_BYTES: u32 = abi::REGISTERS;
@@ -139,7 +141,8 @@ fn is_current(entry: &Kept, led: Led) -> bool {
 
 /// What `stat` tells, in the area.
 #[inline(always)]
-pub fn stat(question: Question) -> Result<&'static Found, Refusal> {
+pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static Found, Refusal> {
+    let question = given.by(me)?;
     let entry = question.entry();
     let remembered = question.recall(entry).ok_or(Miss::Torn);
     match remembered.and_then(|led| recalled(question.area, entry, led)) {
@@ -147,6 +150,41 @@ pub fn stat(question: Question) -> Result<&'static Found, Refusal> {
         Err(Miss::Refused(refusal)) => return Err(refusal),
         Err(Miss::Torn) => {}
     }
+    let found = followed(outside, me, given, question);
+    charge_links(outside, question.area);
+    found
+}
+#[inline(always)]
+fn followed(
+    outside: &mut Outside,
+    me: Caller,
+    given: Given,
+    mut question: Question,
+) -> Result<&'static Found, Refusal> {
+    question.lay_out();
+    for _ in 0..TRIES {
+        let seen = look(question);
+        if !given.starts_at(me, question.start) {
+            question = given.by(me)?;
+            continue;
+        }
+        match seen {
+            Ok(found) => return Ok(found),
+            Err(Miss::Refused(refusal)) => return Err(refusal),
+            Err(Miss::Torn) => {}
+        }
+    }
+    // Names keep changing, and under the lock they don't.
+    lock::with(outside, me.worker, |_| {
+        look(given.by(me)?).map_err(|miss| match miss {
+            Miss::Refused(refusal) => refusal,
+            Miss::Torn => Refusal::NotHere,
+        })
+    })
+}
+#[inline(always)]
+fn look(question: Question) -> Result<&'static Found, Miss> {
+    let entry = question.entry();
     let Question {
         area,
         who,
@@ -155,19 +193,11 @@ pub fn stat(question: Question) -> Result<&'static Found, Refusal> {
         follow,
         path: _,
     } = question;
-    for _ in 0..TRIES {
-        question.lay_out();
-        match stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry) {
-            Told::Kept => return Ok(entry.found()),
-            Told::Out => return Ok(area.out()),
-            Told::Missed(Miss::Refused(refusal)) => return Err(refusal),
-            // The walk wrote over a longer path, and only the program has it.
-            Told::Missed(Miss::Torn) if bytes > PIECE_BYTES => break,
-            Told::Missed(Miss::Torn) => {}
-        }
+    match stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry) {
+        Told::Kept => Ok(entry.found()),
+        Told::Out => Ok(area.out()),
+        Told::Missed(miss) => Err(miss),
     }
-    // Names keep changing. TypeScript takes the lock.
-    Err(Refusal::NotHere)
 }
 #[inline(always)]
 fn recalled(area: &Area, entry: &'static Kept, led: Led) -> Result<&'static Found, Miss> {
@@ -235,7 +265,7 @@ fn stat_by_name(
     let mut before = 0;
     if let Ok(inode) = walked {
         before = inode.row().seq().load();
-        if is_unusual(inode) {
+        if is_terminal(inode.row()) {
             return Told::Missed(Refusal::NotHere.into());
         }
         let to = if can_keep { entry.found() } else { area.out() };
@@ -273,12 +303,12 @@ fn stat_by_name(
         Led::Nowhere(errno) => Told::Missed(errno.into()),
     }
 }
-/// What a program is told about a device or a pipe is not all in the tables. TypeScript also answers for a row that is just
-/// being freed.
+/// A terminal has times of its own and more, and TypeScript knows them.
 #[inline(always)]
-fn is_unusual(inode: InodeId) -> bool {
-    let mode = inode.row().mode().get();
-    !mode.is(FileType::File) && !mode.is(FileType::Dir) && !mode.is(FileType::Link)
+fn is_terminal(row: &Inode) -> bool {
+    const NUMBER_BITS: i32 = 8;
+    row.mode().get().is(FileType::Char)
+        && row.aux().get() >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
 }
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
@@ -287,17 +317,23 @@ fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     const VOLUME: u32 = 24;
     const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
     let row = inode.row();
-    let mode = row.mode().get().bits();
+    let kind = row.mode().get();
+    let mode = kind.bits();
     if before & 1 != 0 || mode == 0 {
         return false;
     }
+    let device = if kind.is(FileType::Char) {
+        row.aux().get() as u32
+    } else {
+        0
+    };
     let volume = (file_system::FILES + row.volume().get()) as u32;
     to.file().put(row.file().get() & !store::ON_DISK);
     to.mode().put(mode & SHOWN | volume << VOLUME);
     to.uid().put(row.uid().get());
     to.gid().put(row.gid().get());
     to.links().put(row.links().get());
-    to.device().put(0);
+    to.device().put(device);
     // Never a trap: torn halves may be anything, and then the answer is thrown away.
     to.size().put(row.size().get() as i64);
     to.accessed().put(row.accessed().get());

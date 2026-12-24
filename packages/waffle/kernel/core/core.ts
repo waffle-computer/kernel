@@ -2,14 +2,18 @@
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
 import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
-/** The files that `scripts/build-kernel.ts` makes. */
-export const MODULES = ["kernel.wasm", "bridge.wasm", "bridge-shared.wasm"] as const
+/** The file that a page loads, which `scripts/build-kernel.ts` makes. */
+export const CORE_FILE = "kernel.wasm"
+/** Custom sections of that file with the small modules beside programs, because each file that a page asks for delays its start. */
+export const BridgeSection = { OWN: "bridge", SHARED: "bridge-shared" } as const
+export type BridgeSection = (typeof BridgeSection)[keyof typeof BridgeSection]
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules {
@@ -58,13 +62,15 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
+  /** What the Worker for programs without the tables sleeps on, in a system that has one. */
+  readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
   /**
-   * Takes the lock as TypeScript does and gives it back: it waits for the lock, undoes what an earlier call of this Worker left
-   * half done, and throws in a Worker that was told to stop.
+   * Waits until the lock is free, undoes what an earlier call of this Worker left half done, and throws in a Worker that was told
+   * to stop. Whoever calls it takes the lock by itself then.
    */
-  update(change: () => void): void
+  awaitLock(): void
 }
 interface KernelExports {
   fork(caller: number, now: number): number
@@ -89,6 +95,8 @@ export class RustCore {
   /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
   private isServing = false
   private isNoted = false
+  /** How many more calls the programs of this Worker may make before one looks at the clock. */
+  private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
   constructor(
     private readonly modules: CoreModules,
@@ -105,7 +113,9 @@ export class RustCore {
       now: () => this.now(),
       moment: () => this.moment(),
       woken: (slot: number) => this.woken(slot),
+      ring: () => this.ring(),
       notes: () => this.notes(),
+      spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
@@ -131,6 +141,10 @@ export class RustCore {
    * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
    * after giving it back.
    */
+  protected ring(): void {
+    const { bell } = this.around
+    if (bell) ring(bell.words)
+  }
   protected notes(): void {
     this.isNoted = true
     if (this.isServing) return
@@ -152,15 +166,15 @@ export class RustCore {
       this.isServing = false
     }
   }
+  /** A call has done the work of so many more. */
+  private spend(calls: number): void {
+    if (this.budget) this.budget.value -= calls
+  }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
   }
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
-  }
-  /** Waits until the lock was free once. */
-  waitForLock(): void {
-    this.around.update(nothing)
   }
   /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
   private onceFree(call: () => number): number | undefined {
@@ -168,7 +182,7 @@ export class RustCore {
       const answer = call()
       if (answer === Answer.NOT_HERE) return undefined
       if (answer !== Answer.BUSY) return answer
-      this.waitForLock()
+      this.around.awaitLock()
     }
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
@@ -216,6 +230,7 @@ export class RustCore {
     budget: WebAssembly.Global,
     waits: Waits,
   ): Beside {
+    this.budget = budget
     const own = imports as Imports
     const wanted = this.offered.map(({ whole, module, name }) => ({
       whole,

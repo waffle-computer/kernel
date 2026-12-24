@@ -3,7 +3,7 @@ use super::line::waiting;
 use super::notes::go_on;
 use super::screen::visible;
 use crate::calls::Caller;
-use crate::held::{Step, keep};
+use crate::held::{Step, hold, keep};
 use crate::waits::wait_if_it_may;
 use abi::Stop;
 use abi::layout::{Errno, ring};
@@ -55,21 +55,15 @@ pub fn takes_keys(row: &Terminal) -> bool {
 pub fn is_left(row: &Terminal) -> bool {
     row.had_slave().get() && row.slaves().is(0)
 }
-/// Types the first `bytes` of the stage, or as many as there is room for.
+/// Types what is on the stage, or as much as there is room for. `bytes` is all that the call still has.
 #[inline(always)]
-pub fn write(
-    locked: Locked,
-    me: Caller,
-    file: FileId,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
+pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32, Stop> {
     let terminal = file.row().terminal().get();
     let row = terminal.row();
     let raw_head = row.ends().raw_head();
     let head = raw_head.get();
     let room = ring::RAW - head.wrapping_sub(row.line().raw_tail().get());
-    let count = bytes.min(room);
+    let count = bytes.min(STAGE_BYTES).min(room);
     if count == 0 {
         let seen = wait_if_it_may(locked, me, file, row.master_wait())?;
         return Err(Stop::NotYet(seen));
@@ -78,7 +72,9 @@ pub fn write(
     let (first, rest) = row.raw().parts(head, count);
     first.take(stage.part(0, first.len()));
     rest.take(stage.part(first.len(), rest.len()));
-    keep(locked, me, file, step);
+    if count < bytes {
+        hold(locked, me, file);
+    }
     locked.add(raw_head, count as i32);
     go_on(locked, terminal);
     Ok(count)

@@ -54,11 +54,6 @@ fn can_signal(locked: Locked, file: FileId, is_more: bool) -> Result<(), Refusal
     }
     Ok(())
 }
-/// Whether a call goes to a terminal, as it seems without the lock.
-#[inline(always)]
-pub fn is_side(me: Caller, fd: i32, step: Step) -> bool {
-    opened(me, fd, step).and_then(side_of).is_ok()
-}
 
 /// Up to `bytes` onto the stage.
 #[inline(always)]
@@ -88,7 +83,7 @@ pub fn read(
         }
     })
 }
-/// The first `bytes` of the stage, or as many as there is room for.
+/// What is on the stage, or as much as there is room for. `bytes` is all that the call still has.
 #[inline(always)]
 pub fn write(
     outside: &mut Outside,
@@ -105,8 +100,8 @@ pub fn write(
         }
         can_signal(locked, file, side == Side::Master)?;
         match side {
-            Side::Slave => slave::write(locked, me, file, bytes, step),
-            Side::Master => master::write(locked, me, file, bytes, step),
+            Side::Slave => slave::write(locked, me, file, bytes),
+            Side::Master => master::write(locked, me, file, bytes),
         }
     })
 }

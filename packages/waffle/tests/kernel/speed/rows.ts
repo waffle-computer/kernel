@@ -53,6 +53,13 @@ const COMMIT = `git init -q --template= . && git add . && git -c user.name=a -c 
 export const ROWS: readonly Row[] = [
   { name: "first prompt", stage: Stage.Start, turns: 1, turnsToday: 1, body: ":" },
   {
+    name: "first pipeline",
+    stage: Stage.New,
+    turns: 1,
+    turnsToday: 1,
+    body: "echo hello | cat | cat | wc -c >/dev/null",
+  },
+  {
     name: "clear, new page",
     stage: Stage.New,
     turns: 160,

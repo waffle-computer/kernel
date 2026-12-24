@@ -4,7 +4,7 @@ use super::notes::{go_on, show};
 use super::screen::{can_write, has, print, shown_end};
 use super::sessions::{WhenDeaf, in_foreground};
 use crate::calls::Caller;
-use crate::held::{Step, keep};
+use crate::held::{Step, hold, keep};
 use crate::waits::{look_again_at, wait_alone, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, Master, control_character as key, local_flag, ring};
 use abi::times::{Milliseconds, Moment};
@@ -232,16 +232,10 @@ fn forget(locked: Locked, thread: &Process) {
 
 // Writing
 
-/// Prints the first `bytes` of the stage, or as many as there is room for. From the first step of a `write` to its last one nobody
-/// else can print.
+/// Prints what is on the stage, or as much as there is room for. `bytes` is all that the call still has. From the first step of a
+/// `write` to its last one nobody else can print.
 #[inline(always)]
-pub fn write(
-    locked: Locked,
-    me: Caller,
-    file: FileId,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
+pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32, Stop> {
     let terminal = file.row().terminal().get();
     let row = terminal.row();
     if row.master().is(Master::Nobody) {
@@ -259,17 +253,15 @@ pub fn write(
         let seen = wait_if_it_may(locked, me, file, row.room_wait())?;
         return Err(Stop::NotYet(seen));
     }
-    let from = me.area().stage().part(0, bytes);
+    let from = me.area().stage().part(0, bytes.min(STAGE_BYTES));
     let mut count = print(locked, row, from);
     let waits = !file.row().flags().get().is_nonblocking();
     if count == 0 && waits {
-        want(locked, row, WRITER_ROOM.min(bytes * 2));
+        want(locked, row, WRITER_ROOM.min(from.len() * 2));
         // The page makes room without the lock. It may have done so before it could see that somebody waits.
         count = print(locked, row, from);
     }
-    keep(locked, me, file, step);
-    let is_over = count == bytes && !step.has_more();
-    if is_over {
+    if count == bytes {
         pass_on(locked, row);
         forget(locked, me.thread);
     } else if !is_mine && (count > 0 || waits) {
@@ -277,6 +269,9 @@ pub fn write(
         locked.set(me.thread.at_terminal(), AtTerminal::Writes);
     }
     if count > 0 {
+        if count < bytes {
+            hold(locked, me, file);
+        }
         show(locked, terminal);
         return Ok(count);
     }

@@ -445,13 +445,6 @@ jobs:
               - "tools/ci-*.ts"
               - ".github/workflows/release.yml"
               - ".github/actions/wafflify-wasm/**"
-              # The kernel's core in Rust has its tests in the same job. They run it inside the TypeScript kernel.
-              - "packages/waffle/kernel/core/**"
-              - "packages/waffle/tests/kernel/core/**"
-              - "packages/waffle/scripts/build-kernel.ts"
-              - "packages/waffle/scripts/kernel-module.ts"
-              - "packages/waffle/tooling/kernel-assets.ts"
-              - "lab/**"
               - "packages/waffle/scripts/build-wafflify.ts"
               - "packages/waffle/tooling/program-tools-package.ts"
               - "packages/waffle/prepare.ts"
@@ -500,7 +493,15 @@ jobs:
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - "packages/waffle/tooling/test-stall/**"
-              - "tools/program-release.ts"
+              # Both switch on the checks of the kernel's lock.
+              - "{bunfig.toml,packages/waffle/bunfig.toml}"
+              - "packages/waffle/package.json"
+              # What the tests' runner and the tools for its programs are made of.
+              - "packages/waffle/browser/net/**"
+              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
+              - "packages/waffle/testing/**"
+              - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
         env:
@@ -1321,6 +1322,23 @@ jobs:
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2
+      - uses: ./.github/actions/ubuntu-main-archive
+        if: needs.artifacts.outputs.browser == 'true'
+      # They also run on Linux, in a system of their own that an ordinary user makes. Ubuntu forbids that by default.
+      - name: Test process number 1 of the kernel
+        if: needs.artifacts.outputs.browser == 'true'
+        working-directory: packages/waffle
+        env:
+          WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          WAFFLE_TEST_ALL: "1"
+        run: |
+          if [ ! -x /usr/bin/bwrap ]; then
+            ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+            sudo apt-get update --error-on=any --no-list-cleanup "${ubuntu[@]}"
+            sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" bubblewrap
+          fi
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bun test tests/kernel/process-one.main.test.ts
       - name: Escalate hung browser closes in the installed engines
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
@@ -1603,20 +1621,39 @@ jobs:
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
       - name: Check that the build refuses a module with data of its own
         run: bun packages/waffle/tests/kernel/core/refused.ts
-      - name: Test the borders of the core, how its calls wait, and a second module on the same tables
+      - name: Test the borders of the core, how its calls wait, and those that an exception cuts off
+        env:
+          LAB_CORE: rust
         run: |
-          LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts
-          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/borders.ts
-          LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts
-          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/thrown.ts
-          LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts
-          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/waiting.ts
+          bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/thrown.ts
+          bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/times.ts
-          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts
+      # Each test leaves in a folder which lines of the core it came to.
+      - name: Test the same on the build with checks, and stop it at each store
+        env:
+          LAB_CORE: rust-checked
+          LAB_REACHED: ${{ runner.temp }}/reached
+        run: |
+          mkdir "$LAB_REACHED"
+          bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/thrown.ts
+          bun packages/waffle/tests/kernel/core/waiting.ts
+          bun packages/waffle/tests/kernel/core/second-module.ts
+          bun packages/waffle/tests/kernel/core/readers.ts
+          bun packages/waffle/tests/kernel/core/hard-tests.ts noted
+          bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
       - name: Try both versions of the core, also stopped at each step
         working-directory: packages/waffle
+        env:
+          LAB_REACHED: ${{ runner.temp }}/reached
         run: bun tests/kernel/run.ts contract,compare bun
+      - name: Name every line of the core that changes the tables and that no test came to
+        env:
+          LAB_CORE: rust-checked
+          LAB_REACHED: ${{ runner.temp }}/reached
+        run: bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # The package's tests in the Core job are the same with the core in TypeScript.
@@ -1625,8 +1662,8 @@ jobs:
         env:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
-          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker --parallel=4
-          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker --parallel=4
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
+          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 

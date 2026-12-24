@@ -1,11 +1,10 @@
 //! Opening both sides of a terminal, and what is left of it when they close.
 use super::notes::show_page;
 use super::sessions::{NOBODY, control, leads, own};
-use crate::calls::{Caller, begin};
+use crate::calls::{Caller, Given, begin};
 use crate::files::{Wanted, device_of, free_file};
 use crate::held::{Step, opened};
 use crate::pipes::{allocate, bind, free};
-use crate::stat::Question;
 use crate::waits::wake_waiters;
 use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
 use abi::{Answer, Numbered, Refusal};
@@ -46,11 +45,11 @@ impl How {
 pub fn open_named(
     outside: &mut Outside,
     me: Caller,
-    question: Question,
+    given: Given,
     wanted: Wanted,
 ) -> Result<Fd, Refusal> {
     lock::with(outside, me.worker, |locked| {
-        let device = device_of(locked.quiet(), question, wanted)?;
+        let device = device_of(locked.quiet(), given.by(me)?, wanted)?;
         let how = How {
             flags: FileFlags::new(wanted.fd_flags, wanted.access, false),
             closes_with_exec: wanted.closes_with_exec(),
