@@ -7,7 +7,8 @@ import {
 import { receiptsOf, vouchForAll } from "../../../../../kernel/page/api/catalog/receipts.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
-import { MAX_PROGRAMS, NONE } from "../../../core.ts"
+import { FOREIGN } from "../../../../../kernel/late/vouched.ts"
+import { NONE } from "../../../core.ts"
 import { bytesOf, endWorlds, failureOf, receiptFor, World } from "./world.ts"
 
 const FIRST = bytesOf("first")
@@ -71,7 +72,7 @@ test("one of the system's own programs needs no number more", async () => {
 })
 test("more programs than the kernel can know fail the start", async () => {
   const receipt = await receiptFor(FIRST)
-  const receipts = Array.from({ length: MAX_PROGRAMS + 1 }, (_, index) => ({
+  const receipts = Array.from({ length: FOREIGN + 1 }, (_, index) => ({
     ...receipt,
     output: { ...receipt.output, sha256: index.toString(16).padStart(64, "0") },
   }))
