@@ -1098,6 +1098,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("it is the same FIFO", other.flock(3, shared), LockErrno.AGAIN)
     f.equal("lock one end of the pipe", program.flock(0, alone), 0)
     f.equal("the other end is the same pipe", other.flock(1, shared), LockErrno.AGAIN)
+    f.equal("another pipe", other.pipe(), 0)
+    f.equal("it has locks of its own", other.flock(4, alone), 0)
+    f.equal("close it", other.close(4) + other.close(5), 0)
 
     f.equal("bytes, where one can't write", program.lock(0, Command.SET, WRITE), Errno.BADF)
     f.equal("bytes", program.lock(1, Command.SET, WRITE), 0)
@@ -1119,6 +1122,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("lock an epoll", program.flock(epoll, alone), 0)
     f.equal("close it", program.close(epoll), 0)
     f.equal("only the FIFO's lock is left", h.world.words[G.Locks], 1)
+    f.equal("its bytes too", program.lock(2, Command.SET, WRITE), 0)
+    f.equal("the other process has them open", other.lock(3, Command.SET, READ), LockErrno.AGAIN)
+    h.world.five.close(2)
+    f.equal("a child still has the open file, so only that lock is left", h.world.words[G.Locks], 1)
     f.isWhole(h)
   },
   "a handler runs while a call waits for bytes"(f) {

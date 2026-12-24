@@ -10,7 +10,7 @@
 use crate::calls::{Caller, begin, is_stored};
 use crate::held::{Step, opened};
 use crate::waits::{wait_in, wake_waiters};
-use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
+use abi::layout::{Errno, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
 use abi::{Numbered, Refusal, Reply, Stop};
 use ground::Cut;
@@ -433,14 +433,11 @@ fn give_up(me: Locked, place: LockPlace, owner: LockOwner, loss: Loss) {
 #[inline(always)]
 fn place_of(row: &File) -> Option<LockPlace> {
     let kind = row.kind().get();
-    let handle = if is_stored(kind) {
-        row.handle().get()
-    } else if kind == Some(FileKind::Fifo) {
-        row.name().get()
-    } else {
+    if !is_stored(kind) {
         return kind.map(|kind| LockPlace::elsewhere(kind, row.target().get()));
-    };
-    handle?.row().inode().get().map(LockPlace::of_store)
+    }
+    let inode = row.handle().get()?.row().inode().get();
+    inode.map(LockPlace::of_store)
 }
 /// A process has closed a descriptor. It loses its ranges on that file, whatever other descriptors it has for it.
 #[inline(always)]
