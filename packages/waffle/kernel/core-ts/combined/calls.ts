@@ -5,6 +5,7 @@
 import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
+import { ofShared } from "../../../store/clock.ts"
 import { writeStat } from "../abi/imports.ts"
 import { BYTES_PER_CALL, type Note, type Seat } from "../abi/placement.ts"
 import {
@@ -22,7 +23,6 @@ import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
 import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
-import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"

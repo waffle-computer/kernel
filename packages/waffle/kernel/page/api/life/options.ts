@@ -1,0 +1,99 @@
+/** What a runtime is told about its life. It is read once and checked before anything starts, so a wrong option leaves nothing to end. */
+import { resolveAmbientTimeZone } from "../../../../core/tz/ambient.ts"
+import { validateExplicitTimeZone } from "../../../../core/tz/lookup.ts"
+import type { PreparedReceipt } from "../../../../core/wasi/prepared-receipt.ts"
+import type { RuntimeOptions } from "../../../../runtime.ts"
+import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
+import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
+import { Busy, type Patience } from "../../disk-messages.ts"
+import { receiptsOf } from "../catalog/receipts.ts"
+
+type FileOptions = NonNullable<RuntimeOptions["filesystem"]>
+type Ownership = NonNullable<RuntimeOptions["workspaceOwnership"]>
+
+/** When a hidden page lets go of its volume. */
+export const Park = Object.freeze({ Auto: "auto", Hidden: "hidden", Never: "never" } as const)
+export type Park = (typeof Park)[keyof typeof Park]
+
+export interface LifePlan extends Patience {
+  /** The volume that keeps the files. Without one they are only in memory. */
+  readonly volume: string | undefined
+  readonly park: Park
+  /** Ends a start that nobody waits for any more. */
+  readonly signal: AbortSignal | undefined
+  /** How long the disk may do nothing at the end. */
+  readonly shutdownTimeoutMs: number
+  /** What `/etc/machine-id` says. A volume keeps the one that it has. */
+  readonly machineId: string | undefined
+  readonly timezone: string
+  /** Programs that the page vouches for although it doesn't install them. */
+  readonly receipts: readonly PreparedReceipt[]
+}
+
+const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
+const NAME = "waffle-workspace"
+/** File systems have names of at most 255 bytes. */
+const LONGEST_NAME = 200
+const HANDOFF_MS = 20_000
+const SHUTDOWN_MS = 10_000
+/** Browsers end a longer timer at once. */
+const LONGEST_MS = 2 ** 31 - 1
+const MACHINE_ID = /^[0-9a-f]{32}$/
+
+export function readLife(options: RuntimeOptions): LifePlan {
+  const files = options.filesystem ?? {}
+  const ownership = options.workspaceOwnership ?? files.workspaceOwnership ?? {}
+  const volume = volumeOf(files)
+  return {
+    volume,
+    ...busyOf(files, ownership),
+    park: ownership.park ?? Park.Auto,
+    signal: ownership.signal,
+    shutdownTimeoutMs: msOf("shutdownTimeoutMs", files.shutdownTimeoutMs, SHUTDOWN_MS),
+    machineId: machineIdOf(files.machineId, volume),
+    timezone: timezoneOf(options.timezone ?? files.timezone),
+    receipts: receiptsOf(options.preparedReceipts),
+  }
+}
+function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {
+  if (storage === Storage.Saved) return fileNameOf(name)
+  if (storage === Storage.Memory) return undefined
+  throw new VfsError(
+    VfsErrorCode.InvalidVfsSettings,
+    String(storage),
+    `Unsupported storage mode "${String(storage)}"; expected "opfs" or "memory"`,
+  )
+}
+/** A volume is a file, whose name goes on with a dot and a random part. So `my` must not begin like the file of `my.app`. */
+function fileNameOf(name: string): string {
+  const file = encodeURIComponent(name).replaceAll(".", "%2E")
+  if (file.length > 0 && file.length <= LONGEST_NAME) return file
+  throw new VfsErrnoError(
+    file.length === 0 ? Errno.EINVAL : Errno.ENAMETOOLONG,
+    `filesystem.name must have 1 to ${LONGEST_NAME} characters, and more than one counts for some`,
+  )
+}
+function busyOf(files: FileOptions, ownership: Ownership): Patience {
+  return {
+    onBusy: ownership.onBusy ?? files.onBusy ?? Busy.Error,
+    reloadGraceMs: msOf("reloadGraceMs", ownership.reloadGraceMs, 0),
+    handoffTimeoutMs: msOf("handoffTimeoutMs", ownership.handoffTimeoutMs, HANDOFF_MS),
+  }
+}
+/** Only a missing option means the usual time. Anything else that is no time fails, so that it can't mean another one. */
+function msOf(name: string, given: unknown, usual: number): number {
+  if (given === undefined) return usual
+  if (typeof given === "number" && given >= 0 && given <= LONGEST_MS) return given
+  throw new VfsErrnoError(
+    Errno.EINVAL,
+    `${name} must be a number of milliseconds from 0 to ${LONGEST_MS}`,
+  )
+}
+function machineIdOf(given: string | undefined, volume: string | undefined): string | undefined {
+  if (given === undefined)
+    return volume === undefined ? crypto.randomUUID().replaceAll("-", "") : undefined
+  if (MACHINE_ID.test(given)) return given
+  throw new TypeError("machineId must be 32 lowercase hexadecimal characters")
+}
+const timezoneOf = (given: string | undefined): string =>
+  given === undefined ? resolveAmbientTimeZone() : validateExplicitTimeZone(given)
