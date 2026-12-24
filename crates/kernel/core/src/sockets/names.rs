@@ -11,6 +11,7 @@ use ground::ids::{SocketId, WorkerId};
 use ground::lock::Locked;
 use ground::packed::Packed;
 use ground::tables::sockets::{Marks, Network, Socket};
+use ground::word::Named;
 
 /// Where the name begins, and where the host does.
 pub const NAME: u32 = 1;
@@ -235,9 +236,11 @@ pub fn at_port(
     if port == 0 {
         return None;
     }
+    // As a number: of an `Option` the compiler makes a second loop, for calls that have none.
+    let own = own.map_or(0, SocketId::word);
     for socket in SocketId::first(SocketId::MOST) {
         let row = socket.row();
-        if row.port().is(port) && purpose.is_about(row, heard, kind) && Some(socket) != own {
+        if row.port().is(port) && purpose.is_about(row, heard, kind) && socket.word() != own {
             return Some(socket);
         }
     }
