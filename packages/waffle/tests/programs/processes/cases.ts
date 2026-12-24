@@ -476,13 +476,12 @@ const starts: readonly Case[] = [
     UNCHANGED,
     "children: ECHILD",
   ),
-  {
-    // Only a page has `/etc/hosts`. The kernel alone, as in Bun, doesn't make it.
-    name: "a spawn opens devices and files of the system",
-    script: "actions usual",
-    out: lines("5 has text: 1", "the usual files: ok"),
-    threads: true,
-  },
+  scene(
+    "a spawn opens devices and files of the system",
+    "actions usual",
+    "5 has text: 1",
+    "the usual files: ok",
+  ),
   scene(
     "a spawn fails when one of its files can't be opened",
     "actions errors",
