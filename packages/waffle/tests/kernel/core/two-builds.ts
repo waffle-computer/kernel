@@ -1,119 +1,19 @@
 /**
- * What a change of the core's Rust costs: the calls that programs make most, each timed in two builds by turns. The builds are
- * directories as `build-kernel.ts` makes them, for the same tables.
+ * What a change of the core's Rust costs: the calls of `costs.ts`, each timed in two builds by turns. The builds are directories
+ * as `build-kernel.ts` makes them, for the same tables. `typescript` in the place of one is the core in TypeScript.
+ * `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its own. This file, `costs.ts` and `caller.ts` have
+ * to be the same there. It runs in Bun. The suite `costs` compares both versions of the core in browsers.
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
-import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
-import type { BytesOf } from "../../../kernel/core/load.ts"
-import { makeWorld, stopClock, WORKER } from "../world.ts"
 import { Core } from "./builds.ts"
-import { childOf, thread } from "./findings.ts"
-import { BUFFER, Program } from "./program.ts"
-import { chooseCore } from "./version.ts"
+import { type Times, timesOf } from "./costs.ts"
 
-const KIB = 1024
-const FILE_BYTES = 256 * KIB
-const CACHE_PAGES = 1024
-/** One round of one thing. Long enough for the clock of every engine. */
-const ROUND_MS = 10
-const AT_ONCE = 32
-const DEEP = "/open/one/two/three/four"
-const BLOCK = 0
-
-type Once = () => void
-const must = (what: string, got: number | undefined): void => {
-  if (got === undefined || got < 0) throw new Error(`${what}: ${String(got)}`)
-}
-const mustBeDone = (what: string, got: number | undefined): void => {
-  if (got !== 0) throw new Error(`${what}: ${String(got)}`)
-}
-/** Everything that is timed, by its name. */
-function thingsOf(): Readonly<Record<string, Once>> {
-  const h = new Hand(false).with(makeWorld(false, CACHE_PAGES))
-  const { files, five, kernel } = h.world
-  files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), 0o666)
-  files.makeDirs(DEEP)
-  files.putNow(`${DEEP}/file`, new Uint8Array(1), 0o666)
-  const program = new Program(h)
-  mustBeDone("pipe", program.pipe())
-  // Before the file is open, because one that a child has too is read in another way.
-  const threads = new Program(h)
-  threads.by = childOf(h, h.task, WORKER)
-  thread(h, threads.by, true)
-  threads.by.threaded = true
-  const file = h.open("/open/file")
-  let at = 0
-  const readFile = (size: number): Once => {
-    return () => {
-      if (at + size > FILE_BYTES) {
-        mustBeDone("seek", program.seekTo(file, 0))
-        at = 0
-      }
-      program.list([BUFFER, size])
-      mustBeDone("read", program.read(file))
-      at += size
-    }
-  }
-  const throughPipe = (size: number, by = program): Once => {
-    return () => {
-      by.list([BUFFER, size])
-      mustBeDone("write", by.write(1))
-      mustBeDone("read", by.read(0))
-    }
-  }
-  const core = kernel.core as unknown as RustCore
-  const { slot } = h.task
-  return {
-    stat: () => must("stat", h.stat("/open/file")),
-    "stat, five names": () => must("stat", h.stat(`${DEEP}/file`)),
-    "open and close": () => mustBeDone("close", five.close(h.open("/open/file"))),
-    "dup and close": () => mustBeDone("close", five.close(five.dup(file, 20, 0))),
-    "signal mask": () => must("mask", Number(h.mask(BLOCK, 1n << BigInt(Signal.URG)))),
-    "read 64 bytes of a file": readFile(64),
-    "read 4 KiB of a file": readFile(4 * KIB),
-    "pipe, 1 byte there and back": throughPipe(1),
-    "pipe, 4 KiB there and back": throughPipe(4 * KIB),
-    "pipe, 8 KiB there and back": throughPipe(8 * KIB),
-    "pipe, 8 KiB with two threads": throughPipe(8 * KIB, threads),
-    "fork, exit and wait": () => {
-      const child = core.fork(slot)
-      must("fork", child)
-      if (!core.end(child!, 0)) throw new Error("the end is not made in Rust")
-      mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))
-    },
-  }
-}
-/** Nanoseconds for each time. */
-function timed(once: Once): number {
-  let times = 0
-  const start = performance.now()
-  let now = start
-  while (now - start < ROUND_MS) {
-    for (let i = 0; i < AT_ONCE; i++) once()
-    times += AT_ONCE
-    now = performance.now()
-  }
-  return ((now - start) * 1e6) / times
-}
 const median = (all: readonly number[]): number => all.toSorted((a, b) => a - b)[all.length >> 1]!
-
-/** What one build takes, in nanoseconds, by the name of the thing: its fastest round, because other work of the machine only adds. */
-async function timesOf(bytesOf: BytesOf, rounds: number): Promise<Times> {
-  stopClock()
-  await chooseCore(Core.RUST, bytesOf)
-  const things = Object.entries(thingsOf())
-  const seen = new Map(things.map(([name]) => [name, [] as number[]]))
-  for (let round = 0; round < rounds; round++)
-    for (const [name, once] of things) seen.get(name)!.push(timed(once))
-  return Object.fromEntries(Array.from(seen, ([name, all]) => [name, Math.min(...all)]))
-}
-type Times = Readonly<Record<string, number>>
-const ROUNDS = 15
 /** Whoever comes second in a process finds code that the first one has shaped, and is up to a quarter slower. So each gets its own. */
-async function inItsOwnProcess(directory: string): Promise<Times> {
-  const child = Bun.spawn([process.execPath, import.meta.path, ONE, directory], {
+async function inItsOwnProcess(build: string): Promise<Times> {
+  const [directory = "", checkout] = build.split("@")
+  const script = checkout ? `${checkout}/${SCRIPT}` : import.meta.path
+  const child = Bun.spawn([process.execPath, script, ONE, directory], {
     stderr: "inherit",
   })
   const said = await new Response(child.stdout).text()
@@ -121,6 +21,7 @@ async function inItsOwnProcess(directory: string): Promise<Times> {
   return JSON.parse(said) as Times
 }
 const ONE = "--one"
+const SCRIPT = "packages/waffle/tests/kernel/core/two-builds.ts"
 const quarter = (all: readonly number[], of: number): number =>
   all.toSorted((a, b) => a - b)[Math.floor((all.length * of) / 4)]!
 
@@ -138,7 +39,7 @@ async function twoBuilds(before: string, after: string, pairs: number): Promise<
   }
   const lines = Object.keys(all[0]![0]).map((name) => {
     const ratios = all.map(([old, now]) => now[name]! / old[name]!)
-    const times = [0, 1].map((side) => median(all.map((pair) => pair[side]![name]!)).toFixed(0))
+    const times = [0, 1].map((side) => median(all.map((pair) => pair[side]![name]!)).toFixed(1))
     const [low, middle, high] = [1, 2, 3].map((of) => quarter(ratios, of).toFixed(3))
     return `| ${name} | ${times.join(" | ")} | ${middle} | ${low} to ${high} |`
   })
@@ -152,7 +53,8 @@ async function twoBuilds(before: string, after: string, pairs: number): Promise<
 const [first, second, third = "20"] = process.argv.slice(2)
 if (!first || !second) throw new Error("two directories, please: BEFORE AFTER [PAIRS]")
 if (first === ONE) {
-  const times = await timesOf(async (path) => Bun.file(`${second}/${path}`).bytes(), ROUNDS)
+  const core = second === Core.TYPESCRIPT ? second : Core.RUST
+  const times = await timesOf(core, async (path) => Bun.file(`${second}/${path}`).bytes())
   console.log(JSON.stringify(times))
 } else console.log(await twoBuilds(first, second, Number(third)))
 process.exit(0)
