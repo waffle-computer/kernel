@@ -33,13 +33,11 @@ export const KEPT = {
   WORDS: 40,
 } as const
 const KEPT_BYTES = KEPT.WORDS * 4
-/** Processes to wake once the lock is given back, a bit each, and a word for whoever waits for the end of the system. */
+/** Processes to wake once the lock is given back, a bit each, and a word for whoever else waits, see `beside` in `ground/src/lock.rs`. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
-const WAKES_SYSTEM = WAKES + MASK_WORDS * 4
-/** The same for whoever draws the terminals. */
-const WAKES_SCREEN = WAKES_SYSTEM + 4
+const WAKES_BESIDE = WAKES + MASK_WORDS * 4
 /** Whether any of these is there. */
-const ANY_WAKES = WAKES_SCREEN + 4
+const ANY_WAKES = WAKES_BESIDE + 4
 /** Where the last step of a read left the position of its file, eight bytes. */
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
@@ -71,8 +69,7 @@ export const AREA = {
   STAGE: PATHS,
   STAGE_BYTES,
   WAKES,
-  WAKES_SYSTEM,
-  WAKES_SCREEN,
+  WAKES_BESIDE,
   ANY_WAKES,
   POSITION,
   TEXT_END,

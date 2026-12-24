@@ -13,7 +13,7 @@ use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::store::head;
 use crate::undo::{Notes, settle, undo, undo_with_readers};
-use crate::word::{Count, Named, Unnoted, Word};
+use crate::word::{Count, Named, Own, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 
@@ -332,15 +332,18 @@ impl<'held> Locked<'held> {
     /// The same for whoever waits until the system is over, or somebody leaves.
     #[inline(always)]
     pub fn wake_system(self) {
-        let area = self.worker.area();
-        area.wakes_system().put(true);
-        area.has_wakes().put(true);
+        self.wake_beside(beside::SYSTEM);
     }
     /// The same for whoever draws the terminals.
     #[inline(always)]
     pub fn wake_screen(self) {
+        self.wake_beside(beside::SCREEN);
+    }
+    #[inline(always)]
+    fn wake_beside(self, who: u32) {
         let area = self.worker.area();
-        area.wakes_screen().put(true);
+        let word = area.wakes_beside();
+        word.put(word.get() | who);
         area.has_wakes().put(true);
     }
 }
@@ -356,6 +359,11 @@ pub fn bit_of(slot: Slot) -> u32 {
 
 // Waking
 
+/// Who waits for something else than its own wake word, a bit each.
+mod beside {
+    pub const SYSTEM: u32 = 1;
+    pub const SCREEN: u32 = 2;
+}
 /// The lock is free. Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of
 /// some, and a full stack may cut that short: then the marks are still there, and the next call that gives the lock back makes up
 /// for it. To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
@@ -370,19 +378,24 @@ fn wake_all(worker: WorkerId) {
             word.put(word.get() & !1u32.wrapping_shl(bit));
         }
     }
-    if area.wakes_system().get() {
-        global::over_wake().wake();
-        area.wakes_system().put(false);
-    }
-    if area.wakes_screen().get() {
-        global::screen_wake().wake();
-        area.wakes_screen().put(false);
+    if !area.wakes_beside().is(0) {
+        wake_beside(area.wakes_beside());
     }
     if area.has_waited().get() {
         count_turn();
         area.has_waited().put(false);
     }
     area.has_wakes().put(false);
+}
+#[inline(never)]
+fn wake_beside(waiting: &Own<u32>) {
+    if waiting.get() & beside::SYSTEM != 0 {
+        global::over_wake().wake();
+    }
+    if waiting.get() & beside::SCREEN != 0 {
+        global::screen_wake().wake();
+    }
+    waiting.put(0);
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
 #[inline(always)]
