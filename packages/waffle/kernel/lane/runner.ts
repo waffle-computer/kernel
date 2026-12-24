@@ -63,7 +63,7 @@ function takeAway(owner: object, names: readonly string[]): void {
 async function run(
   caller: Caller,
   guest: Guest,
-  { name, module, adapter: url, argv, environ }: RunnerStart,
+  { name, module, outside, adapter: url, argv, environ }: RunnerStart,
 ): Promise<void> {
   try {
     const adapter = (await adapterOf(name, url))?.(guest, caller)
@@ -76,7 +76,8 @@ async function run(
       adapter?.imports,
     )
     closeRealm()
-    const instance = new WebAssembly.Instance(module, imports)
+    const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
+    const instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
     const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
       instance.exports as unknown as Exports
     guest.bind(memory)

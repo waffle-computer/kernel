@@ -8,7 +8,7 @@
 import { sharedNow } from "../../../store/clock.ts"
 import { COMMAND_BASE, COMMAND_WORDS, NONE } from "../combined/kernel/layout.ts"
 
-enum C {
+export enum C {
   Seq = 0,
   /** Milliseconds since 1970, a double. */
   Started = 2,
