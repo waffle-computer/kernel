@@ -41,7 +41,8 @@ const [BOTH, BOTH_NOW] = [
   SetTime.ATIME | SetTime.MTIME,
   SetTime.ATIME_NOW | SetTime.MTIME_NOW,
 ] as const
-const [EARLY, LATE] = [1_234_567_890_123, 9_876_543_210_987] as const
+/** In nanoseconds. The first is before 1970, which is a time like any other. */
+const [EARLY, LATE] = [-1_234_567_890_123, 9_876_543_210_987] as const
 const times = (p: Program, path: string, which: number, flags: number = FOLLOW): Answer =>
   p.call("path_filestat_set_times", CWD, flags, path, EARLY, LATE, which)
 const ftimes = (p: Program, fd: number, which: number): Answer =>
