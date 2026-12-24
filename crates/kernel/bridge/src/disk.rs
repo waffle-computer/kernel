@@ -20,9 +20,10 @@ mod kernel {
 pub fn bring(asked: u32) -> Result<(), Failure> {
     Failure::from_wait(errno_of_bringing(asked))
 }
-/// Not inlined, because nearly every call can come here and hardly any does. A `Result` would need a stack here.
+/// The same as an errno, or 0. Not inlined, because nearly every call can come here and hardly any does. A `Result` would need a
+/// stack here.
 #[inline(never)]
-fn errno_of_bringing(asked: u32) -> i32 {
+pub fn errno_of_bringing(asked: u32) -> i32 {
     match kernel::ask_disk(caller(), asked).result() {
         Ok(what) => errno_of_waiting(what),
         Err(RefusalOf::Errno(failure)) => failure.number(),

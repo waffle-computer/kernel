@@ -72,10 +72,10 @@ export const CALLS = [
   "signal_pending",
   "thread-spawn",
   "sigtimedwait",
-  "chdir",
-  "fchdir",
   "claim_signal",
   "prlimit",
+  "chdir",
+  "fchdir",
   "getcwd",
 ] as const
 export interface Counted {

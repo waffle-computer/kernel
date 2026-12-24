@@ -58,8 +58,6 @@ mod state {
     pub const IS_FOR_CHILD: u32 = 1 << 11;
     /// The kernel has told a limit, which is in `until` since then.
     pub const IS_LIMITED: u32 = 1 << 12;
-    /// No handler ends it, until something says `ENDS`.
-    pub const GOES_ON: u32 = 1 << 13;
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
@@ -72,13 +70,13 @@ impl Drop for Tries {
     }
 }
 impl Tries {
+    /// Only what the call says once it has waited can let it go on after every handler, see [`go_on`].
     #[inline(always)]
     pub fn new(handled: Handled) -> Tries {
         Tries {
             state: match handled {
                 Handled::Ends => state::ENDS,
-                Handled::GoesOn => state::GOES_ON,
-                Handled::Restarts => 0,
+                Handled::Restarts | Handled::GoesOn => 0,
             },
             until: f64::INFINITY,
             paid: 0,
@@ -119,7 +117,7 @@ impl Tries {
         self.state |= step::LATER;
         if turns::is_used_up_by(bytes - self.paid) {
             self.paid = bytes;
-            turns::give_way();
+            give_way();
         }
     }
     /// The call has moved so many bytes in all, and doesn't move more here.
@@ -185,6 +183,12 @@ impl Tries {
 
 // Not inlined, because every call that can wait has all of the above in it.
 
+/// Between two steps of a call.
+#[inline(never)]
+fn give_way() {
+    turns::give_way();
+}
+
 /// Whether a call that waits until then is late by now, in the bits of `layout::step`. Time goes by while a call waits, so it asks
 /// after that, and not before every try.
 #[inline(never)]
@@ -241,16 +245,15 @@ const AGAIN: i32 = 0;
 /// A try was not the end of its call. Waits until the next one may be. Once for all calls that can wait.
 #[inline(never)]
 fn go_on(state: u32, until: f64, reply: Reply) -> Next {
-    let handled = match state & (state::ENDS | state::GOES_ON) {
+    let ends = match state & state::ENDS {
         0 => Handled::Restarts,
-        state::GOES_ON => Handled::GoesOn,
         _ => Handled::Ends,
     };
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
-        Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, handled),
-        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, handled),
-        Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, handled),
+        Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, ends),
+        Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, ends),
+        Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, ends),
         Err(StopOf::LimitedOnce(seen)) => {
             let state = state | state::IS_LIMITED | state::ENDS;
             wait(state, until, until, seen, Handled::Ends)
@@ -268,12 +271,9 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         }
         Err(StopOf::Refused(RefusalOf::Needs)) => {
             // The thread has kept the open file for that.
-            let state = state | step::AGAIN | state::FILE;
-            let brought = disk::bring(state / state::ONE_LOAD);
-            Next::new(
-                state + state::ONE_LOAD,
-                brought.map_or_else(Failure::number, |()| AGAIN),
-            )
+            let asked = state / state::ONE_LOAD;
+            let state = (state | step::AGAIN | state::FILE) + state::ONE_LOAD;
+            Next::new(state, disk::errno_of_bringing(asked))
         }
         Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
             Next::new(state, answer::NOT_HERE)

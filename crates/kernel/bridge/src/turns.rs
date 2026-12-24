@@ -204,10 +204,10 @@ pub enum Call {
     Pending = 61,
     SpawnThread = 62,
     TakeSignal = 63,
-    GoTo = 64,
-    GoToOpen = 65,
-    ClaimSignal = 66,
-    Limit = 67,
+    ClaimSignal = 64,
+    Limit = 65,
+    GoTo = 66,
+    GoToOpen = 67,
     WorkingDirectory = 68,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
