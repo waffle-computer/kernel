@@ -425,7 +425,10 @@ fn move_name(
         if to != from {
             touch_directory(edit, to, times);
         }
-        Ok(over.is_some_and(|(_, old)| lose_name(edit, to, old, times) && reap_step(edit, ms)))
+        let Some((_, old)) = over else {
+            return Ok(false);
+        };
+        Ok(lose_name(edit, to, old, times) && reap_step(edit, ms))
     })
 }
 /// Whether a directory is another one, or somewhere below it.
