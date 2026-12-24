@@ -341,29 +341,37 @@ const WITH_THREADS: Readonly<Record<string, readonly number[]>> = {
   "moves much at once": constant(0).concat(constant(1), constant(4 * STEP), FILL),
   "calls a function with many locals": times(1000, call(LAST)),
 }
+/** An instance of a program with threads, on a memory of its own. `pause` is what it calls while it works long. */
+function instanceOf(source: Uint8Array<ArrayBuffer>, pause: () => number): Exports & Tables {
+  const { bytes } = admitted(source, rewriteInterruptsOwned, false)
+  const module = new WebAssembly.Module(bytes)
+  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+  for (const { module: from, name } of WebAssembly.Module.imports(module))
+    (imports[from] ??= {})[name] = () => 0
+  imports.env!.memory = new WebAssembly.Memory({
+    initial: THREAD_PAGES,
+    maximum: THREAD_PAGES,
+    shared: true,
+  })
+  const exports = new WebAssembly.Instance(module, imports).exports as unknown as Exports & Tables
+  exports.__waffle_size_calls!.set(SizeCall.PAUSE, asked(pause))
+  return exports
+}
 for (const [what, main] of Object.entries(WITH_THREADS))
   test(`the kernel is asked when a program with threads ${what}`, () => {
-    const source = threaded({ main, thread: [], more: [withLocals(MOST_LOCALS)] })
-    const { bytes } = admitted(source, rewriteInterruptsOwned, false)
-    const module = new WebAssembly.Module(bytes)
-    const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
-    for (const { module: from, name } of WebAssembly.Module.imports(module))
-      (imports[from] ??= {})[name] = () => 0
-    imports.env!.memory = new WebAssembly.Memory({
-      initial: THREAD_PAGES,
-      maximum: THREAD_PAGES,
-      shared: true,
-    })
-    const { _start, __waffle_size_calls } = new WebAssembly.Instance(module, imports)
-      .exports as unknown as Exports
     let pauses = 0
-    __waffle_size_calls!.set(
-      SizeCall.PAUSE,
-      asked(() => pauses++),
-    )
+    const source = threaded({ main, thread: [], more: [withLocals(MOST_LOCALS)] })
+    const { _start } = instanceOf(source, () => pauses++)
     _start()
     expect(pauses).toBeGreaterThanOrEqual(4)
   })
+test("the entries of a table have the same limit in a program with threads", () => {
+  const source = threaded({ main: [], thread: [], table: 1000, more: [growing(0)] })
+  const { grow0: grow } = instanceOf(source, () => 0)
+  const left = MOST_ENTRIES - 1000 - EMPTY_TABLE
+  expect(grow(left + 1)).toBe(-1)
+  expect(grow(left)).toBe(1000)
+})
 
 /** `turns` turns of a loop. The second local is not 0. */
 const loops = (turns: number, code: readonly number[]): Shape => ({
