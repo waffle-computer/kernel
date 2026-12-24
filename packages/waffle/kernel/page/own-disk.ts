@@ -1,6 +1,6 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, letGo } from "../../store/disk/disk-hold.ts"
+import { fileState, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
@@ -10,6 +10,7 @@ import type { DiskTrouble, FromDisk, OwnDiskSetup, TellStage } from "./disk-mess
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
+const NO_ERROR = 0
 
 export interface DiskHooks {
   readonly source: WorkerSource
@@ -77,28 +78,40 @@ export class OwnDisk {
 
   /**
    * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
-   * whether all is saved: a file that takes long only to close has its last save behind it. A page that had given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash.
+   * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
+   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and what the disk refused before
+   * is not saved.
    */
   async close(w: Int32Array, limitMs: number): Promise<boolean> {
-    if (isAway(w)) return true
+    const wasClosed = hadLastSave(w)
+    // The file closes also when the disk has refused its last save.
+    const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
+    await this.whileIn(w, isComingBack, limitMs)
+    if (wasClosed && !isOpen(w)) return wasSaved
     letGo(w)
+    await this.whileIn(w, isOpen, limitMs)
+    return isAllSaved(w)
+  }
+  private async whileIn(
+    w: Int32Array,
+    isSo: (w: Int32Array) => boolean,
+    limitMs: number,
+  ): Promise<void> {
     const started = performance.now()
-    while (isOpen(w) && !this.trouble) {
+    while (isSo(w) && !this.trouble) {
       const left = Math.max(started, this.movedAt) + limitMs - performance.now()
-      if (left <= 0) break
+      if (left <= 0) return
       await fileChange(w, Math.min(left, LOOK_MS))
     }
-    return hadLastSave(w) && isSaved(w)
   }
 }
+/** The disk Worker has done its last save, and nothing was refused or came later. */
+export const isAllSaved = (w: Int32Array): boolean => hadLastSave(w) && isSaved(w)
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */
 const hadLastSave = (w: Int32Array): boolean =>
   fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
-/** The page has given its file to others for a while. */
-export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED
 
 async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)

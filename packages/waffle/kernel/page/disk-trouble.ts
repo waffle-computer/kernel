@@ -1,4 +1,4 @@
-/** What went wrong with a volume, in main's words: the disk Worker says it with a code, and the page throws an error with that code. */
+/** What went wrong with a volume: the disk Worker says it with a code, and the page throws an error with that code. */
 import { SiteCleared } from "../../store/disk/disk-file.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"

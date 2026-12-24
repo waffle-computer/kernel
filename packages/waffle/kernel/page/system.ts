@@ -1,8 +1,5 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
-import { fileState } from "../../store/disk/disk-hold.ts"
 import {
-  isSaved,
-  FileState,
   Head,
   SharedStore,
   auditFiles,
@@ -32,7 +29,7 @@ import { reasonOf, sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
+import { isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { fetchBytes, fetchJson } from "./runtime-files.ts"
 import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
@@ -236,10 +233,10 @@ export class System {
     )
     const at = kernelLayout(options)
     const memory = counted?.makeTables(at) ?? newMemory(at)
-    counted?.add(image.bytes.byteLength)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
     let system: System | undefined
     try {
+      counted?.add(image.bytes.byteLength)
       await unlessAborted(pageLock.held, signal)
       const bell = options.host?.lanes?.length
         ? { worker: LANES, words: new Int32Array(makeBell()) }
@@ -667,7 +664,7 @@ export class System {
     const { files, own } = this
     const { volume, saveLimitMs = SAVE_LIMIT_MS } = this.options
     if (!volume) return true
-    if (!own) return fileState(files.w) === FileState.CLOSED && isSaved(files.w)
+    if (!own) return isAllSaved(files.w)
     await this.finishReaping()
     return own.close(files.w, saveLimitMs)
   }

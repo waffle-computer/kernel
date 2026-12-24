@@ -74,7 +74,7 @@ export async function takeVolume(
 
 /**
  * Who has the volume now may keep it for as long as a person looks at it. This page's programs would stand still all that time,
- * so the volume is lost for them, as on today's kernel.
+ * so the volume is lost for them.
  */
 export async function takeAgain(name: string): Promise<GiveBack> {
   try {

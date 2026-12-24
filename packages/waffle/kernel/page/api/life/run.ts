@@ -10,6 +10,7 @@ import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-sta
 import { CountedMemory } from "../../counted-memory.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { Ending } from "../../own/ending.ts"
+import { LastCalls } from "../../own/last-calls.ts"
 import { Notices } from "../../own/notices.ts"
 import { PageProcess } from "../../own/process.ts"
 import { PageStore } from "../../own/store.ts"
@@ -39,6 +40,8 @@ export function live(
   around: Surroundings,
 ): { readonly page: Page; readonly api: LifeApi } {
   const { view, leavePage } = around
+  // First, because a wrong declaration of the memory throws, and nobody would end the others.
+  const memory = new CountedMemory(openLedger(options))
   const ending = new Ending()
   // Files in memory are of no use to anybody else.
   const parking = view && plan.volume !== undefined ? new Parking(view, plan.park) : undefined
@@ -47,7 +50,8 @@ export function live(
     plan,
     ownership: new Ownership(),
     tellStage: stagesOf(options, ending.signal),
-    memory: new CountedMemory(openLedger(options)),
+    memory,
+    ending: ending.signal,
     signal: waited.signal,
   }
   const started = begin(options, around, life, parking).finally(waited.leave)
@@ -85,13 +89,15 @@ async function begin(
   }
 }
 /** The page becomes a process of the system. */
-async function furnished(machine: Machine, { signal }: Life): Promise<Started> {
-  const { kernel, files, image, prepare } = machine
+async function furnished(machine: Machine, life: Life): Promise<Started> {
+  const { kernel, files, image } = machine
+  const { plan, ending, signal } = life
   const notices = new Notices(kernel.words)
   try {
-    const opening = PageProcess.open(kernel, files, image, notices, prepare)
+    const opening = PageProcess.open(kernel, files, image, notices, life)
     const process = await unlessAborted(opening, signal)
-    return { ...machine, notices, process, store: new PageStore(files) }
+    const lastCalls = new LastCalls(files.w, ending, plan.shutdownTimeoutMs)
+    return { ...machine, notices, process, store: new PageStore(files, lastCalls) }
   } catch (error) {
     notices.stop()
     await machine.stop()

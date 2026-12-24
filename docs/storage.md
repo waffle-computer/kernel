@@ -399,8 +399,9 @@ saying the page was hidden while the filesystem was opening.
 Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
 `ECANCELED`, and the workspace keeps what the park committed. Writes the kernel applied in memory
 while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
-The same holds when disposal begins during a reattach: the runtime stays parked, and
-`onOwnershipLost` does not fire, whatever the reattach finds.
+When disposal begins during a reattach, it waits until the storage is back, which takes a moment, and
+saves what was written since. If another owner has written to the workspace meanwhile, the storage
+does not come back, and the runtime ends as a parked one does.
 
 ## Workspace presence
 

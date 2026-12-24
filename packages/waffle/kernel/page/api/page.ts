@@ -5,7 +5,7 @@ import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Notices } from "../own/notices.ts"
-import type { PageProcess, Prepare } from "../own/process.ts"
+import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
 import type { LifePlan } from "./life/options.ts"
 import type { Ownership } from "./life/ownership.ts"
@@ -17,7 +17,6 @@ export interface Machine {
   readonly files: Files
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
-  readonly prepare: Prepare
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
@@ -27,6 +26,8 @@ export interface Life {
   readonly ownership: Ownership
   readonly tellStage: TellStage
   readonly memory: CountedMemory
+  /** Aborted as soon as the end begins. */
+  readonly ending: AbortSignal
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
 }
