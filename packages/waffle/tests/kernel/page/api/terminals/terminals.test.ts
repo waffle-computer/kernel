@@ -301,9 +301,10 @@ test("after the source of the input has failed, no callback hears of more output
   })
 })
 test.each([
-  ["lines", Lflag.ICANON],
-  ["single keys", 0],
-])("what was typed comes before the end of an input that is over, in %s", async (_, mode) => {
+  ["lines", Lflag.ICANON, "typed\r\n"],
+  // A newline has no meaning there, so its echo is that of a control character.
+  ["single keys", 0, "typed^J"],
+])("what was typed comes before the end of an input that is over, in %s", async (_, mode, echo) => {
   const reads: Play = async (side) => {
     const [first, second] = [await side.read(), await side.read()]
     return decoder.decode(first) === "typed\n" && second.length === 0 ? 0 : 1
@@ -318,7 +319,7 @@ test.each([
     const others = terminals.get(0, flags) & ~Lflag.ICANON
     worker.update(() => terminals.put(0, flags, others | mode))
     type(terminal, "typed\n")
-    await screen.until("typed\r\n")
+    await screen.until(echo)
     worker.update(() => terminals.put(0, TerminalRow.InputOver, 1))
     const { exit } = await runtime.run("/bin/reads", [], { terminal })
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
