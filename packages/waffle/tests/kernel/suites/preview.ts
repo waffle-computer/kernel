@@ -6,10 +6,10 @@ import { connect } from "node:net"
 import { join } from "node:path"
 import type { Frame } from "playwright"
 import { untilObserved } from "../../../testing/page-wait.ts"
-import { PreviewHost } from "../preview/host.ts"
+import { HostName, PreviewHost } from "../preview/host.ts"
 import type { ProductPage } from "../preview/page.ts"
 import { guestOf } from "../runner/guests.ts"
-import { When } from "../runner/names.ts"
+import { Engine, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { Site } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
@@ -21,6 +21,13 @@ const FIRST = "first"
 const HANG_MS = 60_000
 /** What strange code gets of ours. */
 const NOTHING = "nothing"
+const SOMETHING = "something"
+/**
+ * Firefox shows a page of another site in ours too. But Playwright can't look into one there when our page is isolated, and
+ * then no page of that tab loads any more.
+ */
+const nameIn = (engine: Engine): HostName =>
+  engine === Engine.Firefox ? HostName.SameSite : HostName.OtherSite
 
 type Op = {
   [Name in keyof ProductPage]: ProductPage[Name] extends (...args: never[]) => unknown
@@ -46,6 +53,7 @@ const unlike = (got: unknown, right: unknown): string | undefined =>
 interface Shown {
   readonly tab: TestPage
   readonly host: PreviewHost
+  readonly name: HostName
   /** The page inside. */
   readonly frame: Frame
 }
@@ -114,11 +122,14 @@ const CASES: readonly Case[] = [
 ]
 
 /** Everything that ours has, tried from the page inside. */
-async function strange({ tab, host, frame }: Shown): Promise<string | undefined> {
+async function strange({ tab, host, name, frame }: Shown): Promise<string | undefined> {
   await ask(tab, "keep")
   const { origin } = new URL(tab.url)
   const got = await frame.evaluate(tryAll, { origin, control: [host.address, host.guessed] })
-  const right = Object.fromEntries(Object.keys(got).map((what) => [what, NOTHING]))
+  const nothing = Object.fromEntries(Object.keys(got).map((what) => [what, NOTHING]))
+  // Cookies don't know ports. That is why a product needs another site.
+  const cookies = name === HostName.SameSite ? SOMETHING : NOTHING
+  const right = { ...nothing, cookies }
   const heard = await ask(tab, "heard")
   // A message is what a page may send to the one around it, if that listens.
   return unlike([got, heard, tab.page.url()], [right, ["message: hello"], tab.url])
@@ -241,15 +252,19 @@ async function preview(run: TestRun): Promise<void> {
   if (chosen.length === 0) return
   const tab = await TestPage.open(run, Site.Preview, { ready: READY })
   for (const { name, work } of chosen) {
-    await run.test(name, () => inShown(tab, work), {
+    await run.test(name, () => inShown(tab, nameIn(run.plan.engine), work), {
       limitMs: HANG_MS,
       recover: () => tab.reload(),
     })
     await tab.reload()
   }
 }
-async function inShown(tab: TestPage, work: Case["work"]): Promise<string | undefined> {
-  const host = await PreviewHost.open(new URL(tab.url).origin)
+async function inShown(
+  tab: TestPage,
+  name: HostName,
+  work: Case["work"],
+): Promise<string | undefined> {
+  const host = await PreviewHost.open(new URL(tab.url).origin, name)
   try {
     await ask(tab, "start", PORT, FIRST)
     await ask(tab, "show", PORT, host.address, host.origin)
@@ -258,7 +273,7 @@ async function inShown(tab: TestPage, work: Case["work"]): Promise<string | unde
     await untilObserved(async () => inside() !== undefined, "the page inside")
     const frame = inside()!
     await shows(frame, FIRST)
-    const problem = await work({ tab, host, frame })
+    const problem = await work({ tab, host, name, frame })
     await ask(tab, "stop")
     return problem
   } finally {
