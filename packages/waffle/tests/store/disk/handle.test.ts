@@ -1601,29 +1601,35 @@ test.each(MEANINGS)(
   },
 )
 
+/** The page says that everything was cleared, and hears what was asked and done until then. */
+const learnsLater = (file: CountingFile, w: Int32Array): Promise<readonly unknown[]> =>
+  new Promise((resolve) => {
+    setTimeout(() => {
+      resolve([file.asked, w[Head.SYNC_DONE]])
+      tellSite(w, SiteState.CLEARED)
+    }, PAGE_LOOKS_MS)
+  })
 test("while a save takes long, a sign of a clear comes: nobody asks for the file any more, and the sync is not done", async () => {
   const file = new CountingFile(new MemoryFile())
+  let before: unknown
+  // The program would go on at once. Here it can look only once the disk has ended, and then hears of that instead.
+  let whileUnsure: Promise<unknown> | undefined
   const how = await run(file, function* (system) {
     const { store, w } = system
     put(store, "/a", 1)
     yield* sync(system)
-    const before = [file.asked, w[Head.SYNC_DONE]]
-    // The program would go on at once. Here it can look only once the disk has ended, and then hears of that instead.
-    let whileUnsure: unknown
+    before = [file.asked, w[Head.SYNC_DONE]]
     spyOn(file, "flush").mockImplementationOnce(() => {
       tellSite(w, SiteState.UNSURE)
       // By then the last answer about the file is too old for a sync.
       Bun.sleepSync(1001)
-      setTimeout(() => {
-        whileUnsure = [file.asked, w[Head.SYNC_DONE]]
-        tellSite(w, SiteState.CLEARED)
-      }, PAGE_LOOKS_MS)
+      whileUnsure = learnsLater(file, w)
     })
     put(store, "/a", 2)
     yield* sync(system, -Errno.IO)
-    expect(whileUnsure).toEqual(before)
   })
   expect(how).toContain("cleared")
+  expect(await whileUnsure).toEqual(before)
 })
 
 test("a sign of a clear also ends the syncs that were done while the page had no time", async () => {
