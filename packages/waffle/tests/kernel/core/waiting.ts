@@ -69,6 +69,47 @@ function onFirstWait(program: Program, act: () => void): () => number {
   return () => waits
 }
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
+/**
+ * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
+ * `act`. Any other sleep throws.
+ */
+function handlesEarly(
+  h: Hand,
+  program: Program,
+  naps: boolean,
+  act: () => void,
+  answer = RAN_AND_RESTARTS,
+): () => number {
+  let isNapping = false
+  const handled = handles(h, program, answer, () => {
+    isNapping = naps
+    if (naps) program.sleep(Clock.MONOTONIC, SHORT_SLEEP_MS, true)
+    isNapping = false
+    act()
+  })
+  program.onPark = () => {
+    if (!isNapping) throw new Asleep("the call sleeps")
+  }
+  send(h)
+  return handled
+}
+/** Such a handler puts a pipe with bytes in the place of the one that a read has just found empty. */
+function replacesEarly(f: Findings, naps: boolean, isThreaded: boolean): void {
+  const h = new Hand(false)
+  const [reader, writer] = [new Program(h), new Program(h)]
+  reader.pipe()
+  reader.pipe()
+  if (isThreaded) secondThread(h)
+  const handled = handlesEarly(h, reader, naps, () => {
+    f.equal("a file that the thread keeps in the handler", kept(h), 0)
+    f.equal("the other pipe for the descriptor", h.world.calls.dup(h.task, 2, 0, true, false), 0)
+    writes(f, writer, 3, NEW)
+  })
+  reads(f, reader, 0, NEW)
+  f.equal("handlers that ran", handled(), 1)
+  f.equal("a file that the thread still keeps", kept(h), 0)
+  f.isWhole(h)
+}
 function writes(f: Findings, program: Program, fd: number, byte: number): void {
   program.fill(byte)
   program.list([BUFFER, LITTLE])
@@ -194,6 +235,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a handler puts a pipe in the place before a read sleeps": (f) => replacesEarly(f, false, false),
+  "a handler naps and does that": (f) => replacesEarly(f, true, false),
+  "a handler naps and does that, in a program with threads": (f) => replacesEarly(f, true, true),
+  "a handler naps, and closes the pipe before a read sleeps"(f) {
+    const h = new Hand(false)
+    const reader = new Program(h)
+    reader.pipe()
+    handlesEarly(h, reader, true, () => f.equal("close", h.world.calls.close(h.task, 0), 0))
+    reader.list([BUFFER, LITTLE])
+    f.equal("read", reader.read(0), Errno.BADF)
+    f.isWhole(h)
+  },
+  "a handler naps and ends a read, and the next one sleeps until it is woken"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    handlesEarly(h, reader, true, () => {}, RAN)
+    reader.list([BUFFER, LITTLE])
+    f.equal("the read that a handler ends", reader.read(0), Errno.INTR)
+    const waits = onFirstWait(reader, () => writes(f, writer, 1, OLD))
+    reads(f, reader, 0, OLD)
+    f.equal("waits", waits(), 1)
+    f.isWhole(h)
   },
   "a handler without SA_RESTART ends a read that waits"(f) {
     const h = new Hand(false)
