@@ -138,6 +138,8 @@ export function bytesOf(h: Hand): Uint8Array {
   } = placeOf(h.world)
   return new Uint8Array(view.buffer, BUFFER, view.getUint32(OUT, true)).slice()
 }
+/** How many bytes the last call has moved. */
+export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
 export const read = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_read", fd, ...lengths)

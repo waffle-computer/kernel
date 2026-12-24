@@ -448,14 +448,6 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/home/u"),
     call: (p) => [list(p, 4096, 1000), list(p, 4096, 2 ** 40)],
   },
-  "list a directory that somebody has removed": {
-    prepare: (p) => {
-      p.call("path_create_directory", CWD, "/open/gone")
-      open(p, "/open/gone")
-      p.call("path_remove_directory", CWD, "/open/gone")
-    },
-    call: (p) => list(p, 4096),
-  },
   "list a file": { prepare: (p) => open(p, "/open/a"), call: (p) => list(p, 4096) },
   "list what is not open": { call: (p) => list(p, 4096, 0, ANY_FD) },
   "list a directory whose names are on disk": {

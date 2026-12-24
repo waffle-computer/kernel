@@ -53,6 +53,10 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if row.is_absent().get() {
         return Err(Refusal::NotHere);
     }
+    // It has no name any more, so not even `.` and `..` are in it, as on Linux.
+    if row.links().is(0) {
+        return Ok(0);
+    }
     let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
     let mut list = List {
         stage: me.area().stage(),

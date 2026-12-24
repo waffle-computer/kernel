@@ -18,6 +18,7 @@ import {
   link,
   list,
   mkdir,
+  moved,
   rename,
   resize,
   rmdir,
@@ -226,6 +227,17 @@ const cases: Cases = {
       ["/etc/passwd", ACCES],
     ] as const)
       f.equal(path, truncate(h.as(STRANGER), path, 0), want)
+    f.isWhole(h)
+  },
+  "a directory that is gone has nothing in it, not even itself"(f) {
+    const h = new Hand(false)
+    mkdir(h, "/open/gone")
+    const fd = h.open("/open/gone", { flags: Open.DIRECTORY })
+    f.equal("readdir", list(h, fd), 0)
+    f.isTrue("it has the first two", moved(h) > 0)
+    rmdir(h, "/open/gone")
+    f.equal("readdir afterwards", list(h, fd), 0)
+    f.equal("bytes", moved(h), 0)
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.
