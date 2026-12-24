@@ -595,6 +595,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
     f.equal("handlers that ran before it slept", atWait, 1)
   },
+  // The signal comes while it is stopped. Elsewhere its handler runs when the program goes on, before the next call.
+  "a program that is stopped handles what comes before a wait that holds it back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    const { calls, kernel } = h.world
+    const { pid, slot } = h.task
+    kernel.kill(pid, Signal.STOP)
+    // Here a Worker rests for as long as its program is stopped.
+    calls.spent = () => {
+      if (!kernel.isStopped(slot)) return false
+      send(h)
+      kernel.kill(pid, Signal.CONT)
+      return false
+    }
+    let atWait: number | undefined
+    program.onPark = () => {
+      atWait ??= handled()
+      throw new Asleep("it waits")
+    }
+    f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
+    f.equal("handlers that ran before it slept", atWait, 1)
+  },
   "a wait without a mask has the one of the thread"(f) {
     const h = new Hand(false)
     const program = new Program(h)
