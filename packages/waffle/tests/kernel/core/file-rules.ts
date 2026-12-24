@@ -12,7 +12,7 @@ import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../worl
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, hearOf, runCases } from "./findings.ts"
+import { type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -84,6 +84,13 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
 /** What the last read has brought. */
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
   new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
+/** The build for tests counts the calls that Rust hands on. */
+function staysInRust(f: Findings, { world }: Hand): void {
+  const { core } = world.kernel
+  if (!(core instanceof CheckedCore)) return
+  for (const [name, { missed }] of Object.entries(core.tally.calls))
+    f.equal(`${name}: goes on to TypeScript`, missed, 0)
+}
 
 const cases: Cases = {
   "an open that empties a file tells the time, also of one that was empty"(f) {
@@ -217,7 +224,6 @@ const cases: Cases = {
     for (const ends of [0, 1] as const)
       for (const name of NAMES) {
         const h = new Hand(false)
-        const { core } = h.world.kernel
         const [one, other] = [`/open/${name}`, `/open/${name.replace("name", "NAME")}`]
         const call = (what: string, answer: number, want = 0): void =>
           f.equal(`text ${ends} with ${name.length} bytes, ${what}`, answer, want)
@@ -248,9 +254,7 @@ const cases: Cases = {
         call("rename to a new name", rename(h, "/open/second", other))
         call("stat of the new name", stat(h, other))
         atTheEnd.text = undefined
-        if (core instanceof CheckedCore)
-          for (const [name, { missed }] of Object.entries(core.tally.calls))
-            f.equal(`${name}: goes on to TypeScript`, missed, 0)
+        staysInRust(f, h)
         f.isWhole(h)
       }
   },

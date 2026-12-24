@@ -360,8 +360,35 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
 /// Beside the count of a write: the program hears of these bytes only once the disk has them, as `O_SYNC` and `O_DSYNC` want it.
 pub const TO_SAVE: u32 = 1 << 31;
 
-/// Beside a new descriptor: `O_TRUNC` has taken only a part of a long file away, and the kernel's `truncate` goes on with it.
-pub const TO_CUT: u32 = 1 << 30;
+/// What the kernel's `open` has made.
+#[derive(Clone, Copy)]
+pub struct Opened {
+    /// The new descriptor. With [`open_how::FOR_CALL`] there is none, and this is 0.
+    pub fd: u32,
+    /// `O_TRUNC` has taken only a part of a long file away. The kernel's `truncate` goes on with it.
+    pub is_too_long: bool,
+}
+impl Opened {
+    const TOO_LONG: u32 = 1 << 30;
+    #[inline(always)]
+    pub fn from_small(small: u32) -> Opened {
+        Opened {
+            fd: small & !Opened::TOO_LONG,
+            is_too_long: small & Opened::TOO_LONG != 0,
+        }
+    }
+}
+impl Small for Opened {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        let too_long = if self.is_too_long {
+            Opened::TOO_LONG
+        } else {
+            0
+        };
+        self.fd | too_long
+    }
+}
 /// How the kernel's `open` is asked, in one number: the access, these bits, and the flags of the descriptor above them.
 pub mod open_how {
     pub const ACCESS: i32 = 3;

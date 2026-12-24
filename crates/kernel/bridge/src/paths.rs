@@ -4,7 +4,7 @@ use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, positions};
 use abi::layout::{Errno, FileType, access, open, stat_has, wire};
-use abi::{TO_CUT, makes_directory, open_how};
+use abi::{Opened, makes_directory, open_how};
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -173,8 +173,8 @@ impl Wanted {
             registers::open(self.directory, self.flags, how, self.mode, path)
         })?;
         Some(opened.map(|opened| {
-            let fd = opened & !TO_CUT;
-            if opened != fd {
+            let Opened { fd, is_too_long } = Opened::from_small(opened);
+            if is_too_long {
                 positions::empty(fd as i32);
             }
             out.put_word::<0>(fd);

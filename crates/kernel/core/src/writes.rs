@@ -20,7 +20,7 @@ use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{InodeId, PageId};
+use ground::ids::{FileId, InodeId, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;

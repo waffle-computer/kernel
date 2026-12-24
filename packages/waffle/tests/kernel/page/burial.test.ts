@@ -1,7 +1,17 @@
 /** How the page ends a Worker. One thread plays all Workers. */
 import { expect, test } from "bun:test"
-import { auditFiles, Files, Kernel, G, Head, P, PAGE_OWNER, ProcState } from "../core.ts"
-import { PageField, PageState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  auditFiles,
+  Files,
+  G,
+  Head,
+  Kernel,
+  P,
+  PAGE_OWNER,
+  PageField,
+  PageState,
+  ProcState,
+} from "../core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 

@@ -12,7 +12,7 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
     store,
 };
-use abi::{Refusal, TO_CUT, makes_directory};
+use abi::{Opened, Refusal, makes_directory};
 use ground::Cut;
 use ground::change;
 use ground::edit::{Edit, edit};
@@ -97,14 +97,13 @@ impl Wanted {
 
 // Opening
 
-/// The new descriptor, or 0 when there shall be none. [`TO_CUT`] is beside it when `O_TRUNC` takes more steps than this one.
 #[inline(always)]
 pub fn open(
     outside: &mut Outside,
     me: Caller,
     given: Given,
     wanted: Wanted,
-) -> Result<u32, Refusal> {
+) -> Result<Opened, Refusal> {
     let wanted = wanted.sane()?;
     let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
@@ -180,7 +179,7 @@ impl Opening {
         })
     }
     #[inline(always)]
-    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> u32 {
+    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> Opened {
         let Opening {
             fd,
             file,
@@ -252,7 +251,8 @@ impl Opening {
         marked.fill(global::file_hint(), to.next());
         let Some((fd, descriptor, high)) = placed else {
             edit.set(me.thread.uses(), Some(to));
-            return 0;
+            let is_too_long = false;
+            return Opened { fd: 0, is_too_long };
         };
         marked.put(
             descriptor,
@@ -261,11 +261,12 @@ impl Opening {
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
-        if left == 0 {
-            return fd.index();
+        let is_too_long = left > 0;
+        if is_too_long {
+            hold(*edit, me, to);
         }
-        hold(*edit, me, to);
-        fd.index() | TO_CUT
+        let fd = fd.index();
+        Opened { fd, is_too_long }
     }
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.

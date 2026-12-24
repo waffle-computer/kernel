@@ -52,7 +52,6 @@ import {
   symlink,
   truncate,
   unlink,
-  write,
 } from "./programs.ts"
 import { Program } from "./program.ts"
 import { thread } from "./relatives.ts"
