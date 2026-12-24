@@ -23,7 +23,8 @@ export interface Saved {
 export class Saving {
   constructor(
     private readonly files: PageFiles,
-    private readonly steps: Steps,
+    /** Lets calls in until the runtime ends. */
+    private readonly steps: Pick<Steps, "admit">,
   ) {}
 
   get isDurable(): boolean {

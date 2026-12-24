@@ -5,12 +5,16 @@ import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
+import { rootedCases } from "./rooted/cases.ts"
+import { streamCases } from "./streams/cases.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   catalog: catalogCases,
   commands: commandCases,
   files: filesCases,
   life: lifeCases.concat(endCases),
+  rooted: rootedCases,
+  streams: streamCases,
 }
 const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
