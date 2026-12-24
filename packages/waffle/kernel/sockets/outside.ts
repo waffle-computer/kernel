@@ -419,9 +419,12 @@ export class Outside {
     await this.on(socket, (file) => this.sockets.send(this.slot, file, bytes, to))
   }
 
-  /** Whether it still listens. Without the lock this is only true for the moment. */
+  /**
+   * Whether a connection to its port reaches it. Two servers can have one port, also of different families, and the kernel
+   * takes the first one then. Without the lock the answer is only true for the moment.
+   */
   isListening({ port, number }: Server): boolean {
-    return this.sockets.listeners().some((one) => one.port === port && one.number === number)
+    return this.sockets.listeners().find((one) => one.port === port)?.number === number
   }
   /**
    * A connection to this server and to no other, also when another one has its port by then. It has the family of the server:
