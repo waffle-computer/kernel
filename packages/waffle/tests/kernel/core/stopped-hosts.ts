@@ -1,5 +1,6 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
+import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
@@ -11,6 +12,7 @@ import {
   endEverybody,
   forceStop,
   hasBegun,
+  LibcOpen,
   MaskChange,
   NONE,
   P,
@@ -47,6 +49,14 @@ const SPAWNS: Readonly<Record<string, Stop>> = {
       kernel.dispose(h.task.slot, Signal.INT, Disposition.Ignore, false)
     },
     call: (h) => spawn(h, { group: 0, mask: 1 << Signal.INT, defaults: -1 }),
+  },
+}
+const OPENS: Readonly<Record<string, Stop>> = {
+  "open a file for a child": {
+    call: ({ task, world: { calls } }) => {
+      const oflags = LibcOpen.READ
+      calls.act(task, { kind: FileActionKind.OPEN, fd: 0, path: "/open/a", oflags, mode: 0 })
+    },
   },
 }
 const MASKS: Readonly<Record<string, Stop>> = {
@@ -212,6 +222,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
 }
 export const HOST_STOPS: Readonly<Record<string, Stop>> = {
   ...SPAWNS,
+  ...OPENS,
   ...MASKS,
   ...ALARMS,
   ...PAGES,

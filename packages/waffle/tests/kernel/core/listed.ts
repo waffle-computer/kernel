@@ -20,6 +20,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   revive: ["give the number of a Worker to a new one, and be lost"],
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   open: ["open a file", "make a file", "empty a file", "empty a file of some pages"],
+  open_staged: ["open a file for a child"],
   close: ["close one of two", "close the last"],
   dup: ["dup"],
   mask: ["block a signal"],

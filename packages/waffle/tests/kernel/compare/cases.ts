@@ -15,6 +15,7 @@ import { JOB_CASES } from "./job-cases.ts"
 import { NAME_CASES } from "./name-cases.ts"
 import { PROCESS_CASES } from "./process-cases.ts"
 import { SIGNAL_CASES } from "./signal-cases.ts"
+import { START_CASES } from "./start-cases.ts"
 import { SYSTEM_CASES } from "./system-cases.ts"
 
 export const CASES: ReadonlyMap<string, Case> = new Map(
@@ -27,6 +28,7 @@ export const CASES: ReadonlyMap<string, Case> = new Map(
     NAME_CASES,
     PROCESS_CASES,
     SIGNAL_CASES,
+    START_CASES,
     SYSTEM_CASES,
   ].flatMap((cases) => Object.entries(cases)),
 )

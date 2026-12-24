@@ -2,6 +2,7 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
+export { LibcOpen } from "../../kernel/core-ts/combined/calls.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
 export {
   type ChildStart,
@@ -23,6 +24,7 @@ export {
   Futex,
   KEPT_BLOCKS,
   M,
+  MAX_FDS,
   MAX_FILES,
   MAX_MEMORIES,
   MAX_THREADS,

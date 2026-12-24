@@ -44,6 +44,9 @@ export const Step = {
   HANDLES: 32,
 } as const
 
+/** How `open` takes a path. The lowest bits are those of its access, and from `FD_FLAGS_SHIFT` on are the flags of the descriptor. */
+export const OpenHow = { ACCESS: 3, FOLLOW: 4, FD_FLAGS_SHIFT: 8 } as const
+
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */
 export const JobFor = {
   /** Whoever can take it first. */

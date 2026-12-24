@@ -69,7 +69,7 @@ const TERMIOS_BYTES = TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT
 /** Bytes behind the pointer, where it is not a `termios`. */
 const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
 /** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
-enum LibcOpen {
+export enum LibcOpen {
   FDFLAGS = 0x1f,
   OFLAGS_SHIFT = 12,
   OFLAGS = 0xf,
@@ -964,7 +964,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
     const follow = (oflags & LibcOpen.NOFOLLOW) === 0
-    const opened = this.open(p, AT_CWD, path, follow, openFlagsOf(oflags), accessOfFlags(oflags), oflags & LibcOpen.FDFLAGS, mode & 0o7777)
+    const flags = openFlagsOf(oflags)
+    const access = accessOfFlags(oflags)
+    const fdFlags = oflags & LibcOpen.FDFLAGS
+    const permissions = mode & 0o7777
+    const opened = this.kernel.core?.open(p.slot, path, { flags, access, follow, fdFlags, mode: permissions })
+      ?? this.open(p, AT_CWD, path, follow, flags, access, fdFlags, permissions)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened

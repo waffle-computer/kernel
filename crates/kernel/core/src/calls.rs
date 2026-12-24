@@ -4,7 +4,7 @@ use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, Job, VERSION, caller};
+use abi::layout::{Errno, FileKind, Job, VERSION, caller, open_how};
 use abi::{Answer, Refusal, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
@@ -280,7 +280,7 @@ pub extern "C" fn stat_into(
     stat(&mut outside, me, given).into()
 }
 
-/// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
+/// `how` is made of the bits of `layout::open_how`.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -294,23 +294,26 @@ pub extern "C" fn open(
     c: v128,
     d: v128,
 ) -> Answer {
-    const ACCESS: i32 = 3;
-    const FOLLOW: i32 = 4;
-    const FD_FLAGS_SHIFT: i32 = 8;
     let (me, mut outside) = begin(caller);
     let wanted = Wanted {
         flags,
-        access: how & ACCESS,
-        fd_flags: how >> FD_FLAGS_SHIFT,
+        access: how & open_how::ACCESS,
+        fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
     };
     let given = Given {
         directory,
-        follow: how & FOLLOW != 0,
+        follow: how & open_how::FOLLOW != 0,
         bytes,
         path: Head64(a, b, c, d),
     };
     files::open(&mut outside, me, given, wanted).into()
+}
+/// The same for a call that JavaScript makes. It has no vectors to hand over, so all of the path is on the stage.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_staged(caller: u32, flags: i32, how: i32, mode: i32, bytes: u32) -> Answer {
+    let Head64(a, b, c, d) = Head64::at(worker_of(caller).area().staged(0));
+    open(caller, AT_CWD, flags, how, mode, bytes, a, b, c, d)
 }
 
 #[unsafe(no_mangle)]

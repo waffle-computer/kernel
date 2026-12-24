@@ -6,7 +6,7 @@ import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller, Claimed, SpawnHow, TakenOver } from "./shared-numbers.ts"
+import { Answer, Caller, Claimed, OpenHow, SpawnHow, TakenOver } from "./shared-numbers.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -31,6 +31,17 @@ export interface StartedWith {
 type StartWords = readonly [number, number, number, number, number, number, number, number]
 /** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
 type ChildWords = readonly [number, number, number, number]
+/** What an `open` asks for. */
+export interface Opens {
+  /** Preview 1's flags, with those that Waffle adds. */
+  readonly flags: number
+  /** Bits of `Access`. */
+  readonly access: number
+  readonly follow: boolean
+  /** The flags of the open file. */
+  readonly fdFlags: number
+  readonly mode: number
+}
 /** What `wait` said: a number of `Answer` or a negative errno, then the child, or the wake word to wait for, and its status. */
 export interface Waited {
   readonly answer: number
@@ -57,6 +68,7 @@ export interface KernelExports {
   let_go(caller: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -196,6 +208,21 @@ export abstract class HostCalls {
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
   close(slot: number, fd: number): number | undefined {
     return this.call("close", this.caller(slot), fd)
+  }
+  /** The descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
+  open(
+    slot: number,
+    path: string,
+    { flags, access, follow, fdFlags, mode }: Opens,
+  ): number | undefined {
+    const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
+    return this.call("open_staged", this.caller(slot), flags, how, mode, this.stagePath(path))
+  }
+  /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
+  private stagePath(path: string): number {
+    const bytes = Math.min(path.length, AREA.PATH_BYTES)
+    for (let i = 0; i < bytes; i++) this.stage[i] = path.charCodeAt(i)
+    return path.length
   }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
