@@ -4,12 +4,10 @@ import type { Volume } from "./disk.ts"
 import { type Loss, writeLoss } from "./loss.ts"
 import { R } from "./root.ts"
 import type { LogPlace } from "./segment-log.ts"
-import { SEGMENT, SEGMENT_BLOCKS } from "./space.ts"
+import { SEGMENT_BLOCKS } from "./space.ts"
 
 /** Bring the tree on disk up to date once the log has grown by this much. A mount reads at most about this much of it. */
 const CHECKPOINT_BYTES = 4 << 20
-/** On a full disk the log must not take what is left. */
-const CHECKPOINT_BYTES_WHEN_FULL = SEGMENT / 2
 /** Wait this long after a tree for which there was no room. */
 const PAUSE_MS = 1000
 
@@ -58,12 +56,14 @@ export class Trees {
     return this.volume.index.tree.nodes + this.mapBlocks.length
   }
 
-  /** The log has grown enough. One tree after the other, or the old ones would never be given up when each commit makes it grow a lot. */
-  isDue(isRefusing: boolean): boolean {
-    const limit = isRefusing
-      ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL)
-      : this.checkpointAt
-    return !this.outdated && this.volume.log.length - this.base > limit
+  /**
+   * The log has grown enough, or has a segment to give back when some are lacking. One tree after the other, or the old
+   * ones would never be given up when each commit makes the log grow a lot.
+   */
+  isDue(lacksSegments: boolean): boolean {
+    if (this.outdated) return false
+    const { log } = this.volume
+    return log.length - this.base > this.checkpointAt || (lacksSegments && log.hasPast)
   }
   /** The tree must be as some commit left it, and nothing goes to the file before our mark. */
   begin(): void {
@@ -91,12 +91,9 @@ export class Trees {
   /**
    * After every flush. Both root records can be younger than the last few flushes, as in a new volume. If the tree and the
    * record that does not lead to it were missing, nothing could be opened. Some more flushes, and one of the two is old enough.
-   * True when a new tree has its name, so that the one before it only waits to be free.
    */
-  flushed(loss: Loss | undefined): boolean {
-    if (!this.next || !this.isWritten || !this.volume.root.isReady) return false
-    this.name(this.next, loss)
-    return true
+  flushed(loss: Loss | undefined): void {
+    if (this.next && this.isWritten && this.volume.root.isReady) this.name(this.next, loss)
   }
   /** It is on disk. From now on the root record leads to it, and a mount reads the log from where it began. */
   private name(tree: Checkpoint, loss: Loss | undefined): void {

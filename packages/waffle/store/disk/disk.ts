@@ -30,7 +30,7 @@ import type { Index } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import type { Root } from "./root.ts"
 import type { SegmentLog } from "./segment-log.ts"
-import { NotWritten, reserveFor, SEGMENT, type Space } from "./space.ts"
+import { NotWritten, SEGMENT, type Space } from "./space.ts"
 import { Trees } from "./trees.ts"
 
 /** Nodes of the tree that stay in memory: 4 MiB. */
@@ -286,14 +286,7 @@ export class SharedDisk {
   }
   /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
   private mustFlush(): boolean {
-    if (
-      !this.isProven ||
-      !this.isOurs ||
-      !this.hasTakenOver ||
-      this.isRefusing ||
-      this.space.empty < this.space.reserve
-    )
-      return true
+    if (!this.isProven || !this.isOurs || !this.hasTakenOver || this.lacksSegments) return true
     return (
       this.gatheredBlocks > GATHERED_BLOCKS ||
       this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
@@ -345,14 +338,17 @@ export class SharedDisk {
     const { hasChanges } = this
     if (!this.prove() || (hasChanges && !this.takeOver())) return
     const needsRoom = isSync || hasChanges
-    if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
+    if (needsRoom && this.lacksSegments) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
     if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return
     const copies = hasChanges ? this.takeChanges() : []
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) this.answers.saved()
     this.flushForRoom(() => this.held.count <= HELD_MOST)
-    if (this.isRefusing) this.refuse(needsRoom ? this.findRoom() : this.makeSure())
+    if (!this.isRefusing) return
+    // Before anybody is refused, a tree gives back all of the log that is older.
+    if (needsRoom && !this.hurryTree()) return
+    this.refuse(needsRoom ? this.findRoom() : this.makeSure())
   }
 
   private get held(): Held {
@@ -481,25 +477,28 @@ export class SharedDisk {
    */
   private savedGroup = 0
 
-  /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
+  /** Blocks that must be free for all that programs could write until the next commit, and for a new tree with its map. */
+  private get promised(): number {
+    return this.at.pages + this.trees.size + 1
+  }
+  /** Room for that and for more log. 0, or why not. */
   private makeSure(): number {
-    const { space, at } = this
-    space.keepBack(reserveFor(this.trees.size))
+    const { space, promised } = this
     // With the file closed nothing is written. Once it is back, the next save sees to it.
-    if (!space.mayGrow && !space.hasRoom(at.pages)) return this.w[Head.FULL]!
-    return space.ensure(at.pages)
+    if (!space.mayGrow && !space.hasRoom(promised)) return this.w[Head.FULL]!
+    return space.ensure(promised)
   }
 
   /** The next save could make the file grow. */
   get isTight(): boolean {
     if (performance.now() < this.growAt) return false
-    return !this.space.isEnough(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   /** Before this the disk is not asked again to let the file grow for later saves. */
   private growAt = 0
   /** Let the file grow now, so that the next saves don't have to. */
   growAhead(): void {
-    const errno = this.space.growAhead(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    const errno = this.space.growAhead(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
     if (errno !== 0) this.growAt = performance.now() + GROW_PAUSE_MS
   }
 
@@ -582,8 +581,7 @@ export class SharedDisk {
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
-    // Whoever was refused before may ask again.
-    if (this.trees.flushed(this.loss) && this.isRefusing) this.refuse(this.w[Head.FULL]!)
+    this.trees.flushed(this.loss)
     if (hasRoom) this.space.shrink(this.at.pages)
     return true
   }
@@ -729,7 +727,7 @@ export class SharedDisk {
    * when the log has become long. False when a flush has failed.
    */
   private hurryTree(): boolean {
-    if (!this.hasLittleRoom && !this.log.isLong) return true
+    if (!this.lacksSegments && !this.log.isLong) return true
     const { trees } = this
     if (!trees.isWriting && !trees.hasOutdated && !this.begin()) return true
     while (trees.isWriting && this.w[Head.FAILED] === 0) this.stepTree()
@@ -737,14 +735,15 @@ export class SharedDisk {
     return this.w[Head.FAILED] === 0
   }
 
-  private get hasLittleRoom(): boolean {
-    return this.space.empty < this.space.reserve
+  /** A whole segment that the log no longer needs would help. */
+  private get lacksSegments(): boolean {
+    return this.isRefusing || this.space.isShortOfSegments
   }
 
   private begin(): boolean {
     // The tree must be as some commit left it, and nothing goes to the file before our mark.
     if (!this.isOurs || !this.hasTakenOver || this.unlogged.length > 0) return false
-    if (!this.trees.isDue(this.isRefusing)) return false
+    if (!this.trees.isDue(this.lacksSegments)) return false
     this.trees.begin()
     return true
   }

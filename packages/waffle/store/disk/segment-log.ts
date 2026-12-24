@@ -111,6 +111,10 @@ export class SegmentLog {
   get isLong(): boolean {
     return this.segments.length > SEGMENTS_MOST
   }
+  /** Once a tree has all that is in the log now, at least one whole segment is free again. */
+  get hasPast(): boolean {
+    return this.segments[0] !== this.here.segment
+  }
   /** The number of the last group. */
   get group(): number {
     return this.here.group
