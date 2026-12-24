@@ -201,6 +201,11 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     paths[0]!.includes("exe") &&
     (/ \(d?e?l?e?t?e?d?\)?"$/.test(want) || isCut(want, Number(args[4]))) &&
     errnoOf(got) === 0,
+  "a text that has no end": ({ name, args }, { got, want }) =>
+    name === "fd_seek" &&
+    args[2] === Whence.END &&
+    errnoOf(want) === 0 &&
+    errnoOf(got) === Errno.INVAL,
   "the number of a pipe": ({ name }, { got, want }) =>
     name === "path_readlink" &&
     [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&

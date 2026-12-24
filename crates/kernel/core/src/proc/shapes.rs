@@ -134,3 +134,13 @@ pub fn is_of_zombies(entry: ProcEntry) -> bool {
         ProcEntry::Cwd | ProcEntry::Exe | ProcEntry::Root | ProcEntry::Fd
     )
 }
+/// Whether somebody can look for its end. Linux makes most texts piece by piece, and says for those that it has none.
+#[inline(always)]
+pub fn has_end(entry: ProcEntry) -> bool {
+    let is_text = mode_of(entry).is(FileType::File);
+    !is_text
+        || matches!(
+            entry,
+            ProcEntry::Cmdline | ProcEntry::Osrelease | ProcEntry::PidMax
+        )
+}

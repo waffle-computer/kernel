@@ -2,6 +2,7 @@
 use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin};
 use crate::pages::LARGEST;
+use crate::proc;
 use abi::layout::{Errno, FileKind, Whence};
 use abi::{LongAnswer, Numbered, Refusal};
 use ground::ids::Node;
@@ -59,8 +60,8 @@ fn next_position(
         Some(Whence::Cur) => handle.position().get(),
         Some(Whence::End) => match node_behind(file)? {
             Node::Stored(inode) => inode.row().size().get(),
-            // Nobody knows how long a text of `/proc` is before it is there.
-            Node::Computed(_) => 0.0,
+            Node::Computed(file) if proc::has_end(file) => 0.0,
+            Node::Computed(_) => return Err(Errno::EINVAL.into()),
         },
         None => return Err(Errno::EINVAL.into()),
     };

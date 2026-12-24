@@ -169,6 +169,18 @@ const cases: Readonly<Record<string, Case>> = {
     )
     f.isWhole(look.h)
   },
+  "most files have no end that somebody could look for"(f) {
+    const look = new Look(f)
+    const look3 = (path: string): number | undefined =>
+      look.program.seek(look.open(path), 3, Whence.END)
+    const own = ["status", "stat", "statm", "comm"].map((name) => `self/${name}`)
+    const machine = ["cpuinfo", "loadavg", "meminfo", "stat", "uptime"]
+    for (const name of own.concat(machine))
+      f.equal(`the end of ${name}`, look3(`/proc/${name}`), Errno.INVAL)
+    for (const name of ["self/cmdline", "sys/kernel/osrelease", "sys/kernel/pid_max", "self/fd"])
+      f.equal(`the end of ${name}`, look3(`/proc/${name}`), 0)
+    f.isWhole(look.h)
+  },
   "whoever works in a directory still knows its path when something is mounted on it"(f) {
     const look = new Look(f)
     const { files, calls } = look.h.world

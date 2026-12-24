@@ -1,5 +1,5 @@
 //! Reading a file of `/proc`, and giving a process another name.
-use super::{Subject, text};
+use super::{Subject, shapes, text};
 use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
@@ -182,6 +182,12 @@ fn contents(
         text::say_process(locked.quiet(), all, subject.entry(), row);
     }
     Ok(())
+}
+
+/// Whether somebody can look for its end, which is at 0 then, because no file of `/proc` says how long it is.
+#[inline(never)]
+pub fn has_end(file: ProcId) -> bool {
+    Subject::of(file).is_some_and(|subject| shapes::has_end(subject.entry()))
 }
 
 /// Only the name of a thread can be written, by any thread of its process. It is the start of what is on the stage.
