@@ -42,7 +42,7 @@ test("there is no runtime without a page yet", async () => {
 test("an option that would do nothing is refused at once", () => {
   const refused: readonly RuntimeOptions[] = [
     { workers: {} },
-    { memoryGroups: [] },
+    { memoryGroups: {} },
     { timezone: "UTC" },
     { filesystem: { onBusy: "wait" } },
   ]

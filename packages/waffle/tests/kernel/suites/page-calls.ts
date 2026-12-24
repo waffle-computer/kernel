@@ -1,7 +1,7 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
-import { guestOf, pathOf } from "../runner/guests.ts"
+import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -12,7 +12,7 @@ import type { TestRun } from "../runner/test-run.ts"
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
 /** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
-const BROUGHT = [
+const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),

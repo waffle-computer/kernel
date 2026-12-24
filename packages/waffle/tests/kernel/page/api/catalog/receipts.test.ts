@@ -1,6 +1,9 @@
 /** The option `preparedReceipts`: what it refuses, and which programs the Workers know because of it. */
 import { afterEach, expect, test } from "bun:test"
-import { WAFFLIFY_REVISION, type PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.ts"
+import {
+  WAFFLIFY_REVISION,
+  type PreparedReceipt,
+} from "../../../../../core/wasi/prepared-receipt.ts"
 import { receiptsOf, vouchForAll } from "../../../../../kernel/page/api/catalog/receipts.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
@@ -20,7 +23,9 @@ async function numbersIn({ runtime, image }: World): Promise<readonly number[]> 
 }
 
 test("Workers know the programs of the option once the runtime has started", async () => {
-  expect(await numbersIn(start([await receiptFor(SECOND), await receiptFor(FIRST)]))).toEqual([1, 0])
+  expect(await numbersIn(start([await receiptFor(SECOND), await receiptFor(FIRST)]))).toEqual([
+    1, 0,
+  ])
 })
 test("a runtime without the option knows none, also after one with it", async () => {
   await numbersIn(start([await receiptFor(FIRST)]))
@@ -29,12 +34,11 @@ test("a runtime without the option knows none, also after one with it", async ()
 })
 test("a receipt that is no good fails the call, before anything starts", async () => {
   const good = await receiptFor(FIRST)
-  const { source: _, ...partial } = good
   const refused: readonly (readonly [unknown, string])[] = [
     [good, "preparedReceipts must be an array"],
     [null, "preparedReceipts must be an array"],
     [[good, null], "Invalid prepared program receipt: it must be an object"],
-    [[partial], "the receipt must have exactly"],
+    [[{ ...good, source: undefined }], "source must be an object"],
     [[{ ...good, output: { ...good.output, sha256: "abc" } }], "must be a lowercase SHA-256"],
     [[{ ...good, revision: WAFFLIFY_REVISION - 1 }], "Rebuild the program package"],
   ]
