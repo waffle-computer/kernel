@@ -44,6 +44,21 @@ export const FORK_SECTION = "waffle.fork"
 /** The names of the files of copies: the usual ones or all, and the rest. */
 export const forkFile = (id: string, file: number): string =>
   `${id}.${file === 0 ? "fork" : "fork-rest"}.wasm`
+/** What a page asks for. The build is in it, so a cache never answers with the copies for another one. */
+export const forkRequest = (module: WebAssembly.Module, file: number): string => {
+  const { id, build } = packedOf(module)
+  return `${forkFile(id, file)}?build=${build}`
+}
+/** A program waits for this, and a connection that has died without a word would keep it for minutes. */
+const FETCH_MS = 60_000
+/** `signal` comes when nobody waits any more. */
+export async function fetchCopies(url: string, signal: AbortSignal): Promise<WebAssembly.Module> {
+  const response = await fetch(url, {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]),
+  })
+  if (!response.ok) throw new Error(`${url} has the status ${response.status}`)
+  return WebAssembly.compileStreaming(response)
+}
 /** Every file of copies says which program it is for. */
 export const BUILD_SECTION = "waffle.build"
 /** Whether these copies are for exactly this program. They are when they were made here. */

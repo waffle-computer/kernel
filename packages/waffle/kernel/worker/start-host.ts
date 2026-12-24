@@ -1,5 +1,12 @@
 /** Programs that were prepared ahead of time: fetched and compiled when somebody wants them, and never read by our code. */
-import { type Admission, compile, forkFile, forkInside, packedOf } from "./compile.ts"
+import {
+  type Admission,
+  compile,
+  fetchCopies,
+  forkInside,
+  forkRequest,
+  packedOf,
+} from "./compile.ts"
 import { type Files, type Kernel, NONE, type Task } from "../core.ts"
 import type { HostOptions } from "./options.ts"
 import type { Compiled, Program } from "./program.ts"
@@ -65,7 +72,8 @@ export class StartHost extends SuspendHost {
       ...options,
       compile: (id, source, checked) =>
         id === NONE ? compileOther(source, checked) : modules.get(id),
-      companion: (_, module, file) => copiesFor(module, file, urlOf),
+      companion: (_, module, file, signal) =>
+        copiesFor(module, urlOf(forkRequest(module, file)), signal),
     })
     Object.assign(this.calls, { image: contents })
     this.modules = modules
@@ -88,15 +96,13 @@ export class StartHost extends SuspendHost {
   }
 }
 /** What a forked process of a program goes on in: a part of its file, or a file of its own. */
-async function copiesFor(
+function copiesFor(
   module: WebAssembly.Module,
-  file: number,
-  urlOf: UrlOf,
+  url: string,
+  signal: AbortSignal,
 ): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
-  return inside
-    ? WebAssembly.compile(inside)
-    : WebAssembly.compileStreaming(fetch(urlOf(forkFile(packedOf(module).id, file))))
+  return inside ? WebAssembly.compile(inside) : fetchCopies(url, signal)
 }
 /** A program that a user made or brought along. What it needs comes with the first of them. */
 async function compileOther(

@@ -127,6 +127,46 @@ The native CLI (`wafflify`) and Wasm build write the same receipt. Both select t
 by inspecting the stripped bytes. Rebuild from the original compiler output when the transform
 revision changes. Already prepared bytes cannot be prepared again.
 
+### Make the copies for fork in the build
+
+A forked process goes on in the middle of the parent's functions. It needs a changed copy of each function that is on the
+stack. `loadProgramPacking()` makes these copies when you build the program, so that the page doesn't have to at its first
+`fork`. Give the packed preparation to `stageProgram` in place of the plain one:
+
+```ts
+import {
+  loadProgramPacking,
+  loadWafflifyPreparation,
+  stageProgram,
+} from "@waffle-os/runtime/tooling"
+
+const packing = await loadProgramPacking()
+const prepare = packing(await loadWafflifyPreparation(), {
+  id: "app",
+  usualForks: ["main", "run_command"],
+})
+stageProgram("build/app.wasm", "dist/app.wasm", { forkProfile: "continuation" }, undefined, {
+  prepare,
+})
+```
+
+`usualForks` names the functions that are on the stack when the program usually forks. Their copies go to
+`app.fork.wasm`, and all others to `app.fork-rest.wasm`, which a page asks for only when a fork needs one of them. Without
+the list there is one file with all copies. Copies of up to 128 KiB are inside `app.wasm` and need no file. A wrong list
+costs a second request, never a wrong child. Names that no function has are in `packed.unknownForks` of the last operation
+in `app-program.json`.
+
+Serve the files beside the program, as `/programs/<id>.fork.wasm` and `/programs/<id>.fork-rest.wasm`. `id` is the name in
+that URL. Each file carries the hash of its program. If a file is missing or comes from another build, `fork` fails and
+the console says why.
+
+For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
+ordinary commands in a shell or in `git` and prints the names as JSON:
+
+```sh
+bun tests/kernel/fork-functions.ts dist/bash.wasm named/bash-named.wasm
+```
+
 ## Optional symbol sidecars
 
 A program can opt in with `stageProgram(..., { emitSymbols: true })`. Staging then reads

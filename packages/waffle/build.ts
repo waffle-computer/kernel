@@ -630,6 +630,7 @@ export async function buildNodeModules(
   ensureOutputDirectories(outdir, collected.files)
   const tasks: Promise<void>[] = []
   if (collected.hasFramework) tasks.push(buildFrameworkBootstrap(root, outdir))
+  if (collected.hasProgramTools) tasks.push(buildProgramPacker(root, outdir))
   tasks.push(emitAllModules(root, outdir, collected, transpiler))
   const failure = firstRejection(await Promise.allSettled(tasks))
   if (failure !== undefined) throw failure
@@ -643,6 +644,19 @@ export async function buildNodeModules(
       join(outdir, "tooling/program/program-transformer.json"),
     )
   }
+}
+
+/** The kernel has no build for Node. The program tools need this part of it there, as one module. */
+async function buildProgramPacker(root: string, outdir: string): Promise<void> {
+  const entry = "kernel/worker/pack"
+  const packer = await Bun.build({
+    entrypoints: [join(root, `${entry}.ts`)],
+    target: "node",
+    format: "esm",
+  })
+  if (!packer.success || !packer.outputs[0])
+    throw new AggregateError(packer.logs, "The program packer did not build")
+  await Bun.write(join(outdir, `${entry}.js`), packer.outputs[0])
 }
 
 export async function buildFrameworkBootstrap(
