@@ -107,6 +107,52 @@ test("a connection has the family of its server, and leads to no other server on
   await outside.stop()
 })
 
+const FAMILIES = [
+  [Domain.INET4, Domain.INET4],
+  [Domain.INET6, Domain.INET6],
+  [Domain.INET4, Domain.INET6],
+  [Domain.INET6, Domain.INET4],
+] as const
+test.each(FAMILIES)(
+  "of two servers on one port, of the families %i and %i, no connection for one reaches the other",
+  async (firstDomain, secondDomain) => {
+    const { page, one } = world()
+    const { sockets } = addedTo(one)
+    const outside = await Outside.start(page)
+    const way = {
+      connect: () => Promise.reject(new NetConnectError("ECONNREFUSED", "nobody there")),
+    }
+    const gateway = await outside.gateway(way)
+    const bound = (domain: Domain) => {
+      const slot = one.createHost(0)
+      one.setProc(slot, P.Gateway, gateway)
+      const file = one.file(slot, sockets.open(slot, domain, SocketType.STREAM, true, true))
+      expect(sockets.bind(file, { ...newAddress(), domain, port: PORT })).toBe(0)
+      const hasSomebody = (): boolean => sockets.accept(slot, file, false, true, true) >= 0
+      return { slot, file, hasSomebody }
+    }
+    const first = bound(firstDomain)
+    // As long as it tries to reach another computer, the port is free for others.
+    const host = new Uint8Array(firstDomain === Domain.INET6 ? 16 : 4).fill(9)
+    const far = { ...newAddress(), domain: firstDomain, port: 1, isLocal: false, host }
+    const reach = (): number => sockets.connect(first.slot, first.file, far, true)
+    expect(reach()).toBe(-NetErrno.INPROGRESS)
+    const second = bound(secondDomain)
+    expect(sockets.listen(second.file, 1)).toBe(0)
+    let failure = reach()
+    for (; failure === -NetErrno.ALREADY; failure = reach()) await Bun.sleep(1)
+    expect(failure).toBe(-NetErrno.CONNREFUSED)
+    expect(sockets.listen(first.file, 1)).toBe(0)
+    // By age. The kernel takes the one whose socket is older.
+    const [older, newer] = listeningIn(outside.sockets)
+    await expect(outside.dial(older!)).rejects.toThrow("errno 14")
+    expect([first.hasSomebody(), second.hasSomebody()]).toEqual([false, false])
+    await outside.dial(newer!)
+    expect([first.hasSomebody(), second.hasSomebody()]).toEqual([true, false])
+    await outside.stop()
+  },
+)
+
 test("a Worker that holds connections and runs nothing is not sent away", async () => {
   const { page, one } = world()
   one.begin()
