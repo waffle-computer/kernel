@@ -25,9 +25,15 @@ const MIB = 2 ** 20
 /** A disk that says when it is written to while it is full. */
 class FullFile extends LoopFile {
   readonly tries: number[] = []
+  /** So long the disk takes to say no. */
+  slowMs = 0
   now = (): number => 0
+  spend = (_ms: number): void => {}
   override write(from: Uint8Array, options: { at: number }): number {
-    if (this.isDiskFull) this.tries.push(this.now())
+    if (this.isDiskFull) {
+      this.tries.push(this.now())
+      this.spend(this.slowMs)
+    }
     return super.write(from, options)
   }
 }
@@ -36,6 +42,7 @@ async function longFull(goOn: (day: Day, file: FullFile) => ReturnType<DayProgra
   const file = new FullFile()
   await liveDay(file, function* (day) {
     file.now = day.now
+    file.spend = day.spend
     const { store } = day
     put(store, "/old", 1, 20)
     put(store, "/other", 1, 20)
@@ -84,6 +91,22 @@ test("a disk that stays full is asked once for each pause in what programs chang
     file.isDiskFull = false
     yield 30 * SECOND_MS
     expect(isSaved(day, "/new", 2)).toBe(true)
+  })
+})
+
+test("a disk that takes long to refuse is kept busy a tenth of the time at most", async () => {
+  await longFull(function* (day, file) {
+    const { store } = day
+    file.slowMs = 100
+    const from = day.now()
+    // After each of these pauses a try is due.
+    for (let mode = 0; day.now() < from + 100 * SECOND_MS; mode ^= 1) {
+      expect(store.chmod(ROOT_INO, "/other", 0o600 + mode)).toBe(0)
+      yield 2 * QUIET_MS
+    }
+    const busyMs = file.tries.length * file.slowMs
+    expect(busyMs).toBeGreaterThan(5 * SECOND_MS)
+    expect(busyMs / (day.now() - from)).toBeLessThan(0.11)
   })
 })
 
