@@ -26,56 +26,52 @@ use ground::tables::files::File;
 use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
-/// that the program has so many in all.
+/// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
+/// that is below 0. With `O_APPEND` it is always the end, as on Linux.
 #[unsafe(no_mangle)]
-pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
+pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    write_from_stage(&mut outside, me, fd, Spot(place), bytes, Step(how)).into()
+}
+/// Where a write goes. It stays one number until somebody needs to know: with an `Option` from the start, the compiler makes two
+/// copies of all that follows, and what the change under the lock needs goes over a stack.
+#[derive(Clone, Copy)]
+pub struct Spot(pub f64);
+impl Spot {
+    /// It goes where the position of the open file is, and moves that.
+    #[inline(always)]
+    pub fn is_position(self) -> bool {
+        self.0 < 0.0
+    }
+    /// Where it begins in a file whose handle this is, without `O_APPEND`.
+    #[inline(always)]
+    pub fn start(self, handle: &Handle) -> f64 {
+        if self.is_position() {
+            handle.position().get()
+        } else {
+            self.0
+        }
+    }
 }
 #[inline(always)]
 fn write_from_stage(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
+    spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
     let row = opened(me, fd, step)?.row();
-    let kind = row.kind().get();
-    if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
-        return pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step);
-    }
-    if step.is_later() || bytes > STAGE_BYTES {
-        return Err(Refusal::NotHere.into());
-    }
-    if kind == Some(FileKind::Device) {
-        return Ok(write_device(row, bytes)?);
-    }
-    write_file(outside, me, fd, None, bytes, step)
-}
-/// `pwrite`: at `position`, with `bytes` as `write` has them, and the position of the open file stays where it is. With `O_APPEND` at the end all the same, as on Linux.
-#[unsafe(no_mangle)]
-pub extern "C" fn write_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
-    let (me, mut outside) = begin(caller);
-    write_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
-}
-#[inline(always)]
-fn write_at_place(
-    outside: &mut Outside,
-    me: Caller,
-    fd: i32,
-    position: f64,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    if step.is_later() || bytes > STAGE_BYTES || !row.flags().get().may_write() {
-        return Err(Refusal::NotHere.into());
-    }
+    let is_whole = !step.is_later() && bytes <= STAGE_BYTES;
     match row.kind().get() {
-        Some(FileKind::Regular) => write_file(outside, me, fd, Some(position), bytes, step),
-        Some(FileKind::Device) => Ok(write_device(row, bytes)?),
-        Some(FileKind::PipeWrite | FileKind::Terminal) => Err(Errno::ESPIPE.into()),
+        Some(FileKind::Regular) if is_whole => write_file(outside, me, fd, spot, bytes, step),
+        Some(FileKind::Device) if is_whole => Ok(write_device(row, bytes)?),
+        Some(FileKind::Regular | FileKind::Device) => Err(Refusal::NotHere.into()),
+        _ if spot.is_position() => pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step),
+        Some(FileKind::PipeWrite | FileKind::Terminal) if row.flags().get().may_write() => {
+            Err(Errno::ESPIPE.into())
+        }
         _ => Err(Refusal::NotHere.into()),
     }
 }
@@ -91,13 +87,12 @@ fn write_device(row: &File, bytes: u32) -> Result<u32, Refusal> {
     Ok(bytes)
 }
 
-/// Without a `place` where the position of the open file is, and that moves then.
 #[inline(always)]
 fn write_file(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
-    place: Option<f64>,
+    spot: Spot,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
@@ -105,7 +100,7 @@ fn write_file(
     let written = edit(outside, me.worker, |edit| {
         let (handle, inode) = file_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
-        write_from(edit, handle, inode, place, from, ms)
+        write_from(edit, handle, inode, spot, from, ms)
     });
     match written {
         Ok(count) => Ok(count),
@@ -117,7 +112,7 @@ fn write_file(
 }
 /// The file of the store that a descriptor can write.
 #[inline(always)]
-fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId), Refusal> {
+pub fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId), Refusal> {
     let row = opened(me, fd, step)?.row();
     // Whoever watches files wants to hear of this.
     let is_usual = row.kind().is(FileKind::Regular)
@@ -139,7 +134,7 @@ fn write_from(
     edit: Edit,
     handle: &Handle,
     inode: InodeId,
-    place: Option<f64>,
+    spot: Spot,
     from: &Bytes,
     ms: f64,
 ) -> Result<u32, Halt> {
@@ -152,7 +147,7 @@ fn write_from(
     let start = if handle.flags().get() & open_flag::APPEND != 0 {
         size
     } else {
-        place.unwrap_or(handle.position().get())
+        spot.start(handle)
     };
     let count = fitting(start, from.len());
     if count == 0 {
@@ -168,7 +163,7 @@ fn write_from(
     let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
     replaced.before(cleared).free(edit);
     let end = start + count as f64;
-    if place.is_none() {
+    if spot.is_position() {
         edit.set(handle.position(), end);
     }
     let size = if end > size { end } else { size };
@@ -177,7 +172,7 @@ fn write_from(
 }
 /// How many of `bytes` bytes a file has place for from `start` on.
 #[inline(always)]
-fn fitting(start: f64, bytes: u32) -> u32 {
+pub fn fitting(start: f64, bytes: u32) -> u32 {
     let room = LARGEST - start;
     if room >= bytes as f64 {
         bytes
@@ -270,7 +265,7 @@ fn replaced_by(page: PageId, old: Place) -> Option<PageId> {
 /// `size` without writing right behind it clears the rest of its last page first, up to `until`. Answers the page that a new
 /// one has replaced.
 #[inline(always)]
-fn clear_past_end(
+pub fn clear_past_end(
     edit: Edit,
     inode: InodeId,
     size: f64,
@@ -309,26 +304,17 @@ fn resize_open(
     size: i64,
     step: Step,
 ) -> Result<u32, Stop> {
-    // A step that goes on has its file already.
-    if me.thread.uses().get().is_none() {
-        me.file(fd)?;
-    }
-    let row = opened(me, fd, step)?.row();
-    match Behind::of(row.kind().get()) {
-        Behind::Store if row.kind().is(FileKind::Regular) => {}
-        Behind::Store if !row.kind().is(FileKind::Computed) => return Err(Errno::EINVAL.into()),
-        Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EINVAL.into()),
-        Behind::Store | Behind::Elsewhere => return Err(Refusal::NotHere.into()),
-    }
-    if !row.flags().get().may_write() {
-        return Err(Errno::EINVAL.into());
-    }
-    let size = size_of_file(size)?;
     let ms = host::now(outside);
     let resized = edit(outside, me.worker, |edit| {
+        // A step that goes on has its file already.
+        if me.thread.uses().is(None) {
+            me.file(fd)?;
+        }
+        let file = opened(me, fd, step)?;
+        can_resize(file.row())?;
         let (_, inode) = file_of(me, fd, step)?;
-        let left = resize(edit, inode, size, ms)?;
-        keep(*edit, me, opened(me, fd, step)?, step);
+        let left = resize(edit, inode, size_of_file(size)?, ms)?;
+        keep(*edit, me, file, step);
         Ok(left)
     });
     match resized {
@@ -336,6 +322,17 @@ fn resize_open(
         Err(Halt::Refused(refusal)) => Err(refusal.into()),
         Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
         Err(Halt::Torn) => Err(Refusal::NotHere.into()),
+    }
+}
+/// Whether a program may change the size of what it has open.
+#[inline(always)]
+fn can_resize(row: &File) -> Result<(), Refusal> {
+    let kind = row.kind();
+    match Behind::of(kind.get()) {
+        Behind::Store if kind.is(FileKind::Regular) && row.flags().get().may_write() => Ok(()),
+        Behind::Store if !kind.is(FileKind::Computed) => Err(Errno::EINVAL.into()),
+        Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),
+        Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }
 /// `truncate`. The answer is as that of `ftruncate`.
@@ -355,7 +352,7 @@ pub extern "C" fn truncate_at(
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             unwatched()?;
-            let question = given.by(me)?;
+            let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
             let row = inode.row();
             let mode = row.mode().get();

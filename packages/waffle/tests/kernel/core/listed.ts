@@ -39,6 +39,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
     "write over several pages of a file",
+    "pwrite",
   ],
   mkdir: ["mkdir", "mkdir with a long name, where others were"],
   symlink: ["symlink", "symlink with a long text"],
@@ -73,7 +74,6 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   seek: ["seek", "seek in a file that others have"],
   leave_position: ["read that finds no place for its end"],
   read_at: ["pread", "pread of several steps in a thread"],
-  write_at: ["pwrite"],
   truncate: [
     "ftruncate to less",
     "ftruncate to more",

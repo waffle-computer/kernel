@@ -9,7 +9,7 @@ use abi::{Answer, Numbered, Refusal, Reply, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
-use ground::lock::{self, Outside};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, Signal, SignalSet};
@@ -85,29 +85,12 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
-    /// The directory where a relative path starts. Another thread may go to another one meanwhile, or put another file at the
-    /// descriptor. Then somebody else gets the rows that this reads, so it reads them again.
-    #[inline(always)]
-    fn start(self, directory: i32) -> Result<InodeId, Refusal> {
-        loop {
-            let file = self.directory(directory);
-            let found = file.ok_or(Errno::EBADF.into()).and_then(inode_of);
-            if !self.has_threads() {
-                return found;
-            }
-            self.area().fence().settle_loads();
-            if self.directory(directory) == file {
-                return found;
-            }
-        }
-    }
     #[inline(always)]
     fn directory(self, directory: i32) -> Option<FileId> {
         if directory == AT_CWD {
-            return self.process.cwd().load();
+            return self.process.cwd().get();
         }
-        let fd = Fd::from_program(directory)?;
-        self.place(fd).load().map(Descriptor::file)
+        self.descriptor(directory).map(Descriptor::file)
     }
 }
 /// The directory of the store that is open there.
@@ -218,9 +201,24 @@ impl Given {
             path,
         }
     }
-    /// What it asks now. Under the lock it stays so.
+    /// What it asks. Under the lock nobody changes the directory where it starts.
     #[inline(always)]
-    pub fn by(self, me: Caller) -> Result<Question, Refusal> {
+    pub fn by(self, _: Quiet, me: Caller) -> Result<Question, Refusal> {
+        self.asked(me)
+    }
+    /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
+    /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
+    /// because the same row may be there again.
+    #[inline(always)]
+    pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
+        if me.has_threads() && !self.is_absolute() {
+            None
+        } else {
+            Some(self.asked(me))
+        }
+    }
+    #[inline(always)]
+    fn asked(self, me: Caller) -> Result<Question, Refusal> {
         if self.bytes == 0 {
             return Err(Errno::ENOENT.into());
         }
@@ -236,18 +234,16 @@ impl Given {
             path: self.path.cut(self.bytes),
         })
     }
-    /// Whether it still starts there, so that nobody else has got that directory's row since.
     #[inline(always)]
-    pub fn starts_at(self, me: Caller, start: InodeId) -> bool {
-        !me.has_threads() || self.start(me) == Ok(start)
+    fn is_absolute(self) -> bool {
+        u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
     fn start(self, me: Caller) -> Result<InodeId, Refusal> {
-        if u8x16_extract_lane::<0>(self.path.0) == SLASH {
-            Ok(InodeId::ROOT)
-        } else {
-            me.start(self.directory)
+        if self.is_absolute() {
+            return Ok(InodeId::ROOT);
         }
+        inode_of(me.directory(self.directory).ok_or(Errno::EBADF)?)
     }
 }
 

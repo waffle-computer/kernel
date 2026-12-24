@@ -255,7 +255,7 @@ pub extern "C" fn readlink(
             let link = if bytes == 0 {
                 link_at(me, directory)?
             } else {
-                find(locked.quiet(), given.by(me)?)?
+                find(locked.quiet(), given.by(locked.quiet(), me)?)?
             };
             if !link.row().mode().get().is(FileType::Link) {
                 return Err(Errno::EINVAL.into());

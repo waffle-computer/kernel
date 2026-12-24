@@ -18,12 +18,11 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
-        pub safe fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub safe fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn rest(caller: u32) -> LongAnswer;
         pub safe fn rest_at(caller: u32) -> f64;
         pub safe fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer;
         pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
-        pub safe fn write_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -238,7 +237,7 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE);
     let moved = write_pieces(&mut tries, list, total, |_, wanted, how| {
-        kernel::write(caller(), fd, wanted, how)
+        kernel::write(caller(), fd, AT_POSITION, wanted, how)
     });
     settle(Call::Write, fd, out_there, tries, moved, make)
 }
@@ -253,10 +252,13 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
     let mut tries = tries_at_place(total);
     let from = position as f64;
     let moved = write_pieces(&mut tries, list, total, |done, wanted, how| {
-        kernel::write_at(caller(), fd, from + done as f64, wanted, how)
+        kernel::write(caller(), fd, from + done as f64, wanted, how)
     });
     settle(Call::WriteAt, fd, out_there, tries, moved, make)
 }
+/// Says to the kernel that the bytes go where the position of the open file is.
+const AT_POSITION: f64 = -1.0;
+
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
 fn write_pieces(

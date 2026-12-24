@@ -114,7 +114,7 @@ pub extern "C" fn chmod(
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
-            let question = given.by(me)?;
+            let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
             if inode.row().mode().get().is(FileType::Link) {
                 return Err(Errno::ENOTSUP.into());
@@ -257,7 +257,7 @@ pub extern "C" fn set_times_at(
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
-            let question = given.by(me)?;
+            let question = given.by(edit.quiet(), me)?;
             let inode = find(edit.quiet(), question)?;
             give_times(edit, question.who, inode, new, ms)
         })
@@ -310,7 +310,7 @@ pub extern "C" fn access(
     let given = Given::new(directory, wanted & FOLLOW != 0, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         lock::with(outside, me.worker, |locked| {
-            let question = given.by(me)?;
+            let question = given.by(locked.quiet(), me)?;
             let inode = find(locked.quiet(), question)?;
             may_use(question.who, inode.row(), wanted)
         })

@@ -103,8 +103,7 @@ pub fn open(
         0.0
     };
     let opened = edit(outside, me.worker, |edit| {
-        // Another thread changes the directory where the path starts only with the lock.
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
         Ok(opening.make(edit, me, question, wanted, ms))
     });

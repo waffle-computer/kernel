@@ -223,7 +223,7 @@ fn make_directory(
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let (parent, name) = new_name(edit.quiet(), question, true)?;
         let new = NewFile::plan(edit.quiet(), question.who, parent, name, 0)?;
@@ -248,7 +248,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let (parent, name) = new_name(edit.quiet(), question, false)?;
         let new = NewFile::plan(edit.quiet(), question.who, parent, name, text.bytes)?;
@@ -275,7 +275,7 @@ fn add_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(me)?, other.by(me)?);
+        let (first, second) = (given.by(quiet, me)?, other.by(quiet, me)?);
         let inode = find(quiet, first)?;
         text.lay_out();
         let (parent, name) = new_name(quiet, second, false)?;
@@ -342,7 +342,7 @@ fn move_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(me)?, other.by(me)?);
+        let (first, second) = (given.by(quiet, me)?, other.by(quiet, me)?);
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
         let entry = match source.last {
@@ -459,7 +459,7 @@ fn remove_name(
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         question.lay_out();
         let leaf = Leaf::of(edit.quiet(), question)?;
         let parent = leaf.parent;
