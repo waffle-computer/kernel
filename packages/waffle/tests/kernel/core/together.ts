@@ -817,13 +817,15 @@ const stopAt = (slot: number): Step => ({
   run: (at) => at.standStill(slot),
 })
 
-function isSame(one: Place, two: Place): boolean {
+/** The first place where the memories of a program differ, with what is there on both sides. */
+function firstDifference(one: Place, two: Place): string | undefined {
   const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
     BigInt64Array,
     BigInt64Array,
   ]
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
-  return true
+  for (let i = 0; i < a.length; i++)
+    if (a[i] !== b[i]) return `at ${i * 8}: ${a[i]!.toString(16)} and ${b[i]!.toString(16)}`
+  return undefined
 }
 function compareSteps(
   sides: readonly [Side, Side],
@@ -849,9 +851,10 @@ function compareSteps(
       .join(),
   ) as [string, string]
   if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
-  for (const [slot, { place }] of one.runners) {
+  for (const [slot, { place, doing, args }] of one.runners) {
     const other = two.runners.get(slot)?.place
-    if (other && !isSame(place, other)) wrong.push(`the memory of ${slot} differs`)
+    const differs = other && firstDifference(place, other)
+    if (differs) wrong.push(`the memory of ${slot} after ${doing}(${args.join()}), ${differs}`)
   }
   if (!tables) return wrong
   return wrong.concat(
