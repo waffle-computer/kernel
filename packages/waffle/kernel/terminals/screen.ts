@@ -11,6 +11,8 @@ const PIECE_BYTES = 32_768
 const TURN_BYTES = 256 * 1024
 /** The least that a piece counts, because whoever gets it takes some time too. */
 const LEAST_BYTES = 8 * 1024
+/** Nobody has asked the lock's next holder for anything. */
+const NO_NOTES = 0
 
 /** What this needs of the kernel. */
 export interface Tables extends Pick<
@@ -119,7 +121,7 @@ export class Screens {
     this.terminals.serveNotes()
     const shown = Atomics.load(this.words, G.Screens)
     for (const screen of this.open) screen.look((shown & (1 << screen.terminal)) !== 0)
-    if (this.open.size > 0 || Atomics.load(this.words, G.Notes) !== 0) return
+    if (this.open.size > 0 || Atomics.load(this.words, G.Notes) !== NO_NOTES) return
     this.leave?.()
     this.leave = undefined
   }

@@ -48,8 +48,7 @@ class TerminalStreams implements Streams {
     open: OpenStreams,
   ): Promise<Streams> {
     // Of two commands that are started at once, the first one gets it.
-    if (held.isClaimed) throw busyTerminal()
-    held.isClaimed = true
+    if (!held.claim()) throw busyTerminal()
     try {
       const { stdin = CLOSED } = options
       const pipes = await open(process, { stdin, stdout: CLOSED, stderr: CLOSED })
@@ -57,7 +56,7 @@ class TerminalStreams implements Streams {
       await streams.take(options)
       return streams
     } catch (error) {
-      held.isClaimed = false
+      held.unclaim()
       throw error
     }
   }
@@ -81,7 +80,7 @@ class TerminalStreams implements Streams {
   async handedOver(): Promise<void> {
     const { side } = this
     this.side = NONE
-    this.held.isClaimed = false
+    this.held.unclaim()
     if (side !== NONE) await this.process.close(side)
     await this.pipes.handedOver()
   }

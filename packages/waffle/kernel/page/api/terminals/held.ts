@@ -18,8 +18,7 @@ export class HeldTerminal {
   readonly handle: RuntimeTerminal
   /** Settled with nothing when it was over before that. */
   readonly opened: Promise<Screen | undefined>
-  /** A command is about to start on it. After that the kernel knows whose it is. */
-  isClaimed = false
+  private isClaimed = false
   private readonly typed = new Typed()
   private screen: Screen | undefined
   /** Why nobody can use it any more. */
@@ -53,6 +52,15 @@ export class HeldTerminal {
   }
   belongsTo(page: Page): boolean {
     return this.page === page
+  }
+  /** For a command that is about to start on it. False when another one is. After its start the kernel knows whose it is. */
+  claim(): boolean {
+    if (this.isClaimed) return false
+    this.isClaimed = true
+    return true
+  }
+  unclaim(): void {
+    this.isClaimed = false
   }
   /** For whatever needs a terminal that can still be used. */
   mustGoOn(): void {
