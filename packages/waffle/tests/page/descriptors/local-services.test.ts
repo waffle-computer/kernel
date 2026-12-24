@@ -1,7 +1,7 @@
 /**
  * What a service of the page does with descriptors: files in memory, pipe ends, and the pixels of a file that it keeps.
- * `docs/unix-sockets.md` and `docs/guides/shared-memory-files.md` say what is right. The kernel has no network for
- * the page yet, so each test is marked as failing, and the run says so once one passes.
+ * `docs/unix-sockets.md` and `docs/guides/shared-memory-files.md` say what is right. A listener carries only bytes so
+ * far, so each test is marked as failing, and the run says so once one passes.
  */
 import { afterEach, expect, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
