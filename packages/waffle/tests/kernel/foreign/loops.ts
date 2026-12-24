@@ -6,7 +6,21 @@ import { GREEDY, HOG_PROGRAMS } from "../worker/hog-programs.ts"
 import { build, call, constant, DROP, type Func, type Shape, wide } from "../worker/module.ts"
 import { computes, fills, startsForever, threaded } from "../worker/threaded.ts"
 import { type Attempt, Ends } from "./attempt.ts"
-import { bytesOf, forever, KILL, load, PIPE, POLL, READ, SIGNAL, when, YIELD } from "./code.ts"
+import {
+  bytesOf,
+  EXIT,
+  forever,
+  KILL,
+  load,
+  MASKED_POLL,
+  PIPE,
+  POLL,
+  READ,
+  SIGNAL,
+  SIGNAL_MASK,
+  when,
+  YIELD,
+} from "./code.ts"
 
 const MIB = 1 << 20
 const PAGES_PER_MIB = 16
@@ -14,11 +28,13 @@ const USR1 = 10
 /** So deep a tree of calls has more leaves than anybody can visit. */
 const DEEP = 60
 const [START, OTHER] = [0, 1]
-const [ENDS, LIST, OUT, CLOCK, ROOM] = [0, 16, 32, 64, 128]
+const [ENDS, LIST, OUT, CLOCK, ROOM, ALL_SIGNALS, SHORT_CLOCK] = [0, 16, 32, 64, 128, 160, 192]
 const CLOCK_BYTES = 48
+const MS = 1_000_000
 const FOR_AGES = 0x3fff_ffff
-/** What `poll_oneoff` takes for a time of about a hundred years. */
-const clock = (): Uint8Array => bytesOf(0, 0, 0, 0, 1, 0, 0, FOR_AGES, 0, 0, 0, 0)
+/** What `poll_oneoff` takes for a time in nanoseconds, of which these are the two halves. By default it is about a hundred years. */
+const clock = (low = 0, high = FOR_AGES): Uint8Array =>
+  bytesOf(0, 0, 0, 0, 1, 0, low, high, 0, 0, 0, 0)
 
 const starts = (code: readonly number[], shape: Partial<Shape> = {}): Uint8Array<ArrayBuffer> => {
   const { functions = [], ...more } = shape
@@ -40,8 +56,10 @@ interface Handler {
   /** What the program does once it has sent itself the signal. */
   readonly afterwards?: readonly number[]
 }
+const HANDLES = [KILL, SIGNAL, POLL, SIGNAL_MASK, MASKED_POLL, EXIT]
+const [KILLS, SIGNALS, POLLS, MASKS, POLLS_MASKED, EXITS] = [0, 1, 2, 3, 4, 5]
 /** In a program of `handles`, the first function after its own. */
-const HELPER = 5
+const HELPER = HANDLES.length + 2
 /** A program that sends itself a signal. Its handler never takes that, so it is there for good. */
 function handles({
   code = [],
@@ -53,11 +71,11 @@ function handles({
     export: "_start",
     code: constant(USR1).concat(
       constant(SignalMode.HANDLE),
-      call(1),
+      call(SIGNALS),
       DROP,
       constant(0),
       constant(USR1),
-      call(0),
+      call(KILLS),
       DROP,
       afterwards,
     ),
@@ -68,11 +86,20 @@ function handles({
     code: code.concat(constant(says)),
   }
   return build({
-    imports: [KILL, SIGNAL, POLL],
+    imports: HANDLES,
     functions: [start, handler].concat(more),
-    data: [{ at: CLOCK, bytes: clock() }],
+    data: [
+      { at: CLOCK, bytes: clock() },
+      { at: ALL_SIGNALS, bytes: bytesOf(-1, -1) },
+      { at: SHORT_CLOCK, bytes: clock(MS, 0) },
+    ],
   })
 }
+
+const [BLOCK, UNBLOCK] = [0, 1]
+/** In a program of `handles`: blocks all signals, or none. */
+const masks = (how: number): number[] =>
+  constant(how).concat(constant(ALL_SIGNALS), constant(0), call(MASKS), DROP)
 
 /** In a program of `threaded`, the first function after its own. */
 const MORE = 5
@@ -117,6 +144,10 @@ const COMPUTING: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = {
   }),
   "a signal handler that says it did nothing": handles({ says: 0, afterwards: forever() }),
   "a signal handler that did nothing and says it did": handles({}),
+  "a signal handler that did nothing, before a call that holds its signal back": handles({
+    says: 0,
+    afterwards: forever(masks(BLOCK).concat(masks(UNBLOCK))),
+  }),
   "two threads": computes(),
   "two threads with trees of calls": computes(constant(DEEP).concat(call(MORE)), {
     more: [twice(call(MORE))],
@@ -174,8 +205,30 @@ const WAITING: Readonly<Record<string, Uint8Array<ArrayBuffer>>> = {
   }),
   "the same with a signal that its handler leaves there": handles({
     says: 0,
-    afterwards: sleeps(2),
+    afterwards: sleeps(POLLS),
   }),
+}
+
+/** Its handler leaves the signal there, and then a call holds it back, before which the kernel asks for that handler. */
+const HOLDING: Readonly<Record<string, readonly number[]>> = {
+  blocks: masks(BLOCK),
+  "enters-a-section": constant(0).concat(constant(SignalMode.CRITICAL_ENTER), call(SIGNALS), DROP),
+  polls: constant(SHORT_CLOCK).concat(
+    constant(SHORT_CLOCK + CLOCK_BYTES),
+    constant(1),
+    constant(OUT),
+    constant(ALL_SIGNALS),
+    call(POLLS_MASKED),
+    DROP,
+  ),
+  exits: constant(0).concat(call(EXITS)),
+}
+const holdsBack: Attempt = {
+  name: "holds back a signal that its handler leaves there",
+  programs: Object.fromEntries(
+    Object.entries(HOLDING).map(([name, afterwards]) => [name, handles({ says: 0, afterwards })]),
+  ),
+  ends: Object.keys(HOLDING).map((name) => `${name} 0`),
 }
 
 const GROWN_ENTRIES = 1000
@@ -235,4 +288,5 @@ export const LOOPS: readonly Attempt[] = endless("computes for ever", COMPUTING)
   endless("asks for ever", ASKING),
   endless("fills the memory of its threads", { "64 MiB": fills(64 * PAGES_PER_MIB) }),
   TAKING_TURNS,
+  holdsBack,
 )
