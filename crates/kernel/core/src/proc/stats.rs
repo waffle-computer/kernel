@@ -1,6 +1,6 @@
 //! What `stat` tells about a file of `/proc`.
 use super::{Subject, names};
-use abi::layout::{Errno, FileType};
+use abi::layout::{Errno, FileType, ProcEntry};
 use ground::ids::{Node, ProcId, Slot, VolumeId};
 use ground::lock::Quiet;
 use ground::tables::area::Found;
@@ -21,13 +21,26 @@ pub fn stat(quiet: Quiet, file: ProcId, looks: Slot, to: &Found) -> Result<(), E
     to.mode().put(crate::stat::shown(mode, volume));
     to.uid().put(uid);
     to.gid().put(gid);
-    to.links().put(if is_directory { 2 } else { 1 });
+    to.links().put(links_of(quiet, subject, is_directory));
     to.device().put(0);
     to.size().put(size as i64);
     to.accessed().put(made);
     to.modified().put(made);
     to.changed().put(made);
     Ok(())
+}
+/// Linux counts the directories of threads and no others, and those of its settings have one name each.
+#[inline(always)]
+fn links_of(quiet: Quiet, subject: Subject, is_directory: bool) -> u32 {
+    match subject.entry() {
+        ProcEntry::Tasks => {
+            let home = subject.home(quiet);
+            2 + home.map_or(0, |home| home.row().threads().get() + 1)
+        }
+        ProcEntry::Sys | ProcEntry::SysKernel => 1,
+        _ if is_directory => 2,
+        _ => 1,
+    }
 }
 /// The volume, and when its root was made, which is the time of all its files.
 #[inline(always)]

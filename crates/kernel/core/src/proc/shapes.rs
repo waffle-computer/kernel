@@ -83,7 +83,7 @@ shapes! {
     Sys in Top: Dir 0o555 "sys";
     SysKernel in Sys: Dir 0o555 "kernel";
     Osrelease in SysKernel: File 0o444 "osrelease";
-    PidMax in SysKernel: File 0o444 "pid_max";
+    PidMax in SysKernel: File 0o644 "pid_max";
     Process in Top: Dir 0o555;
     Cmdline in Process: File 0o444 "cmdline";
     Comm in Process: File 0o644 "comm";

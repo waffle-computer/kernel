@@ -4,10 +4,10 @@ use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{free_block, new_block};
-use abi::layout::{Errno, FileKind};
+use abi::layout::{Errno, FileKind, ProcEntry};
 use abi::{Refusal, Reply, Stop};
 use ground::host;
-use ground::ids::{BlockId, FileId, Node};
+use ground::ids::{BlockId, FileId, Node, ProcId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::{BlockOwner, File, KeptText};
@@ -192,6 +192,9 @@ pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
 fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
     let (_, subject) = subject_of(file, |row| row.flags().get().may_write())?;
+    if subject.entry() == ProcEntry::PidMax {
+        return write_most(me, bytes);
+    }
     let own = me.thread.home().get();
     if subject.home(locked.quiet()).ok_or(Errno::ESRCH)? != own {
         return Err(Errno::EINVAL.into());
@@ -201,6 +204,34 @@ fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Re
         rename(locked, own, name_on_stage(me, bytes));
     }
     Ok(bytes)
+}
+/// How far the numbers of processes go can't change here. So only the number that is there can be written.
+#[inline(always)]
+fn write_most(me: Caller, bytes: u32) -> Result<u32, Stop> {
+    let given = number_in(me.area().staged(0).long(0), bytes);
+    if given != Some(ProcId::PIDS) {
+        return Err(Errno::EINVAL.into());
+    }
+    Ok(bytes)
+}
+/// The number that the first `bytes` of these say. A line may end behind it.
+#[inline(always)]
+fn number_in(long: u64, bytes: u32) -> Option<u32> {
+    const TEN: u32 = 10;
+    if bytes == 0 || bytes > u64::BITS / u8::BITS {
+        return None;
+    }
+    let mut number = 0;
+    for place in 0..bytes {
+        let byte = (long >> (place * u8::BITS)) as u8;
+        let digit = byte.wrapping_sub(b'0') as u32;
+        if digit < TEN {
+            number = number * TEN + digit;
+        } else if byte != b'\n' || place == 0 || place + 1 < bytes {
+            return None;
+        }
+    }
+    Some(number)
 }
 /// The first bytes of what somebody writes, up to a zero.
 #[inline(always)]

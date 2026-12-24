@@ -103,6 +103,35 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
     f.isWhole(look.h)
   },
+  "the directory of the threads has a link for each"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const path = `/proc/${child.pid}/task`
+    for (const threads of [1, 2, 3]) {
+      f.equal(`links with ${threads}`, look.links(path), 2 + threads)
+      thread(look.h, child, true)
+    }
+    f.equal("links of the process's directory", look.links(`/proc/${child.pid}`), 2)
+  },
+  "the settings have directories with one link"(f) {
+    const look = new Look(f)
+    for (const path of ["/proc/sys", "/proc/sys/kernel"]) f.equal(path, look.links(path), 1)
+  },
+  "root can write the highest number of a process as it is, and no other"(f) {
+    const look = new Look(f)
+    const path = "/proc/sys/kernel/pid_max"
+    f.equal("stat", look.program.stat(path), 0)
+    f.equal("its mode", look.program.told.mode & BITS, 0o644)
+    const most = look.text(path).trimEnd()
+    look.h.as(0)
+    const fd = look.open(path, { write: true })
+    for (const text of [most, `${most}\n`]) f.equal(`write ${text}`, look.write(fd, text), 0)
+    const others = ["", "\n", "1", `${most}0`, `${most}\n\n`, `${most} x`, "x", "-1", "9999999999"]
+    for (const text of others.slice(1))
+      f.equal(`write ${JSON.stringify(text)}`, look.write(fd, text), Errno.INVAL)
+    look.h.as(1)
+    f.equal("somebody else", look.h.open(path, { write: true }), -Errno.ACCES)
+  },
 }
 
 stopClock()
