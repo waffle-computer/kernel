@@ -4,6 +4,7 @@
  * there was room, so neither side can fill the page's memory.
  */
 import { EAGAIN, EBADF, ECANCELED, EINVAL, EIO, ENOTSUP } from "../../../../core/control/errno.ts"
+import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
 import { nextTurn } from "../../../core.ts"
 import { type Connection, type Outside, SocketError } from "../../../sockets/outside.ts"
 import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
@@ -30,7 +31,7 @@ interface Client {
 }
 
 export class LocalService {
-  private readonly channel = new MessageChannel()
+  private readonly channel = new MessageChannelConstructor()
   private readonly clients = new Map<number, Client>()
   /** No number is given out twice. */
   private last = 0
