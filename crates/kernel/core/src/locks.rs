@@ -435,10 +435,10 @@ fn place_of(row: &File) -> Option<LockPlace> {
     let kind = row.kind().get();
     let handle = if is_stored(kind) {
         row.handle().get()
-    } else if kind == FileKind::Fifo {
+    } else if kind == Some(FileKind::Fifo) {
         row.name().get()
     } else {
-        return Some(LockPlace::elsewhere(kind, row.target().get()));
+        return kind.map(|kind| LockPlace::elsewhere(kind, row.target().get()));
     };
     handle?.row().inode().get().map(LockPlace::of_store)
 }
