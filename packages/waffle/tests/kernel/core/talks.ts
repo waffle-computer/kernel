@@ -18,10 +18,11 @@ import {
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, P, Signal } from "../core.ts"
-import { coreNamed } from "./builds.ts"
+import { answering, newWorker, OTHER } from "../world.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Case, runCases } from "./findings.ts"
+import { type Case, childOf, runCases } from "./findings.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER } from "./program.ts"
 import {
@@ -52,6 +53,22 @@ const RAN_AND_RESTARTS = 1 | 2
 /** A poll with this never waits. */
 const NOW = inTime(Clock.MONOTONIC, 0)
 const [ONE, TWO] = [0x4f, 0x54] as const
+
+/** A child of the first process in another Worker. It has the descriptors that are open now. */
+function anotherProcess({ f, h }: Talker): Talker {
+  const child = childOf(h, h.task)
+  const { kernel, at, tasks } = h.world
+  return new Talker(f, new Hand(false).with(newWorker(kernel.memory, at, OTHER, tasks)), child)
+}
+/** Runs `act` when the module is about to take the lock for the time number `step`, from now on. */
+function beforeStep({ world: { files } }: Hand, step: number, act: () => void): void {
+  let left = step
+  const count = (): void => {
+    files.meanwhile = --left > 0 ? count : undefined
+    if (left === 0) act()
+  }
+  files.meanwhile = count
+}
 
 const cases: Readonly<Record<string, Case>> = {
   "accept waits for a connection and tells whose it is"(f) {
@@ -268,6 +285,41 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "recvfrom")
   },
+  "another process reads between two steps of a look"(f) {
+    const h = new Hand(false)
+    const reader = new Talker(f, h)
+    const [one, other] = reader.pair()
+    const thief = anotherProcess(reader)
+    f.equal("send", reader.send(other, ONE, STAGE_BYTES), 0)
+    f.equal("send of others", reader.send(other, TWO, 2 * STAGE_BYTES), 0)
+    beforeStep(h, 2, () => thief.receives(one, ONE, LITTLE))
+    f.equal("look", reader.receive(one, PIPE_BYTES, Message.PEEK), 0)
+    f.equal("how many", reader.told, STAGE_BYTES)
+    f.equal("how many are the first", reader.count(ONE), STAGE_BYTES)
+    f.equal("the next look", reader.receive(one, PIPE_BYTES, Message.PEEK), 0)
+    f.equal("the next look, how many", reader.told, 3 * STAGE_BYTES - LITTLE)
+    f.equal("a file that the process still keeps", kept(h), 0)
+    f.isWhole(h)
+  },
+  "another process takes a datagram between two steps"(f) {
+    const h = new Hand(false)
+    const reader = new Talker(f, h)
+    const [one, other] = [1, 2].map(() => reader.socket(Domain.INET4, SocketType.DGRAM)) as [
+      number,
+      number,
+    ]
+    reader.bind(one, inet(PORT))
+    const thief = anotherProcess(reader)
+    for (const how of [0, Message.PEEK]) {
+      f.equal("send", reader.sendTo(other, inet(PORT), ONE, 3 * STAGE_BYTES), 0)
+      f.equal("send of another", reader.sendTo(other, inet(PORT), TWO, 2 * STAGE_BYTES), 0)
+      beforeStep(h, 2, () => thief.receives(one, ONE, 3 * STAGE_BYTES))
+      reader.receives(one, TWO, 2 * STAGE_BYTES, how, PIPE_BYTES)
+      f.equal("a file that the process still keeps", kept(h), 0)
+    }
+    reader.receives(one, TWO, 2 * STAGE_BYTES)
+    f.isWhole(h)
+  },
   "nobody can read what a send writes"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
@@ -284,6 +336,22 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("signals for that", handled(), 1)
     f.isWhole(h)
     isInRust(f, h, "send")
+  },
+  "the first bytes to a connection that the other side has closed get lost, and are an error"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(inet(PORT))
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, inet(PORT)), 0)
+    f.equal("accept", server.accept(listener), 0)
+    f.equal("close", server.program.close(server.told), 0)
+    client.receives(fd, ONE, 0)
+    f.equal("the error before", client.option(fd, SocketOption.ERROR), 0)
+    f.equal("send", client.send(fd, ONE), 0)
+    f.equal("how much went", client.told, LITTLE)
+    f.equal("the error", client.option(fd, SocketOption.ERROR), Errno.PIPE)
+    f.equal("and once more", client.option(fd, SocketOption.ERROR), 0)
+    f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.isWhole(h)
   },
   "a send of more than there is room for ends with its part"(f) {
     const [h, writer, reader] = two(f)
@@ -511,5 +579,12 @@ const cases: Readonly<Record<string, Case>> = {
 }
 
 const chosen = coreNamed(process.env.LAB_CORE)
+/** These look between two steps of the module, which only the build for tests lets them do. */
+const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "another process reads between two steps of a look",
+  "another process takes a datagram between two steps",
+])
+
 await chooseCore(chosen, coreFile)
-await runCases(cases, () => false)
+const hasSteps = chosen !== Core.TYPESCRIPT && answering.isStepped
+await runCases(cases, (name) => NEEDS_STEPS.has(name) && !hasSteps)
