@@ -1,6 +1,9 @@
 /** File systems beside the root in a real browser, with real programs in them and a real disk below. */
+import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { type PageCase, sleep } from "../case.ts"
 import { errnoOf, inOwn, saved } from "../files/cases.ts"
+import { openBeside, sh } from "../life/in-page.ts"
+import { until, withRuntime } from "../life/tools.ts"
 
 const MIB = 1024 * 1024
 const LOOKS = 200
@@ -80,6 +83,27 @@ export const mountCases: readonly PageCase[] = [
         const lost = (await filesystem.readText("/tmp/file")) ?? "none"
         return [`${decoder.decode(root!.at)} ${root!.type}`, kept, lost]
       })
+    },
+  },
+  {
+    // The socket on the disk shows that the first page has saved what its service made.
+    name: "a service listens again in /run after its page was closed without an end",
+    right: [true, "/run/service.sock: listens\n/work/service.sock: Address in use\n"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const options = saved()
+      const other = await openBeside()
+      const theirs = other.life.createRuntime(options)
+      const service = "service stay /run/service.sock /work/service.sock"
+      // It ends with its page, and nobody hears of that.
+      void sh(theirs, service).catch(() => undefined)
+      const { filesystem } = theirs
+      const isReady = await until(async () => (await filesystem.stat("/work/ready")) !== undefined)
+      await filesystem.writeFileDurable("/work/saved", "")
+      other.close()
+      const next: RuntimeOptions = { ...options, workspaceOwnership: { onBusy: "wait" } }
+      const again = "service /run/service.sock /work/service.sock"
+      return withRuntime(next, async (own) => [isReady, await sh(own, again)])
     },
   },
   {
