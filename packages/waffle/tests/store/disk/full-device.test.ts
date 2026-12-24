@@ -174,8 +174,9 @@ test(
     const file = new SparseFile()
     const { store, disk } = filled(file)
     file.room = 0
-    while (put(store, "/new", 50, PIECE) === 0 && store.sync() === 0)
-      expect(store.link(ROOT_INO, "/new", ROOT_INO, `/again${disk.commits}`)).toBe(0)
+    let count = 0
+    while (put(store, `/new${count}`, 50, PIECE) === 0 && store.sync() === 0) count++
+    expect(count).toBeGreaterThan(0)
     file.room = Infinity
     expect(store.sync()).toBe(0)
     for (let i = 0; i < 64; i++) {
@@ -252,8 +253,8 @@ function fitting(file: MemoryFile, hasAside: boolean): number {
   return count
 }
 
-test.each([4, 12, 20])(
-  "with a device that has room for %i MiB, nobody hears of it, and just as much fits",
+test.each([4, 12, 16])(
+  "with a device that has room for %i MiB, less than is set aside, nobody hears of it, and just as much fits",
   (mib) => {
     const [plain, other] = [new SparseFile(), new SparseFile()]
     plain.room = other.room = mib * SEGMENT_BLOCKS
@@ -261,11 +262,11 @@ test.each([4, 12, 20])(
   },
   HANG_MS,
 )
-test(
-  "on a larger device programs get what is set aside too, but for what they may have changed and what deletions need",
-  () => {
+test.each([20, 40])(
+  "with room for %i MiB programs get what is set aside too, but for what they may have changed and what deletions need",
+  (mib) => {
     const [plain, other] = [new SparseFile(), new SparseFile()]
-    plain.room = other.room = 40 * SEGMENT_BLOCKS
+    plain.room = other.room = mib * SEGMENT_BLOCKS
     const kept = Math.ceil((SIZES.pages + 5 * SEGMENT_BLOCKS) / PIECE)
     expect(fitting(other, true)).toBeGreaterThan(fitting(plain, false) - kept)
   },

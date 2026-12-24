@@ -418,7 +418,8 @@ export class Space {
   /** An empty segment for contents or a tree, and one that nothing was written to before what is set aside. */
   private takeEmpty(reserve: number, isForTree: boolean): number {
     while (!this.isDeviceFull && this.empty <= reserve) this.grow()
-    const wantsWhole = this.whole > this.reserve + ASIDE
+    // What the log has given back is left for the log, or that would have to be written once more each time.
+    const wantsWhole = this.whole > this.reserve + ASIDE + RESERVE
     const segment = this.emptyNow > reserve ? this.pickEmpty(isForTree, wantsWhole) : undefined
     if (segment !== undefined) return segment
     if (this.isDeviceFull) throw new NotWritten(this.refusal, "the device is full")

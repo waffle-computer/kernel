@@ -1654,7 +1654,11 @@ test("many changed pages are written without a flush. When the disk does not tak
 test("a clear that nobody noticed is found out a second later", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
-    const { store, w } = system
+    const { store, w, disk } = system
+    // Else the file is asked about for that.
+    while (disk.lacksAside)
+      if (disk.needsRoomAside) disk.growForAside()
+      else disk.setAside()
     file.isCleared = true
     const until = performance.now() + 1100
     while (performance.now() < until) yield
