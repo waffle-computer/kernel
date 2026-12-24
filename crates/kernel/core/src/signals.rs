@@ -199,8 +199,9 @@ pub fn settle_all(me: Locked, home: Slot) {
     }
 }
 /// Whether the process is ending or has ended, so that nothing more happens to it.
+#[inline(never)]
 fn is_over(row: &Process) -> bool {
-    let is_told = !row.kill().is(None) || !row.exit().is(None);
+    let is_told = row.kill().get().is_some() || row.exit().get().is_some();
     is_told || row.state().is(ProcessState::Zombie) || row.state().is(ProcessState::Free)
 }
 /// One after the other, as Linux does. A stop holds: what is left waits until the process goes on.
