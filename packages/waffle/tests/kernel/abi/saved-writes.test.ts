@@ -21,29 +21,28 @@ const UNTOLD = 0xdeadbeef
 /** One program, and a disk that answers when the test says so. */
 class Scene {
   readonly world: World = makeWorld(true)
-  private readonly made: BlockingImport[] = []
+  readonly write: BlockingImport
+  readonly pwrite: BlockingImport
   constructor() {
     const { seat, guest, calls, files } = this.world
+    const made = new Map<WebAssembly.ImportValue | undefined, BlockingImport>()
     const placement: Placement<Task> = {
       plain: (_seat, call, signature) => narrow(signature, call),
       blocking: (_seat, spec) => {
-        this.made.push(spec)
-        return () => 0
+        const placed = (): number => 0
+        made.set(placed, spec)
+        return placed
       },
       charge() {},
       pause: () => 0 as never,
     }
     files.actFor(0, 0)
     const wanted = [WRITE, PWRITE].map((name) => ({ module: WASI, name }))
-    makeGuestImports(wanted, seat, guest, calls, placement)
+    const imports = makeGuestImports(wanted, seat, guest, calls, placement)[WASI]!
+    this.write = made.get(imports[WRITE])!
+    this.pwrite = made.get(imports[PWRITE])!
     guest.view.setUint32(IOVS, FROM, true)
     guest.view.setUint32(IOVS + 4, LENGTH, true)
-  }
-  get write(): BlockingImport {
-    return this.made[0]!
-  }
-  get pwrite(): BlockingImport {
-    return this.made[1]!
   }
   open(path: string, flags: number): number {
     const { calls, seat } = this.world
