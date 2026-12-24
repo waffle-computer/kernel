@@ -10,6 +10,7 @@ mod line;
 mod master;
 mod notes;
 mod open;
+mod page;
 mod screen;
 mod sessions;
 mod settings;

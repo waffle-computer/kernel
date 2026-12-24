@@ -13,11 +13,12 @@ use ground::ids::{Fd, FileId, TerminalId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::files::{File, FileFlags};
 use ground::tables::global;
+use ground::tables::processes::Uid;
 use ground::tables::terminals::{Settings, Terminal};
 
 /// How a side is opened.
 #[derive(Clone, Copy)]
-struct How {
+pub struct How {
     flags: FileFlags,
     closes_with_exec: bool,
     /// It may become the terminal of a session that has none.
@@ -26,7 +27,7 @@ struct How {
 impl How {
     /// As `posix_openpt` and `TIOCGPTPEER` say it, in the bits of `layout::pty_flag`.
     #[inline(always)]
-    fn from_number(flags: i32) -> Result<How, Errno> {
+    pub fn from_number(flags: i32) -> Result<How, Errno> {
         const ONE_WAY: i32 = pty_flag::RDONLY | pty_flag::WRONLY;
         const OTHERS: i32 = pty_flag::CLOEXEC | pty_flag::NONBLOCK | pty_flag::NOCTTY;
         if flags & !(ONE_WAY | OTHERS) != 0 {
@@ -123,7 +124,7 @@ pub fn open_other_side(
 }
 
 #[inline(always)]
-fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Result<Fd, Errno> {
+pub fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Result<Fd, Errno> {
     let row = terminal.row();
     if !row.is_used().get() || row.master().is(Master::Nobody) || row.is_locked().get() {
         return Err(Errno::EIO);
@@ -141,22 +142,35 @@ fn open_slave(locked: Locked, me: Caller, terminal: TerminalId, how: How) -> Res
 }
 #[inline(always)]
 fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
-    let count = TerminalId::MOST - kept_rows::TERMINALS as u32;
+    let terminal = new_terminal(locked, Master::Program, me.process.uid().get())?;
+    // `unlockpt` opens it.
+    locked.set(terminal.row().is_locked(), true);
+    new_file(locked, me, FileKind::Master, terminal, how)
+}
+/// With the settings that every terminal begins with. The last ones are for the page.
+#[inline(always)]
+pub fn new_terminal(locked: Locked, master: Master, owner: Uid) -> Result<TerminalId, Errno> {
+    let is_for_page = master == Master::Page;
+    let kept = if is_for_page {
+        0
+    } else {
+        kept_rows::TERMINALS as u32
+    };
+    let count = TerminalId::MOST - kept;
     let new = TerminalId::first(count)
         .find_map(|terminal| Fresh::of(locked.quiet(), terminal))
         .ok_or(Errno::ENOSPC)?;
     let terminal = new.id();
-    let block = allocate(locked, terminal.into(), 1, false).ok_or(Errno::ENOSPC)?;
+    let block = allocate(locked, terminal.into(), 1, is_for_page).ok_or(Errno::ENOSPC)?;
     new.clear(locked.quiet());
     for (index, word) in terminal.row().settings().words().iter().enumerate() {
         locked.set(word, Settings::at_first(index as u32));
     }
     locked.fill(new.field(Terminal::block), block);
-    locked.fill(new.field(Terminal::master), Master::Program);
-    locked.fill(new.field(Terminal::owner), me.process.uid().get());
-    locked.fill(new.field(Terminal::is_locked), true);
+    locked.fill(new.field(Terminal::master), master);
+    locked.fill(new.field(Terminal::owner), owner);
     locked.set(terminal.row().is_used(), true);
-    new_file(locked, me, FileKind::Master, terminal, how)
+    Ok(terminal)
 }
 /// The descriptor of a new open file.
 #[inline(always)]

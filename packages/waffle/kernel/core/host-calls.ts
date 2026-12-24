@@ -39,6 +39,14 @@ export interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number, now: number): number
   look_after(caller: number): number
+  make_terminal(
+    caller: number,
+    rows: number,
+    columns: number,
+    owner: number,
+    unseen: number,
+  ): number
+  open_side(caller: number, terminal: number, flags: number): number
   forget_child(caller: number): number
   spawn_thread(caller: number, program: number, argument: number, now: number): number
   hold_threads(caller: number): number
@@ -105,6 +113,11 @@ export interface WithoutLock {
   demand_worker(): undefined
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
+  type_keys(caller: number, terminal: number, bytes: number): number
+  look_at(caller: number, terminal: number, bytes: number): number
+  ask_size(terminal: number, rows: number, columns: number): undefined
+  ask_end(terminal: number): undefined
+  has_left(terminal: number): number
 }
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
@@ -161,6 +174,45 @@ export abstract class HostCalls {
   protected lookAfterTerminals(): number {
     return this.calls.look_after(this.caller(0))
   }
+
+  // Terminals that the page holds. Who types, looks or asks for something needs no lock, but has to look after the notes then.
+
+  /** Answers how many of the bytes there was room for. */
+  typeKeys(terminal: number, bytes: Uint8Array): number {
+    const { stage } = this
+    const count = Math.min(bytes.length, stage.length)
+    stage.set(count < bytes.length ? bytes.subarray(0, count) : bytes)
+    return this.withoutLock("type_keys", this.caller(0), terminal, count)!
+  }
+  /** Copies output that nobody has seen yet. Zero says that there is none now. */
+  lookAt(terminal: number, into: Uint8Array): number {
+    let sum = 0
+    while (sum < into.length) {
+      const count = this.withoutLock("look_at", this.caller(0), terminal, into.length - sum)!
+      if (count === 0) break
+      into.set(this.stage.subarray(0, count), sum)
+      sum += count
+    }
+    return sum
+  }
+  askSize(terminal: number, rows: number, columns: number): void {
+    this.withoutLock("ask_size", terminal, rows, columns)
+  }
+  askEnd(terminal: number): void {
+    this.withoutLock("ask_end", terminal)
+  }
+  hasLeft(terminal: number): boolean {
+    return this.withoutLock("has_left", terminal) !== 0
+  }
+  /** Its number or a negative errno. One that is `unseen` shows output as it was written, and its input is over from the start. */
+  makeTerminal(rows: number, columns: number, owner: number, unseen = false): number {
+    return this.ask("make_terminal", this.caller(0), rows, columns, owner, Number(unseen))
+  }
+  /** A descriptor of `slot` for the side that programs have, or a negative errno. `flags` are those of `PtyFlag`. */
+  openSide(slot: number, terminal: number, flags: number): number {
+    return this.ask("open_side", this.caller(slot), terminal, flags)
+  }
+
   /** Tells the Worker `gone` to stop, and ends its programs. `undefined` when TypeScript has to do it. */
   condemn(gone: number): true | undefined {
     return this.call("condemn", this.caller(0), gone, sharedNow()) === undefined ? undefined : true

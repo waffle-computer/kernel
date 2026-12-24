@@ -150,14 +150,18 @@ export class RustCore extends HostCalls {
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
   }
-  /**
-   * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
-   * after giving it back.
-   */
   protected ring(): void {
     const { bell } = this.around
     if (bell) ring(bell.words)
   }
+  /** The page has done something without the lock, and somebody may have to go on from there. */
+  lookAfter(): void {
+    if (Atomics.load(this.words, G.Notes) !== 0) this.notes()
+  }
+  /**
+   * The page or a call has left a note about a terminal, and nobody has the lock. When somebody has taken it by now, they do this
+   * after giving it back.
+   */
   protected notes(): void {
     this.isNoted = true
     if (this.isServing) return
@@ -166,8 +170,8 @@ export class RustCore extends HostCalls {
       while (this.isNoted) {
         this.isNoted = false
         const answer = this.lookAfterTerminals()
-        // Whoever gives the lock back in TypeScript looks after them there.
-        if (answer === Answer.NOT_HERE) return this.around.awaitLock()
+        // As after a change in TypeScript. That doesn't wait for the lock either, because the call before this one is over.
+        if (answer === Answer.NOT_HERE) return this.around.mutex.onDropped?.()
         if (answer !== Answer.DONE) return
       }
     } catch (error) {

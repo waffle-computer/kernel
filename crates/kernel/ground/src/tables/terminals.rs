@@ -92,6 +92,11 @@ impl TerminalId {
     pub fn note(self, _: Locked) {
         global::notes().set_bits(self.bit());
     }
+    /// The same for the page, which has done something here without the lock.
+    #[inline(always)]
+    pub fn note_without_lock(self) {
+        global::notes().set_bits(self.bit());
+    }
     /// The page has something to draw. Answers whether that is news.
     #[inline(always)]
     pub fn show(self, _: Locked) -> bool {

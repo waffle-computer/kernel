@@ -71,6 +71,13 @@ const WITHOUT_LOCK: Reasons = {
   "lock::wake_beside": "words that only wake others",
   "lock::wake_everybody": "the same",
   "edit::wake_disk": "the word on which the disk Worker sleeps",
+  "terminals::page::type_keys": "only the page types on a terminal that it holds",
+  "terminals::page::look_at":
+    "only the page looks at it, and a swap leaves alone what a program has thrown away",
+  "terminals::page::ask_size": "what the page asks for, which only whoever has the lock takes away",
+  "terminals::page::ask_end": "the same, and it stays",
+  "tables::terminals::note_without_lock":
+    "whoever has the lock next looks at a terminal once more than it must",
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {

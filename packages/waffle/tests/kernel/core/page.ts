@@ -16,6 +16,7 @@ import {
   PageCore,
 } from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -32,14 +33,22 @@ import {
   LoadField,
   LoadState,
   LOCK_WAITERS,
+  Lflag,
+  Master,
   newStat,
+  Oflag,
   OpenFlag,
   P,
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
+  PtyFlag,
   ROOT_INO,
   type StoreStat,
+  T,
+  TERMINAL_BASE,
+  TerminalRow,
+  TermiosWord,
 } from "../core.ts"
 import {
   answering,
@@ -60,6 +69,7 @@ import {
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { chooseCore } from "./version.ts"
+import { terminalsOf } from "./with-terminals.ts"
 
 /** More calls of a program that the page can make. */
 interface Calls extends PageCalls {
@@ -94,6 +104,9 @@ interface Calls extends PageCalls {
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
 const MODE = 0o644
+/** The number of the first terminal that somebody makes. */
+const FIRST = 0
+const [ROWS, COLUMNS] = [24, 80] as const
 /** Where the list of a `read` or `write` is, behind the count or descriptor that a call answers. */
 const LIST = 16
 
@@ -110,6 +123,7 @@ const coreOf = ({ kernel }: World): PageCore => {
 class Page {
   readonly core: PageCore
   readonly files: FilesInRust
+  readonly terminals: TerminalsInRust
   constructor(
     readonly world: World,
     readonly slot: number,
@@ -118,6 +132,7 @@ class Page {
     kernel.mutex.mayPark = files.lock.mayPark = false
     this.core = coreOf(world)
     this.files = new FilesInRust(this.core, slot)
+    this.terminals = new TerminalsInRust(this.core, terminalsOf(kernel))
   }
   /** What a call has put out, or an errno below zero. `undefined` when it is for TypeScript. */
   private ask(call: (calls: Calls) => number): number | undefined {
@@ -194,6 +209,20 @@ class Page {
     this.core.bytes.fill(value, data, data + bytes)
     const list = this.list(bytes)
     return this.make(({ wasi_snapshot_preview1: wasi }) => wasi.fd_write(fd, list, 1, answer))
+  }
+  makeTerminal(isUnseen = false): number {
+    return this.core.rust()!.makeTerminal(ROWS, COLUMNS, USERS[1]!.uid, isUnseen)
+  }
+  openTerminal(terminal = FIRST): number {
+    return this.core.rust()!.openSide(this.slot, terminal, PtyFlag.NOCTTY | PtyFlag.CLOEXEC)
+  }
+  type(keys: string): number {
+    return this.terminals.type(FIRST, new TextEncoder().encode(keys))
+  }
+  /** What there is to see, up to so many bytes. */
+  look(bytes: number = BYTES_AT_ONCE): string {
+    const into = new Uint8Array(bytes)
+    return new TextDecoder().decode(into.subarray(0, this.terminals.look(FIRST, into)))
   }
   /** The bytes of the last `read`. */
   got(bytes: number): Uint8Array {
@@ -290,6 +319,11 @@ const before =
     makeSlot(h)
     act(pageOf(h.world, slot))
   }
+/** The page has one, and a descriptor for the side of programs. */
+function withTerminal(page: Page): void {
+  page.makeTerminal()
+  page.openTerminal()
+}
 const stops: Readonly<Record<string, Stop>> = {
   stat: {
     prepare: makeSlot,
@@ -321,6 +355,38 @@ const stops: Readonly<Record<string, Stop>> = {
       page.write(1, 100)
     }),
     call: onPage((page) => page.read(0)),
+  },
+  "make a terminal": { prepare: makeSlot, call: onPage((page) => page.makeTerminal()) },
+  "make a terminal that nobody sees": {
+    prepare: makeSlot,
+    call: onPage((page) => page.makeTerminal(true)),
+  },
+  "open a terminal": {
+    prepare: before((page) => page.makeTerminal()),
+    call: onPage((page) => page.openTerminal()),
+  },
+  "type a line": {
+    prepare: before(withTerminal),
+    call: onPage((page) => page.type("hello\r")),
+    several: true,
+  },
+  "look at output": {
+    prepare: before((page) => {
+      withTerminal(page)
+      page.write(0, 100)
+    }),
+    call: onPage((page) => page.look()),
+    several: true,
+  },
+  "ask for another size": {
+    prepare: before(withTerminal),
+    call: onPage((page) => page.terminals.askSize(FIRST, ROWS + 1, COLUMNS)),
+    several: true,
+  },
+  "leave a terminal": {
+    prepare: before(withTerminal),
+    call: onPage((page) => page.terminals.askEnd(FIRST)),
+    several: true,
   },
 }
 
@@ -660,6 +726,87 @@ const cases: Readonly<Record<string, Case>> = {
     w[question + LoadField.STATE] = LoadState.DONE
     f.equal("the read afterwards", page.read(fd), 100)
     f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.isWhole(h)
+  },
+  "a new terminal is the same as from TypeScript"(f) {
+    for (const isUnseen of [false, true]) {
+      const [mine, theirs] = [new Hand(false), new Hand(false)]
+      pageOf(mine.world, PAGE_ITSELF).makeTerminal(isUnseen)
+      const { kernel } = theirs.world
+      const terminals = terminalsOf(kernel)
+      const turnOff = (word: TermiosWord, bit: number): void =>
+        terminals.put(FIRST, T.Termios + word, terminals.get(FIRST, T.Termios + word) & ~bit)
+      kernel.update(() => {
+        terminals.create(Master.PAGE, ROWS, COLUMNS, USERS[1]!.uid)
+        if (!isUnseen) return
+        turnOff(TermiosWord.OFLAG, Oflag.OPOST)
+        turnOff(TermiosWord.LFLAG, Lflag.ECHO)
+        terminals.put(FIRST, TerminalRow.InputOver, 1)
+      })
+      const [got, want] = [mine, theirs].map(({ world }) =>
+        world.words.slice(TERMINAL_BASE, TERMINAL_BASE + T.WORDS).join(),
+      )
+      f.equal(isUnseen ? "one that nobody sees" : "one for a person", got, want)
+      f.isWhole(mine)
+    }
+  },
+  "the page types, looks, changes the size and goes, and a program sees all of it"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const { terminals } = page
+    page.makeTerminal()
+    f.isTrue("nobody has had it open", !terminals.isLeft(FIRST))
+    f.equal("the descriptor", page.openTerminal(), 0)
+    f.equal("a read of nothing", page.read(0), BLOCK)
+    f.equal("typed", page.type("hello\r"), 6)
+    f.equal("the echo", page.look(), "hello\r\n")
+    f.equal("the line", page.read(0), 6)
+    f.equal("its bytes", new TextDecoder().decode(page.got(6)), "hello\n")
+    f.equal("printed", page.write(0, 3, 0x61), 3)
+    f.equal("the first two", page.look(2), "aa")
+    f.equal("the rest", page.look(), "a")
+    f.equal("nothing more", page.look(), "")
+    terminals.askSize(FIRST, 50, 132)
+    const size = [T.Rows, T.Columns].map((word) => terminalsOf(h.world.kernel).get(FIRST, word))
+    f.equal("the size", size.join(), "50,132")
+    terminals.askEnd(FIRST)
+    f.equal("a read at the end", page.read(0), 0)
+    f.equal("a write at the end", page.write(0, 1), -Errno.IO)
+    f.equal("the last side", page.close(0), 0)
+    f.isTrue("somebody has it still", !terminalsOf(h.world.kernel).isOpen(FIRST))
+    f.isWhole(h)
+  },
+  "keys that are typed while somebody has the lock are not typed twice"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    const { mutex } = h.other.kernel
+    mutex.take()
+    f.equal("typed", page.type("x\r"), 2)
+    f.equal("the echo before anybody has looked after it", page.look(), "")
+    mutex.drop()
+    f.equal("the echo afterwards", page.look(), "x\r\n")
+    f.equal("the line", page.read(0), 2)
+    f.equal("the next one", page.read(0), BLOCK)
+    f.isWhole(h)
+  },
+  "the page types more than there is room for"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    withTerminal(page)
+    const { mutex } = h.other.kernel
+    mutex.take()
+    const keys = `${"x".repeat(99)}\r`.repeat(100)
+    let sent = 0
+    for (let count = -1; count !== 0; sent += count) count = page.type(keys.slice(sent % 100))
+    f.isTrue(`all of it: ${sent}`, sent > 0 && sent < 100_000)
+    mutex.drop()
+    let came = 0
+    for (let count = page.read(0); count !== BLOCK; count = page.read(0)) {
+      came += count
+      while (page.look() !== "");
+    }
+    f.equal("whole lines that came", came, sent - (sent % 100))
     f.isWhole(h)
   },
   "two processes of the page have files of their own"(f) {

@@ -172,6 +172,14 @@ export class PageCore {
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     return process === undefined ? undefined : this.run(instance, process, call)
   }
+  /**
+   * For the few calls that no program has. Nothing where `make` would answer `undefined`: TypeScript makes them then. One that takes
+   * the lock throws `LockTaken` when somebody else has it.
+   */
+  rust(): RustCore | undefined {
+    if (this.kernel.mutex.held()) return undefined
+    return (this.instance ?? this.start())?.core
+  }
   private run(
     { core, calls, enter }: Instance,
     slot: number,

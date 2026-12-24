@@ -12,7 +12,10 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, F, MAX_TERMINALS } from "../core.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
+import { PageCore } from "../../../kernel/core/page.ts"
+import { type PageSide, TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
+import { Disposition, F, type Kernel, MAX_TERMINALS } from "../core.ts"
 import {
   BUFFER,
   type Choose,
@@ -132,7 +135,40 @@ function textFrom(dice: Dice): Uint8Array {
 const told = (bytes: Uint8Array): string =>
   JSON.stringify(String.fromCharCode(...bytes.subarray(0, 60))) + ` (${bytes.length})`
 
-/** The terminals of the page, which looks and types in the hands of the TypeScript core. */
+/** What the page has in Rust, in a kernel that has its core in Rust. */
+interface InRust {
+  readonly core: RustCore
+  readonly terminals: PageSide
+}
+const known = new WeakMap<Kernel, InRust>()
+function inRust(kernel: Kernel): InRust | undefined {
+  const { core } = kernel
+  if (!(core instanceof RustCore)) return undefined
+  const seen = known.get(kernel)
+  if (seen) return seen
+  const fail = (error: unknown): never => {
+    throw error
+  }
+  const page = new PageCore(kernel, core.modules, fail, () => core)
+  const made = { core, terminals: new TerminalsInRust(page, terminalsOf(kernel)) }
+  known.set(kernel, made)
+  return made
+}
+const pageSide = (kernel: Kernel): PageSide => inRust(kernel)?.terminals ?? terminalsOf(kernel)
+/** Two changes, as the page makes them: a terminal, and then a descriptor for the side that programs have. */
+function makeForPage(kernel: Kernel, slot: number): number {
+  const rust = inRust(kernel)?.core
+  const terminals = terminalsOf(kernel)
+  const made = rust
+    ? rust.makeTerminal(24, 80, 0)
+    : kernel.update(() => terminals.create(Master.PAGE, 24, 80))
+  if (made < 0) return made
+  return rust
+    ? rust.openSide(slot, made, 0)
+    : kernel.update(() => terminals.open(slot, made, READ_WRITE, 0, true))
+}
+
+/** The terminals of the page. */
 function pageStep(dice: Dice, slot: number): Step {
   const through = (text: string, act: (side: Side) => number): Step => ({ text, run: act })
   const kernelOf = (side: Side) => side.runners.get(slot)!.worker.kernel
@@ -148,25 +184,20 @@ function pageStep(dice: Dice, slot: number): Step {
   switch (dice.below(8)) {
     case 0:
       return through("the page makes a terminal", (side) => {
-        const kernel = kernelOf(side)
-        const terminals = terminalsOf(kernel)
         const { task } = side.runners.get(slot)!
-        return kernel.update(() => {
-          const made = terminals.create(Master.PAGE, 24, 80)
-          return made < 0 ? made : terminals.open(task.home, made, READ_WRITE, 0, true)
-        })
+        return makeForPage(kernelOf(side), task.home)
       })
     case 1:
       return through("the page asks for a size", (side) =>
         onOne(side, (terminal) => {
-          terminalsOf(kernelOf(side)).askSize(terminal, 20 + (pick % 5), 80)
+          pageSide(kernelOf(side)).askSize(terminal, 20 + (pick % 5), 80)
           return 0
         }),
       )
     case 2:
       return through("the page asks for the end", (side) =>
         onOne(side, (terminal) => {
-          terminalsOf(kernelOf(side)).askEnd(terminal)
+          pageSide(kernelOf(side)).askEnd(terminal)
           return 0
         }),
       )
@@ -176,7 +207,7 @@ function pageStep(dice: Dice, slot: number): Step {
       return through(`the page looks at ${most}`, (side) =>
         onOne(side, (terminal) => {
           const into = new Uint8Array(most)
-          const count = terminalsOf(kernelOf(side)).look(terminal, into)
+          const count = pageSide(kernelOf(side)).look(terminal, into)
           return into
             .subarray(0, count)
             .reduce((sum, byte) => (Math.imul(sum, 31) + byte) >>> 0, count)
@@ -186,7 +217,7 @@ function pageStep(dice: Dice, slot: number): Step {
     default: {
       const text = textFrom(dice)
       return through(`the page types ${told(text)}`, (side) =>
-        onOne(side, (terminal) => terminalsOf(kernelOf(side)).type(terminal, text)),
+        onOne(side, (terminal) => pageSide(kernelOf(side)).type(terminal, text)),
       )
     }
   }
