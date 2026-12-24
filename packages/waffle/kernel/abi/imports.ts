@@ -24,7 +24,6 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
-import { wrappedWithout } from "./gate.ts"
 import { MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
@@ -183,7 +182,6 @@ const SELDOM_WAIT = new Set([
 ])
 /** Handlers run at once, and the call goes on after them. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
-const LEAVES = "proc_exit"
 /** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
@@ -684,12 +682,20 @@ export function makeImports<P>(
       ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
       fromHost: true,
     },
+    "wasi_snapshot_preview1.proc_exit": {
+      ...waits(1, (status) => calls.exit(seat.proc, status), Restart.NOINTR),
+      holdsBack: isHeld,
+      isVoid: true,
+    },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
-    "runtime_proc.exec": waits(
-      2,
-      starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
-      Restart.NOINTR,
-    ),
+    "runtime_proc.exec": {
+      ...waits(
+        2,
+        starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
+        Restart.NOINTR,
+      ),
+      holdsBack: isHeld,
+    },
     "runtime_proc.spawn": waits(
       2,
       starting(
@@ -756,10 +762,6 @@ export function makeImports<P>(
       if (errno !== 0) return errno
       writeNs(guest.view, out >>> 0, timeOf(clock))
       return 0
-    },
-    "wasi_snapshot_preview1.proc_exit": (status: number) => {
-      calls.exit(seat.proc, status)
-      throw LEAVE
     },
     "wasi_snapshot_preview1.fd_close": (fd: number) => code(calls.close(seat.proc, fd)),
     "wasi_snapshot_preview1.fd_fdstat_get": (fd: number, out: number) => {
@@ -976,7 +978,6 @@ export function makeImports<P>(
 
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
-    if (name === LEAVES) return wrappedWithout("i", call, seat.broken)
     const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
     return placement.plain(seat, call, signature, SELDOM_WAIT.has(name) ? GOES_ON : undefined)
   }

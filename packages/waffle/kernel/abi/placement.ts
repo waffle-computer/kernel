@@ -129,6 +129,8 @@ export interface BlockingImport {
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate.ts`. */
   readonly signature?: string
+  /** The import has no result. */
+  readonly isVoid?: boolean
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
   /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
@@ -520,7 +522,7 @@ export function jspiPlacement<P>(
         const result = first
         waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
       }
-      return gate(signature, once, keep, waiter.wait, seat.broken)
+      return gate(signature, once, keep, waiter.wait, seat.broken, spec.isVoid)
     },
   }
 }
@@ -651,7 +653,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
         return finish(seat, spec, result, a, b, c, d, e)
       }
-      return wrapped(signatureOf(spec), whole as WebAssembly.ImportValue, seat.broken)
+      return wrapped(signatureOf(spec), whole as WebAssembly.ImportValue, seat.broken, spec.isVoid)
     },
   }
 }

@@ -5,8 +5,6 @@ export const SLOW = -0x10002
 
 const I32 = 0x7f
 const EXTERNREF = 0x6f
-/** The type of a block, or a function's result, when there is none. */
-const NOTHING = 0x40
 const LOCAL_GET = 0x20
 const LOCAL_TEE = 0x22
 const CALL = 0x10
@@ -73,22 +71,14 @@ interface Border {
   /** Variables that it imports, before `broken`. */
   readonly globals?: readonly Bytes[]
   readonly locals?: Bytes
-  /** Its instructions, without the last `end`. */
+  /** Its instructions, without the last `end`. They leave one i32, which a function without a result drops. */
   readonly code: Bytes
-  readonly result?: number
 }
 /** A module with one function between a program and what it calls, `f`. */
-function border({
-  types,
-  calls,
-  globals = [],
-  locals = [],
-  code,
-  result = I32,
-}: Border): WebAssembly.Module {
+function border({ types, calls, globals = [], locals = [], code }: Border): WebAssembly.Module {
   const functions = Object.entries(calls)
   const body = listed(locals.map((type) => [1, type])).concat(
-    guarded(code, result, [0x24, globals.length, 0x00]),
+    guarded(code, I32, [0x24, globals.length, 0x00]),
     END,
   )
   return new WebAssembly.Module(
@@ -152,13 +142,16 @@ const argumentsOf = (signature: string): number[] =>
     ARGUMENTS[letter]!.inner.length === 0 ? [] : [LOCAL_GET, i].concat(ARGUMENTS[letter]!.change),
   )
 
-function gateModule(signature: string): WebAssembly.Module {
+/** The type of what a program calls. */
+const answers = (params: Bytes, isVoid: boolean): number[] =>
+  isVoid ? typeOf(params) : typeOf(params, I32)
+function gateModule(signature: string, isVoid: boolean): WebAssembly.Module {
   const params = typesOf(signature)
   const inner = innerOf(signature)
   const result = params.length
   const args = argumentsOf(signature)
   return border({
-    types: [typeOf(params, I32), typeOf(inner, I32), typeOf([], I32), typeOf(inner)],
+    types: [answers(params, isVoid), typeOf(inner, I32), typeOf([], I32), typeOf(inner)],
     calls: { p: 1, s: 2, k: 3 },
     locals: [I32],
     code: args.concat(
@@ -176,6 +169,7 @@ type Call = (a: number, b: number, c: number, d: number, e: number) => number
  * In front of a waiting import: `plain` is called first. Only when it answers `SLOW` does `keep` get the same arguments, and
  * the result is that of `wait`, which has none. `keep` is a function of its own because every call goes through `plain`: with an
  * inner function there that keeps the arguments, small reads took 2% longer in Firefox, though they never wait.
+ * With `isVoid` the program's import has no result.
  */
 export function gate(
   signature: string,
@@ -183,9 +177,11 @@ export function gate(
   keep: (...args: Parameters<Call>) => void,
   wait: WebAssembly.ImportValue,
   broken: Broken,
+  isVoid = false,
 ): WebAssembly.ImportValue {
-  let module = gates.get(signature)
-  if (!module) gates.set(signature, (module = gateModule(signature)))
+  const key = isVoid ? `${signature}-` : signature
+  let module = gates.get(key)
+  if (!module) gates.set(key, (module = gateModule(signature, isVoid)))
   return enter(module, broken, {
     p: plain as WebAssembly.ImportValue,
     s: wait,
@@ -249,38 +245,26 @@ export function meter(
 }
 
 const wrappers = new Map<string, WebAssembly.Module>()
-function wrapperModule(signature: string, result: number): WebAssembly.Module {
-  const results = result === NOTHING ? [] : [result]
-  return border({
-    types: [typeOf(typesOf(signature), ...results), typeOf(innerOf(signature), ...results)],
+const wrapperModule = (signature: string, isVoid: boolean): WebAssembly.Module =>
+  border({
+    types: [answers(typesOf(signature), isVoid), typeOf(innerOf(signature), I32)],
     calls: { p: 1 },
     code: argumentsOf(signature).concat(CALL, PLAIN),
-    result,
   })
-}
-function behind(
+/**
+ * An import that is done at once, or a function for a program's table, where only those of Wasm can be. `isVoid` as for `gate`.
+ */
+export function wrapped(
   signature: string,
   plain: WebAssembly.ImportValue,
   broken: Broken,
-  result: number,
+  isVoid = false,
 ): WebAssembly.ImportValue {
-  const key = `${signature}${result}`
+  const key = isVoid ? `${signature}-` : signature
   let module = wrappers.get(key)
-  if (!module) wrappers.set(key, (module = wrapperModule(signature, result)))
+  if (!module) wrappers.set(key, (module = wrapperModule(signature, isVoid)))
   return enter(module, broken, { p: plain })
 }
-/** An import that is done at once, or a function for a program's table, where only those of Wasm can be. */
-export const wrapped = (
-  signature: string,
-  plain: WebAssembly.ImportValue,
-  broken: Broken,
-): WebAssembly.ImportValue => behind(signature, plain, broken, I32)
-/** The same for one without a result. */
-export const wrappedWithout = (
-  signature: string,
-  plain: WebAssembly.ImportValue,
-  broken: Broken,
-): WebAssembly.ImportValue => behind(signature, plain, broken, NOTHING)
 
 /**
  * A Wasm function around the one that suspends, for importers that are all in Wasm themselves. What breaks down in it goes on to
