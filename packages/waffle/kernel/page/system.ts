@@ -1,8 +1,5 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
-import { fileState } from "../../store/disk/disk-hold.ts"
 import {
-  isSaved,
-  FileState,
   Head,
   SharedStore,
   auditFiles,
@@ -21,6 +18,7 @@ import {
   MEMORY_PLACES,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
+import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
@@ -32,7 +30,7 @@ import { reasonOf, sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { DISK_ENDED, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
+import { DISK_ENDED, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { fetchBytes, fetchJson, type Load, loading } from "./runtime-files.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
@@ -216,6 +214,8 @@ export class System {
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.files = new Files(memory, at, PAGE_OWNER + 1)
+    // The page changes files that programs watch, and closes what an ended Worker had open.
+    watchesFor(this.kernel, this.files)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(
@@ -237,15 +237,15 @@ export class System {
     }
   }
   private static async begin(options: SystemOptions): Promise<System> {
-    const { signal, counted, guests = [] } = options
+    const { signal, counted, guests = [], onError = console.error } = options
     signal?.throwIfAborted()
     const image = await loading((load) => loadPrograms(load, guests), options)
     const at = kernelLayout(options)
     const memory = counted?.makeTables(at) ?? newMemory(at)
-    counted?.add(image.bytes.byteLength)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
     let system: System | undefined
     try {
+      counted?.add(image.bytes.byteLength)
       await unlessAborted(pageLock.held, signal)
       const bell = options.host?.lanes?.length
         ? { worker: LANES, words: new Int32Array(makeBell()) }
@@ -254,7 +254,8 @@ export class System {
       system = new System(memory, at, image, options, pageLock, own, worker, bell)
       await system.openWithDisk()
     } catch (error) {
-      if (system) await system.stop()
+      // What goes wrong there doesn't hide why the start failed.
+      if (system) await system.stop().catch(onError)
       else void endMemory(options, [lifeLock(pageLock.name)])
       pageLock.release()
       throw error
@@ -666,6 +667,16 @@ export class System {
     return (this.stopping ??= this.giveUp())
   }
   private async giveUp(): Promise<boolean> {
+    try {
+      return await this.saveLast()
+    } finally {
+      this.own?.end()
+      this.pageLock.release()
+      void endMemory(this.options, this.lockNames)
+    }
+  }
+  /** Ends all that could still change something. Answers whether everything is saved after that. */
+  private async saveLast(): Promise<boolean> {
     const { kernel, undertaker, remotes } = this
     this.stopped = undertaker.isOver = true
     this.pending.stop()
@@ -683,18 +694,14 @@ export class System {
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()
-    const isKept = isWhole && (await this.closeVolume())
-    this.own?.end()
-    this.pageLock.release()
-    void endMemory(this.options, this.lockNames)
-    return isKept
+    return isWhole && (await this.closeVolume())
   }
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {
     const { files, own } = this
     const { volume, saveLimitMs = SAVE_LIMIT_MS } = this.options
     if (!volume) return true
-    if (!own) return fileState(files.w) === FileState.CLOSED && isSaved(files.w)
+    if (!own) return isAllSaved(files.w)
     await this.finishReaping()
     return own.close(files.w, saveLimitMs)
   }

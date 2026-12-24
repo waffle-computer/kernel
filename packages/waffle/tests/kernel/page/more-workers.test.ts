@@ -1,16 +1,14 @@
 /** What a system says to its programs about Workers that may still come. Real tables, and Workers that the test speaks for. */
-import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { HOME, Kernel } from "../core.ts"
-import { PlayedLocks, PlayedWorker } from "./played-browser.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
-let fetches: Mock<typeof fetch>
+let restore = (): void => {}
 beforeEach(() => {
-  fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(async () => Response.json({ programs: [] }), { preconnect: () => {} }),
-  )
+  restore = playNoPrograms()
 })
-afterEach(() => fetches.mockRestore())
+afterEach(() => restore())
 
 test("after a start that failed, programs hear when they can ask for a Worker again", async () => {
   const workers: PlayedWorker[] = []

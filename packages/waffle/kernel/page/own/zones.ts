@@ -8,7 +8,6 @@
 import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
 import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
 import {
-  type Files,
   FileType,
   newStat,
   OpenFlag,
@@ -20,7 +19,7 @@ import {
 } from "../../core.ts"
 import { CannotBring, type Supplier } from "../../late/pending.ts"
 import { isSameSource } from "../../late/source.ts"
-import { asRoot, withOpen } from "./as-root.ts"
+import type { AsRoot } from "./as-root.ts"
 
 export const ZONES = "/usr/share/zoneinfo"
 const FOLDER = "/etc"
@@ -43,7 +42,7 @@ function sourceOfZone({ blobIndex }: ZoneEntry): Int32Array {
 }
 
 export class Zones implements Supplier {
-  private files!: Files
+  private root!: AsRoot
   /** Those that have a file, by their contents. */
   private readonly given = new Map<number, ZoneEntry>()
 
@@ -54,46 +53,51 @@ export class Zones implements Supplier {
   ) {}
 
   /** Before the first program. */
-  async open(files: Files): Promise<void> {
-    this.files = files
-    await asRoot(files, ZONES, () => files.makeDirs(ZONES))
+  async open(root: AsRoot): Promise<void> {
+    this.root = root
+    const { files } = root
+    await root.act(ZONES, () => files.makeDirs(ZONES))
     // Zones that somebody has put into the volume are used instead of these.
     if (await this.isEmpty()) await this.mount()
     await this.link()
   }
   private isEmpty(): Promise<boolean> {
-    const { files } = this
+    const { root } = this
+    const { files } = root
     const open = (): number => files.open(ROOT_INO, ZONES, OpenFlag.DIRECTORY, 0)
-    return withOpen(files, ZONES, open, async (handle) => {
+    return root.using(ZONES, open, async (handle) => {
       let isEmpty = true
       const see = (name: string): boolean => (isEmpty = name === "." || name === "..")
-      await asRoot(files, ZONES, () => files.readdir(handle, 0, see))
+      await root.act(ZONES, () => files.readdir(handle, 0, see))
       return isEmpty
     })
   }
   private async mount(): Promise<void> {
-    const { files } = this
-    await asRoot(files, ZONES, () => new Volumes(files).mount(ZONES))
-    await asRoot(files, ZONES, () => files.awaitNames(ZONES))
+    const { root } = this
+    const { files } = root
+    await root.act(ZONES, () => new Volumes(files).mount(ZONES))
+    await root.act(ZONES, () => files.awaitNames(ZONES))
   }
   private async link(): Promise<void> {
-    const { files } = this
+    const { root } = this
+    const { files } = root
     const target = `${ZONES}/${this.zone}`
     const old = await this.statOf(LOCALTIME)
     if (old && (!isOurs(old) || (await this.targetOf(LOCALTIME)) === target)) return
-    if (old) await asRoot(files, LOCALTIME, () => files.unlink(ROOT_INO, LOCALTIME))
-    else await asRoot(files, FOLDER, () => files.makeDirs(FOLDER))
-    await asRoot(files, LOCALTIME, () => files.symlink(target, ROOT_INO, LOCALTIME))
+    if (old) await root.act(LOCALTIME, () => files.unlink(ROOT_INO, LOCALTIME))
+    else await root.act(FOLDER, () => files.makeDirs(FOLDER))
+    await root.act(LOCALTIME, () => files.symlink(target, ROOT_INO, LOCALTIME))
     const open = (): number => files.open(ROOT_INO, LOCALTIME, OpenFlag.PATH | OpenFlag.NOFOLLOW, 0)
-    await withOpen(files, LOCALTIME, open, (handle) =>
-      asRoot(files, LOCALTIME, () => files.utimes(handle, OURS, OURS)),
+    await root.using(LOCALTIME, open, (handle) =>
+      root.act(LOCALTIME, () => files.utimes(handle, OURS, OURS)),
     )
   }
   private async statOf(path: string): Promise<Stat | undefined> {
-    const { files } = this
+    const { root } = this
+    const { files } = root
     const stat = newStat()
     let isThere = true
-    await asRoot(files, path, () => {
+    await root.act(path, () => {
       const errno = files.stat(ROOT_INO, path, false, stat)
       isThere = errno !== -Errno.NOENT
       return isThere ? errno : 0
@@ -101,9 +105,10 @@ export class Zones implements Supplier {
     return isThere ? stat : undefined
   }
   private async targetOf(path: string): Promise<string> {
-    const { files } = this
+    const { root } = this
+    const { files } = root
     let target = ""
-    await asRoot(files, path, () => {
+    await root.act(path, () => {
       const found = files.readlink(ROOT_INO, path)
       if (typeof found === "number") return found
       target = found
@@ -114,19 +119,18 @@ export class Zones implements Supplier {
 
   readonly name = async (path: string): Promise<void> => {
     if (!path.startsWith(`${ZONES}/`)) return
-    const { files } = this
+    const { root } = this
+    const { files } = root
     const id = path.slice(ZONES.length + 1)
     if (isZoneDirectory(id)) {
-      await asRoot(files, path, () => files.makeDirs(path))
-      await asRoot(files, path, () => files.awaitNames(path))
+      await root.act(path, () => files.makeDirs(path))
+      await root.act(path, () => files.awaitNames(path))
       return
     }
     const entry = lookupZoneEntry(id)
     if (!entry) return
     this.given.set(entry.blobIndex, entry)
-    await asRoot(files, path, () =>
-      files.pend(path, sourceOfZone(entry), entry.byteLength, FILE_MODE),
-    )
+    await root.act(path, () => files.pend(path, sourceOfZone(entry), entry.byteLength, FILE_MODE))
   }
   readonly contents = async (source: Int32Array): Promise<Uint8Array> => {
     const entry = this.given.get(source[1]!)

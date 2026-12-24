@@ -20,6 +20,24 @@ export const isVolumeTaken = (volume: string): Promise<boolean> =>
   isTaken(navigator.locks, volumeLock(volume))
 
 /**
+ * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser can't end. Nobody can tell the
+ * browser whom to take a lock from. So whoever gets it just between the look and the request loses it too, but still has the
+ * only open file.
+ */
+export async function freeVolume(
+  volume: string,
+  life: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): Promise<void> {
+  const { held = [] } = await locks.query()
+  const holderOf = (name: string): string | undefined =>
+    held.find((lock) => lock.name === name)?.clientId
+  const holder = holderOf(volumeLock(volume))
+  if (holder === undefined || holder !== holderOf(lifeLock(life))) return
+  await locks.request(volumeLock(volume), { steal: true }, () => undefined)
+}
+
+/**
  * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
  * ready, and end it with the signal before stopping the Worker on purpose.
  */
@@ -45,14 +63,20 @@ const SIGN = "volume-sign"
  * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
  * next commit, and Firefox does not finish the clear before that. Ends with the signal.
  */
-export function watchSite(w: Int32Array, signal: AbortSignal): Promise<void> {
+export function watchSite(
+  w: Int32Array,
+  signal: AbortSignal,
+  databases: Pick<IDBFactory, "open"> = indexedDB,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const opening = indexedDB.open(SIGN)
+    const opening = databases.open(SIGN)
     opening.onerror = () => reject(opening.error ?? new Error("no database"))
     opening.onsuccess = () => {
       const database = opening.result
       database.onclose = () => doubtFile(w)
-      signal.addEventListener("abort", () => database.close())
+      // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
+      if (signal.aborted) database.close()
+      else signal.addEventListener("abort", () => database.close())
       resolve()
     }
   })

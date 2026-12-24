@@ -7,8 +7,9 @@ import { SystemImage } from "../../late/system-image.ts"
 import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
+import { AsRoot } from "./as-root.ts"
+import { LastCalls } from "./last-calls.ts"
 import { nameMachine } from "./machine-id.ts"
-import { PageStore } from "./store.ts"
 import { Zones } from "./zones.ts"
 
 export async function startMachine(
@@ -20,22 +21,11 @@ export async function startMachine(
   const system = await boot({ supplier: zones, sources: workers }, onError, life)
   const { kernel, files } = system
   await furnish(system, zones, onError, life)
-  // Worker 1 compiles it and tells the others. A failure isn't kept, so the next start asks again.
-  const prepared = new Map<number, Promise<unknown>>()
-  const prepare = (module: number): Promise<unknown> => {
-    const known = prepared.get(module)
-    if (known) return known
-    const work = system.call("preload", [[system.image.entries[module]!.name]])
-    prepared.set(module, work)
-    work.catch(() => prepared.delete(module))
-    return work
-  }
   return {
     kernel,
     files,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
-    prepare,
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }
@@ -69,16 +59,17 @@ async function furnish(
   system: System,
   zones: Zones,
   onError: (error: unknown) => void,
-  { plan, signal }: Life,
+  { plan, signal, ending }: Life,
 ): Promise<void> {
   const { files } = system
-  const { machineId } = plan
+  const { machineId, shutdownTimeoutMs } = plan
+  const root = new AsRoot(files, new LastCalls(files.w, shutdownTimeoutMs, signal, ending))
   try {
-    await unlessAborted(zones.open(files), signal)
-    if (machineId) await unlessAborted(nameMachine(new PageStore(files), machineId), signal)
+    await unlessAborted(zones.open(root), signal)
+    if (machineId) await unlessAborted(nameMachine(root, machineId), signal)
   } catch (error) {
     if (!signal.aborted) return onError(error)
-    await system.stop()
+    await system.stop().catch(onError)
     throw error
   }
 }

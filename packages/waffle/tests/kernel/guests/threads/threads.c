@@ -948,7 +948,8 @@ static int waits_handled(void) {
 // Calls of several megabytes give way in the middle. If the descriptor means another file from then on, the rest still belongs to the first.
 #define LEAST_MUCH (2 << 20)
 #define MOST_MUCH (8 << 20)
-#define ROUNDS 60
+// On a busy computer many calls are over before this thread looks, so it tries again until one was interrupted, for so long at the most.
+#define CUT_MS 20000
 struct mover {
   const char *name;
   ssize_t (*move)(int fd, size_t size);
@@ -1008,7 +1009,7 @@ static int moves_cut(void) {
   for (size_t i = 0; i < sizeof movers / sizeof *movers; i++) {
     int is_cut = 0, wrong = 0;
     movers[i].size = LEAST_MUCH;
-    for (int round = 0; round < ROUNDS && !is_cut; round++) {
+    for (double end = now(CLOCK_MONOTONIC) + CUT_MS; !is_cut && now(CLOCK_MONOTONIC) < end; ) {
       is_cut = move_once(&movers[i], &wrong);
       if (movers[i].size < MOST_MUCH) movers[i].size *= 2;
     }

@@ -1,0 +1,44 @@
+/** A disk Worker over a file in memory that the browser never finishes closing. */
+import { DISK_OWNER, type KernelLayout, ROOT_INO } from "../core.ts"
+import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
+import { openVolume } from "../../../store/disk/volume.ts"
+import { MemoryFile } from "../../store/memory-file.ts"
+
+export interface StuckDisk {
+  readonly memory: SharedArrayBuffer
+  readonly at: KernelLayout
+  /** The disk takes nothing more once the volume is mounted. */
+  readonly isFull: boolean
+}
+const WORD_BYTES = 4
+const LOOK_MS = 50
+
+class StuckFile extends MemoryFile implements OpenFile {
+  readonly isLost = false
+  override close(): void {
+    const nobody = new Int32Array(new SharedArrayBuffer(WORD_BYTES))
+    for (;;) Atomics.wait(nobody, 0, 0, LOOK_MS)
+  }
+  async isCurrent(): Promise<boolean> {
+    return true
+  }
+  async reopen(): Promise<boolean> {
+    return true
+  }
+}
+
+async function serve({ memory, at, isFull }: StuckDisk): Promise<void> {
+  const file = new StuckFile()
+  const owner = DISK_OWNER + 1
+  const disk = openVolume(memory, at, owner, file)
+  // All names in memory, because the page can't wait for them.
+  disk.loader.names(ROOT_INO)
+  disk.commit()
+  file.isDiskFull = isFull
+  postMessage("mounted")
+  const w = new Int32Array(memory, at.base * WORD_BYTES)
+  const giveLockBack = async (): Promise<void> => {}
+  await runDisk({ w, at, owner, disk, file, takeLock: async () => {}, giveLockBack })
+}
+if (!Bun.isMainThread)
+  addEventListener("message", ({ data }: MessageEvent<StuckDisk>) => void serve(data))

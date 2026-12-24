@@ -1,6 +1,6 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
 import { expect, test } from "bun:test"
-import { setFileState } from "../../../store/disk/disk-hold.ts"
+import { fileState, setFileState } from "../../../store/disk/disk-hold.ts"
 import {
   isDirty,
   DiskHold,
@@ -19,10 +19,28 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { mountedDisk } from "./disk/quiet-worker.ts"
+import type { StuckDisk } from "./stuck-disk.ts"
 
 /** Too large to be freed in one step. */
 const LARGE = 8 * 2 ** 20
 
+/** Long enough for a small save, also on a busy computer. */
+const SAVE_LIMIT_MS = 3000
+
+/** One that has only a volume. Its disk Worker says nothing. */
+async function systemWith(kernel: Kernel, files: Files): Promise<System> {
+  return Object.assign(Object.create(System.prototype) as object, {
+    kernel,
+    files,
+    options: { volume: "one", saveLimitMs: SAVE_LIMIT_MS },
+    own: await mountedDisk(),
+    undertaker: {},
+    remotes: new Map(),
+    pending: { stop: () => {} },
+    ended: new AbortController(),
+    pageLock: { release: () => {} },
+  }) as unknown as System
+}
 /** A system with a volume that is open, whose disk Worker's part is done by the test. */
 async function openSystem() {
   const at = kernelLayout()
@@ -32,17 +50,7 @@ async function openSystem() {
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = false
-  const system = Object.assign(Object.create(System.prototype) as object, {
-    kernel: new Kernel(memory, at, PAGE_OWNER),
-    files,
-    options: { volume: "one" },
-    own: await mountedDisk(),
-    undertaker: {},
-    remotes: new Map(),
-    pending: { stop: () => {} },
-    ended: new AbortController(),
-    pageLock: { release: () => {} },
-  }) as unknown as System
+  const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files)
   return { system, files, disk, file }
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
@@ -84,3 +92,38 @@ test("a large file that was just deleted is freed before the last save, not afte
   setFileState(w, FileState.CLOSED)
   expect(await answer).toBe(true)
 })
+
+/** Gives up a system whose file the browser never finishes closing. `whileClosing` runs in between. */
+async function stopStuck(isFull: boolean, whileClosing: (files: Files) => void): Promise<boolean> {
+  const at = kernelLayout()
+  const memory = newMemory(at)
+  const disk = new Worker(new URL("stuck-disk.ts", import.meta.url))
+  try {
+    const mounted = Promise.withResolvers<unknown>()
+    disk.onmessage = mounted.resolve
+    disk.onerror = mounted.reject
+    disk.postMessage({ memory, at, isFull } satisfies StuckDisk)
+    await mounted.promise
+    const files = new Files(memory, at, PAGE_OWNER + 1)
+    files.putNow("/last", new Uint8Array([1]))
+    const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files)
+    const answer = system.stop()
+    while (fileState(files.w) !== FileState.CLOSING) await Bun.sleep(1)
+    whileClosing(files)
+    return await answer
+  } finally {
+    disk.terminate()
+  }
+}
+test(
+  "when the browser doesn't finish closing the file, only what isn't saved counts",
+  async () => {
+    const answers = await Promise.all([
+      stopStuck(false, () => {}),
+      stopStuck(true, () => {}),
+      stopStuck(false, (files) => files.putNow("/late", new Uint8Array([2]))),
+    ])
+    expect(answers).toEqual([true, false, false])
+  },
+  4 * SAVE_LIMIT_MS,
+)

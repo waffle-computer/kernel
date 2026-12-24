@@ -1,5 +1,5 @@
 import { msAt } from "../time.ts"
-import { DiskHold, type FileState, Head, LossState } from "../../kernel/core.ts"
+import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -41,3 +41,9 @@ export function setFileState(w: Int32Array, state: FileState): void {
   Atomics.notify(w, Head.FILE_STATE)
 }
 export const fileState = (w: Int32Array): FileState => Atomics.load(w, Head.FILE_STATE) as FileState
+const isLetGo = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO
+/** The page has given its file to others, and hasn't asked for it back. */
+export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED && isLetGo(w)
+/** It has asked for it back, and doesn't have it yet. */
+export const isComingBack = (w: Int32Array): boolean =>
+  !isLetGo(w) && (fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING)

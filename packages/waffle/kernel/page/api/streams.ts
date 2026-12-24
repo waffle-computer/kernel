@@ -1,7 +1,7 @@
 /** Input and output of a command: pipes between the page's process and the program. */
 import { reportLater } from "../own/callbacks.ts"
 import type { PageProcess } from "../own/process.ts"
-import { nextTurn } from "../own/turns.ts"
+import { nextTurn } from "../../core.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
 
 const CLOSED = "closed"
@@ -155,6 +155,8 @@ class PipeStreams implements Streams {
     const { stdin = EMPTY } = this.options
     if (stdin instanceof Uint8Array) await this.push(fd, stdin)
     else if (stdin !== CLOSED) await this.pump(fd, stdin)
+    // `close` was faster, and another command may have the number by now.
+    if (this.ends[0] !== fd) return
     this.ends[0] = NONE
     await this.process.close(fd)
   }

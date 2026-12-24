@@ -1,6 +1,7 @@
 /** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 
 /** By then a program has its process, also when no Worker has room for it. */
@@ -10,6 +11,8 @@ export async function sh(runtime: Runtime, script: string): Promise<string> {
   const { stdout, stderr } = await runtime.run(DASH, ["-c", script], { env: ENV })
   return textOf(stdout.bytes) + textOf(stderr.bytes)
 }
+const errnoName = (errno: ErrnoCode): string =>
+  Object.entries(Errno).find(([, value]) => value === errno)![0]
 /** Nothing, or why it failed. */
 export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
   try {
@@ -17,7 +20,7 @@ export async function codeOf(work: Promise<unknown>): Promise<string | undefined
     return undefined
   } catch (error) {
     const { code, message } = error as Error & { readonly code?: string }
-    return code ?? message
+    return code ?? (isVfsErrnoError(error) ? errnoName(error.errno) : message)
   }
 }
 /** Its Web Locks: each Worker holds one as long as it lives, and so do an open volume and the page itself. */
@@ -87,6 +90,27 @@ const inPage = {
     close()
   },
   isOtherGone: (): boolean => left !== undefined && left.deref() === undefined,
+  /**
+   * Everything that the site has is deleted, and another page saves something after that. Then this one makes a file in a
+   * folder from before. Tells how that page started and ended, how the next one did, and what that one finds.
+   */
+  async lateFileBesideOther(path: string, options: RuntimeOptions) {
+    const root = await navigator.storage.getDirectory()
+    const old = await root.getDirectoryHandle("old", { create: true })
+    await fetch(path)
+    const other = await openBeside()
+    const started = await other.life.begin(options)
+    await other.life.sh("echo new >/work/file; sync")
+    await codeOf(old.getFileHandle("late", { create: true }))
+    const ended = await other.life.end()
+    const next = await openBeside()
+    const again = await next.life.begin(options)
+    const found = again === undefined ? await next.life.sh("cat /work/file") : undefined
+    const last = await next.life.end()
+    other.close()
+    next.close()
+    return { started, ended, again, found, last }
+  },
   /** Deletes everything that the site has, and then makes a file in a folder from before, as the Worker of a page that is closing can. */
   async clearWithLateFile(path: string): Promise<void> {
     const root = await navigator.storage.getDirectory()

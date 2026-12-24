@@ -1,6 +1,6 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
-import { fileState, letGo } from "../../store/disk/disk-hold.ts"
+import { fileState, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
@@ -8,9 +8,11 @@ import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "./sources.ts"
 import type { DiskTrouble, FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 import { type StartLimit, within } from "./start-limit.ts"
+import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
+const NO_ERROR = 0
 
 export interface DiskHooks {
   readonly source: WorkerSource
@@ -22,6 +24,8 @@ export interface DiskHooks {
   readonly startLimit?: StartLimit
   /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
   readonly whenGone: (over: AbortSignal) => Promise<void>
+  /** A test plays the browser. */
+  readonly stuck?: StuckVolume
 }
 export const DISK_ENDED = "the disk Worker has ended"
 /** Says that this page can't tell whether the Worker lives. */
@@ -38,6 +42,7 @@ export class OwnDisk {
   private constructor(
     readonly worker: Worker,
     private readonly hooks: DiskHooks,
+    private readonly stuck: StuckVolume,
   ) {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
     worker.onerror = (event) =>
@@ -47,7 +52,11 @@ export class OwnDisk {
   static async start(setup: OwnDiskSetup, hooks: DiskHooks): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
-    const disk = new OwnDisk(createModuleWorker(hooks.source), hooks)
+    const disk = new OwnDisk(
+      createModuleWorker(hooks.source),
+      hooks,
+      hooks.stuck ?? stuckVolume(setup),
+    )
     const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
@@ -100,28 +109,49 @@ export class OwnDisk {
 
   /**
    * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
-   * whether all is saved: a file that takes long only to close has its last save behind it. A page that had given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash.
+   * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
+   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and what the disk refused before
+   * is not saved.
    */
   async close(w: Int32Array, limitMs: number): Promise<boolean> {
-    if (isAway(w)) return true
+    const wasClosed = hadLastSave(w)
+    // The file closes also when the disk has refused its last save.
+    const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
+    await this.whileIn(w, isComingBack, limitMs)
+    if (wasClosed && !isOpen(w)) return wasSaved
     letGo(w)
+    await this.whileIn(w, isOpen, limitMs)
+    const isSavedNow = isAllSaved(w)
+    if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
+    return this.giveUpClosing(isSavedNow)
+  }
+  /** Then the file may be gone, with all that was saved. The Worker writes nothing any more, so others can have the volume. */
+  private async giveUpClosing(isSavedNow: boolean): Promise<boolean> {
+    const isKept = isSavedNow && (await answerOr(this.stuck.isThere(), false))
+    this.end()
+    await answerOr(this.stuck.free(), undefined)
+    return isKept
+  }
+  private async whileIn(
+    w: Int32Array,
+    isSo: (w: Int32Array) => boolean,
+    limitMs: number,
+  ): Promise<void> {
     const started = performance.now()
-    while (isOpen(w) && !this.trouble) {
+    while (isSo(w) && !this.trouble) {
       const left = Math.max(started, this.movedAt) + limitMs - performance.now()
-      if (left <= 0) break
+      if (left <= 0) return
       await fileChange(w, Math.min(left, LOOK_MS))
     }
-    return hadLastSave(w) && isSaved(w)
   }
 }
+/** The disk Worker has done its last save, and nothing was refused or came later. */
+export const isAllSaved = (w: Int32Array): boolean => hadLastSave(w) && isSaved(w)
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */
 const hadLastSave = (w: Int32Array): boolean =>
   fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
-/** The page has given its file to others for a while. */
-export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED
 
 async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
   const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)

@@ -2,6 +2,8 @@
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
+import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
+import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { Files, Kernel, kernelLayout, newMemory, PAGE_OWNER, SharedStore } from "../../../core.ts"
 
 const SIZES = { pages: 512, processes: 64 }
@@ -21,7 +23,8 @@ export function machineOf(stop: () => Promise<boolean> = () => Promise.resolve(t
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
-    prepare: () => Promise.resolve(),
     stop,
   }
 }
+/** What the page does in these files for the system, in a runtime that doesn't end. */
+export const rootOf = (files: Files): AsRoot => new AsRoot(files, new LastCalls(files.w, 0))
