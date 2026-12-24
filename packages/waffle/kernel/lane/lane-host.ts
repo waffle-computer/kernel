@@ -8,6 +8,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import {
   type BlockingImport,
+  ENDLESS,
   type Placement,
   promisedWaits,
   type Seat,
@@ -18,6 +19,7 @@ import {
   type Kernel,
   Doing,
   exited,
+  type Limits,
   hasBegun,
   isBeginning,
   NONE,
@@ -49,6 +51,8 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export interface RunnerStart {
   readonly name: string
   readonly module: WebAssembly.Module
+  /** The memory that it wants from outside. */
+  readonly outside: Limits | undefined
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
@@ -166,6 +170,7 @@ export class LaneHost extends Host {
           whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
       // Its program has a Worker of its own, so nobody else waits for it.
       charge() {},
+      budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
       pause: () => {
         throw new Error("the Worker of a program does this")
       },
@@ -502,6 +507,7 @@ export class LaneHost extends Host {
     const start: RunnerStart = {
       name: program.name,
       module: program.module!,
+      outside: program.outside,
       argv: p.argv,
       environ: p.environ,
     }

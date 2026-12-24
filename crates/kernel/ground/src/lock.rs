@@ -1,0 +1,370 @@
+//! The lock on the tables, and what can be done while it is taken. It is the one that TypeScript uses.
+//!
+//! [`with`] takes it for the time of a closure, and [`crate::change::commit`] for a change that is made as a whole. Nobody else
+//! gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
+use crate::abi::stored::Stored;
+use crate::abi::{Refusal, Stop};
+use crate::host;
+use crate::ids::{Slot, WorkerId};
+use crate::layout::store;
+use crate::rows::Cut;
+use crate::tables::files::mask_words;
+use crate::tables::global;
+use crate::tables::processes::Lives;
+use crate::tables::store::head;
+use crate::undo::{Notes, settle, undo};
+use crate::word::{Count, Named, Unnoted, Word};
+use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
+
+const SPINS: u32 = 200;
+
+/// Proof that this Worker does not have the lock. Whoever takes it borrows this until it is given back. So in between nobody takes
+/// it once more, which would wait for itself, and nobody calls JavaScript, which would run while all others wait.
+pub struct Outside(());
+impl Outside {
+    /// For the start of a call, because this Worker doesn't have the lock then. A second one under the lock would hide that it is
+    /// taken, so `clippy.toml` has this on its list.
+    #[inline(always)]
+    pub fn at_the_start() -> Outside {
+        Outside(())
+    }
+}
+
+/// How a closure under the lock ends without its result.
+pub trait Ending: From<Refusal> + Copy {
+    /// Whether what it has changed is taken back.
+    fn takes_back(self) -> bool;
+}
+impl Ending for Refusal {
+    #[inline(always)]
+    fn takes_back(self) -> bool {
+        true
+    }
+}
+/// Who waits has put itself on a list, and that stays.
+impl Ending for Stop {
+    #[inline(always)]
+    fn takes_back(self) -> bool {
+        match self {
+            Stop::Refused(_) => true,
+            Stop::NotYet(_) | Stop::FromDisk(_) => false,
+        }
+    }
+}
+/// Does `work` with the lock. Its changes stay when it has a result, and are taken back when it refuses. Everybody whom it wants
+/// to wake is woken after that.
+///
+/// `Refusal::Busy` when it takes long to get the lock, when an earlier call of this Worker was cut off, or when it was told to
+/// stop. JavaScript waits, repairs or leaves then.
+#[inline(always)]
+pub fn with<T, E: Ending>(
+    outside: &mut Outside,
+    worker: WorkerId,
+    work: impl FnOnce(Locked<'_>) -> Result<T, E>,
+) -> Result<T, E> {
+    let Some(held) = Held::take(outside, worker) else {
+        return Err(Refusal::Busy.into());
+    };
+    let result = work(held.changes());
+    match result {
+        Err(ending) if ending.takes_back() => held.give_up(),
+        _ => held.finish(),
+    }
+    result
+}
+/// Takes the lock from the Worker `gone`, puts right what it left half done, and gives the lock back. Answers what `settle` did. Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have
+/// won it once more, and whoever waits may take it from there at any moment. What the list says is theirs then. So the swap comes
+/// first, and only who wins it gets to the list. There is no other way to `settle`.
+///
+/// # Safety
+///
+/// The caller must ensure that the Worker `gone` has stopped for good, and that `worker` doesn't have the lock.
+#[inline(always)]
+pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Option<i32> {
+    // Somebody may be asleep on the lock, and this makes sure that they are woken.
+    let mine = owner_word(worker, life(worker)) | store::LOCK_WAITERS;
+    if !replace(store::LOCK_NUMBER, gone.word(), mine) {
+        return None;
+    }
+    let held = Held { worker };
+    // Whoever had the lock may have said that it is at work. It is gone, so it doesn't say that this is over.
+    head().at_work().put(0);
+    let settled = settle();
+    held.finish();
+    Some(settled)
+}
+
+/// The lock is this Worker's. It has to be given back with one of the functions that take it. Dropping it any other way calls an
+/// import that nobody offers. The compiler leaves that call out where it cannot happen, so it is only in the module when some
+/// path forgets the lock, and then the build refuses the module.
+#[must_use]
+pub(crate) struct Held {
+    worker: WorkerId,
+}
+impl Held {
+    #[inline(always)]
+    pub(crate) fn take(_: &mut Outside, worker: WorkerId) -> Option<Held> {
+        if take(worker) {
+            Some(Held { worker })
+        } else {
+            None
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn quiet(&self) -> Quiet<'_> {
+        Quiet(PhantomData)
+    }
+    #[inline(always)]
+    fn changes(&self) -> Locked<'_> {
+        Locked {
+            worker: self.worker,
+            quiet: self.quiet(),
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn savepoint(&self) {
+        self.changes().savepoint();
+    }
+    /// The change is done, and what it leaves to do follows.
+    #[inline(always)]
+    pub(crate) fn finish(self) {
+        self.savepoint();
+        self.release();
+    }
+    /// The change failed. What it has written down since the last savepoint is taken back.
+    #[inline(always)]
+    fn give_up(self) {
+        if !head().undo().is(0) {
+            undo();
+        }
+        self.release();
+    }
+    #[inline(always)]
+    pub(crate) fn release(self) {
+        let worker = ManuallyDrop::new(self).worker;
+        unlock();
+        if worker.area().has_wakes().get() {
+            wake_all(worker);
+        }
+    }
+}
+// SAFETY: it takes nothing and gives nothing. No page offers it, so a module that has it is not even made.
+#[link(wasm_import_module = "refused")]
+unsafe extern "C" {
+    #[link_name = "the lock is not given back"]
+    safe fn forgotten();
+}
+impl Drop for Held {
+    #[inline(always)]
+    fn drop(&mut self) {
+        forgotten();
+    }
+}
+
+/// Proof that the lock is taken, so nobody else changes the tables. It is nothing at run time.
+#[derive(Clone, Copy)]
+pub struct Quiet<'held>(pub(crate) PhantomData<&'held Held>);
+
+/// The same, and changes to the tables, each written down right before it is made. How much is written down is in the tables
+/// only, so this is one register, and functions may pass it on.
+#[derive(Clone, Copy)]
+pub struct Locked<'held> {
+    worker: WorkerId,
+    quiet: Quiet<'held>,
+}
+impl<'held> Locked<'held> {
+    #[inline(always)]
+    pub fn worker(self) -> WorkerId {
+        self.worker
+    }
+    #[inline(always)]
+    pub fn quiet(self) -> Quiet<'held> {
+        self.quiet
+    }
+    /// Change a word that others may already rely on.
+    #[inline(always)]
+    pub fn set<T: Stored>(self, word: &Word<T>, value: T::Written) {
+        let mut notes = Notes::so_far(self.quiet);
+        let word = notes.note(word);
+        notes.mark_alone().put(word, value);
+    }
+    #[inline(always)]
+    pub fn add<T: Count>(self, word: &Word<T>, more: i32) {
+        self.set(word.raw(), word.raw().get().wrapping_add(more));
+    }
+    /// Fill in a word that nobody relies on yet, see [`Unnoted`]. No undo puts it back.
+    #[inline(always)]
+    pub fn fill<W: Unnoted>(self, word: W, value: <W::What as Stored>::Written) {
+        word.word().put(value);
+    }
+    /// The same, with whatever another word says.
+    #[inline(always)]
+    pub fn fill_from<W: Unnoted>(self, word: W, from: &Word<W::What>) {
+        word.word().put_from(from);
+    }
+    /// Stores once more what a word says, in the one order that all Workers agree on. So of two that each change a word and then
+    /// look at that of the other, one sees the other, also when the other has no lock.
+    #[inline(always)]
+    pub fn confirm<T: Stored<Bits = i32>>(self, word: &Word<T>) {
+        word.confirm();
+    }
+    /// For several words that are written down before the first of them changes. That is less work than one by one.
+    #[inline(always)]
+    pub fn notes(self) -> Notes<'held> {
+        Notes::so_far(self.quiet)
+    }
+    /// The tables are whole here, so what came before need not be undone. The lock stays taken.
+    #[inline(always)]
+    pub fn savepoint(self) {
+        // The load looks useless. But without one after the last mark an engine may leave that mark out, because it is written
+        // over here and this thread never reads it.
+        let undo = head().undo();
+        if !undo.is(0) {
+            undo.put(0);
+        }
+    }
+    /// Wake a process or thread when the lock is given back.
+    #[inline(always)]
+    pub fn wake(self, slot: Slot) {
+        let area = self.worker.area();
+        let word = area.wakes().at(slot.index() / u32::BITS);
+        word.put(word.get() | bit_of(slot));
+        area.has_wakes().put(true);
+    }
+    /// The same for whoever waits until the system is over, or somebody leaves.
+    #[inline(always)]
+    pub fn wake_system(self) {
+        let area = self.worker.area();
+        area.wakes_system().put(true);
+        area.has_wakes().put(true);
+    }
+}
+/// The bit of a process in its word of a list.
+#[inline(always)]
+pub fn bit_of(slot: Slot) -> u32 {
+    1u32.wrapping_shl(slot.index())
+}
+
+// Waking
+
+/// The lock is free. Each mark goes after its wake, and the one that says that there are any goes last. JavaScript hears of
+/// some, and a full stack may cut that short: then the marks are still there, and the next call that gives the lock back makes up
+/// for it. To wake somebody twice does no harm. If this Worker ends before it is through, whoever buries it wakes everybody.
+#[inline(never)]
+fn wake_all(worker: WorkerId) {
+    let area = worker.area();
+    for part in 0..mask_words() {
+        let word = area.wakes().at(part);
+        while !word.is(0) {
+            let bit = word.get().trailing_zeros();
+            wake_now(worker, Slot::at(part * u32::BITS + bit));
+            word.put(word.get() & !1u32.wrapping_shl(bit));
+        }
+    }
+    if area.wakes_system().get() {
+        global::over_wake().wake();
+        area.wakes_system().put(false);
+    }
+    area.has_wakes().put(false);
+}
+/// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
+#[inline(always)]
+fn wake_now(own: WorkerId, slot: Slot) {
+    let row = slot.row();
+    row.wake().add_one();
+    match row.worker().load() {
+        Lives::Nowhere => {}
+        Lives::Elsewhere(_) => row.wake().notify(u32::MAX),
+        Lives::In(worker) if worker == own => host::woken(slot),
+        Lives::In(worker) => {
+            let there = worker.row();
+            there
+                .woken()
+                .at(slot.index() / u32::BITS)
+                .set_bits(bit_of(slot));
+            there.wake().wake();
+            if worker == WorkerId::LANES {
+                host::ring();
+            }
+        }
+    }
+}
+
+// The lock itself. It counts Workers from 1, because 0 means that nobody has it.
+
+/// How often this number was given to another Worker, and whether the one that has it now was told to stop. The count doesn't
+/// change as long as a Worker runs, so its own calls may read it again each time.
+#[inline(always)]
+fn life(worker: WorkerId) -> i32 {
+    head().retired().at(worker.index() + 1).get()
+}
+/// What the lock says when this Worker has it, as `ownerWord` in TypeScript. The next one with the same number has another word.
+/// So who has looked at the lock and swaps later doesn't take it from that one by mistake.
+#[inline(always)]
+fn owner_word(worker: WorkerId, life: i32) -> i32 {
+    let turns = (life as u32 >> 1).wrapping_mul(store::LOCK_NUMBER as u32 + 1);
+    (turns as i32 | worker.word()) & store::LOCK_OWNER
+}
+#[inline(always)]
+fn take(worker: WorkerId) -> bool {
+    let mine = owner_word(worker, life(worker));
+    if !head().lock().exchange(0, mine) && !spin(mine) {
+        return false;
+    }
+    // Not before it has the lock: whoever tells it to stop has the lock at that moment.
+    if life(worker) & store::IS_RETIRED != 0 {
+        release_for(mine);
+        return false;
+    }
+    true
+}
+#[inline(never)]
+fn spin(mine: i32) -> bool {
+    let lock = head().lock();
+    if lock.load() & store::LOCK_OWNER == mine {
+        return false;
+    }
+    (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine))
+}
+/// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
+#[cold]
+#[inline(never)]
+fn release_for(mine: i32) {
+    if replace(store::LOCK_OWNER, mine, 0) {
+        head().lock().notify(1);
+    }
+}
+/// Puts `word` in place of whatever says that the lock is `owner`'s, unless it is somebody else's by then. `part` says whether
+/// `owner` is a whole word or only a number. A number does for somebody who is gone, because nobody gets it before that Worker
+/// is cleared away.
+#[inline(always)]
+fn replace(part: i32, owner: i32, word: i32) -> bool {
+    let lock = head().lock();
+    loop {
+        let seen = lock.load();
+        if seen & part != owner {
+            return false;
+        }
+        // It fails when somebody has just noted in the same word that they wait. The lock is still the owner's then.
+        if lock.exchange(seen, word) {
+            return true;
+        }
+    }
+}
+/// The page leaves a note when it finds the lock taken, and whoever had it looks after giving it back.
+#[inline(always)]
+fn unlock() {
+    let lock = head().lock();
+    if lock.swap(0) & store::LOCK_WAITERS != 0 {
+        lock.notify(1);
+    }
+    if global::notes().load() {
+        host::notes();
+    }
+}
+/// Whether anybody has the lock.
+#[inline(always)]
+pub fn is_taken() -> bool {
+    head().lock().load() != 0
+}

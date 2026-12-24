@@ -1,0 +1,210 @@
+/** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
+import type { Calls } from "../../../kernel/abi/calls.ts"
+import { clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
+import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import { P, type RustCore, Task } from "../core.ts"
+import { OTHER, type World } from "../world.ts"
+
+/** How a call ended that did not return. */
+export const Ended = {
+  /** It would have to wait. The program can make it again. */
+  WAITS: "waits",
+  /** The process is over. */
+  LEFT: "left",
+} as const
+export type Answer = number | (typeof Ended)[keyof typeof Ended]
+
+/** A pointer as it is, also a wrong one. */
+export interface At {
+  readonly at: number
+  readonly length?: number
+}
+/**
+ * What a call gets, by its shape in `lane/shapes.ts`: a number, a text or bytes to read, how many bytes to write, or `null`
+ * for no pointer. Room for a result can be left out at the end.
+ */
+export type Given = number | string | Uint8Array | null | At | undefined
+
+/** More than a pipe holds. */
+const PAGES = 4
+const MOST_PAGES = 65536
+/** Arguments and small results come first, and then what is read and written. */
+const START = 64
+const BUFFER = 32768
+const ALIGNED = 8
+const PIECE_BYTES = 8
+/** What nobody has written yet. */
+const UNTOUCHED = 0xee
+const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
+const encoder = new TextEncoder()
+
+class MustWait extends Error {}
+
+const isPointer = (given: Given): given is At =>
+  typeof given === "object" && given !== null && "at" in given
+function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
+  const module = SPACES.find((space) => SHAPES.has(`${space}.${name}`))
+  if (!module) throw new Error(`lane/shapes.ts knows no call ${name}`)
+  return { module, parts: SHAPES.get(`${module}.${name}`)! }
+}
+
+export class Program {
+  readonly memory: WebAssembly.Memory
+  /** Its children, in the order in which it made them. */
+  readonly children: Task[] = []
+  /** Where the last call put its first result. */
+  private out = 0
+  private next = START
+  private readonly places = new Map<string, Place>()
+  constructor(
+    readonly world: World,
+    readonly isShared: boolean,
+    memory?: WebAssembly.Memory,
+  ) {
+    this.memory =
+      memory ??
+      new WebAssembly.Memory({
+        initial: PAGES,
+        maximum: isShared ? MOST_PAGES : PAGES,
+        shared: isShared,
+      })
+  }
+  /** The same program in another Worker that has the same tables. */
+  in(world: World): Program {
+    const program = new Program(world, this.isShared, this.memory)
+    program.children.push(...this.children)
+    return program.as(this.task)
+  }
+  get bytes(): Uint8Array {
+    return new Uint8Array(this.memory.buffer)
+  }
+  get kernel(): World["kernel"] {
+    return this.world.kernel
+  }
+  /** Who calls. */
+  get task(): Task {
+    return this.world.seat.proc
+  }
+  /** One of `USERS`, by its place there, or a process. */
+  as(caller: number | Task): this {
+    this.world.seat.proc = typeof caller === "number" ? this.world.tasks[caller]! : caller
+    return this
+  }
+
+  /** Calls the import with this name as a program would. Its result is an errno, except where docs/host-abi.md says otherwise. */
+  call(name: string, ...given: readonly Given[]): Answer {
+    const { module, parts } = importOf(name)
+    this.out = 0
+    const args = parts.flatMap((part, i) => this.passed(part, given[i]))
+    this.next = START
+    const place = this.placeOf(module, name)
+    place.seat.proc = this.task
+    place.beside?.enter(this.task.slot)
+    const call = place.imports[module]![name] as unknown as (
+      ...args: readonly (number | bigint)[]
+    ) => number
+    try {
+      return call(...args)
+    } catch (error) {
+      this.cutOff(place)
+      if (error === LEAVE) return Ended.LEFT
+      if (error instanceof MustWait) return Ended.WAITS
+      throw error
+    }
+  }
+  read(fd: number, ...lengths: readonly number[]): Answer {
+    return this.move("fd_read", fd, lengths)
+  }
+  /** Each byte says where it is. */
+  write(fd: number, ...lengths: readonly number[]): Answer {
+    const { bytes } = this
+    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+    return this.move("fd_write", fd, lengths)
+  }
+  /** A word of the last call's first result. */
+  word(index = 0): number {
+    return new DataView(this.memory.buffer).getInt32(this.out + index * 4, true)
+  }
+  /** What the last call wrote or read into its pieces. */
+  moved(): Uint8Array {
+    return this.bytes.slice(BUFFER, BUFFER + this.word())
+  }
+  /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
+  fork(worker = OTHER): Task | number {
+    const { kernel } = this
+    const slot = kernel.fork(this.task.slot)
+    if (slot < 0) return slot
+    const child = new Task(slot, kernel.proc(slot, P.Pid))
+    kernel.setProc(slot, P.Worker, worker)
+    this.children.push(child)
+    return child
+  }
+
+  private move(name: string, fd: number, lengths: readonly number[]): Answer {
+    const list = new Uint32Array(lengths.flatMap((length) => [BUFFER, length]))
+    let at = BUFFER
+    lengths.forEach((length, i) => {
+      list[i * 2] = at
+      at += length
+    })
+    const pieces = this.put(new Uint8Array(list.buffer))
+    const out = this.room(PIECE_BYTES)
+    const answer = this.call(name, fd, pieces, lengths.length, out)
+    this.out = out
+    return answer
+  }
+  /** Room for so many bytes, which nobody has written yet. */
+  private room(length: number): number {
+    const at = this.next
+    this.next += Math.ceil(length / ALIGNED) * ALIGNED
+    if (this.next > BUFFER) throw new RangeError("this is too much for one call")
+    this.bytes.fill(UNTOUCHED, at, at + length)
+    return at
+  }
+  private put(bytes: Uint8Array): number {
+    const at = this.room(bytes.length)
+    this.bytes.set(bytes, at)
+    return at
+  }
+  private passed({ kind, bytes }: Part, given: Given): readonly (number | bigint)[] {
+    if (kind === Kind.I32) return [given as number]
+    if (kind === Kind.I64) return [BigInt(given as number)]
+    const hasLength = kind !== Kind.Fixed
+    if (given === null) return hasLength ? [0, 0] : [0]
+    if (isPointer(given)) return hasLength ? [given.at, given.length!] : [given.at]
+    if (kind === Kind.Input) {
+      const text = typeof given === "string" ? encoder.encode(given) : (given as Uint8Array)
+      return [this.put(text), text.length]
+    }
+    if (given instanceof Uint8Array) return [this.put(given)]
+    const length = kind === Kind.Output ? (given as number) : bytes
+    const at = this.room(length)
+    this.out ||= at
+    return hasLength ? [at, length] : [at]
+  }
+  private placeOf(module: string, name: string): Place {
+    const known = this.places.get(name)
+    if (known) return known
+    const { calls, kernel } = this.world
+    const placement = parkPlacement(calls as Calls<Task>, () => {
+      throw new MustWait()
+    })
+    const place = makePlace(
+      { wanted: [{ module, name }] },
+      calls,
+      placement,
+      kernel.core as RustCore | undefined,
+      this.memory,
+    )
+    place.guest.bind(this.memory)
+    this.places.set(name, place)
+    return place
+  }
+  /** Nothing of a call that did not return is there for the next one. */
+  private cutOff({ seat }: Place): void {
+    clearSeat(seat)
+    for (const note of seat.notes) note.forget()
+  }
+}

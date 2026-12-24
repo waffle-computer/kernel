@@ -1,16 +1,25 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
-export { type FiveCalls } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  DupFlag,
+  type FiveCalls,
+  FOLLOW,
+  STAT_BYTES,
+} from "../../kernel/core-ts/combined/core/five.ts"
+export {
+  BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  KEPT_BLOCKS,
   MAX_FILES,
   MODULE_BASE,
   MOST_PROCS,
+  QUEUE_BASE,
   ROOT_UID,
   TERMINAL_BASE,
+  W,
   WORD_BYTES,
   WORKER_BASE,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
@@ -25,16 +34,18 @@ export {
   InodeField,
   LAST_COOKIE,
   LAST_FILE,
+  LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
   PageField,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
+  ownerWord,
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
-export { LOCK_MISUSED } from "../../kernel/core-ts/files/src/shared/lock.ts"
+export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"

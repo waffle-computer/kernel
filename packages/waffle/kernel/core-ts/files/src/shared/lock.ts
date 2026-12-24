@@ -83,7 +83,11 @@ export class SharedLock {
   take(): boolean {
     const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
     if (before !== 0) {
-      if ((before & LOCK_OWNER) === this.mine) return true
+      if ((before & LOCK_OWNER) === this.mine) {
+        // It may have been cut short before it noted its work, or after it noted the end.
+        this.noteWork(this.owner)
+        return true
+      }
       this.win()
     }
     if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()

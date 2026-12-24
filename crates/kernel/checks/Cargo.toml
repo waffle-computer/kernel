@@ -1,0 +1,19 @@
+[package]
+name = "waffle-kernel-checks"
+description = "A second module on the tables of the kernel, for tests of what every call stands on."
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "checks"
+crate-type = ["cdylib"]
+
+[dependencies]
+abi = { package = "waffle-kernel-abi", path = "../abi" }
+ground = { package = "waffle-kernel-ground", path = "../ground" }
+
+[lints]
+workspace = true

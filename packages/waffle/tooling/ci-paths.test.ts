@@ -43,6 +43,7 @@ const gate = record(jobs.gate)
 const publishReport = record(jobs["publish-report"])
 const relayServer = record(jobs["relay-server"])
 const wafflifyJob = record(jobs.wafflify)
+const kernelCoreJob = record(jobs["kernel-core"])
 const sharedArtifacts = record(jobs.artifacts)
 const packageTestsStepName = "Run package tests"
 if (!Array.isArray(sharedArtifacts.steps)) throw new Error("expected artifacts steps")
@@ -53,6 +54,7 @@ if (!Array.isArray(browserWebkitJob.steps)) throw new Error("expected browser-we
 if (!Array.isArray(rustSdkJob.steps)) throw new Error("expected rust-sdk steps")
 if (!Array.isArray(relayServer.steps)) throw new Error("expected relay-server steps")
 if (!Array.isArray(wafflifyJob.steps)) throw new Error("expected wafflify steps")
+if (!Array.isArray(kernelCoreJob.steps)) throw new Error("expected kernel-core steps")
 if (!Array.isArray(gate.steps)) throw new Error("expected gate steps")
 if (!Array.isArray(publishReport.steps)) throw new Error("expected publish-report steps")
 const artifactSteps = sharedArtifacts.steps.map(record)
@@ -63,6 +65,7 @@ const browserWebkitSteps = browserWebkitJob.steps.map(record)
 const rustSdkSteps = rustSdkJob.steps.map(record)
 const serverSteps = relayServer.steps.map(record)
 const wafflifySteps = wafflifyJob.steps.map(record)
+const kernelCoreSteps = kernelCoreJob.steps.map(record)
 const gateSteps = gate.steps.map(record)
 const publishReportSteps = publishReport.steps.map(record)
 const paths = artifactSteps.find((step) => step.id === "paths")
@@ -96,7 +99,7 @@ function artifactStep(steps: readonly Record<string, unknown>[], path: string) {
   return step
 }
 
-test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wafflify in parallel after shared artifacts, behind one Complete CI gate", () => {
+test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server, wafflify and kernel-core in parallel after shared artifacts, behind one Complete CI gate", () => {
   expect(Object.keys(jobs)).toEqual([
     "classify",
     "release-smoke",
@@ -108,6 +111,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     "rust-sdk",
     "relay-server",
     "wafflify",
+    "kernel-core",
     "gate",
     "publish-report",
   ])
@@ -122,6 +126,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     rustSdkJob,
     relayServer,
     wafflifyJob,
+    kernelCoreJob,
     gate,
     publishReport,
   ])
@@ -137,6 +142,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   expect(rustSdkJob.needs).toBe("artifacts")
   expect(relayServer.needs).toBe("artifacts")
   expect(wafflifyJob.needs).toBe("artifacts")
+  expect(kernelCoreJob.needs).toBe("artifacts")
   expect(gate.name).toBe("Complete CI gate")
   expect(gate.needs).toEqual([
     "classify",
@@ -149,6 +155,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     "rust-sdk",
     "relay-server",
     "wafflify",
+    "kernel-core",
   ])
   expect(gate.if).toBe("always()")
   const readyGuard = "github.event_name != 'pull_request' || !github.event.pull_request.draft"
@@ -165,6 +172,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   expect(rustSdkJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.libc == 'true'`)
   expect(relayServer.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.relay_server == 'true'`)
   expect(wafflifyJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.wafflify == 'true'`)
+  expect(kernelCoreJob.if).toBe(`(${readyGuard}) && needs.artifacts.outputs.kernel_core == 'true'`)
   expect(gateSteps[0]?.name).toBe("Require a ready PR")
   expect(gateSteps[0]?.if).toBe(
     "github.event_name == 'pull_request' && github.event.pull_request.draft",
@@ -194,6 +202,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     RELAY: "false",
     RELAY_SERVER_SELECTED: "false",
     WAFFLIFY_SELECTED: "false",
+    KERNEL_CORE_SELECTED: "false",
     BROWSER_SELECTED: "false",
     LIBC: "false",
     LIBC_OR_BROWSER: "false",
@@ -221,6 +230,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
         RUST_SDK: "success",
         RELAY_SERVER: "success",
         WAFFLIFY: "success",
+        KERNEL_CORE: "success",
         ...baseFlags,
         ...overrides,
       },
@@ -232,8 +242,9 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     RUST_SDK: "skipped",
     RELAY_SERVER: "skipped",
     WAFFLIFY: "skipped",
+    KERNEL_CORE: "skipped",
   }
-  // Valid routes: full run, docs-only, sdk-only, libc-only, relay-only, wafflify-only.
+  // Valid routes: full run, docs-only, sdk-only, libc-only, relay-only, wafflify-only, core-only.
   expect(runGate({})).toBe(0)
   expect(runGate(allSkippedJobs, allFalseFlags)).toBe(0)
   const sdkOnly = { ...allSkippedJobs, PROGRAM_SMOKE: "success", PROGRAM_SDK: "true" }
@@ -266,6 +277,8 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   expect(
     runGate({ ...allSkippedJobs, WAFFLIFY: "success", WAFFLIFY_SELECTED: "true" }, allFalseFlags),
   ).toBe(0)
+  const coreOnly = { ...allSkippedJobs, KERNEL_CORE: "success", KERNEL_CORE_SELECTED: "true" }
+  expect(runGate(coreOnly, allFalseFlags)).toBe(0)
   const fast = {
     ...allSkippedJobs,
     FAST_PATH: "true",
@@ -307,6 +320,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     ["RUST_SDK", "LIBC"],
     ["RELAY_SERVER", "RELAY_SERVER_SELECTED"],
     ["WAFFLIFY", "WAFFLIFY_SELECTED"],
+    ["KERNEL_CORE", "KERNEL_CORE_SELECTED"],
   ] as const) {
     for (const bad of ["failure", "skipped", "cancelled", ""])
       expect(runGate({ [resultField]: bad }), `${flagField}=true ${resultField}=${bad}`).toBe(1)
@@ -328,6 +342,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     ["rust-sdk", rustSdkSteps],
     ["relay-server", serverSteps],
     ["wafflify", wafflifySteps],
+    ["kernel-core", kernelCoreSteps],
     ["gate", gateSteps],
     ["publish-report", publishReportSteps],
   ] as const) {
@@ -343,6 +358,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   expect(rustSdkSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(serverSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(wafflifySteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
+  expect(kernelCoreSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(1)
   expect(gateSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(0)
   expect(publishReportSteps.filter((step) => step.uses === "actions/checkout@v4")).toHaveLength(0)
   expect(paths?.["continue-on-error"]).toBe(true)
@@ -438,6 +454,7 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_RELAY: "false",
         P_RELAY_SERVER: "false",
         P_WAFFLIFY: "false",
+        P_KERNEL_CORE: "false",
         P_BROWSER: "false",
         P_LIBC: "false",
         P_PROGRAM_SDK: "false",
@@ -558,6 +575,11 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(wafflifyOnly.relay_server).toBe("false")
   expect(docsOnly.wafflify).toBe("false")
 
+  const kernelCoreOnly = runCentralSelect({ P_KERNEL_CORE: "true" })
+  expect(kernelCoreOnly.kernel_core).toBe("true")
+  expect(kernelCoreOnly.wafflify).toBe("false")
+  expect(docsOnly.kernel_core).toBe("false")
+
   const siteOnly = runCentralSelect({ P_SITE: "true" })
   expect(siteOnly.site).toBe("true")
   expect(siteOnly.browser).toBe("false")
@@ -568,6 +590,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
   expect(runCentralSelect({ P_PROGRAM_SDK: "" }).program_sdk).toBe("true")
   expect(runCentralSelect({ P_RELAY_SERVER: "" }).relay_server).toBe("true")
   expect(runCentralSelect({ P_WAFFLIFY: "" }).wafflify).toBe("true")
+  expect(runCentralSelect({ P_KERNEL_CORE: "" }).kernel_core).toBe("true")
   expect(runCentralSelect({ P_BROWSER: "" }).browser).toBe("true")
   expect(runCentralSelect({ P_SITE: "" }).site).toBe("true")
 
@@ -583,6 +606,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "relay",
       "relay_server",
       "wafflify",
+      "kernel_core",
       "browser",
       "libc",
       "libc_or_browser",
@@ -1739,16 +1763,65 @@ test("wafflify checks both targets and compares the shared module with the nativ
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
 
-test("the kernel's tests have the programs that they start", () => {
+test("the kernel's tests have the programs that they start, with both cores", () => {
   const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
-  const rust = coreSteps.findIndex((step) => step.uses === "dtolnay/rust-toolchain@stable")
-  const programs = coreSteps.findIndex((step) => step.run === get)
-  // One of them is a tool that is built with cargo.
-  expect(rust).toBeGreaterThan(-1)
-  expect(programs).toBeGreaterThan(rust)
-  expect(coreSteps.findIndex((step) => step.name === packageTestsStepName)).toBeGreaterThan(
-    programs,
+  const tests = "Run the tests with real programs on both builds of the core"
+  for (const [steps, name] of [
+    [coreSteps, packageTestsStepName],
+    [kernelCoreSteps, tests],
+  ] as const) {
+    const rust = steps.findIndex((step) => step.uses === "dtolnay/rust-toolchain@stable")
+    const programs = steps.findIndex((step) => step.run === get)
+    // One of them is a tool that is built with cargo.
+    expect(rust, name).toBeGreaterThan(-1)
+    expect(programs, name).toBeGreaterThan(rust)
+    expect(steps.findIndex((step) => step.name === name)).toBeGreaterThan(programs)
+  }
+  const run = stringField(kernelCoreSteps.find((step) => step.name === tests)?.run)
+  expect(Array.from(run.matchAll(/LAB_CORE=(\S+)/g), (match) => match[1])).toEqual([
+    "rust",
+    "rust-checked",
+  ])
+})
+
+test("a change of the kernel's core or of what its tests need starts the job that builds and tries it", () => {
+  const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
+  const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
+  expect(entries).toContain("packages/waffle/scripts/build-kernel.ts")
+  // What the two suites run. The runner around them has its own tests, and the browser jobs use it on every change.
+  const tried = importClosure(
+    entries.concat(
+      ["contract", "compare"].map((name) => `packages/waffle/tests/kernel/hosts/${name}.ts`),
+      Array.from(
+        new Bun.Glob("packages/waffle/tests/kernel/worker/*.test.ts").scanSync(repositoryRoot),
+      ),
+    ),
+    { dynamic: false },
   )
+  expect(commands).toContain("bun tests/kernel/run.ts contract,compare bun")
+  const crates = [
+    "core/src/lib.rs",
+    "abi/src/layout.rs",
+    "pauses/src/main.rs",
+    "Cargo.lock",
+    ".cargo/config.toml",
+  ]
+  const inputs = tried.concat(
+    crates.map((path) => `crates/kernel/${path}`),
+    "lab/programs/fork-modules/Cargo.toml",
+    "crates/wafflify/src/lib.rs",
+    "crates/Cargo.lock",
+    "rust-toolchain.toml",
+    "packages/waffle/tooling/test-stall/reporter.ts",
+    "packages/waffle/tooling/kernel-tables.ts",
+    "packages/waffle/tooling/kernel-numbers.ts",
+  )
+  for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
+  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+  expect(selected("kernel_core", "docs/concepts.md")).toBe(false)
+  // No program and no package has anything of these crates yet.
+  const others = Object.keys(filters).filter((name) => name !== "kernel_core")
+  expect(others.filter((name) => selected(name, "crates/kernel/core/src/lib.rs"))).toEqual([])
 })
 
 const packCheckCommand = 'bun run pack:check "$RUNTIME_ARCHIVE"'
@@ -2218,6 +2291,7 @@ test("CI keeps reporting advisory, scopes report artifacts per attempt, and keep
     "rust-sdk",
     "relay-server",
     "wafflify",
+    "kernel-core",
     "gate",
   ])
   expect(workflow.concurrency).toEqual({
@@ -2306,6 +2380,7 @@ test("publish-report pins publisher integrity and wires standalone CLI steps", (
     "rust-sdk",
     "relay-server",
     "wafflify",
+    "kernel-core",
   ]) {
     expect(String(recordJobs.run), jobName).toContain(`record_job "${jobName}"`)
   }
@@ -2438,6 +2513,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         RUST_SDK_RESULT: "skipped",
         RELAY_SERVER_RESULT: "skipped",
         WAFFLIFY_RESULT: "skipped",
+        KERNEL_CORE_RESULT: "skipped",
       },
     })
     expect(recordRun.exitCode, recordRun.stderr.toString()).toBe(0)
@@ -2473,6 +2549,7 @@ test("publish-report install step rejects tampered tarballs and runs the verifie
         RUST_SDK_RESULT: "skipped",
         RELAY_SERVER_RESULT: "skipped",
         WAFFLIFY_RESULT: "skipped",
+        KERNEL_CORE_RESULT: "skipped",
         PR_DRAFT: "true",
         IS_FORK: "false",
       },
@@ -2515,6 +2592,7 @@ test("publish-report derives verdict from Complete CI gate and guards PR comment
           RUST_SDK_RESULT: "success",
           RELAY_SERVER_RESULT: "success",
           WAFFLIFY_RESULT: "success",
+          KERNEL_CORE_RESULT: "success",
           PR_DRAFT: "false",
           IS_FORK: "false",
           STANDARDS_REPORT_DIR: join(scratch, "report"),

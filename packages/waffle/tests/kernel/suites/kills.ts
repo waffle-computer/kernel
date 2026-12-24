@@ -20,8 +20,12 @@ const STORM_SECONDS = 5
 /** The share of Workers that are told before they are ended. */
 const MARKS = [1, 0.3]
 const STORM_LIMIT_MS = 50_000
+/**
+ * It empties the same files and writes them again. Chromium lets a Worker go on for two seconds after it was told to end, and by
+ * then thousands of new files would fill the memory. The programs would have to leave it, and without a disk none comes back.
+ */
 const SYNC_FOREVER =
-  "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; files record later 1; echo more | cat"
+  "i=0; while files record r$i 1 >/dev/null; do i=$(((i+1)%64)); true >r$i; done; echo refused; files record later 1; echo more | cat"
 /** What the shell prints once the disk is lost. */
 const REFUSED = "refused\nopen: I/O error\nmore\nstatus 0"
 const REFUSED_WITHIN_MS = 10_000
