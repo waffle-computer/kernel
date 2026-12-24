@@ -26,7 +26,13 @@ function tellParent(kernel: Kernel, row: number, news: ChildNews, signal: number
   kernel.sendLocked(parent, Signal.CHLD)
 }
 
-/** The default action of a stop signal. The program itself stops at its next check, and its waits stay where they are. */
+/**
+ * The default action of a stop signal. A thread that runs stops at its next check, and one that waits stays where it is.
+ *
+ * As on Linux, the parent hears of it when no thread runs any more: whoever collects a stopped child can rely on it doing
+ * nothing. Linux counts down the threads that have yet to stop. Here each says in `P.Active` whether it runs. It says so
+ * before it looks for a stop, and a stop is written down before anybody looks who runs, so one always sees the other.
+ */
 export function stop(kernel: Kernel, slot: number, signal: number): void {
   const row = rowOf(slot)
   const { words } = kernel
@@ -39,9 +45,20 @@ export function stop(kernel: Kernel, slot: number, signal: number): void {
   // Nobody could continue it, so only SIGSTOP itself does it.
   if (signal !== Signal.STOP && isOrphaned(kernel, words[row + P.Group]!, words[row + P.Session]!, NONE)) return
   kernel.set(row + P.Stopped, signal)
+  Atomics.store(words, row + P.Stopped, signal)
   kernel.set(G.Stopped, words[G.Stopped]! + 1)
   for (let thread = slot; thread !== NONE; thread = kernel.nextThread(thread)) kernel.onAway?.(thread)
-  tellParent(kernel, row, ChildNews.STOPPED, signal)
+  kernel.set(row + P.News, ChildNews.STOPPING)
+  Atomics.store(words, row + P.News, ChildNews.STOPPING)
+  standsStill(kernel, slot)
+}
+/** Tells the parent of `slot` that it has stopped, once none of its threads runs. To be asked whenever one no longer does. */
+export function standsStill(kernel: Kernel, slot: number): void {
+  const row = rowOf(slot)
+  const { words } = kernel
+  if (words[row + P.News] !== ChildNews.STOPPING || !kernel.isStopped(slot)) return
+  for (let thread = slot; thread !== NONE; thread = kernel.nextThread(thread)) if (kernel.proc(thread, P.Active) !== 0) return
+  tellParent(kernel, row, ChildNews.STOPPED, words[row + P.Stopped]!)
 }
 /** SIGCONT continues a process even if it blocks or ignores the signal. */
 export function resume(kernel: Kernel, slot: number): void {
