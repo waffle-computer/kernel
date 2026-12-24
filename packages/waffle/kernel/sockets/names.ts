@@ -47,7 +47,7 @@ class NameServer implements KnownNames {
       throw error
     })
     void this.serveDatagrams(datagrams).catch(ignore)
-    void this.serveStreams(listener).catch(ignore)
+    void outside.acceptAll(listener, (stream) => this.takeStream(stream)).catch(ignore)
     return this
   }
   namesOf(way: NetworkEgress, host: string): readonly string[] | undefined {
@@ -66,19 +66,16 @@ class NameServer implements KnownNames {
     if (answer) await this.outside.send(socket, answer, question)
   }
 
-  private async serveStreams(listener: Connection): Promise<void> {
-    for (;;) {
-      const stream = await this.outside.accept(listener)
-      if (this.streams < MOST_STREAMS) void this.serveStream(stream).catch(ignore)
-      else await stream.close()
-    }
+  private takeStream(stream: Connection): void {
+    const isFull = this.streams >= MOST_STREAMS
+    void (isFull ? stream.close() : this.serveStream(stream)).catch(ignore)
   }
   /** Its questions are answered one after another. The C library asks one per stream. */
   private async serveStream(stream: Connection): Promise<void> {
-    const way = await this.outside.wayOfPeer(stream)
-    let idle = setTimeout(() => void stream.close(), IDLE_MS)
     this.streams++
+    let idle = setTimeout(() => void stream.close(), IDLE_MS)
     try {
+      const way = await this.outside.wayOfPeer(stream)
       for (
         let read = await next(stream, new Uint8Array(0));
         read;

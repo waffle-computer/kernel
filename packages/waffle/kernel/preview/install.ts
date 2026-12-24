@@ -1,4 +1,4 @@
 import type { Feature } from "../feature.ts"
 
-/** Who owns a port, so that the page can show what a server inside answers. Not built yet. */
+/** It adds nothing to the tables or calls. `route.ts` leads the page to a server, and `owner.ts` tells whose that is. */
 export const preview: Feature = {}
