@@ -215,26 +215,20 @@ Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot be
 to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
 Aborting either wait rejects it with the signal's reason and leaves shutdown running.
 
-## Diskfs capacity
+## Room on the disk
 
-On a persistent workspace, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` report the whole Diskfs
-volume in 4 KiB blocks. A bind mount of a subdirectory reports the same counts and device number.
-Check `ST_RDONLY` on the mount you use. A read-only bind can show room for growth even though
-writes through it fail with `EROFS`.
+For a file in a saved volume, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` count in blocks of 4 KiB:
 
-- `f_blocks` is the configured capacity, 2 GiB by default. File data and filesystem records share
-  it. The two superblock slots and the separate OPFS reserve file sit outside this budget.
-- `f_bfree` counts unused capacity and reusable blocks. Pending writes already take space.
-  Blocks set aside for metadata stay in use. Deleted data can still belong to an open file, an
-  older revision or a recovery root. Space returns when the allocator can reuse it.
-- `f_bavail` is how many of those blocks ordinary growth can use while leaving room for commits,
-  recovery and operations such as deletes. A write can need extra blocks to update file records.
-  A volume opened directly for reading skips crash recovery and counts the allocations on disk
-  with the recovery work known to that view.
+- `f_blocks` is how large the volume can get: the length of its file, and what the browser says it would
+  still let the site store. The runtime asks for that when it opens the volume. Once the browser has
+  refused more, `f_blocks` is the length of the file. While the browser has not said anything, it is 4 GiB.
+- `f_bfree` counts the blocks that nothing uses. Unsaved writes take theirs at once. The blocks of a
+  deleted file come back with the commit that saves its end.
+- `f_bavail` is what programs can still fill. It leaves out what the volume keeps for deletions, for its
+  own records and for pages that are changed in memory. Writes fail with `ENOSPC` when it is used up.
 
-Reading the counts does not save changes or check the browser's storage quota. Even with room
-left in the volume, a write or sync can fail with `ENOSPC`. A retryable quota or I/O error leaves
-pending writes charged and does not by itself set `f_bavail` to zero or make the mount read-only.
+The browser's answer is an estimate, and other storage of the site counts too. So a write or a sync can
+fail with `ENOSPC` before `f_bavail` is 0, and the counts are smaller after that.
 
 ## When storage is full
 
@@ -352,10 +346,14 @@ a workspace mount under way, even one waiting for another owner's lock, and a wo
 requested while parked waits until storage is back. Unmounting a workspace during a park or a return
 does not affect the others. The kernel stops trying when the page becomes visible, when the runtime
 is disposed or loses its workspaces, or when there is nothing it can park. One workspace whose
-storage failed stops the park for all of them, including a detached one still in use. While storage
-is full, the page keeps its storage and its locks and tries again about once a second, so another
-owner waits until the writes are saved. Closing the handles takes tens of milliseconds each in
-Firefox, so a workspace with many open files parks more slowly there.
+storage failed stops the park for all of them, including a detached one still in use. Closing the
+handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
+slowly there.
+
+A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
+that another owner never waits for room. What could not be saved stays in the page's memory, and is saved
+when the page has its storage back. It is lost when another owner has written to the workspace by then,
+or when the page ends first. The next page in the same tab is told of that.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the

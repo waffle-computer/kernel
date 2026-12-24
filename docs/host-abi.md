@@ -1028,10 +1028,11 @@ are zero for this import. `fd_kind` on success reports the source's kind.
 For regular files, the new description retains the same inode, even after unlink, starts
 at offset zero, and owns its flags independently of the source description. `TRUNC` resizes
 the inode to zero, `APPEND` selects EOF for each write, and fdstat retains `NONBLOCK`.
-`path_open`, `fd_fdstat_set_flags`, and `runtime_proc.fd_reopen` return `ENOTSUP`
-(58) for `DSYNC`, `RSYNC`, or `SYNC` before changing files or descriptors.
-Explicit `fd_sync` and `fd_datasync` still invoke the backend barrier. `CREAT` or `EXCL` returns `EINVAL` (28),
-`DIRECTORY` returns `ENOTDIR` (54), and unknown flag bits return `EINVAL`.
+`path_open` takes `DSYNC`, `RSYNC` and `SYNC`: with any of them, `fd_write` and `fd_pwrite` to a
+regular file return when the bytes are saved, or with the error that kept them from being saved. The
+file has the bytes in both cases, and no signal ends that wait. As on Linux, `fd_fdstat_set_flags`
+leaves these three as they are. `CREAT` or `EXCL` returns `EINVAL` (28), `DIRECTORY` returns `ENOTDIR`
+(54), and unknown flag bits return `EINVAL`.
 
 A regular-file reopen is a fresh open of the inode, and the filesystem's open decides its
 [access](permissions.md) as Linux's `may_open` does: from the caller's uid and groups, the inode's
@@ -1349,9 +1350,9 @@ own table.
 `runtime_proc.spawn` also accepts:
 
 - `fileActions` (requires `exactDescriptors: true`): ordered `posix_spawn` actions (`open` with
-  wasi-libc POSIX `O_*` flags and optional `mode`, rejecting `O_DSYNC`/`O_RSYNC` as `-ENOTSUP`,
-  `close`, `dup2` clearing `FD_CLOEXEC` even when `oldFd === newFd`, `chdir`, `fchdir`, and
-  `closefrom`). Actions run on a reversible staged successor context; any failure leaves the
+  wasi-libc POSIX `O_*` flags and optional `mode`, `close`, `dup2` clearing `FD_CLOEXEC` even when
+  `oldFd === newFd`, `chdir`, `fchdir`, and `closefrom`). Actions run on a reversible staged
+  successor context; any failure leaves the
   parent's working directory, descriptors, and advisory locks untouched. At each `open`, `chdir`,
   and `fchdir` action in action order, the staged table must still hold a live root (`/`) preopen
   pointing at the filesystem root (closing it in an earlier action revokes subsequent path actions
@@ -3559,9 +3560,9 @@ supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_
 
 - tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
   budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
-- Diskfs reports `0x46464157` (the bytes `WAFF`) and the
-  [volume's virtual capacity](storage.md#diskfs-capacity) in 4096-byte blocks.
-  Both inode counts are zero because there is no fixed inode pool.
+- a saved volume reports `0x46464157` (the bytes `WAFF`) and
+  [its room](storage.md#room-on-the-disk) in 4096-byte blocks. Both inode counts are zero because
+  there is no fixed inode pool;
 - procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
 - devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
   every node beneath it, with zero counts and `ST_RDONLY`;

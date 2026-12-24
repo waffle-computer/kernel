@@ -39,6 +39,7 @@ function write(store: SharedStore, path: string, pages: number): number {
 test("a file takes its blocks as soon as it is written, and gives them back as soon as its end is saved", () => {
   const { store, disk } = mounted(new MemoryFile(), SIZES)
   disk.learnRoom(100 * MIB)
+  write(store, "/first", 1)
   store.sync()
   const before = roomOf(store)
   expect(before.kind).toBe(RoomKind.DISK)
@@ -60,6 +61,7 @@ test("programs can fill what is said to be available, and are refused when nothi
   const { store, disk } = mounted(file, SIZES)
   file.limit = 24 * MIB
   disk.learnRoom(file.limit - file.getSize())
+  write(store, "/first", 1)
   store.sync()
   let promised = roomOf(store).available
   expect(promised).toBeGreaterThan(8 * 256)
@@ -110,44 +112,8 @@ class SlowFile extends MemoryFile implements OpenFile {
     return this.answer.promise
   }
 }
-const OVER = "the test is over"
+const ASLEEP = "it sleeps until something changes"
 
-/** Run the disk Worker's loop, which never sleeps for good while it has no answer. */
-async function withLoop(
-  file: SlowFile,
-  work: (store: SharedStore, w: Int32Array, naps: number[]) => Promise<void>,
-): Promise<void> {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
-  const w = new Int32Array(memory)
-  const store = new SharedStore(memory, at, 1)
-  const naps: number[] = []
-  let isOver = false
-  const loop = runDisk({
-    w,
-    at,
-    owner: DISK,
-    disk,
-    file,
-    sleep: (_, limitMs) => {
-      naps.push(limitMs)
-      if (isOver) throw new Error(OVER)
-    },
-    takeLock: async () => {},
-    giveLockBack: async () => {},
-  })
-  const ended = loop.catch((error: Error) => error.message)
-  try {
-    await work(store, w, naps)
-  } finally {
-    isOver = true
-    file.answer.resolve(undefined)
-    Atomics.add(w, Head.DISK_WAKE, 1)
-    Atomics.notify(w, Head.DISK_WAKE)
-  }
-  expect(await ended).toBe(OVER)
-}
 async function until(isTrue: () => boolean): Promise<void> {
   const latest = performance.now() + HANG_MS
   while (!isTrue()) {
@@ -158,15 +124,33 @@ async function until(isTrue: () => boolean): Promise<void> {
 
 test("nobody waits for the browser's answer about the room, and it is heard although nothing happens", async () => {
   const file = new SlowFile()
-  await withLoop(file, async (store, w, naps) => {
-    await until(() => file.asked === 1)
-    write(store, "/a", 1)
-    const ticket = store.askSync()
-    await until(() => w[Head.SYNC_DONE] === ticket)
-    expect(naps).toEqual([])
-    const { blocks } = roomOf(store)
-    file.answer.resolve(64 * MIB)
-    await until(() => roomOf(store).blocks !== blocks)
-    expect(roomOf(store).blocks * PAGE).toBe(file.getSize() + 64 * MIB)
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, DISK, file)
+  const w = new Int32Array(memory)
+  const store = new SharedStore(memory, at, 1)
+  let hasSlept = false
+  const loop = runDisk({
+    w,
+    at,
+    owner: DISK,
+    disk,
+    file,
+    // In a browser this Worker hears nothing from here on.
+    sleep: () => {
+      hasSlept = true
+      throw new Error(ASLEEP)
+    },
+    takeLock: async () => {},
+    giveLockBack: async () => {},
   })
+  const ended = loop.catch((error: Error) => error.message)
+  await until(() => file.asked === 1)
+  write(store, "/a", 1)
+  const ticket = store.askSync()
+  await until(() => w[Head.SYNC_DONE] === ticket)
+  expect(hasSlept).toBe(false)
+  file.answer.resolve(64 * MIB)
+  expect(await ended).toBe(ASLEEP)
+  expect(roomOf(store).blocks * PAGE).toBe(file.getSize() + 64 * MIB)
 })
