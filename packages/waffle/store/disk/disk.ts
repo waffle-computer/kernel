@@ -476,12 +476,14 @@ export class SharedDisk {
     if (performance.now() < this.growAt) return false
     return !this.space.isEnough(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
-  /** The next save has room in the file as it is, also when it has to write a new tree. */
+  /**
+   * The next save has room in the file as it is. Not the first one, because `prove` can make the file longer, and not one
+   * after a save that the disk did not take.
+   */
   get canSaveNow(): boolean {
-    const tree = this.index.tree.nodes + this.mapBlocks.length
-    return (
-      this.isProven && !this.isRefusing && this.space.isEnough(tree, this.w[Head.DIRTY_PAGE_COUNT]!)
-    )
+    const { w } = this
+    if (!this.isProven || w[Head.SYNC_ERRNO] !== NO_ERROR) return false
+    return this.space.isEnough(0, w[Head.DIRTY_PAGE_COUNT]!)
   }
   /** Before this the disk is not asked again to let the file grow for later saves. One that needs it asks all the same. */
   private growAt = 0

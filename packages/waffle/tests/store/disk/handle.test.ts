@@ -6,6 +6,7 @@ import {
   FileState,
   Head,
   InodeField,
+  LOAD_ROOM,
   LoadField,
   LoadState,
   layoutOf,
@@ -851,6 +852,85 @@ test("while the page has no time to let the file grow, programs go on with the r
   expect(how).toBe(FINISHED)
   expect(wasBusy).toEqual(Array.from({ length: 8 }, () => true))
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
+/** Change something and ask for a sync. False if it has not been answered after a while, in which the page is busy. */
+function* isAnswered({ store, w }: System, change: () => void): Generator<void, boolean> {
+  change()
+  const want = store.askSync()
+  for (let i = 0; i < 100 && Atomics.load(w, Head.SYNC_DONE) !== want; i++) yield
+  return Atomics.load(w, Head.SYNC_DONE) === want
+}
+const LARGE = 20
+
+test("while the page has no time, only what surely fits into the file is saved, and nobody hears of a full disk", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    const size = file.memory.getSize()
+    let saved = 0
+    while (yield* isAnswered(system, () => put(store, `/more ${saved}`, saved + 1, LARGE))) saved++
+    expect(saved).toBeGreaterThan(0)
+    // Whoever asks for room could make the file grow too.
+    const load = Head.LOADS + LoadField.WORDS
+    w.set([0, LOAD_ROOM, 0], load + LoadField.INODE)
+    Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+    for (let i = 0; i < 100; i++) yield
+    expect(w[load + LoadField.STATE]).toBe(LoadState.ASKED)
+    expect({ isBusy: file.isBusy, full: w[Head.FULL], size: file.memory.getSize() }).toEqual({
+      isBusy: true,
+      full: 0,
+      size,
+    })
+    file.isBusy = false
+    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), `/more ${saved}`, LARGE)).toBe(saved + 1)
+  })
+  expect(how).toBe(FINISHED)
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
+test("while the page has no time, a sync is answered also when programs may add nothing more", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const program = function* (system: System): Generator<void> {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    for (let i = 0; w[Head.FULL] === 0; i++)
+      expect(yield* isAnswered(system, () => put(store, `/more ${i}`, 1, LARGE))).toBe(true)
+    const move = (): void => expect(store.rename(ROOT_INO, "/more 0", ROOT_INO, "/moved")).toBe(0)
+    expect(yield* isAnswered(system, move)).toBe(true)
+    expect(file.isBusy).toBe(true)
+    expect(valueOf(afterCrash(file.memory), "/moved", LARGE)).toBe(1)
+  }
+  // So many pages that programs are stopped before a save has no room.
+  const how = await run(file, program, 1 << 30, { sizes: { ...SIZES, pages: 1024 } })
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
+test("a save that fails while the page has no time is made again before anybody hears of it", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store } = system
+    yield* untilBusy(system, file)
+    file.memory.isDiskFull = true
+    let writes = 0
+    const write = file.write.bind(file)
+    file.write = (from, options) => {
+      writes++
+      return write(from, options)
+    }
+    expect(yield* isAnswered(system, () => put(store, "/a", 1))).toBe(false)
+    // One try, which is for the root record and the contents.
+    expect(writes).toBeLessThan(4)
+    file.memory.isDiskFull = false
+    file.isBusy = false
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
 })
 
 test("without an answer about the file for a second, no sync is said to be done", async () => {
