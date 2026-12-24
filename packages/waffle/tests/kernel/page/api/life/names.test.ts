@@ -2,6 +2,9 @@
 import { expect, test } from "bun:test"
 import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
+import { BLOCK } from "../../../../../kernel/abi/calls.ts"
+import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
+import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import { type Files, newStat, ROOT_INO, StoreErrno as Errno, Volumes } from "../../../core.ts"
@@ -12,6 +15,9 @@ const OTHER_ID = "fedcba9876543210fedcba9876543210"
 const TOKYO = "Asia/Tokyo"
 /** More than any zone has. */
 const MOST_BYTES = 10_000
+/** Longer than a step that need not wait. */
+const WAITS_MS = 20
+const TOO_LATE_MS = 5000
 const HERE: readonly string[] = [".", ".."]
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
@@ -58,6 +64,18 @@ test("a machine's name that is a directory is an error, not a second name", asyn
     () => "refused",
   )
   expect(await failing).toBe("refused")
+})
+test("what the page writes for itself waits no longer than its runtime's end allows", async () => {
+  const { files } = machineOf()
+  const end = new AbortController()
+  const root = new AsRoot(files, new LastCalls(files.w, 0, end.signal))
+  // As when the disk has to bring the directory, and never does.
+  files.open = () => BLOCK
+  const naming = nameMachine(root, ID).catch(String)
+  await Bun.sleep(WAITS_MS)
+  end.abort()
+  const late = Bun.sleep(TOO_LATE_MS).then(() => "still waits")
+  expect(await Promise.race([naming, late])).toContain("Runtime is disposed")
 })
 
 test("the page's zone is a link, and nothing is loaded before somebody reads a zone", async () => {
