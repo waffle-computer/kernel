@@ -12,7 +12,7 @@ import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kerne
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { Disposition, Errno, G, P, Signal, Task } from "../core.ts"
+import { Disposition, Errno, G, P, Signal, Task, THREAD_OVER } from "../core.ts"
 import { OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -49,6 +49,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   // In TypeScript the thread keeps the file for the time of the call, and sleeps on.
   "another thread closes the descriptor of an open that waits",
   // What Linux does, and the TypeScript core never did.
+  "a thread leaves while its lock on bytes waits, and its process goes on",
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
   "another thread closes the descriptor while a lock on bytes waits",
@@ -1058,6 +1059,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the other process would close the circle", last, LockErrno.DEADLK)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
+  },
+  "a thread leaves while its lock on bytes waits, and its process goes on"(f) {
+    // Of its two threads the first one leaves, or the second one.
+    for (const isFirst of [true, false]) {
+      const h = new Hand(false)
+      const [program, other] = lockers(h, 2) as [Program, Program]
+      const second = secondThread(h)
+      f.equal("a byte of the first", program.lock(0, Command.SET, WRITE, 0, 1), 0)
+      f.equal("one of the other", other.lock(0, Command.SET, WRITE, 1, 1), 0)
+      program.by = isFirst ? h.task : second
+      f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
+      h.world.kernel.end(program.by.slot, THREAD_OVER)
+      // Nobody of the process waits any more, so this is no circle.
+      const last = other.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      f.equal(`a wait for its byte, ${isFirst}`, last, undefined)
+      f.isWhole(h)
+    }
   },
   "another thread closes the descriptor while a lock on bytes waits"(f) {
     const h = new Hand(false)

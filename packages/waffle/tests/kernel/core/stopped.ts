@@ -51,7 +51,7 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { auditAdded, Command, FIFO, Flock, makeFifo } from "./added.ts"
+import { auditAdded, Command, dropOldNotes, FIFO, Flock, makeFifo } from "./added.ts"
 import {
   fill,
   flock,
@@ -356,6 +356,16 @@ const single: Readonly<Record<string, Stop>> = {
       if (fd !== -EINTR) throw new Error(`the open ended with ${fd}`)
     },
     several: true,
+  },
+  "end of a thread that was waiting for bytes": {
+    prepare: (h) => {
+      going(h, () => lock(h, 0, Command.SET, LockMode.WRITE, [0, 0]), opened(h))
+      LAST.at = thread(h, true)
+      const { pid, home } = h.task
+      const second = new Task(LAST.at, pid, home, h.world.kernel.proc(LAST.at, P.Thread))
+      going(h, () => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.WRITE, [0, 1])), second)
+    },
+    call: (h) => h.world.kernel.end(LAST.at, THREAD_OVER),
   },
   "close the last of a FIFO": {
     prepare: (h) => {
@@ -999,6 +1009,7 @@ function comparable(live: Tables): Tables {
       words[WORKER_BASE + worker * W.WORDS + field] = 0
   for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
     words[word] = 0
+  dropOldNotes(words, at.processes)
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */

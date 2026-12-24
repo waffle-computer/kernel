@@ -90,7 +90,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   reap: ["unlink of a file that takes several steps"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
-  end: ["exit", "exit of the last that has a pipe", "end of a thread"],
+  end: [
+    "exit",
+    "exit of the last that has a pipe",
+    "end of a thread",
+    "end of a thread that was waiting for bytes",
+  ],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

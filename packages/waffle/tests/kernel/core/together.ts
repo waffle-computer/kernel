@@ -55,7 +55,7 @@ import {
   USERS,
   type World,
 } from "../world.ts"
-import { auditAdded, makeFifo } from "./added.ts"
+import { auditAdded, dropOldNotes, makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { epollsOf } from "./watching.ts"
 
@@ -472,6 +472,8 @@ export class Side {
     const { kernel: words } = tables
     for (let slot = 0; slot < PROCESSES; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
+    // It also drops the note of an open file that waits for a process, whose number is below 0. TypeScript has no such notes.
+    dropOldNotes(words, PROCESSES)
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0

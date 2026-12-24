@@ -168,6 +168,8 @@ fn leave(me: Locked, slot: Slot, status: Status) {
     let process = home.row();
     drop_from(me, row.uses());
     drop_from(me, row.uses_too());
+    // Its process may go on with another program, and that waits for nobody.
+    locks::stop_waiting(me, slot);
     let is_over = slot == home && row.threads().is(0);
     if is_over {
         return finish(me, home, status);
