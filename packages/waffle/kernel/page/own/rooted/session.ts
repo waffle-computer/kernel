@@ -12,11 +12,17 @@ export class Session {
   readonly steps: Steps
   readonly saving: Saving
   private readonly open = new Set<Closable>()
+  /** What is on its way to be closed. */
+  private readonly closing = new Set<Promise<void>>()
   private isOver = false
 
   constructor(readonly files: Files) {
     this.steps = new Steps(files)
-    this.saving = new Saving(files, this.steps)
+    // Every save is part of a call that was let in, so one that runs when the runtime ends can still save what it has done.
+    this.saving = new Saving(files, {
+      admit: (work) => work(),
+      mustGoOn: () => this.steps.mustGoOn(),
+    })
   }
 
   /** A call of the page. The end of the runtime waits for it. */
@@ -30,13 +36,22 @@ export class Session {
   }
   /** Nothing happens when it is closed already, as at the end. */
   async close(what: Closable): Promise<void> {
-    if (this.open.delete(what)) await what.close()
+    if (!this.open.delete(what)) return
+    const closing = what.close()
+    this.closing.add(closing)
+    try {
+      await closing
+    } finally {
+      this.closing.delete(closing)
+    }
   }
   /** Settled once the calls that run are over and everything is closed. */
   async end(): Promise<void> {
     this.isOver = true
     await this.steps.end()
     // The youngest first, because it may need one that was there before it.
-    for (const what of Array.from(this.open).reverse()) await this.close(what).catch(() => {})
+    for (const what of Array.from(this.open).toReversed()) await this.close(what).catch(() => {})
+    // Those that their owners close just now.
+    await Promise.allSettled(this.closing)
   }
 }

@@ -62,12 +62,12 @@ export class Stage implements Candidate {
       if (this.phase === Phase.ASKED) this.phase = Phase.WHOLE
     }
   }
+  /** A request that runs decides what becomes of it. */
+  mustBeFree(): void {
+    if (this.phase === Phase.ASKED) throw wrong(this.phase)
+  }
   /** Nobody wants it any more. */
   async close(): Promise<void> {
-    if (this.phase === Phase.ASKED) throw wrong(this.phase)
-    await this.end()
-  }
-  private async end(): Promise<void> {
     if (this.phase === Phase.OVER) return
     this.phase = Phase.OVER
     await this.file.close()
@@ -90,7 +90,7 @@ export class Stage implements Candidate {
   /** Whoever has it may try something else. */
   async refused(): Promise<void> {}
   used(): Promise<void> {
-    return this.end()
+    return this.close()
   }
 }
 

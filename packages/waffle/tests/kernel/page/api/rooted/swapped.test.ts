@@ -7,7 +7,16 @@ import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.t
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { type Files, FileType, newStat, OpenFlag, ROOT_INO, Time, USER } from "../../../core.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
-import { asRoot, bytesOf, endAll, start as startAny, textOf, visible, waiting } from "./product.ts"
+import {
+  asRoot,
+  bytesOf,
+  endAll,
+  start as startAny,
+  textOf,
+  visible,
+  waiting,
+  closing,
+} from "./product.ts"
 import { betweenHolds, plansFor, Swapped } from "./rival.ts"
 
 afterEach(endAll)
@@ -69,7 +78,7 @@ const CALLS: Readonly<Record<string, (root: RootedFilesystem, area: string) => P
     "read a revision": async (root, area) => {
       const reader = await root.openRevision(`${area}dir/secret`)
       const bytes = new Uint8Array(100)
-      const count = await reader.read(bytes, 0n).finally(() => reader.close())
+      const count = await closing(reader, reader.read(bytes, 0n))
       return textOf(bytes.subarray(0, count))
     },
     "list a directory": (root, area) => readAll(root.readdir(`${area}dir/tree`)),
@@ -92,7 +101,7 @@ const CALLS: Readonly<Record<string, (root: RootedFilesystem, area: string) => P
     "remove a tree around it": (root, area) => root.unlink(`${area}dir`, { recursive: true }),
     "open and write": async (root, area) => {
       const file = await root.open(`${area}dir/git`, { access: "write", truncate: true })
-      await file.write(bytesOf("new")).finally(() => file.close())
+      await closing(file, file.write(bytesOf("new")))
     },
     "open and add": async (root, area) => {
       const file = await root.open(`${area}dir/git`, {
@@ -100,12 +109,12 @@ const CALLS: Readonly<Record<string, (root: RootedFilesystem, area: string) => P
         append: true,
         noFollow: false,
       })
-      await file.write(bytesOf("new")).finally(() => file.close())
+      await closing(file, file.write(bytesOf("new")))
     },
     "make a file": async (root, area) => {
       const options = { access: "write", create: true, mode: 0o4755 } as const
       const file = await root.open(`${area}dir/new`, options)
-      await file.write(bytesOf("new")).finally(() => file.close())
+      await closing(file, file.write(bytesOf("new")))
     },
     "replace a file": (root, area) => root.replaceFile(`${area}dir/git`, bytesOf("new"), once()),
     "replace a file behind a link": (root, area) =>
@@ -194,7 +203,7 @@ for (const [where, [folder, area, path, target]] of Object.entries(PLACES))
       const all = await start()
       const work = async ({ filesystem }: FileRuntime): Promise<unknown> => {
         const root = await filesystem.root(folder)
-        return call(root, area).finally(() => root.close())
+        return closing(root, call(root, area))
       }
       const answers = await attack(all, work, [path, target])
       expect(answers.length).toBeGreaterThan(3)

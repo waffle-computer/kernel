@@ -20,7 +20,7 @@ import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
 import { type Entry, entryVersion, isSameVersion } from "./versions.ts"
-import { End, Links, type Start, Walk } from "./walk.ts"
+import { End, type Links, type Start, Walk } from "./walk.ts"
 
 /** Somebody who takes directories away all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -109,7 +109,7 @@ export class Folder {
   }
 
   mustBeOpen(): void {
-    if (this.state === "closed") throw stale("The folder is closed")
+    if (this.state === "closed") throw new VfsErrnoError(Errno.EBADF, "The folder is closed")
   }
   /** Throws when the folder is closed, or no longer where it was. `BLOCK` when names have to come from the disk. */
   private check(): number {

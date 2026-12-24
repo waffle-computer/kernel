@@ -170,9 +170,14 @@ export class Replacing {
       area.keep(job.id, receipt)
       return receipt
     } catch (error) {
-      await candidate.refused(area)
+      await this.takeBack(area, from.id, candidate).catch(() => {})
       throw error
     }
+  }
+  /** The record goes first, and its file only when that has worked. A record without its file says that all went well. */
+  private async takeBack(area: Area, id: string, candidate: Candidate): Promise<void> {
+    await area.takeBack(id)
+    await candidate.refused(area)
   }
   private async tryOut(job: Job, request: string): Promise<Receipt> {
     const { area, file, id, order } = job
@@ -204,7 +209,7 @@ export class Replacing {
   }
   /** Carries out what was announced. False when the path leads somewhere else by now, or the file is not the same. */
   private async move(job: Job, receipt: Receipt): Promise<boolean> {
-    const { area, file, folder, id, order } = job
+    const { area, file, folder, order } = job
     const { files } = this.steps
     const walk = new Walk(files)
     let isSame = false
@@ -220,14 +225,9 @@ export class Replacing {
       if (errno === 0) this.mutations.set(receipt, this.changes)
       return errno
     }
-    try {
-      // When the disk is full, that has to come out before anybody sees the file.
-      if (order.isDurable) await this.session.saving.sync()
-      must(await this.steps.inOneHold(look, change), order.path)
-    } catch (error) {
-      await area.takeBack(id).catch(() => {})
-      throw error
-    }
+    // When the disk is full, that has to come out before anybody sees the file.
+    if (order.isDurable) await this.session.saving.sync()
+    must(await this.steps.inOneHold(look, change), order.path)
     return isSame
   }
   /** For the first half of a hold: follows the path once more, and answers what waits, or an errno. */

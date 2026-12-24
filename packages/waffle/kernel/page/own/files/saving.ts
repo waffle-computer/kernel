@@ -21,7 +21,8 @@ export interface Saved {
 export class Saving {
   constructor(
     private readonly files: Files,
-    private readonly steps: Steps,
+    /** Lets calls in until the runtime ends, and says when one of them has to give up. */
+    private readonly steps: Pick<Steps, "admit" | "mustGoOn">,
   ) {}
 
   get isDurable(): boolean {

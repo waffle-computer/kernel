@@ -13,16 +13,15 @@ import {
 } from "../../../core.ts"
 import { failure, must, type Steps } from "../files/steps.ts"
 import { type Folder, isDirectory, stale } from "./folder.ts"
+import { type Listed, Listing } from "./reading.ts"
 import { End, Links, Walk } from "./walk.ts"
 
 /** Somebody who fills a directory all the time cannot keep the page busy forever. */
 const TRIES = 5
+/** So many names are read in one hold of the lock. */
+const MOST_AT_ONCE = 256
 const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
 
-interface Child {
-  readonly name: string
-  readonly type: number
-}
 /** A directory that is not empty yet, by its name. Each call is one hold. */
 interface Doomed {
   readonly name: string
@@ -102,18 +101,15 @@ export class Removal {
     throw failure(StoreErrno.NOTEMPTY, name)
   }
   private async empty(handle: number, user: number): Promise<void> {
-    const { files, steps } = this
-    let children: Child[] = []
-    const list = (): number => {
-      children = []
-      return files.readdir(handle, 0, (name, _ino, type) => children.push({ name, type }) > 0)
+    const row = this.files.inoOf(handle)
+    const listing = new Listing(this.steps, handle, ".")
+    for (;;) {
+      const children = await listing.next(MOST_AT_ONCE)
+      if (children.length === 0) return
+      for (const child of children) await this.removeChild(row, child, user)
     }
-    await steps.step(".", list, user)
-    const row = files.inoOf(handle)
-    for (const child of children)
-      if (child.name !== "." && child.name !== "..") await this.removeChild(row, child, user)
   }
-  private async removeChild(from: number, { name, type }: Child, user: number): Promise<void> {
+  private async removeChild(from: number, { name, type }: Listed, user: number): Promise<void> {
     const { files, steps } = this
     const remove = (): Promise<number> => steps.attempt(() => files.rmdir(from, name), user)
     const open = (): Promise<number> =>

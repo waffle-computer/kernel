@@ -35,6 +35,14 @@ export async function mountAt(files: Files, path: string): Promise<void> {
 export const visible = (operation: string) => ({ operation, durability: "visible" }) as const
 export const durable = (operation: string) => ({ operation, durability: "durable" }) as const
 
+/** Closes it when the work is over, whatever has come of that. */
+export async function closing<T>(what: { close(): Promise<void> }, work: Promise<T>): Promise<T> {
+  try {
+    return await work
+  } finally {
+    await what.close()
+  }
+}
 export async function read(root: RootedFilesystem, path: string): Promise<string> {
   return textOf((await root.readFile(path)).bytes)
 }

@@ -81,8 +81,8 @@ export async function reconciled(
 export const volumeOf = (volume: string): number =>
   volume === String(FIRST_VOLUME) ? FIRST_VOLUME : Number.NaN
 
-function stageOf(parts: PublishingParts, stage: Stage): FileStage {
-  const call = <T>(work: () => Promise<T>): Promise<T> => parts.session.call(work)
+function stageOf({ session, stages }: PublishingParts, stage: Stage): FileStage {
+  const call = <T>(work: () => Promise<T>): Promise<T> => session.call(work)
   const made: FileStage = {
     write: (chunk) =>
       call(async () => {
@@ -92,9 +92,12 @@ function stageOf(parts: PublishingParts, stage: Stage): FileStage {
     finish: () => call(async () => stage.finish()),
     seal: notBuiltLater("FileStage.seal"),
     // After the end of the runtime there is nothing left to give back.
-    abort: () => stage.close(),
+    abort: async () => {
+      stage.mustBeFree()
+      await session.close(stage)
+    },
   }
-  parts.stages.set(made, stage)
+  stages.set(made, stage)
   return made
 }
 
@@ -127,7 +130,10 @@ export function publishingOf(parts: PublishingParts, folder: Folder): Publishing
       const stage = stages.get(content)
       if (!stage) throw wrong("Neither bytes nor a stage of this runtime")
       if (mode !== undefined) throw wrong("A stage has a mode already")
-      return stage.during(() => replace(order, durability, stage))
+      const done = await stage.during(() => replace(order, durability, stage))
+      // It is used up.
+      await session.close(stage)
+      return done
     })
   return {
     stageFile: ({ mode } = {}) =>

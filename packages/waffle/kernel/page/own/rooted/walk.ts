@@ -103,24 +103,27 @@ export class Walk {
     for (;;) {
       const step = this.rest.pop()
       if (step === undefined) return this.endInDirectory()
-      if (step === UP) this.levels.length = Math.max(1, this.levels.length - 1)
-      if (step === UP || step === HERE) continue
-      const isLast = this.rest.length === 0
-      const errno = this.look(from, step)
-      if (errno === -StoreErrno.NOENT) return isLast ? this.endAt(step, false) : this.missAt(step)
-      // A volume begins there, and the name of its place stays.
-      if (errno === -StoreErrno.XDEV && isLast && end === End.NAME) return -StoreErrno.BUSY
-      if (errno < 0) return errno
-      const isLink = this.found.type === FileType.LINK
-      if (isLink && (!isLast || end === End.FILE)) {
-        const refused = this.enterLink(from, step, isLast)
-        if (refused < 0) return refused
-        continue
-      }
-      if (isLast) return this.endAt(step, true)
-      if (this.found.type !== FileType.DIR) return -StoreErrno.NOTDIR
-      this.levels.push(levelOf(this.found, this.level))
+      const answer = this.go(from, step, end)
+      if (answer !== undefined) return answer
     }
+  }
+  /** One name further. Answers nothing while the path goes on. */
+  private go(from: Start, step: string, end: End): number | undefined {
+    if (step === UP) this.levels.length = Math.max(1, this.levels.length - 1)
+    if (step === UP || step === HERE) return undefined
+    const isLast = this.rest.length === 0
+    const errno = this.look(from, step)
+    if (errno === -StoreErrno.NOENT) return isLast ? this.endAt(step, false) : this.missAt(step)
+    // A volume begins there, and the name of its place stays.
+    if (errno === -StoreErrno.XDEV && isLast && end === End.NAME) return -StoreErrno.BUSY
+    if (errno < 0) return errno
+    const { found } = this
+    const isFollowed = !isLast || end === End.FILE
+    if (found.type === FileType.LINK && isFollowed) return this.enterLink(from, step, isLast)
+    if (isLast) return this.endAt(step, true)
+    if (found.type !== FileType.DIR) return -StoreErrno.NOTDIR
+    this.levels.push(levelOf(found, this.level))
+    return undefined
   }
   private begin({ row, user }: Start, path: string): number {
     this.rest = stepsOf(path)
@@ -148,7 +151,8 @@ export class Walk {
     if (errno < 0 || volume === undefined) return errno
     return found.volume === volume && !files.paths.isComputed(found.row) ? 0 : -StoreErrno.XDEV
   }
-  private enterLink({ links }: Start, name: string, isLast: boolean): number {
+  /** The names in the link come next. An errno when it is not followed. */
+  private enterLink({ links }: Start, name: string, isLast: boolean): number | undefined {
     if (links === Links.NONE || ++this.links > Most.LINKS) return -StoreErrno.LOOP
     // What the kernel makes up in `/proc` leads to where a process is, whatever the text says.
     if (this.files.paths.isComputed(this.found.row)) return -StoreErrno.ACCES
@@ -165,7 +169,7 @@ export class Walk {
     this.linked = Math.min(this.linked, this.rest.length)
     this.rest = this.rest.concat(stepsOf(target))
     if (!isSafe) this.actFor(USER)
-    return 0
+    return undefined
   }
 
   private endAt(name: string, isThere: boolean): number {
@@ -230,4 +234,4 @@ function shiftFor(user: number, { uid, gid }: StoreStat): number {
   return user === gid ? Mode.GROUP_SHIFT : 0
 }
 
-const stepsOf = (path: string): string[] => path.split("/").filter(Boolean).reverse()
+const stepsOf = (path: string): string[] => path.split("/").filter(Boolean).toReversed()

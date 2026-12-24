@@ -128,13 +128,9 @@ export function readLimit(asked: number = Default.READ_BYTES): number {
 }
 
 const VERSION = ["file", "content", "metadata", "entry"] as const
-/** A copy, because the caller can change its own meanwhile. */
+/** A copy, because the caller can change its own meanwhile. It reads each part once, so what is checked is what counts. */
 export function versionOf(version: EntryVersion): EntryVersion {
-  const isWhole =
-    typeof version === "object" &&
-    version !== null &&
-    VERSION.every((part) => typeof version[part] === "string")
-  if (!isWhole) throw wrong("ifVersion must be a version that a call has answered with")
-  const { file, content, metadata, entry } = version
-  return { file, content, metadata, entry }
+  const own = { ...version }
+  if (VERSION.every((part) => typeof own[part] === "string")) return own
+  throw wrong("ifVersion must be a version that a call has answered with")
 }

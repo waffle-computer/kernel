@@ -22,7 +22,7 @@ async function rival({ runtime }: Place, what: "swap" | "lock" | "look"): Promis
   return textOf(stdout.bytes)
 }
 async function until({ filesystem }: Runtime, path: string): Promise<void> {
-  while (!(await filesystem.exists(path))) await sleep(LOOK_MS)
+  while (!(await filesystem.stat(path))) await sleep(LOOK_MS)
 }
 /** What `work` is after a moment. */
 async function soon(work: Promise<string>): Promise<string> {
@@ -40,7 +40,11 @@ const CHANGES: readonly ((root: RootedFilesystem, turn: number) => Promise<unkno
   (root) => root.unlink("work/spot/new", { recursive: true }),
   async (root) => {
     const file = await root.open("work/spot/dash", { access: "write", create: true })
-    await file.write(encoder.encode("mine")).finally(() => file.close())
+    try {
+      await file.write(encoder.encode("mine"))
+    } finally {
+      await file.close()
+    }
   },
 ]
 /** The page's folder is the real one or the program's link: what happens then is right, and nothing else. */

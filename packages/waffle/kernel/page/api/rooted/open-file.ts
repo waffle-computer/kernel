@@ -8,15 +8,13 @@ import type { OpenFile, RevisionReader } from "../../types/rooted.ts"
 import { lockOrder, whenceOf } from "./input.ts"
 import { inodeStat, syncResult } from "./views.ts"
 
-/** Something open that one caller holds. Once closed it takes no more calls, and closing it again does nothing. */
+/** Something open that one caller holds. Once closed it takes no more calls. */
 class Held {
   private readonly closing = new AbortController()
   constructor(
     private readonly session: Session,
     private readonly what: { close(): Promise<void> },
-  ) {
-    session.keep(this)
-  }
+  ) {}
   /** For a call that may have to wait for somebody else. */
   get closed(): AbortSignal {
     return this.closing.signal
@@ -27,11 +25,10 @@ class Held {
       return work()
     })
   }
-  async close(): Promise<void> {
-    if (this.closed.aborted) return
+  /** For the session, which does it once. */
+  close(): Promise<void> {
     this.closing.abort()
-    await this.what.close()
-    await this.session.close(this)
+    return this.what.close()
   }
 }
 
@@ -46,7 +43,7 @@ export function openFileOf(parts: OpenParts, file: OpenedFile, volume: number): 
     await locks.closing(file)
     await file.close()
   }
-  const held = new Held(session, { close })
+  const held = session.keep(new Held(session, { close }))
   return {
     stat: () => held.call(async () => inodeStat(await file.stat())),
     read: (into, { offset } = {}) => held.call(() => file.read(into, offset)),
@@ -60,17 +57,17 @@ export function openFileOf(parts: OpenParts, file: OpenedFile, volume: number): 
         return file.during(() => locks.change(file, order))
       }),
     duplicate: () => held.call(async () => openFileOf(parts, file.share(), volume)),
-    close: () => held.close(),
+    close: () => session.close(held),
   }
 }
 
 export function readerOf(session: Session, revision: Revision): RevisionReader {
-  const held = new Held(session, revision)
+  const held = session.keep(new Held(session, revision))
   const { version, size } = revision
   return {
     version,
     size: BigInt(size),
     read: (into, offset) => held.call(() => revision.read(into, offset)),
-    close: () => held.close(),
+    close: () => session.close(held),
   }
 }

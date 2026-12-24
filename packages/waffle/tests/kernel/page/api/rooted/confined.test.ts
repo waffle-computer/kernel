@@ -154,6 +154,15 @@ test("a tree goes with its links, and what they lead to stays", async () => {
   expect(await names(proj, "outside")).toEqual(["dir", "file"])
   expect(await read(top, "/outside/file")).toBe("secret")
 })
+test("a tree goes also when a directory has more names than are read at once", async () => {
+  const { filesystem } = await start()
+  const root = await filesystem.root("/")
+  await root.mkdir("tree/deep", { recursive: true })
+  const many = Array.from({ length: 1_500 }, (_, number) => `tree/deep/${number}`)
+  await Promise.all(many.map((path) => root.symlink("x", path)))
+  expect(await root.unlink("tree", { recursive: true })).toBe(true)
+  expect(await errnoOf(root.stat("tree"))).toBe(Errno.ENOENT)
+})
 test("what the kernel makes up is no place for files", async () => {
   const { filesystem } = await start()
   const proc = await filesystem.root("/proc")

@@ -38,7 +38,7 @@ export function linkOrder(path: BytePath, options: SymlinkPublishOptions<Durabil
     path: pathOf(path),
     follow: false,
     ...(exclusive !== undefined && { exclusive }),
-    ...(ifVersion && { ifVersion: versionOf(ifVersion) }),
+    ...(ifVersion !== undefined && { ifVersion: versionOf(ifVersion) }),
   }
 }
 export function fileOrder(

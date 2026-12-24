@@ -68,7 +68,7 @@ Under `symlinks: "reject"`, calls that act on a final link itself still work: `s
 
 A folder keeps its name and its directory together. Once the directory has another name, or its name leads somewhere else,
 every call fails with `ESTALE`, also after a move back. With `binding: "inode"` the folder is the directory itself, wherever
-it is moved.
+it is moved. Calls after `close()` fail with `EBADF`. Files that were opened below the folder stay open.
 
 `unlink(path, { recursive: true })` removes a file, a link or a whole directory tree, like
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left

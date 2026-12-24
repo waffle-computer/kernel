@@ -49,5 +49,5 @@ test("a product keeps a system in a folder", async () => {
   expect(await system.unlink("images", { recursive: true })).toBe(true)
   expect(await names(system, ".")).toEqual(["current"])
   await system.close()
-  expect(await errnoOf(system.stat("."))).toBe(Errno.ESTALE)
+  expect(await errnoOf(system.stat("."))).toBe(Errno.EBADF)
 })

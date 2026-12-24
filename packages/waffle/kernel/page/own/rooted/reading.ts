@@ -58,7 +58,7 @@ export interface Listed {
 /** The names in a directory, which stays the same one whatever happens to its own name. */
 export class Listing {
   private after = 0
-  private constructor(
+  constructor(
     private readonly steps: Steps,
     private readonly handle: number,
     private readonly path: string,

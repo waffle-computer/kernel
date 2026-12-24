@@ -3,7 +3,18 @@ import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { newStat, OpenFlag, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
 import { Disk, errnoOf, fileRuntime } from "../files/file-runtime.ts"
-import { bytesOf, endAll, names, read, stageOf, start, visible, waiting, write } from "./product.ts"
+import {
+  bytesOf,
+  durable,
+  endAll,
+  names,
+  read,
+  stageOf,
+  start,
+  visible,
+  waiting,
+  write,
+} from "./product.ts"
 
 afterEach(endAll)
 
@@ -39,9 +50,9 @@ test("a closed folder takes no calls, and its pages end", async () => {
   expect((await pages.next()).value).toHaveLength(2)
   await root.close()
   await root.close()
-  expect(await errnoOf(pages.next())).toBe(Errno.ESTALE)
+  expect(await errnoOf(pages.next())).toBe(Errno.EBADF)
   const calls = [root.stat("file 1"), root.sync(), root.stageFile(), names(root, ".")]
-  expect(await Promise.all(calls.map(errnoOf))).toEqual(calls.map(() => Errno.ESTALE))
+  expect(await Promise.all(calls.map(errnoOf))).toEqual(calls.map(() => Errno.EBADF))
   expect(open()).toBe(before)
 })
 test("whoever stops listing in the middle leaves nothing open", async () => {
@@ -77,7 +88,8 @@ for (const disk of [Disk.NONE, Disk.CALM])
     const stage = await stageOf(root, "never wanted")
     const pages = root.readdir(".")[Symbol.asyncIterator]()
     await pages.next()
-    const running = root.replaceFile("b", bytesOf("in time"), visible("1"))
+    const options = disk === Disk.NONE ? visible("1") : durable("1")
+    const running = root.replaceFile("b", bytesOf("in time"), options)
     // Whoever cleans up when the programs are over can still use the folder.
     runtime.onDispose(() => root.replaceFile("last", bytesOf("in a hook"), visible("2")))
     await Promise.all([runtime.dispose(), running])
@@ -100,6 +112,23 @@ for (const disk of [Disk.NONE, Disk.CALM])
     files.actFor(0, 0)
     expect(files.stat(ROOT_INO, "/last", false, newStat())).toBe(0)
   })
+test("the end waits for whoever closes something just now", async () => {
+  const all = await start()
+  const root = await all.filesystem.root("/")
+  await write(root, "a", "x")
+  const file = await root.open("a", { access: "read" })
+  const stage = await stageOf(root, "never wanted")
+  // While another Worker works on the files, nothing of the page gets on.
+  all.others.lock.mayPark = true
+  all.others.lock.take()
+  const closing = [file.close(), stage.abort(), root.close()]
+  const end = all.runtime.dispose()
+  setTimeout(() => all.others.lock.drop(), 20)
+  await end
+  expect(all.open()).toBe(0)
+  expect(waiting(all)).toEqual([])
+  await Promise.all(closing)
+})
 test("a stage waits where only root sees it, and is gone when nobody wants it", async () => {
   const all = await start()
   const root = await all.filesystem.root("/")
@@ -109,9 +138,16 @@ test("a stage waits where only root sees it, and is gone when nobody wants it", 
   all.others.actFor(USER, USER)
   const seen = all.others.open(ROOT_INO, "/.waffle-replace", flags, 0)
   expect(seen).toBe(-StoreErrno.ACCES)
+  const asked = root.replaceFile("other", await stageOf(root, "y"), visible("0"))
+  const wanted = await stageOf(root, "z")
+  const running = root.replaceFile("wanted", wanted, visible("wanted"))
+  expect(await errnoOf(wanted.abort())).toBe(Errno.EINVAL)
+  await Promise.all([asked, running])
+  await wanted.abort()
   await stage.abort()
   await stage.abort()
   expect(waiting(all)).toEqual([])
+  expect(await read(root, "wanted")).toBe("z")
   expect(await errnoOf(stage.write(bytesOf("x")))).toBe(Errno.EINVAL)
   expect(await errnoOf(root.replaceFile("a", stage, visible("1")))).toBe(Errno.EINVAL)
 })
