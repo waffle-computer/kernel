@@ -16,10 +16,12 @@ const encoder = new TextEncoder()
 class Side {
   private readonly file: number
   private readonly terminals
+  private readonly worker: Made["worker"]
   constructor(
     { worker }: Made,
     private readonly program: FakeProgram,
   ) {
+    this.worker = worker
     this.terminals = addedTo(worker).terminals
     this.file = worker.file(program.slot, 0)
   }
@@ -38,8 +40,11 @@ class Side {
     return bytes.subarray(0, count)
   }
   private async until(work: (slot: number) => number): Promise<number> {
+    const { sleep, slot } = this.program
     for (;;) {
-      const result = work(this.program.slot)
+      // Ends the program.
+      if (this.worker.isEnding(slot)) await sleep()
+      const result = work(slot)
       if (result >= 0) return result
       if (result !== -Errno.AGAIN) throw new Error(`errno ${-result}`)
       await Bun.sleep(0)
@@ -108,7 +113,9 @@ test("keys and answers pass while somebody else takes the lock all the time", as
         const command = runtime.spawn("/bin/repeats", [], { terminal })
         for (let line = 0; line < LINES; line++) {
           type(terminal, `${line}\n`)
-          for (const _ of ["echo", "answer"]) await screen.until(`${line}\r\n`)
+          // Its echo, and what the program says.
+          await screen.until(`${line}\r\n`)
+          await screen.until(`${line}\r\n`)
         }
         terminal.close()
         await command.result
