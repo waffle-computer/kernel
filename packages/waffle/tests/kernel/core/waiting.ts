@@ -60,6 +60,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call looks at the clock when its turn is over, and goes on",
   "a program that calls for more than one turn stays in Rust",
   "a program that was told to end doesn't hear that it can't start a thread",
+  "a stop that comes between two calls holds before the next one comes back",
 ])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const

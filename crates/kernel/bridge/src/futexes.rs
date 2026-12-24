@@ -69,6 +69,7 @@ impl Width {
 /// Not inlined, because two exports have it.
 #[inline(never)]
 fn wait(width: Width, address: u32, expected: u64, timeout: i64, offset: u32) -> Done {
+    turns(0);
     let result = place(width, address, offset)
         .and_then(|(at, span)| wait_while(at, timeout, || width.load(span) == expected));
     match result {
@@ -90,7 +91,6 @@ fn place(width: Width, address: u32, offset: u32) -> Option<(u32, Span)> {
 /// Waits until another thread wakes `at`, or answers at once when the program expects something else there.
 #[inline(always)]
 fn wait_while(at: u32, timeout: i64, is_still: impl Fn() -> bool) -> Option<i32> {
-    turns(0);
     let mut tries = Tries::new(Handled::Ends).until(end_of(timeout));
     while is_still() {
         once_free(|| kernel::enter_wait(caller(), at))?.ok()?;
