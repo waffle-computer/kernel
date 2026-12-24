@@ -284,7 +284,7 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
             say!(text, "0.00 0.00 0.00 1/");
             text.number(processes(me.quiet()).count() as u64);
             say!(text, " ");
-            text.number(last_pid(me.quiet()));
+            text.number(last_pid());
             say!(text, "\n");
         }
         ProcEntry::Meminfo => say_memory(text),
@@ -331,9 +331,10 @@ fn processes(quiet: Quiet) -> impl Iterator<Item = &'static Process> {
         .map(Slot::row)
         .filter(|row| !row.state().is(ProcessState::Free))
 }
-#[inline(never)]
-fn last_pid(quiet: Quiet) -> u64 {
-    processes(quiet).fold(0, |last, row| last.max(row.pid().get().0)) as u64
+/// The number that somebody got last. A process that has been collected still counts.
+#[inline(always)]
+fn last_pid() -> u64 {
+    global::next_pid().get().0.saturating_sub(1) as u64
 }
 #[inline(always)]
 fn up_time(now: f64) -> f64 {
@@ -393,7 +394,7 @@ fn say_machine_stat(me: Locked, text: Text, now: f64) {
     say!(text, "intr 0\nctxt 0\nbtime ");
     text.number((booted() / MS_PER_SECOND) as u64);
     say!(text, "\nprocesses ");
-    text.number(last_pid(me.quiet()));
+    text.number(last_pid());
     say!(text, "\nprocs_running 1\nprocs_blocked 0\n");
     say!(text, "softirq 0 0 0 0 0 0 0 0 0 0 0\n");
 }

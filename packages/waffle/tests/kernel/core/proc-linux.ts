@@ -4,7 +4,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Errno, P, type Task } from "../core.ts"
+import { Errno, G, P, type Task } from "../core.ts"
 import { OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -131,6 +131,34 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`write ${JSON.stringify(text)}`, look.write(fd, text), Errno.INVAL)
     look.h.as(1)
     f.equal("somebody else", look.h.open(path, { write: true }), -Errno.ACCES)
+  },
+  "the process that began last counts when it is gone"(f) {
+    const look = new Look(f)
+    const newest = (): number => Number(look.text("/proc/loadavg").trimEnd().split(" ").at(-1))
+    const begun = (): number => Number(/^processes (\d+)$/m.exec(look.text("/proc/stat"))![1])
+    const child = look.child()
+    f.equal("while it runs", newest(), child.pid)
+    const count = begun()
+    look.end(child)
+    look.collect(child)
+    f.equal("when it is collected", newest(), child.pid)
+    f.equal("how many began", begun(), count)
+  },
+  "a text that somebody has begun to read outlives its process"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const path = `/proc/${child.pid}/status`
+    const whole = look.text(path)
+    const fd = look.open(path)
+    const { words } = look.h.world.kernel
+    const blocks = words[G.Blocks]!
+    const first = look.read(fd, 10)
+    look.end(child)
+    look.collect(child)
+    f.equal("all of it", first + look.read(fd), whole)
+    f.equal("a read at the end", look.read(fd), "")
+    f.equal("blocks", words[G.Blocks], blocks)
+    f.isWhole(look.h)
   },
 }
 
