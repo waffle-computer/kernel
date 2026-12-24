@@ -805,8 +805,13 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a long wait", program.takeSignal(bitOf(Signal.INT), time), undefined)
     f.isTrue(`it sleeps for ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS))
     f.equal("a wait for no time", program.takeSignal(bitOf(Signal.INT), 0n), -Errno.AGAIN)
-    program.onPark = () => {}
-    f.equal("a short wait", program.takeSignal(bitOf(Signal.INT), 1000n), -Errno.AGAIN)
+    let waits = 0
+    program.onPark = () => void waits++
+    const begin = sharedNow()
+    const short = BigInt(SHORT_SLEEP_MS) * BigInt(NS_PER_SECOND / 1000)
+    f.equal("a short wait", program.takeSignal(bitOf(Signal.INT), short), -Errno.AGAIN)
+    f.isTrue("it was over too soon", sharedNow() - begin > SHORT_SLEEP_MS - 0.01)
+    f.isTrue("it did not wait", waits > 0)
     f.equal("a wait for less than no time", program.takeSignal(0n, -1n), -Errno.INVAL)
     f.isWhole(h)
     isInRust(f, h, TAKE)
