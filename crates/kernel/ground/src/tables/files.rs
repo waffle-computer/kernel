@@ -2,7 +2,7 @@
 use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId};
+use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, SocketId, TerminalId, TimerId, WatchId};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -17,10 +17,11 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe or a timer.
+        /// What it is open on: a handle of the store, a pipe, a timer or a socket.
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
         timer: Word<TimerId> = TARGET;
+        socket: Word<SocketId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// How many want to hear of it as long as it is open.

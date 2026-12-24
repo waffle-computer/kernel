@@ -1,5 +1,6 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
+use crate::ends;
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
 use crate::pipes::End;
@@ -112,6 +113,7 @@ pub enum Behind {
     Pipe(End),
     /// A terminal, which stays when nobody has it open.
     Terminal,
+    Socket,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
 }
@@ -132,10 +134,10 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Socket => Behind::Socket,
             FileKind::Free
             | FileKind::Tty
             | FileKind::Master
-            | FileKind::Socket
             | FileKind::Event
             | FileKind::Timer
             | FileKind::Signal
@@ -256,7 +258,11 @@ pub extern "C" fn open(
 #[unsafe(no_mangle)]
 pub extern "C" fn close(caller: u32, fd: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    files::close(&mut outside, me, fd).into()
+    let closed = files::close(&mut outside, me, fd);
+    if closed == Err(Refusal::NotHere) {
+        return ends::close_last(&mut outside, caller, fd).into();
+    }
+    closed.into()
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer {

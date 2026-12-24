@@ -41,6 +41,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { pipe, read, wait, waits, write } from "./programs.ts"
+import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -95,6 +96,7 @@ function takeBlocks(h: Hand): () => void {
 const LAST = { at: NONE }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
+  ...SOCKET_STOPS,
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
@@ -388,6 +390,7 @@ function goesOn(h: Hand, task: Task): void {
   kernel.end(left, 0)
 }
 const ends: Readonly<Record<string, End>> = {
+  ...SOCKET_ENDS,
   exit: {},
   "exit of the last that has a pipe": {
     prepare: (h) => {
@@ -626,7 +629,7 @@ const KEEPS_FIRST = [
   "write in a thread that has to wait",
   "read in a thread that has to wait",
   "read of a timer that has to wait",
-]
+].concat(SOCKETS_KEEP_FIRST)
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {

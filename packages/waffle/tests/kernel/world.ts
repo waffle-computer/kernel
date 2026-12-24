@@ -29,6 +29,7 @@ import {
   G,
   I as Pipe,
   MAX_FILES,
+  MAX_SOCKETS,
   MAX_TERMINALS,
   MODULE_BASE,
   MOST_PROCS,
@@ -36,6 +37,9 @@ import {
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  Socket,
+  SOCKET_BASE,
+  SocketState,
   T,
   TERMINAL_BASE,
   WORD_BYTES,
@@ -309,6 +313,7 @@ export function furnish(files: Furnished): void {
 
 const MOST = 12
 const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+const AFTER_SOCKETS = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -476,7 +481,23 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: PROC_BASE - MODULE_BASE },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: SOCKET_BASE - MODULE_BASE },
+    {
+      name: "socket",
+      of: "kernel",
+      from: SOCKET_BASE,
+      rows: MAX_SOCKETS,
+      words: Socket.WORDS,
+      idle: upTo(Socket.WORDS),
+      isFree: (table, row) => table[row + Socket.State] === SocketState.FREE,
+    },
+    {
+      name: "after the sockets",
+      of: "kernel",
+      from: AFTER_SOCKETS,
+      rows: 1,
+      words: PROC_BASE - AFTER_SOCKETS,
+    },
     {
       name: "store head",
       of: "store",

@@ -82,6 +82,7 @@ rows_of! {
     WatchId below feature::MAX_WATCHES;
     /// A `timerfd`.
     TimerId below feature::MAX_TIMERS;
+    SocketId below feature::MAX_SOCKETS;
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.

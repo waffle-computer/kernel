@@ -15,6 +15,7 @@ import {
   PIPE_BASE,
   PROC_BASE,
 } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { MAX_SOCKETS, Socket, SOCKET_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import { type CombinedCalls, Head } from "../core.ts"
@@ -71,7 +72,7 @@ const FILLS: Reasons = {
 const FILLS_BYTES: Reasons = {
   "create::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write_from_stage": "room in a pipe that its row does not count yet",
+  "pipes::put_in": "room in a pipe that its row does not count yet",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
@@ -97,6 +98,7 @@ const ROWS: readonly Rows[] = [
   { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
   { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
   { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
+  { first: SOCKET_BASE, words: Socket.WORDS, count: MAX_SOCKETS, state: Socket.State },
 ]
 /** Where the row with this word says whether it is free. */
 function stateOf(word: number): number | undefined {

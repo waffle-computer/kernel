@@ -87,10 +87,6 @@ pub fn look_again_at(me: Caller, seen: Seen, moment: Option<Moment>) -> Stop {
 /// A call that waits like this gives up when its limit is over: the next try after that [is late](Step::is_late). The limit begins
 /// with the call's first wait. Every wait says it, and what a later one says changes nothing.
 #[inline(always)]
-#[allow(
-    dead_code,
-    reason = "sockets and terminals have limits, and both are still in TypeScript"
-)]
 pub fn give_up_after(me: Caller, seen: Seen, limit: Option<Limit>) -> Stop {
     let Some(limit) = limit else {
         return Stop::NotYet(seen);

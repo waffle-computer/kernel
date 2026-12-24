@@ -4,4 +4,5 @@ pub mod events;
 pub mod files;
 pub mod global;
 pub mod processes;
+pub mod sockets;
 pub mod store;

@@ -15,7 +15,8 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open: ["open a file", "make a file", "empty a file"],
-  close: ["close one of two", "close the last"],
+  close: ["close one of two", "close the last", "close a socket"],
+  socket_pair: ["make a pair of sockets"],
   dup: ["dup"],
   mask: ["block a signal"],
   stat: ["stat"],
@@ -30,6 +31,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read that an epoll hears of",
     "read of a timer that is due",
     "read of a timer that has to wait",
+    "read of a socket",
+    "read of a socket in a thread that has to wait",
   ],
   write: [
     "write a little",
@@ -37,11 +40,18 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
+    "write to a socket",
+    "write to a socket that is full, in a thread",
   ],
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
-  end: ["exit", "exit of the last that has a pipe", "end of a thread"],
+  end: [
+    "exit",
+    "exit of the last that has a pipe",
+    "exit of the last that has a pair of sockets",
+    "end of a thread",
+  ],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

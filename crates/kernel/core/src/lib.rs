@@ -17,6 +17,7 @@ mod pipes;
 mod processes;
 mod reads;
 mod signals;
+mod sockets;
 mod stat;
 mod timers;
 mod waits;

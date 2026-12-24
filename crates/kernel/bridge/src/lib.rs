@@ -19,6 +19,7 @@ mod program;
 mod registers;
 mod signals;
 mod sleeps;
+mod sockets;
 mod streams;
 mod turns;
 mod waits;
