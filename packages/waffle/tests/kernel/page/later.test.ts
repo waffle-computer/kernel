@@ -18,6 +18,9 @@ const LATE: Readonly<Record<string, string>> = {
   "their locks": "class FileLocks ",
   "how they replace files": "class Replacing ",
   "what erases a volume": "This page has no OPFS volumes",
+  "directories that are held open": "class Directories ",
+  "its end of connections": "class Outside ",
+  "its services for programs": "class LocalService ",
 }
 const AT_ONCE = "import-statement"
 

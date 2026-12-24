@@ -88,6 +88,27 @@ test("a restart that only the comparison shows is found by asking the handle", a
   expect(await file.isCurrent()).toBe(true)
 })
 
+const LATE_ANSWERS: Record<string, (storage: FakeStorage) => void> = {
+  "fails, because the browser's storage has restarted,": (storage) => void storage.run++,
+  "says that the site has another root": (storage) => void (storage.wrong = 2),
+}
+for (const [says, happens] of Object.entries(LATE_ANSWERS))
+  test(`an answer that ${says} is not about a file that was opened again before it came`, async () => {
+    const storage = new FakeStorage()
+    const file = await open(storage)
+    const answers = Promise.withResolvers<void>()
+    storage.answersAfter = answers.promise
+    const answer = file.isCurrent()
+    storage.answersAfter = undefined
+    file.close()
+    happens(storage)
+    expect(await file.reopen()).toBe(true)
+    answers.resolve()
+    expect(await answer).toBe(true)
+    expect(file.isLost).toBe(false)
+    expect(file.getSize()).toBe(0)
+  })
+
 test("a file that is gone after the handle has ended is not made again", async () => {
   const storage = new FakeStorage()
   const file = await open(storage)

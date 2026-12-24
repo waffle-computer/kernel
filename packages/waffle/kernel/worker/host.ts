@@ -9,6 +9,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import {
+  alarmOf,
   FileType,
   newStat,
   OpenFlag,
@@ -76,6 +77,7 @@ import {
   type Snapshot,
   spareMemory,
   whole,
+  wholeFrom,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
 import { keyOf, ProgramFile } from "./program-file.ts"
@@ -420,10 +422,10 @@ export abstract class Host implements Lifecycle {
   untracked(program: Program): Image {
     return this.make(program)
   }
-  private make(program: Program): Image {
+  private make(program: Program, memory?: WebAssembly.Memory): Image {
     return instantiate(
       program,
-      makePlace(program, this.calls, this.placement, this.core),
+      makePlace(program, this.calls, this.placement, this.core, memory),
       this.entrance,
       (image, missing) => this.budget.grow(image, missing),
     )
@@ -446,8 +448,13 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     this.slots.counts.made++
-    const image = this.budget.made(program.first.pages, () => this.make(program))
     const { first } = program
+    const memory = this.slots.takeMemory(program)
+    const make = (): Image => this.make(program, memory)
+    const image = memory
+      ? this.budget.madeIn(memory, first.pages, make)
+      : this.budget.made(first.pages, make)
+    if (memory) this.slots.begun(image)
     // It has not run yet, so its memory is what every later run must find.
     if (first.bytes.length < first.length)
       program.first = {
@@ -460,6 +467,7 @@ export abstract class Host implements Lifecycle {
   private whyNoInstance = ENOMEM
   /** An instance for `program` in process `p` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, p: Task, pages = 0): Image | undefined {
+    program.runs++
     for (let tries = 0; ; tries++) {
       try {
         if (program.shared) return this.sharedInstance(program, p, pages)
@@ -696,20 +704,28 @@ export abstract class Host implements Lifecycle {
     for (;;) {
       const lender = lenders.pop()
       if (!lender || !this.calls.gone(lender.proc)) return lender
-      const next = lenders.at(-1)
-      if (next) this.kernel.passMemory(lender.proc.home, next.proc.home)
-      this.bury(lender)
+      this.bury(lender, lenders)
     }
   }
   /** Take away the processes that do not have to wait until the one in `image` has left it. `vfork` parents do. */
   protected free({ lenders }: Image): Snapshot[] {
     return lenders.splice(0, lenders.findLastIndex(({ shared }) => !shared) + 1)
   }
-  /** It was killed while its child had its instance. */
-  protected bury(lender: Snapshot): void {
-    this.release(lender)
+  /** It was killed while its child had its instance. What it had goes to the nearest of `lenders`, which wait behind it. */
+  protected bury(lender: Snapshot, lenders: Snapshot[]): void {
+    const next = lenders.at(-1)
+    if (next) this.kernel.passMemory(lender.proc.home, next.proc.home)
+    // Of a `vfork` parent only the stack is saved. The rest of its memory is what was saved of this child.
+    if (next?.shared && !lender.shared) lenders[lenders.length - 1] = this.inherited(lender, next)
+    else this.release(lender)
     lender.proc.over ??= this.toldStatus(lender.proc) ?? signaled(Signal.KILL)
     this.finish(lender.proc)
+  }
+  private inherited(child: Snapshot, parent: Snapshot): Snapshot {
+    const before = heldBy(child) + heldBy(parent)
+    const all = wholeFrom(child, parent)
+    this.kernel.countMemory(heldBy(all) - before)
+    return all
   }
   /** What was saved is not needed any more. */
   protected release(snapshot: Snapshot): void {
@@ -892,6 +908,7 @@ export abstract class Host implements Lifecycle {
     const home = kernel.proc(slot, P.Home)
     const task = new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
     task.ran = kernel.proc(slot, P.Cpu) / TIME_UNITS
+    task.alarm = alarmOf(kernel, slot)
     this.startClock(task)
     this.tasks.set(slot, task)
     this.files.greet(slot)
@@ -1070,6 +1087,8 @@ export abstract class Host implements Lifecycle {
     )
     p.entry = undefined
     p.threaded = false
+    // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
+    p.alarm = alarmOf(this.kernel, p.slot)
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE

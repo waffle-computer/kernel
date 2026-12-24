@@ -21,7 +21,10 @@ export class FakeStorage implements SiteStorage {
     if (this.estimated instanceof Error) throw this.estimated
     return this.estimated
   }
+  /** Until then nobody gets the site's root. */
+  answersAfter: Promise<void> | undefined
   async getDirectory(): Promise<Directory> {
+    await this.answersAfter
     if (this.isClearing && this.opened > 0)
       throw new DOMException("Abort error when calling GetDirectory", "AbortError")
     if (this.isClearing) {
@@ -38,8 +41,10 @@ export class FakeStorage implements SiteStorage {
     const { run } = this
     const file = this.files.get(name)!
     this.opened++
+    let isOpen = true
     const alive = (): MemoryFile => {
-      if (this.run !== run) throw new DOMException("the handle has ended", "InvalidStateError")
+      if (this.run !== run || !isOpen)
+        throw new DOMException("the handle has ended", "InvalidStateError")
       return file
     }
     return {
@@ -48,7 +53,10 @@ export class FakeStorage implements SiteStorage {
       flush: () => alive().flush(),
       getSize: () => alive().getSize(),
       truncate: (size) => alive().truncate(size),
-      close: () => void this.opened--,
+      close: () => {
+        if (isOpen) this.opened--
+        isOpen = false
+      },
     }
   }
 }
