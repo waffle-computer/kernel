@@ -228,21 +228,22 @@ class DiskLoop {
    */
   private async growFirst(): Promise<boolean> {
     const { disk, file } = this.job
+    // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
-    const answer = this.unlessGivenUp(this.ask())
-    await this.workUntil(answer, trustedUntil)
-    const isAnswered = await answer
+    const isAnswered = await this.workUntil(this.ask(), trustedUntil)
     if (!isAnswered || this.isGivenUp || file.isLost) return false
     disk.growAhead()
     return true
   }
 
   /**
-   * Programs go on while the page has no time to answer: they get what they read, and their syncs are done as long as that
-   * fits into the file as it is. As always, no sync is answered later than `trustedUntil` without asking about the file.
+   * Wait for the browser's answer. In WebKit it comes only when the page has time, so programs go on meanwhile. They get what
+   * they read. Saves for their syncs may begin until `trustedUntil`, as long as they fit into the file as it is. One that has
+   * begun is answered when it ends, also if that is later. False if the file is to be given up before the answer has come.
    */
-  private async workUntil(answer: Promise<boolean>, trustedUntil: number): Promise<void> {
+  private async workUntil(asking: Promise<void>, trustedUntil = 0): Promise<boolean> {
     const { file } = this.job
+    const answer = this.unlessGivenUp(asking)
     let isOver = false
     const over = (): void => void (isOver = true)
     const answered = answer.then(over, over)
@@ -254,6 +255,7 @@ class DiskLoop {
       // The answer reaches this Worker only between two tasks.
       await after(0)
     }
+    return answer
   }
   private workOnce(end: number, trustedUntil: number): void {
     const { w, disk, file } = this.job
@@ -280,7 +282,7 @@ class DiskLoop {
     if (doubts !== this.doubts) this.pause = ASK_AGAIN_MS
     else if (performance.now() < this.askAgainAt) return
     this.doubts = doubts
-    await this.ask()
+    await this.workUntil(this.ask())
     this.askAgainAt = this.pause > ASK_AGAIN_MOST_MS ? Infinity : performance.now() + this.pause
     this.pause *= 2
   }
@@ -310,12 +312,12 @@ class DiskLoop {
     if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
-    if (asking) await this.unlessGivenUp(asking)
+    if (asking) await this.workUntil(asking)
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
     // go back to its event loop to hear the truth. So no program is told of a full disk before that. If the file has to go
     // first, whoever waits goes on waiting until it is back.
     const isSure =
-      !disk.isRefusing || file.isLost || (!isLast && (await this.unlessGivenUp(this.ask())))
+      !disk.isRefusing || file.isLost || (!isLast && (await this.workUntil(this.ask())))
     if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR)) return
     disk.answer(want)
     this.calm.reset()
