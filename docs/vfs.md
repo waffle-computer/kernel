@@ -174,10 +174,16 @@ A replacement can have conditions, which are checked in the same step:
 With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
 
 `operation` is a name that the caller makes up for the request. A caller that does not know whether a request got through, for
-example after a crash, makes it again with the same `operation`: it is done once and gets the first answer. Another request
-with that `operation` fails with `EINVAL`. `reconcile(operation)` only asks. It answers `committed` with a receipt,
-`not-committed`, or `unknown`, because each volume remembers its last 256 operations. Files in memory remember them only
-until the runtime ends, and `reconcile` answers `unknown` for them.
+example after a crash, makes it again with the same `operation`. Each volume remembers its last 256 operations. For those, the
+request is done once and gets the first answer, and another request with that `operation` fails with `EINVAL`.
+
+A request with an older `operation` counts as a new one. It is done again, without an error, and puts its old contents back over
+newer ones. Conditions prevent that: with `ifVersion` such a request fails with `ESTALE`, and with `exclusive` it fails with
+`EEXIST` as long as the name is taken.
+
+`reconcile(operation)` only asks. It answers `committed` with a receipt, `not-committed`, or `unknown` when the volume may have
+forgotten the operation. Files in memory remember their operations only until the runtime ends, and `reconcile` answers
+`unknown` for them.
 
 `replaceContent`, `stage.seal()` and `rename` with `exchange` are not built yet.
 

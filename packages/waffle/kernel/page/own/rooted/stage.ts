@@ -32,6 +32,7 @@ async function writeAll(file: OpenedFile, bytes: Uint8Array, name: string): Prom
 
 export class Stage implements Candidate {
   private phase: Phase = Phase.OPEN
+  private printed: string | undefined
 
   private constructor(
     private readonly area: Area,
@@ -74,7 +75,11 @@ export class Stage implements Candidate {
     await this.area.remove(this.name)
   }
 
+  /** Made once, by the first request. After that the file may have its name, and then programs can write to it. */
   async print(): Promise<string> {
+    return (this.printed ??= await this.printNow())
+  }
+  private async printNow(): Promise<string> {
     const { size } = await this.file.stat()
     const piece = async (at: number, length: number): Promise<Uint8Array<ArrayBuffer>> => {
       const bytes = new Uint8Array(length)

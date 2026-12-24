@@ -3,7 +3,7 @@
  * new one, and so does the next start after a crash.
  *
  * Each request has an operation, a name that its caller has made up. Who does not know whether a request got through can
- * make it again: it is done once, and answered the same way each time.
+ * make it again: it is done once, and answered the same way each time, for as long as its volume remembers the operation.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { FileType, Head, newStat, StoreErrno, type StoreStat } from "../../../core.ts"

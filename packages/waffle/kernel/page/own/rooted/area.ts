@@ -173,7 +173,14 @@ export class Area {
     const handle = await steps.step(name, () =>
       files.open(row, name, NEW_FILE, mode & Mode.CREATED),
     )
-    if ((mode & Mode.REST) !== 0) await steps.step(name, () => files.chmodOpen(handle, mode))
+    try {
+      if ((mode & Mode.REST) !== 0) await steps.step(name, () => files.chmodOpen(handle, mode))
+    } catch (error) {
+      // What went wrong first is what the caller hears of.
+      await steps.attempt(() => files.close(handle))
+      await steps.attempt(() => files.unlink(row, name))
+      throw error
+    }
     return { name, handle }
   }
   async createLink(target: string): Promise<string> {

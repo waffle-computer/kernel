@@ -20,6 +20,7 @@ import {
   start,
   visible,
   waiting,
+  write,
 } from "./product.ts"
 
 afterEach(endAll)
@@ -185,6 +186,28 @@ test("a durable repeat that finds no room can be tried again with its stage", as
   const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
   expect(await read(await next.filesystem.root("/"), "a")).toBe(BODY)
 })
+test("a stage gets its first answer again, although a program has written to its file since", async () => {
+  const file = new MemoryFile()
+  const { all, root } = await begin(file)
+  const { files } = all
+  const stage = await stageOf(root, BODY)
+  const again = () => root.replaceFile("a", stage, durable(operation))
+  const askSync = files.askSync.bind(files)
+  let saves = 0
+  // The first save is before the file gets its name, and the second one after that.
+  files.askSync = () => {
+    file.isDiskFull = ++saves > 1
+    return askSync()
+  }
+  expect(await errnoOf(again())).toBe(Errno.ENOSPC)
+  files.askSync = askSync
+  file.isDiskFull = false
+  const { version } = await root.stat("a")
+  await write(root, "a", "written by a program")
+  expect((await again()).version).toEqual(version)
+  expect(await read(root, "a")).toBe("written by a program")
+  expect(waiting(all)).toEqual([])
+})
 test("a stage can be tried again when its request was refused", async () => {
   const { all, root } = await begin()
   const stage = await stageOf(root, BODY)
@@ -208,6 +231,27 @@ test("only the last operations are remembered, and older ones are not called und
   expect((await root.reconcile("1")).status).toBe("committed")
   expect((await root.reconcile(`${MANY - 1}`)).status).toBe("committed")
   expect(waiting(all)).toEqual([])
+})
+test("a request whose operation is forgotten is a new one, and only its conditions can stop it", async () => {
+  const { root } = await begin()
+  const { version: ifVersion } = await root.stat("b")
+  const requests = {
+    a: () => root.replaceFile("a", bytesOf("old"), visible("a")),
+    b: () => root.replaceFile("b", bytesOf("old"), { ...visible("b"), ifVersion }),
+    c: () => root.replaceFile("c", bytesOf("old"), { ...visible("c"), exclusive: true }),
+  }
+  const paths = Object.keys(requests)
+  for (const ask of Object.values(requests)) await ask()
+  for (const path of paths) await root.replaceFile(path, bytesOf("new"), visible(`new ${path}`))
+  const after = async (): Promise<string[]> => {
+    for (const ask of Object.values(requests)) await errnoOf(ask())
+    return Promise.all(paths.map((path) => read(root, path)))
+  }
+  expect(await after()).toEqual(["new", "new", "new"])
+  for (let i = 0; i < MANY; i++) await root.replaceFile("d", bytesOf(`${i}`), visible(`${i}`))
+  expect(await errnoOf(requests.b())).toBe(Errno.ESTALE)
+  expect(await errnoOf(requests.c())).toBe(Errno.EEXIST)
+  expect(await after()).toEqual(["old", "new", "new"])
 })
 test("volumes in memory remember nothing for later", async () => {
   const { filesystem } = await start()
