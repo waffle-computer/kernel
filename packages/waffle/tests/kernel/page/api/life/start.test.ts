@@ -243,7 +243,7 @@ test("a runtime ends while its page still loads what starts the Workers, and tha
   expect(starts).toBe(0)
 })
 /** A runtime whose Workers have started, and whose page still loads the rest of its code. */
-function beginWith(load: Surroundings["load"]) {
+function beginWith(load: Surroundings["load"], startLimit?: Surroundings["startLimit"]) {
   const seen = { stops: 0 }
   const machine = machineOf(async () => (seen.stops++, true))
   const { page, api } = live({}, readLife({}), {
@@ -252,6 +252,7 @@ function beginWith(load: Surroundings["load"]) {
     onError: () => {},
     leavePage: () => {},
     load,
+    startLimit,
   })
   return { api, seen, reason: reasonOf(page.started) }
 }
@@ -260,6 +261,15 @@ test("nor does its end wait for the rest of that code, and the Workers end", asy
   await Bun.sleep(1)
   await api.dispose()
   expect(String(await reason)).toBe("Error: Runtime is disposed")
+  expect(seen.stops).toBe(1)
+})
+test("a server that never sends that code ends the start and the Workers, and names who has asked for it", async () => {
+  const { seen, reason } = beginWith(() => new Promise(() => {}), { limitMs: 40 })
+  expect(await reason).toMatchObject({
+    name: "RuntimeFileError",
+    url: new URL("../../../../../kernel/page/api/life/run.ts", import.meta.url).href,
+    reason: "unreachable",
+  })
   expect(seen.stops).toBe(1)
 })
 test("a start says when that code can't be loaded, and the Workers end", async () => {
