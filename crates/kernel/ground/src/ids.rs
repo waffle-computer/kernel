@@ -2,7 +2,7 @@
 //!
 //! A number can come from a word that somebody else is changing, or from a program. So whoever makes one of these from a number
 //! cuts it to the size of its table: a wrong number leads to a wrong row, and never out of the tables.
-use crate::layout::{feature, kernel, store};
+use crate::layout::{feature, kernel, proc_file, store};
 use crate::word::Named;
 use core::num::NonZeroU32;
 
@@ -82,6 +82,8 @@ rows_of! {
     WatchId below feature::MAX_WATCHES;
     /// A `timerfd`.
     TimerId below feature::MAX_TIMERS;
+    /// A part of the tree of names that is mounted. The first one is what a disk can save.
+    VolumeId below store::MAX_VOLUMES;
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.
@@ -151,5 +153,64 @@ impl InodeId {
     #[inline(always)]
     pub fn is_computed(self) -> bool {
         self.number() >= store::COMPUTED as u32
+    }
+}
+
+/// A file of `/proc`. It has no row: its number says which process it is about, and what about it. So it never means another
+/// process later, as long as numbers of processes don't begin again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+// Safety invariant: none. Any number leads to a process that is looked for, and to an entry that is cut to how many there are.
+pub struct ProcId(NonZeroU32);
+impl ProcId {
+    const FIRST: u32 = store::COMPUTED as u32;
+    const ENTRIES: u32 = proc_file::ENTRIES as u32;
+    /// The numbers of processes that fit between `COMPUTED` and the end of a word.
+    pub const PIDS: u32 = ProcId::FIRST / ProcId::ENTRIES;
+    /// The file of a process, or of the machine when `pid` is 0. `about` says which one, and is cut to how many there are.
+    /// Nothing for a process whose number has no room.
+    #[inline(always)]
+    pub fn new(pid: u32, about: u32) -> Option<ProcId> {
+        const { assert!(ProcId::ENTRIES.is_power_of_two()) };
+        if pid >= ProcId::PIDS {
+            return None;
+        }
+        NonZeroU32::new(ProcId::FIRST + pid * ProcId::ENTRIES + about % ProcId::ENTRIES).map(ProcId)
+    }
+    #[inline(always)]
+    pub fn number(self) -> u32 {
+        self.0.get()
+    }
+    #[inline(always)]
+    pub fn pid(self) -> u32 {
+        self.number().wrapping_sub(ProcId::FIRST) / ProcId::ENTRIES
+    }
+    #[inline(always)]
+    pub fn about(self) -> u32 {
+        self.number() % ProcId::ENTRIES
+    }
+}
+/// What a name leads to, or a handle: a row of the store, or a file of `/proc`, which has none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Node {
+    Stored(InodeId),
+    Computed(ProcId),
+}
+impl Named for Node {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Node> {
+        let inode = InodeId::from_word(word)?;
+        Some(if inode.is_computed() {
+            Node::Computed(ProcId(inode.0))
+        } else {
+            Node::Stored(inode)
+        })
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        match self {
+            Node::Stored(inode) => inode.word(),
+            Node::Computed(file) => file.number() as i32,
+        }
     }
 }

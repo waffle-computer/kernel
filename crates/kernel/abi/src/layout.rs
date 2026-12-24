@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1165222011;
+pub const VERSION: i32 = -134794660;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -160,6 +160,38 @@ pub mod command {
     pub const PATH_BYTES: u32 = 32;
     pub const ARGUMENT_BYTES: u32 = 36;
     pub const TEXT: u32 = 40;
+}
+crate::numbered! { ProcEntry
+    Top = 0,
+    Cpuinfo = 2,
+    Loadavg = 3,
+    Meminfo = 4,
+    MachineStat = 5,
+    Uptime = 6,
+    Sys = 7,
+    SysKernel = 8,
+    Osrelease = 9,
+    PidMax = 10,
+    Process = 11,
+    Cmdline = 12,
+    Comm = 13,
+    Cwd = 14,
+    Exe = 15,
+    Fds = 16,
+    Root = 17,
+    Stat = 18,
+    Statm = 19,
+    Status = 20,
+    Tasks = 21,
+    Task = 22,
+    TaskComm = 23,
+    TaskStat = 24,
+    TaskStatus = 25,
+    Fd = 64,
+    Own = 1,
+}
+pub mod proc_file {
+    pub const ENTRIES: i32 = 2048;
 }
 crate::numbered! { Job
     None = 0,

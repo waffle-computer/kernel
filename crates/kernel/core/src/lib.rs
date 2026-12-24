@@ -8,12 +8,14 @@
 #![feature(asm_experimental_arch)]
 
 mod calls;
+mod commands;
 mod create;
 mod ends;
 mod files;
 mod held;
 mod path;
 mod pipes;
+mod proc;
 mod processes;
 mod reads;
 mod signals;

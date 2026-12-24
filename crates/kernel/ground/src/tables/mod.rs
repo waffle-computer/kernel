@@ -3,5 +3,6 @@ pub mod area;
 pub mod events;
 pub mod files;
 pub mod global;
+pub mod mounts;
 pub mod processes;
 pub mod store;

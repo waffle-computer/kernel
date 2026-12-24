@@ -29,7 +29,7 @@ export enum Entry {
   FD = 64,
 }
 /** More than `Entry.FD` and all descriptors. */
-const ENTRIES = 2048
+export const ENTRIES = 2048
 /** All numbers up to here have room between `COMPUTED` and the end of a word. */
 export const LAST_PID = COMPUTED / ENTRIES - 1
 const NS_PER_MS = 1e6

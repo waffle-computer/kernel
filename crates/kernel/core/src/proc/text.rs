@@ -1,0 +1,420 @@
+//! What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them.
+use super::has_ended;
+use crate::commands::{Name, name_of, steady};
+use crate::signals::{rows_in_use, threads_of};
+use abi::layout::{ProcEntry, ProcessState};
+use ground::ids::{ProcId, Slot, VolumeId, WorkerId};
+use ground::lock::{Locked, Quiet};
+use ground::say;
+use ground::tables::global;
+use ground::tables::processes::{Controls, Pid, Process, Signal};
+use ground::text::Text;
+
+const WASM_PAGE: u64 = 65536;
+const MS_PER_SECOND: f64 = 1000.0;
+const NS_PER_MS: f64 = 1e6;
+const TICKS_PER_SECOND: u64 = 100;
+/// The tables have units of 0.01 ms.
+const UNITS_PER_TICK: u32 = 1000;
+/// The major number of a terminal, 136, above the minor one.
+const TERMINAL_DEVICE: u32 = 0x8800;
+/// Orphans believe that they have this parent on a page without a process number 1.
+const NO_PARENT: Pid = Pid(1);
+
+#[inline(always)]
+fn ticks(ms: f64) -> u64 {
+    // A number below 0 becomes 0.
+    (ms / MS_PER_SECOND * TICKS_PER_SECOND as f64) as u64
+}
+/// When the root of `/proc` was made, in milliseconds.
+#[inline(always)]
+fn booted() -> f64 {
+    let made = VolumeId::computed().map_or(0, |(_, root)| root.row().modified().get());
+    made as f64 / NS_PER_MS
+}
+
+// A process, or one of its threads
+
+/// Writes what `entry` says about the process or thread `row`. `looks` is the process that reads it.
+#[inline(never)]
+pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks: Slot) {
+    let home = row.row().home().get();
+    match entry {
+        ProcEntry::Cmdline => steady(home, text, |command| text.copy(command.arguments())),
+        ProcEntry::Comm | ProcEntry::TaskComm => {
+            say_name(text, name_of(home, text), false);
+            say!(text, "\n");
+        }
+        ProcEntry::Stat => say_stat(quiet, text, row, true, looks),
+        ProcEntry::TaskStat => say_stat(quiet, text, row, false, looks),
+        ProcEntry::Statm => {
+            let pages = pages_of(home);
+            text.number(pages);
+            say!(text, " ");
+            text.number(pages);
+            say!(text, " 0 0 0 0 0\n");
+        }
+        ProcEntry::Status | ProcEntry::TaskStatus => say_status(text, row, looks),
+        // Those of the machine, the directories and the links.
+        ProcEntry::Top
+        | ProcEntry::Own
+        | ProcEntry::Cpuinfo
+        | ProcEntry::Loadavg
+        | ProcEntry::Meminfo
+        | ProcEntry::MachineStat
+        | ProcEntry::Uptime
+        | ProcEntry::Sys
+        | ProcEntry::SysKernel
+        | ProcEntry::Osrelease
+        | ProcEntry::PidMax
+        | ProcEntry::Process
+        | ProcEntry::Cwd
+        | ProcEntry::Exe
+        | ProcEntry::Fds
+        | ProcEntry::Root
+        | ProcEntry::Tasks
+        | ProcEntry::Task
+        | ProcEntry::Fd => {}
+    }
+}
+/// The name up to its first zero. In `status` it stays on its line.
+#[inline(always)]
+fn say_name(text: Text, name: Name, is_on_a_line: bool) {
+    say_part(text, name.0, is_on_a_line);
+    if name.0 >> (u64::BITS - u8::BITS) != 0 {
+        say_part(text, name.1, is_on_a_line);
+    }
+}
+#[inline(never)]
+fn say_part(text: Text, mut packed: u64, is_on_a_line: bool) {
+    while packed as u8 != 0 {
+        match packed as u8 {
+            b'\\' if is_on_a_line => say!(text, "\\\\"),
+            b'\n' if is_on_a_line => say!(text, "\\n"),
+            byte => text.byte(byte),
+        }
+        packed >>= u8::BITS;
+    }
+}
+/// The size of its memory. One that has ended has none.
+#[inline(always)]
+fn pages_of(home: Slot) -> u64 {
+    if has_ended(home) {
+        0
+    } else {
+        home.row().pages().get() as u64
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum State {
+    Running = b'R',
+    Sleeping = b'S',
+    Stopped = b'T',
+    Zombie = b'Z',
+}
+/// One of several threads says in the tables whether it runs. A process with one thread doesn't, so of those only the one that
+/// looks is known to run.
+#[inline(always)]
+fn state_of(row: &Process, looks: Slot) -> State {
+    let home = row.home().get();
+    let process = home.row();
+    if has_ended(home) {
+        return State::Zombie;
+    }
+    if process.stopped().get().is_some() {
+        return State::Stopped;
+    }
+    let runs = if process.threads().is(0) {
+        home == looks
+    } else {
+        row.active().get()
+    };
+    if runs {
+        State::Running
+    } else {
+        State::Sleeping
+    }
+}
+/// As `getppid` says it.
+#[inline(always)]
+fn parent_of(home: Slot) -> Pid {
+    if global::first().is(Some(home)) {
+        return Pid(0);
+    }
+    home.row()
+        .parent()
+        .get()
+        .map_or(NO_PARENT, |parent| parent.row().pid().get())
+}
+
+#[inline(always)]
+fn say_status(text: Text, row: Slot, looks: Slot) {
+    let home = row.row().home().get();
+    let process = home.row();
+    say!(text, "Name:\t");
+    say_name(text, name_of(home, text), true);
+    say!(text, "\nState:\t");
+    match state_of(row.row(), looks) {
+        State::Running => say!(text, "R (running)"),
+        State::Sleeping => say!(text, "S (sleeping)"),
+        State::Stopped => say!(text, "T (stopped)"),
+        State::Zombie => say!(text, "Z (zombie)"),
+    }
+    say!(text, "\nTgid:\t");
+    text.signed(process.pid().get().0);
+    say!(text, "\nPid:\t");
+    text.signed(row.row().pid().get().0);
+    say!(text, "\nPPid:\t");
+    text.signed(parent_of(home).0);
+    say!(text, "\nUid:");
+    say_four(text, process.uid().get().0);
+    say!(text, "\nGid:");
+    say_four(text, process.gid().get().0);
+    say!(text, "\nNSpgid:\t");
+    text.signed(process.group().get().0);
+    say!(text, "\nNSsid:\t");
+    text.signed(process.session().get().0);
+    say!(text, "\nThreads:\t");
+    text.number(process.threads().get() as u64 + 1);
+    say!(text, "\n");
+}
+/// The real, effective, saved and file system's one are the same here.
+#[inline(never)]
+fn say_four(text: Text, id: i32) {
+    for _ in 0..4 {
+        say!(text, "\t");
+        text.signed(id);
+    }
+}
+/// A number of `stat`, and what is between it and the next one.
+#[inline(always)]
+fn column(text: Text, value: u64) {
+    text.number(value);
+    say!(text, " ");
+}
+/// 52 numbers. Where nothing is known Linux prints 0 too. `is_whole` is about all threads, and otherwise it is about one.
+#[inline(always)]
+fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool, looks: Slot) {
+    let home = row.row().home().get();
+    let process = home.row();
+    let state = state_of(row.row(), looks);
+    text.signed(row.row().pid().get().0);
+    say!(text, " (");
+    say_name(text, name_of(home, text), false);
+    say!(text, ") ");
+    text.byte(state as u8);
+    say!(text, " ");
+    text.signed(parent_of(home).0);
+    say!(text, " ");
+    text.signed(process.group().get().0);
+    say!(text, " ");
+    text.signed(process.session().get().0);
+    say!(text, " ");
+    if let Controls::Has(terminal) = process.terminal().get() {
+        column(text, (TERMINAL_DEVICE + terminal.index()) as u64);
+        text.signed(terminal.row().foreground().get().0);
+    } else {
+        say!(text, "0 -1");
+    }
+    // Flags and faults.
+    say!(text, " 0 0 0 0 0 ");
+    // Nothing here tells the time in the kernel from that in the program.
+    let ran = if is_whole {
+        time_of(quiet, home)
+    } else {
+        row.row().cpu().get()
+    };
+    text.number((ran / UNITS_PER_TICK) as u64);
+    say!(text, " 0 ");
+    text.number((process.cpu_children().get() / UNITS_PER_TICK) as u64);
+    // The usual priority.
+    say!(text, " 0 20 0 ");
+    text.number(process.threads().get() as u64 + 1);
+    say!(text, " 0 ");
+    let started = steady(home, text, |command| command.started().get());
+    column(text, ticks(started - booted()));
+    let pages = pages_of(home);
+    column(text, pages * WASM_PAGE);
+    column(text, pages);
+    // No limit, and then nine that mean nothing here.
+    say!(text, "18446744073709551615 0 0 0 0 0 0 0 0 0 ");
+    text.byte(if state == State::Running { b'0' } else { b'1' });
+    say!(text, " 0 0 ");
+    column(text, Signal::CHLD.number() as u64);
+    say!(text, "0 0 0 0 0 0 0 0 0 0 0 0 0 0\n");
+}
+/// How long all threads of a process have run, also those that have left.
+#[inline(always)]
+fn time_of(quiet: Quiet, home: Slot) -> u32 {
+    threads_of(quiet, home).fold(home.row().cpu_past().get(), |sum, thread| {
+        sum.wrapping_add(thread.row().cpu().get())
+    })
+}
+
+// The machine
+
+/// Writes what `entry` says about the machine. `now` is in milliseconds, as the times of processes are.
+#[inline(never)]
+pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
+    match entry {
+        ProcEntry::Cpuinfo => {
+            for processor in 0..global::processors() {
+                say!(text, "processor\t: ");
+                text.number(processor as u64);
+                say!(text, "\n\n");
+            }
+        }
+        ProcEntry::Loadavg => {
+            say!(text, "0.00 0.00 0.00 1/");
+            text.number(processes(me.quiet()).count() as u64);
+            say!(text, " ");
+            text.number(last_pid(me.quiet()));
+            say!(text, "\n");
+        }
+        ProcEntry::Meminfo => say_memory(text),
+        ProcEntry::MachineStat => say_machine_stat(me, text, now),
+        ProcEntry::Uptime => {
+            let up = up_time(now);
+            say_seconds(text, ticks(up));
+            say!(text, " ");
+            say_seconds(text, idle(me, up, ran_together()));
+            say!(text, "\n");
+        }
+        ProcEntry::Osrelease => say!(text, "6.18.0-waffle\n"),
+        ProcEntry::PidMax => {
+            text.number(ProcId::PIDS as u64);
+            say!(text, "\n");
+        }
+        // The directories, the link to the caller, and what is about a process.
+        ProcEntry::Top
+        | ProcEntry::Own
+        | ProcEntry::Sys
+        | ProcEntry::SysKernel
+        | ProcEntry::Process
+        | ProcEntry::Cmdline
+        | ProcEntry::Comm
+        | ProcEntry::Cwd
+        | ProcEntry::Exe
+        | ProcEntry::Fds
+        | ProcEntry::Root
+        | ProcEntry::Stat
+        | ProcEntry::Statm
+        | ProcEntry::Status
+        | ProcEntry::Tasks
+        | ProcEntry::Task
+        | ProcEntry::TaskComm
+        | ProcEntry::TaskStat
+        | ProcEntry::TaskStatus
+        | ProcEntry::Fd => {}
+    }
+}
+#[inline(always)]
+fn processes(quiet: Quiet) -> impl Iterator<Item = &'static Process> {
+    rows_in_use(quiet)
+        .filter(|slot| slot.row().home().is(*slot))
+        .map(Slot::row)
+        .filter(|row| !row.state().is(ProcessState::Free))
+}
+#[inline(never)]
+fn last_pid(quiet: Quiet) -> u64 {
+    processes(quiet).fold(0, |last, row| last.max(row.pid().get().0)) as u64
+}
+#[inline(always)]
+fn up_time(now: f64) -> f64 {
+    (now - booted()).max(0.0)
+}
+/// Hundredths of a second, as seconds.
+#[inline(never)]
+fn say_seconds(text: Text, ticks: u64) {
+    const TEN: u64 = 10;
+    text.number(ticks / TICKS_PER_SECOND);
+    let rest = ticks % TICKS_PER_SECOND;
+    say!(text, ".");
+    text.byte(b'0' + (rest / TEN) as u8);
+    text.byte(b'0' + (rest % TEN) as u8);
+}
+/// Milliseconds for which programs ran in the Workers from `first` on, each so many after the one before.
+#[inline(always)]
+fn ran_in(first: u32, apart: u32) -> u64 {
+    let mut worker = first;
+    let mut ran = 0;
+    while worker < WorkerId::MOST {
+        ran += WorkerId::at(worker).row().ran().get() as u64;
+        worker += apart;
+    }
+    ran
+}
+#[inline(never)]
+fn ran_together() -> u64 {
+    ran_in(0, 1)
+}
+/// How long all processors together had nothing to do, in ticks. Programs run by the clock on the wall, so with more Workers than
+/// processors they can use more time than there was. Linux's idle time never goes back, and so this one stands still then.
+#[inline(never)]
+fn idle(me: Locked, up: f64, ran: u64) -> u64 {
+    let told = global::idle();
+    let ticks = ticks(up * global::processors() as f64 - ran as f64) as u32;
+    if ticks > told.get() {
+        me.set(told, ticks);
+    }
+    told.get() as u64
+}
+#[inline(always)]
+fn say_machine_stat(me: Locked, text: Text, now: f64) {
+    let up = up_time(now);
+    let together = ran_together();
+    say!(text, "cpu  ");
+    say_processor(text, ticks(together as f64), idle(me, up, together));
+    // Every Worker is a processor, and when there are more of them, some share one.
+    let processors = global::processors();
+    for processor in 0..processors {
+        say!(text, "cpu");
+        text.number(processor as u64);
+        say!(text, " ");
+        let ran = ticks(ran_in(processor, processors) as f64);
+        say_processor(text, ran, ticks(up).saturating_sub(ran));
+    }
+    say!(text, "intr 0\nctxt 0\nbtime ");
+    text.number((booted() / MS_PER_SECOND) as u64);
+    say!(text, "\nprocesses ");
+    text.number(last_pid(me.quiet()));
+    say!(text, "\nprocs_running 1\nprocs_blocked 0\n");
+    say!(text, "softirq 0 0 0 0 0 0 0 0 0 0 0\n");
+}
+/// User, nice, system and idle, and six more that mean nothing here.
+#[inline(never)]
+fn say_processor(text: Text, ran: u64, idle: u64) {
+    text.number(ran);
+    say!(text, " 0 0 ");
+    text.number(idle);
+    say!(text, " 0 0 0 0 0 0\n");
+}
+/// Nothing is ever taken from what programs could have.
+#[inline(always)]
+fn say_memory(text: Text) {
+    let all = global::memory_bytes();
+    say!(text, "MemTotal:       ");
+    say_kilobytes(text, all);
+    say!(text, "MemFree:        ");
+    say_kilobytes(text, all);
+    say!(text, "MemAvailable:   ");
+    say_kilobytes(text, all);
+    say!(text, "Buffers:        ");
+    say_kilobytes(text, 0);
+    say!(text, "Cached:         ");
+    say_kilobytes(text, 0);
+    say!(text, "SwapCached:     ");
+    say_kilobytes(text, 0);
+    say!(text, "SwapTotal:      ");
+    say_kilobytes(text, 0);
+    say!(text, "SwapFree:       ");
+    say_kilobytes(text, 0);
+}
+#[inline(never)]
+fn say_kilobytes(text: Text, bytes: u64) {
+    const COLUMNS: u32 = 8;
+    const BYTES: u64 = 1024;
+    text.number_in(COLUMNS, bytes / BYTES);
+    say!(text, " kB\n");
+}

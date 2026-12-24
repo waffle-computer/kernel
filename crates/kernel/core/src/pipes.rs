@@ -4,6 +4,7 @@
 use crate::calls::{Caller, begin};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
+use crate::proc;
 use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
 use abi::{Answer, Refusal, Reply, Small, Stop};
@@ -114,6 +115,9 @@ fn write_from_stage(
 ) -> Result<u32, Stop> {
     lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
+        if file.row().kind().is(FileKind::Computed) {
+            return proc::write(locked, me, file, bytes, step);
+        }
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
         let row = pipe.row();

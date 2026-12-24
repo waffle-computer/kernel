@@ -179,10 +179,12 @@ export abstract class Host implements Lifecycle {
       options.stepped ? stepped : undefined,
     )
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
-    this.calls.proc.refresh = (slot) => {
+    const measure = (slot: number): void => {
       const p = this.tasks.get(slot)
       if (p) this.cpuTime(p, false)
     }
+    this.calls.proc.refresh = measure
+    if (this.core) this.core.onMeasure = measure
   }
 
   abstract tick(p: Task): number

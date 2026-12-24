@@ -10,6 +10,7 @@
 use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use crate::pipes;
+use crate::proc;
 use crate::timers;
 use crate::waits::wait_on;
 use abi::layout::{FileKind, FileType, LoadState, store, told};
@@ -44,10 +45,10 @@ fn read_to_stage(
     let file = opened(me, fd, step)?;
     let kind = file.row().kind();
     if !kind.is(FileKind::Regular) {
-        return if kind.is(FileKind::Timer) {
-            timers::read(outside, me, fd, bytes, step)
-        } else {
-            pipes::read(outside, me, fd, bytes, step)
+        return match kind.get() {
+            Some(FileKind::Timer) => timers::read(outside, me, fd, bytes, step),
+            Some(FileKind::Computed) => proc::read(outside, me, fd, bytes, step),
+            _ => pipes::read(outside, me, fd, bytes, step),
         };
     }
     // Another thread could close it meanwhile, and whoever watches files wants to hear of reads.

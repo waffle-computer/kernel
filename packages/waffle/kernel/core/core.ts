@@ -96,6 +96,7 @@ export class RustCore {
       moment: () => this.moment(),
       woken: (slot: number) => this.woken(slot),
       notes: () => this.notes(),
+      measure: (slot: number) => this.measure(slot),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
@@ -119,6 +120,11 @@ export class RustCore {
   }
   protected notes(): void {
     this.around.mutex.onDropped?.()
+  }
+  /** Notes in the tables how long a thread of this Worker has run until now, and how large its memory is. The host knows that. */
+  onMeasure: (slot: number) => void = nothing
+  protected measure(slot: number): void {
+    this.onMeasure(slot)
   }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports

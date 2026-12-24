@@ -224,6 +224,12 @@ impl Named for Signal {
         self.0.get() as i32
     }
 }
+impl Signal {
+    #[inline(always)]
+    pub const fn number(self) -> u32 {
+        self.0.get()
+    }
+}
 macro_rules! signals {
     ($($NAME:ident)+) => {
         impl Signal {$(
@@ -363,6 +369,8 @@ row! {
         wake: Word<i32> = WAKE;
         /// A bit for each process of its that may go on.
         woken: [Word<u32>; kernel::MASK_WORDS as usize] = WOKEN;
+        /// Milliseconds for which programs have run there, also before the last start of this number.
+        ran: Word<u32> = RAN;
     }
 }
 impl WorkerId {
@@ -391,21 +399,36 @@ row! {
         /// Odd while the row changes. Readers take no lock.
         seq: Word<i32> = SEQ;
         started: Word<f64> = STARTED;
+        /// 15 bytes and a zero.
+        name: [Word<i64>; 2] = NAME;
         path_bytes: Word<u32> = PATH_BYTES;
         argument_bytes: Word<u32> = ARGUMENT_BYTES;
     }
 }
 impl Command {
+    const TEXT_BYTES: u32 = kernel::COMMAND_WORDS as u32 * WORD - command::TEXT;
     /// The name, the two lengths, and as much of the text as they say.
     #[inline(always)]
     pub fn used(&self) -> &Bytes {
-        const TEXT_BYTES: u32 = kernel::COMMAND_WORDS as u32 * WORD - command::TEXT;
         let text = self
             .path_bytes()
             .get()
             .wrapping_add(self.argument_bytes().get())
-            .min(TEXT_BYTES);
+            .min(Command::TEXT_BYTES);
         self.named(command::TEXT - command::NAME + text.next_multiple_of(WORD))
+    }
+    /// The path of the program. A length that is torn is cut.
+    #[inline(always)]
+    pub fn path(&self) -> &Bytes {
+        let bytes = self.path_bytes().get().min(Command::TEXT_BYTES);
+        piece(self, command::TEXT, bytes)
+    }
+    /// Its arguments, with a zero after each.
+    #[inline(always)]
+    pub fn arguments(&self) -> &Bytes {
+        let from = self.path().len();
+        let bytes = self.argument_bytes().get().min(Command::TEXT_BYTES - from);
+        piece(self, command::TEXT + from, bytes)
     }
     /// So many bytes from the name on.
     #[inline(always)]

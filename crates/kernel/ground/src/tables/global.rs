@@ -1,6 +1,7 @@
 //! The words that there is one of for the whole page. They are at the start of the memory.
 use super::files::WaitList;
 use super::processes::{Pid, Status};
+use crate::at;
 use crate::ids::{FileId, PipeId, Slot};
 use crate::layout::{Over, global};
 use crate::rows::Field;
@@ -19,6 +20,17 @@ macro_rules! globals {
             unsafe { fixed(global::$PLACE) }
         }
     )+};
+}
+/// How many processors programs hear of.
+#[inline(always)]
+pub fn processors() -> u32 {
+    at::processors()
+}
+/// All that programs could ever share: the tables, the contents of files and the pipes, in bytes.
+#[inline(always)]
+pub fn memory_bytes() -> u64 {
+    const PAGE_BITS: u32 = 16;
+    (core::arch::wasm32::memory_size(0) as u64) << PAGE_BITS
 }
 /// # Safety
 ///
@@ -57,6 +69,8 @@ globals! {
     locks: Word<bool> = LOCKS;
     /// All rows from here on are free.
     proc_high: Word<u32> = PROC_HIGH;
+    /// The longest idle time that `/proc` has told anybody, in ticks.
+    idle: Word<u32> = IDLE;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
 }

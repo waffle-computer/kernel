@@ -15,6 +15,8 @@ unsafe extern "C" {
     safe fn host_woken(slot: u32);
     #[link_name = "notes"]
     safe fn host_notes();
+    #[link_name = "measure"]
+    safe fn host_measure(slot: u32);
 }
 /// Milliseconds since the epoch, for the times of files.
 #[inline(always)]
@@ -25,6 +27,12 @@ pub fn now(_: &Outside) -> f64 {
 #[inline(always)]
 pub fn moment(_: &Outside) -> Moment {
     host_moment()
+}
+/// Notes in the tables how long a thread of this Worker has run until now, and how large its memory is. Others are behind by
+/// the time since they last waited, or since their turn began.
+#[inline(always)]
+pub fn measure(_: &Outside, slot: Slot) {
+    host_measure(slot.index());
 }
 /// A process of this Worker may go on. Its stack is a promise of this Worker.
 pub(crate) fn woken(slot: Slot) {

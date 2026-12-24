@@ -46,6 +46,7 @@ import {
   ROOT_INO,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { Entry as ProcEntry, ENTRIES } from "../kernel/core-ts/late/proc.ts"
 import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
 import { EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
 import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
@@ -141,6 +142,11 @@ function kindsOfFiles(): Readonly<Record<string, unknown>> {
     .map(([name, value]) => [name.charAt(0) + name.slice(1).toLowerCase(), value])
   return { ...kernel.FileKind, Tty, ...Object.fromEntries(beside) }
 }
+/** What a file of `/proc` is about. `Self` is a word of Rust. */
+function entriesOfProc(): Readonly<Record<string, unknown>> {
+  const { SELF, ...others } = ProcEntry
+  return { ...others, OWN: SELF }
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
@@ -153,6 +159,8 @@ const processes: readonly Numbers[] = [
   fields("worker", kernel.W),
   fields("memory", kernel.M),
   fields("command", Command),
+  states("ProcEntry", entriesOfProc()),
+  values("proc_file", { ENTRIES }),
   states("Job", kernel.Job),
   states("ProcessState", kernel.ProcState),
   states("WorkerState", kernel.WorkerState),

@@ -110,6 +110,10 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("notes")
     super.notes()
   }
+  protected override measure(slot: number): void {
+    this.mustBeFree("measure")
+    super.measure(slot)
+  }
   private forHost<T>(work: () => T): T {
     ownWork.depth++
     try {

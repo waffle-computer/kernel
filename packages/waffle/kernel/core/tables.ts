@@ -2,6 +2,7 @@
 import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
+import { processors } from "../core-ts/late/processors.ts"
 import { AREA } from "./area.ts"
 
 const WORD_BYTES = 4
@@ -56,5 +57,6 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     block_bytes: at.blockBytes,
     page_table: bytes(at.pageTable),
     page_area: bytes(at.page),
+    processors: processors(),
   }
 }

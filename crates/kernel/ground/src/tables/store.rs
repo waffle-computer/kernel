@@ -8,7 +8,7 @@ use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, PageId, Slot};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -181,6 +181,8 @@ row! {
     /// What the store knows of an open file.
     Handle at handle, handle::WORDS, aligned 8 {
         inode: Word<OrZero<InodeId>> = INODE;
+        /// The same word, for what may be a file of `/proc`.
+        node: Word<OrZero<Node>> = INODE;
         flags: Word<i32> = FLAGS;
         owner: Word<OrZero<FileId>> = OWNER;
         /// Whether it has a lock on the file.

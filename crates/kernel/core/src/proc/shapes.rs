@@ -1,0 +1,122 @@
+//! What there is in `/proc`: one line for each file, and nowhere else is its name, its kind or its mode.
+use abi::layout::{FileType, ProcEntry};
+use ground::bytes::Bytes;
+use ground::tables::store::Mode;
+use ground::text::{Text, count, pack};
+
+const LONG: u32 = 8;
+
+/// `Entry in Directory: Kind mode "name"`, in the order in which a listing has them. A file whose name is a number has none here.
+macro_rules! shapes {
+    ($($Entry:ident in $Directory:ident: $Kind:ident $mode:literal $($name:literal)?;)+) => {
+        /// The kind of a file, and who may do what with it. What a descriptor may do is in its open file.
+        #[inline(never)]
+        pub fn mode_of(entry: ProcEntry) -> Mode {
+            match entry {
+                ProcEntry::Top => Mode::new(FileType::Dir, 0o555),
+                ProcEntry::Fd => Mode::new(FileType::Link, 0),
+                $(ProcEntry::$Entry => Mode::new(FileType::$Kind, $mode),)+
+            }
+        }
+        /// The directory that it is in.
+        #[inline(always)]
+        pub fn directory_of(entry: ProcEntry) -> ProcEntry {
+            match entry {
+                ProcEntry::Top => ProcEntry::Top,
+                ProcEntry::Fd => ProcEntry::Fds,
+                $(ProcEntry::$Entry => ProcEntry::$Directory,)+
+            }
+        }
+        /// The entry of a directory with this name.
+        #[inline(never)]
+        pub fn find(directory: ProcEntry, name: &Bytes) -> Option<ProcEntry> {
+            $($(
+                const { assert!($name.len() <= 2 * LONG as usize) };
+                let is_it = directory == ProcEntry::$Directory
+                    && name.len() == const { $name.len() as u32 }
+                    && eight(name, 0) == const { pack($name.as_bytes(), 0) }
+                    && eight(name, LONG) == const { pack($name.as_bytes(), LONG as usize) };
+                if is_it {
+                    return Some(ProcEntry::$Entry);
+                }
+            )?)+
+            None
+        }
+        /// Writes the name of an entry, unless that is a number.
+        #[inline(never)]
+        pub fn say_name(text: Text, entry: ProcEntry) {
+            match entry {
+                ProcEntry::Top | ProcEntry::Fd => {}
+                $(ProcEntry::$Entry => {
+                    $(
+                        text.part(const { pack($name.as_bytes(), 0) }, const { count($name.as_bytes(), 0) });
+                        if const { $name.len() > LONG as usize } {
+                            text.part(
+                                const { pack($name.as_bytes(), LONG as usize) },
+                                const { count($name.as_bytes(), LONG as usize) },
+                            );
+                        }
+                    )?
+                })+
+            }
+        }
+    };
+}
+shapes! {
+    Own in Top: Link 0o777 "self";
+    Cpuinfo in Top: File 0o444 "cpuinfo";
+    Loadavg in Top: File 0o444 "loadavg";
+    Meminfo in Top: File 0o444 "meminfo";
+    MachineStat in Top: File 0o444 "stat";
+    Uptime in Top: File 0o444 "uptime";
+    Sys in Top: Dir 0o555 "sys";
+    SysKernel in Sys: Dir 0o555 "kernel";
+    Osrelease in SysKernel: File 0o444 "osrelease";
+    PidMax in SysKernel: File 0o444 "pid_max";
+    Process in Top: Dir 0o555;
+    Cmdline in Process: File 0o444 "cmdline";
+    Comm in Process: File 0o644 "comm";
+    Cwd in Process: Link 0o777 "cwd";
+    Exe in Process: Link 0o777 "exe";
+    Fds in Process: Dir 0o500 "fd";
+    Root in Process: Link 0o777 "root";
+    Stat in Process: File 0o444 "stat";
+    Statm in Process: File 0o444 "statm";
+    Status in Process: File 0o444 "status";
+    Tasks in Process: Dir 0o555 "task";
+    Task in Tasks: Dir 0o555;
+    TaskComm in Task: File 0o644 "comm";
+    TaskStat in Task: File 0o444 "stat";
+    TaskStatus in Task: File 0o444 "status";
+}
+/// Eight bytes of a name from `from` on, with zeros after its end.
+#[inline(always)]
+fn eight(name: &Bytes, from: u32) -> u64 {
+    let left = name.len().saturating_sub(from);
+    if left == 0 {
+        return 0;
+    }
+    let all = name.long(from);
+    if left >= LONG {
+        all
+    } else {
+        all & (1u64.wrapping_shl(left * u8::BITS) - 1)
+    }
+}
+
+/// Those about one thread. Their number is made of the thread's own, and the first thread has that of its process.
+#[inline(always)]
+pub fn is_of_thread(entry: ProcEntry) -> bool {
+    matches!(
+        entry,
+        ProcEntry::Task | ProcEntry::TaskComm | ProcEntry::TaskStat | ProcEntry::TaskStatus
+    )
+}
+/// Whether a process still has it when it has ended, until its parent has asked.
+#[inline(always)]
+pub fn is_of_zombies(entry: ProcEntry) -> bool {
+    !matches!(
+        entry,
+        ProcEntry::Cmdline | ProcEntry::Cwd | ProcEntry::Exe | ProcEntry::Root | ProcEntry::Fd
+    )
+}
