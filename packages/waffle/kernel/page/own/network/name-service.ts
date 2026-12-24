@@ -3,6 +3,7 @@ import { readQuery } from "../../../../browser/net/dns-message.ts"
 import type { ConnectSource } from "../../../../browser/net/lookup/address-order.ts"
 import type { DnsExchange } from "../../../../browser/net/lookup/dns-send.ts"
 import { inetNtop } from "../../../../browser/net/lookup/inet-text.ts"
+import { IPV6_BYTES } from "../../../../browser/net/net-constants.ts"
 import { type LookupRequest, lookupName } from "./name-lookup.ts"
 import type { NetworkEgress } from "../../../../browser/net/outbound.ts"
 import { Errno } from "../../../../vfs/errno.ts"
@@ -15,6 +16,9 @@ const HOSTS = "/etc/hosts"
 const MOST_HOSTS = 1 << 20
 /** Also in the form that an IPv4 address has among those of IPv6. */
 const LOOPBACK = /^(::1$|(::ffff:)?127\.)/
+/** What a socket here has as its own address, whichever address of this computer it talks to. One of IPv6 has it for those of IPv4 too. */
+const OWN_V4 = Uint8Array.of(127, 0, 0, 1)
+const OWN_V6 = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)
 
 export class NameService {
   private readonly questions = new Questions()
@@ -50,10 +54,14 @@ export class NameService {
   }
 }
 
-/** A program reaches this computer in any case, and others when it has a way out for datagrams. That has no address in here. */
+/**
+ * A program reaches this computer in any case, and others when it has a way out for datagrams. A socket that talks to
+ * another computer has no address in here.
+ */
 function sourceFor(egress: NetworkEgress | undefined): ConnectSource {
   return (address) => {
-    if (LOOPBACK.test(inetNtop(address))) return address
+    const isV6 = address.length === IPV6_BYTES
+    if (LOOPBACK.test(inetNtop(address))) return isV6 ? OWN_V6 : OWN_V4
     return egress?.datagram && new Uint8Array(address.length)
   }
 }
