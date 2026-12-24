@@ -60,7 +60,8 @@ const NOT_WRITTEN_DOWN: Reasons = {
   "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
   "change::count_change": "one change too many for the disk does no harm",
   "tables::terminals::note": "whoever has the lock next looks at a terminal once more than it must",
-  "tables::terminals::noted": "whoever takes the lock from somebody who is gone looks at every terminal",
+  "tables::terminals::noted":
+    "whoever takes the lock from somebody who is gone looks at every terminal",
   "tables::terminals::show": "the page draws once more than it must",
   "tables::terminals::save": "what can be seen, once the change is done",
   "notes::serve": "the size that the page has asked for, once the terminal has it",

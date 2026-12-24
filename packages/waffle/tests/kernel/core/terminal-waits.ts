@@ -1,0 +1,405 @@
+/**
+ * How the calls on terminals wait: what ends a wait, time limits, handlers in the middle of a call, and who may print.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-waits.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import {
+  Cc,
+  CC_BYTE,
+  defaultTermios,
+  Ioctl,
+  TermiosWord,
+} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
+import { Disposition, Errno, P, Task } from "../core.ts"
+import { stopClock, WORKER } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { CheckedCore } from "./checked.ts"
+import { coreFile } from "./files.ts"
+import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { toRead, toWrite } from "./polling.ts"
+import { Asleep, BUFFER, Program } from "./program.ts"
+import { chooseCore } from "./version.ts"
+import { terminalsOf } from "./with-terminals.ts"
+
+/** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
+const RAN = 1
+const RAN_AND_RESTARTS = 1 | 2
+const OUT_RING = 32_768
+const TENTH_MS = 100
+/** The unit of the longest time that a terminal can be told. */
+const LONGEST = 255
+const FIRST = 0
+
+/** That none of these calls needed the TypeScript core. */
+function isInRust(f: Findings, { world: { kernel } }: Hand): void {
+  if (!(kernel.core instanceof CheckedCore)) return
+  const { calls } = kernel.core.tally
+  for (const name of ["fd_read", "fd_write", "tty_ioctl", "tty_openpt"])
+    f.equal(`${name}, calls in TypeScript`, calls[name]!.missed, 0)
+}
+/** The waits run `acts` one after the other, and the program is not there to wait for more. */
+function onWaits(program: Program, ...acts: readonly (() => void)[]): () => number {
+  let waits = 0
+  program.onPark = () => {
+    const act = acts[waits++]
+    if (!act) throw new Asleep("it waits again")
+    act()
+  }
+  return () => waits
+}
+function secondThread(h: Hand): Task {
+  const slot = thread(h, h.task, true)
+  h.task.threaded = true
+  return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
+}
+/** The handler of `signal` runs `act`. Answers how often it ran. */
+function handles(
+  h: Hand,
+  program: Program,
+  signal: Signal,
+  answer: number,
+  act = (): void => {},
+): () => number {
+  const { kernel } = h.world
+  kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
+  let handled = 0
+  program.place.seat.dispatch = () => {
+    if (kernel.claimSignal(h.task.slot) !== signal) return 0
+    handled++
+    act()
+    return answer
+  }
+  return () => handled
+}
+/** Settings without line mode, where a read has a least count and a time limit in tenths of a second. */
+function raw(least: number, tenths: number): Uint8Array {
+  const words = defaultTermios()
+  words[TermiosWord.LFLAG] = 0
+  words[TermiosWord.OFLAG] = 0
+  const bytes = new Uint8Array(words.buffer)
+  bytes[CC_BYTE + Cc.MIN] = least
+  bytes[CC_BYTE + Cc.TIME] = tenths
+  return bytes
+}
+const word = (value: number): Uint8Array => new Uint8Array(Int32Array.of(value).buffer)
+/** Until when the program sleeps, in milliseconds from now on. */
+const sleepsFor = (task: Task): number => task.deadline - performance.now()
+const isAbout = (milliseconds: number, wanted: number): boolean =>
+  milliseconds > wanted - 10_000 && milliseconds <= wanted
+/** What a thread's call on a terminal has left in its row. */
+const left = (h: Hand, { slot }: Task): string =>
+  [P.TtyUntil, P.TtyUntil + 1, P.TtyCall, P.Uses]
+    .map((field) => h.world.kernel.proc(slot, field))
+    .join()
+const NOTHING_LEFT = "0,0,0,0"
+
+const cases: Readonly<Record<string, Case>> = {
+  "a line ends a read that waits, and half of one does not"(f) {
+    const h = new Hand(false)
+    const [shell, typist] = [new Program(h), new Program(h)]
+    const [master, slave] = shell.terminal(PtyFlag.NOCTTY)
+    const waits = onWaits(
+      shell,
+      () => f.equal("type half a line", typist.writeText(master, "hal"), 0),
+      () => f.equal("type the rest", typist.writeText(master, "f\rmore"), 0),
+    )
+    f.equal("read", shell.readText(slave), "half\n")
+    f.equal("waits", waits(), 2)
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "another thread puts another file in the place of the terminal that a read waits for"(f) {
+    const h = new Hand(false)
+    const [reader, typist] = [new Program(h), new Program(h)]
+    const [master, slave] = reader.terminal(PtyFlag.NOCTTY)
+    reader.pipe()
+    const other = secondThread(h)
+    onWaits(reader, () => {
+      f.equal("dup2", h.world.calls.dup(other, 2, slave, true, false), slave)
+      f.equal("type", typist.writeText(master, "for the first\r"), 0)
+    })
+    f.equal("read", reader.readText(slave), "for the first\n")
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a time limit without a least count runs from the start of the read"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.ioctl(slave, Ioctl.TCSETS, raw(0, 1))
+    let waits = 0
+    program.onPark = () => void waits++
+    const begin = performance.now()
+    f.equal("read", program.readText(slave), "")
+    f.isTrue("it was over too soon", performance.now() - begin >= TENTH_MS - 0.01)
+    f.isTrue("it did not wait", waits > 0)
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    program.ioctl(slave, Ioctl.TCSETS, raw(0, LONGEST))
+    let until = 0
+    onWaits(
+      program,
+      () => {
+        until = h.task.deadline
+        h.world.kernel.wakeProcess(h.task.slot)
+      },
+      () => {
+        f.equal("until when it waits after a wake for nothing", h.task.deadline, until)
+        throw new Asleep("it waits")
+      },
+    )
+    f.equal("a read that nobody answers", program.readText(slave), "waits")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a time limit with a least count begins anew with each byte"(f) {
+    const h = new Hand(false)
+    const [program, typist] = [new Program(h), new Program(h)]
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.ioctl(slave, Ioctl.TCSETS, raw(3, LONGEST))
+    const sleeps: number[] = []
+    const next = (act: () => void) => () => {
+      sleeps.push(sleepsFor(h.task))
+      act()
+    }
+    let until = 0
+    onWaits(
+      program,
+      next(() => void typist.writeText(master, "a")),
+      next(() => {
+        until = h.task.deadline
+        h.world.kernel.wakeProcess(h.task.slot)
+      }),
+      next(() => {
+        f.equal("until when it waits after a wake for nothing", h.task.deadline, until)
+        const begin = performance.now()
+        while (performance.now() - begin < 2);
+        typist.writeText(master, "b")
+      }),
+      next(() => {
+        f.isTrue("the second byte does not begin the time anew", h.task.deadline > until + 1)
+        typist.writeText(master, "c")
+      }),
+    )
+    f.equal("read", program.readText(slave), "abc")
+    const [first = 0, second = 0] = sleeps
+    f.equal("the first wait is without end", first, Infinity)
+    f.isTrue(`the second is ${second} ms`, isAbout(second, LONGEST * TENTH_MS))
+    program.ioctl(slave, Ioctl.TCSETS, raw(3, 1))
+    f.equal("type", typist.writeText(master, "xy"), 0)
+    program.onPark = () => {}
+    f.equal("fewer than it wants, once the time is over", program.readText(slave), "xy")
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a handler reads the same terminal with a time of its own"(f) {
+    const h = new Hand(false)
+    const [program, inside, typist] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.ioctl(slave, Ioctl.TCSETS, raw(3, LONGEST))
+    const handled = handles(h, program, Signal.USR1, RAN_AND_RESTARTS, () => {
+      f.equal("what the handler finds", left(h, h.task), NOTHING_LEFT)
+      onWaits(inside, () => {
+        f.equal("until when the handler's read waits", h.task.deadline, Infinity)
+        typist.writeText(master, "in it")
+      })
+      f.equal("read in the handler", inside.readText(slave), "in it")
+      f.equal("what the handler leaves", left(h, h.task), NOTHING_LEFT)
+    })
+    onWaits(
+      program,
+      () => void h.world.kernel.kill(h.task.pid, Signal.USR1),
+      () => {
+        f.equal("until when the read waits after the handler", h.task.deadline, Infinity)
+        typist.writeText(master, "after")
+      },
+    )
+    f.equal("read", program.readText(slave), "after")
+    f.equal("handlers that ran", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a hang-up ends a read and a write that wait"(f) {
+    const h = new Hand(false)
+    const [reader, writer, typist] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = reader.terminal(PtyFlag.NOCTTY)
+    onWaits(reader, () => f.equal("close", typist.close(master), 0))
+    f.equal("read", reader.readText(slave), `errno ${Errno.IO}`)
+    f.equal("the next read is at the end", reader.readText(slave), "")
+    const [again, other] = writer.terminal(PtyFlag.NOCTTY)
+    writer.list([BUFFER, OUT_RING - 1])
+    f.equal("fill it", writer.write(other), 0)
+    writer.list([BUFFER, 100])
+    onWaits(writer, () => f.equal("close", typist.close(again), 0))
+    f.equal("write", writer.write(other), Errno.IO)
+    f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "nobody prints in the middle of what somebody else prints"(f) {
+    const h = new Hand(false)
+    const [one, two, looker] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    const other = (two.by = secondThread(h))
+    const text = "a".repeat(OUT_RING + 100)
+    let after = ""
+    onWaits(one, () => {
+      two.onPark = () => {
+        throw new Asleep("it waits")
+      }
+      f.equal("the other one has to wait", two.writeText(slave, "b"), undefined)
+      after = looker.readText(master, 20_000)
+      f.equal("and has to once there is room", two.writeText(slave, "b"), undefined)
+    })
+    f.equal("write", one.writeText(slave, text), 0)
+    f.equal("its count", one.moved, text.length)
+    f.equal("then the other one may", two.writeText(slave, "b"), 0)
+    for (let more = " "; more !== "waits";) {
+      looker.onPark = () => {
+        throw new Asleep("it waits")
+      }
+      more = looker.readText(master, 20_000)
+      after += more === "waits" ? "" : more
+    }
+    f.isTrue("the texts are mixed", after === `${text}b`)
+    f.equal("what the first one leaves", left(h, h.task), NOTHING_LEFT)
+    f.equal("what the other one leaves", left(h, other), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a handler ends a long write, and others may print"(f) {
+    const h = new Hand(false)
+    const [one, two] = [new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    two.by = secondThread(h)
+    const { kernel } = h.world
+    const writer = (): number => terminalsOf(kernel).get(FIRST, Y.Writer)
+    const handled = handles(h, one, Signal.USR1, RAN, () =>
+      f.equal("who prints while the handler runs", writer(), 0),
+    )
+    onWaits(one, () => {
+      f.equal("who prints while it waits", writer(), h.task.slot + 1)
+      kernel.kill(h.task.pid, Signal.USR1)
+    })
+    one.list([BUFFER, OUT_RING + 100])
+    f.equal("write", one.write(slave), 0)
+    f.equal("its count", one.moved, OUT_RING)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("who prints afterwards", writer(), 0)
+    two.readText(master, 100)
+    f.equal("the other one", two.writeText(slave, "b"), 0)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a stop in the middle of a write lets others print"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [one, two] = [new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    const child = (one.by = childOf(h, h.task, WORKER))
+    onWaits(one, () => {
+      kernel.kill(child.pid, Signal.STOP)
+      two.readText(master, 20_000)
+      f.equal("the other one", two.writeText(slave, "b"), 0)
+      throw new Asleep("it is stopped")
+    })
+    one.list([BUFFER, OUT_RING + 100])
+    f.equal("write", one.write(slave), undefined)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a read from the background stops the job, and goes on in the foreground"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const shell = new Program(h)
+    kernel.setsid(h.task.slot)
+    const [master, slave] = shell.terminal()
+    const job = childOf(h, h.task, WORKER)
+    kernel.setpgid(h.task.slot, job.slot, job.pid)
+    const program = new Program(h)
+    program.by = job
+    f.equal("type", shell.writeText(master, "for the job\r"), 0)
+    onWaits(program, () => {
+      f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
+      f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
+      kernel.kill(job.pid, Signal.CONT)
+    })
+    f.equal("read", program.readText(slave), "for the job\n")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the leader of a session closes the last master of its own terminal and ends"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const child = childOf(h, h.task, WORKER)
+    const program = new Program(h)
+    program.by = child
+    kernel.setsid(child.slot)
+    program.terminal()
+    const grandchild = childOf(h, child, WORKER)
+    kernel.setpgid(child.slot, grandchild.slot, grandchild.pid)
+    // It has the terminal too, but not the master.
+    h.world.calls.close(grandchild, 0)
+    kernel.end(child.slot, 0)
+    f.isWhole(h)
+    f.equal("the terminals that are left", terminalsOf(kernel).isOpen(FIRST), true)
+    kernel.end(grandchild.slot, 0)
+    f.equal("the terminals that are left at last", terminalsOf(kernel).isOpen(FIRST), false)
+    f.isWhole(h)
+  },
+  "a poll hears of a terminal"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    const both = [toRead(slave), toWrite(slave), toRead(master), toWrite(master)]
+    const asks = (what: string, want: string): void => {
+      f.equal(what, program.poll(...both), 0)
+      f.equal(`${what}, the answers`, program.heard, want)
+    }
+    asks("a new terminal", "2 out, 4 out")
+    program.writeText(master, "half")
+    asks("half a line, and its echo", "2 out, 3 in, 4 out")
+    program.writeText(master, "\r")
+    asks("a line", "1 in, 2 out, 3 in, 4 out")
+    program.list([BUFFER, OUT_RING - 10])
+    program.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    program.write(slave)
+    program.close(slave)
+    f.equal("the master once the other side has gone", program.poll(toRead(master)), 0)
+    f.equal("its answer", program.heard, "1 in+hup")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the page makes room while somebody waits to print"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const terminals = terminalsOf(kernel)
+    const fd = kernel.update(() => {
+      terminals.create(Master.PAGE, 24, 80)
+      return terminals.open(h.task.slot, FIRST, 3 << FILE_ACCESS, 0, false)
+    })
+    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+    program.list([BUFFER, OUT_RING + 100])
+    const waits = onWaits(program, () => {
+      f.equal("what the page sees", terminals.look(FIRST, new Uint8Array(OUT_RING)), OUT_RING)
+    })
+    f.equal("write", program.write(fd), 0)
+    f.equal("waits", waits(), 1)
+    f.equal("the page types", terminals.type(FIRST, new TextEncoder().encode("key")), 3)
+    f.equal("read", program.readText(fd), "key")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+}
+
+stopClock()
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

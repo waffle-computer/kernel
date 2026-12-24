@@ -1,7 +1,6 @@
 /** Calls on terminals. The caller has the master as descriptor 0 and the other side as 1, unless a case says otherwise. */
-import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { terminalsOf } from "../../../kernel/core-ts/terminals/install.ts"
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   Cc,
   CC_BYTE,
@@ -15,6 +14,7 @@ import {
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
 import { P, T, TERMINAL_BASE } from "../core.ts"
+import { terminalsOf } from "../core/with-terminals.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
 
@@ -31,8 +31,7 @@ const READ_WRITE = 3 << FILE_ACCESS
 
 const ioctl = (p: Program, fd: number, request: Ioctl, arg?: Given): Answer =>
   p.call("tty_ioctl", fd, request, arg)
-const openMaster = (p: Program, flags = 0, out?: Given): Answer =>
-  p.call("tty_openpt", flags, out)
+const openMaster = (p: Program, flags = 0, out?: Given): Answer => p.call("tty_openpt", flags, out)
 const openPeer = (p: Program, fd: number, flags = 0, out?: Given): Answer =>
   p.call("tty_open_peer", fd, flags, out)
 /** The caller leads a session of its own, and the new terminal is its. */
@@ -53,7 +52,10 @@ interface Changes {
   readonly keys?: Readonly<Partial<Record<Cc, number>>>
 }
 /** The settings that the terminal has, with these changes. Each word of `Changes` turns its bits over. */
-function settings(p: Program, { input = 0, output = 0, local = 0, keys = {} }: Changes): Uint8Array {
+function settings(
+  p: Program,
+  { input = 0, output = 0, local = 0, keys = {} }: Changes,
+): Uint8Array {
   ioctl(p, SLAVE, Ioctl.TCGETS)
   const words = Int32Array.from({ length: TermiosWord.WORDS }, (_, index) => p.word(index))
   words[TermiosWord.IFLAG]! ^= input
@@ -85,7 +87,8 @@ function child(p: Program): Exclude<ReturnType<Program["fork"]>, number> {
   if (typeof made === "number") throw new Error(`no child: ${made}`)
   return made
 }
-const isOwn = (p: Program, signal: number, mode: SignalMode): unknown => p.call("signal", signal, mode)
+const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
+  p.call("signal", signal, mode)
 const end = (p: Program): void => p.kernel.end(p.task.slot, STATUS)
 /** The caller gets a terminal of the page as descriptor 0. */
 function ofPage(p: Program): void {
@@ -119,7 +122,10 @@ const OPENING: Cases = {
     call: (p) => openMaster(p, PtyFlag.CLOEXEC | PtyFlag.NONBLOCK),
   },
   "make a terminal without a free descriptor": {
-    prepare: (p) => p.kernel.setProc(p.task.slot, P.FileLimit, 0),
+    prepare: (p) => {
+      open(p, "/etc")
+      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+    },
     call: (p) => openMaster(p),
   },
   "open the other side of a new terminal, which is locked": {
@@ -158,7 +164,10 @@ const OPENING: Cases = {
     },
     call: (p) => openPeer(p, MASTER),
   },
-  "open the other side of what is no master": { prepare: terminal, call: (p) => openPeer(p, SLAVE) },
+  "open the other side of what is no master": {
+    prepare: terminal,
+    call: (p) => openPeer(p, SLAVE),
+  },
   "open the other side of nothing": { call: (p) => openPeer(p, 7) },
   "open /dev/tty": { prepare: terminal, call: (p) => open(p, "/dev/tty") },
   "open /dev/tty for writing": {
@@ -338,7 +347,10 @@ const TYPING: Cases = {
   "type with other settings for the input": {
     prepare: (p) => {
       terminal(p)
-      set(p, { input: Iflag.ISTRIP | Iflag.INLCR | Iflag.IGNCR | Iflag.ICRNL, keys: { [Cc.EOL]: 0x3b } })
+      set(p, {
+        input: Iflag.ISTRIP | Iflag.INLCR | Iflag.IGNCR | Iflag.ICRNL,
+        keys: { [Cc.EOL]: 0x3b },
+      })
     },
     call: (p) => type(p, "a\r\nb;\u00e9"),
   },
@@ -366,7 +378,7 @@ const TYPING: Cases = {
     },
     call: (p) => type(p, "kept\r"),
   },
-  "type nothing": { prepare: terminal, call: (p) => p.write(MASTER, 0) },
+  "type nothing": { prepare: terminal, call: (p) => p.write(MASTER, 0), notInRust: true },
 }
 
 const READING: Cases = {
@@ -418,6 +430,7 @@ const READING: Cases = {
       type(p, "a\r")
     },
     call: (p) => p.read(SLAVE, 0),
+    notInRust: true,
   },
   "read in raw mode": {
     prepare: (p) => {
@@ -527,7 +540,7 @@ const READING: Cases = {
 const PRINTING: Cases = {
   "print a word": { prepare: terminal, call: (p) => print(p, "word") },
   "print lines and tabs": { prepare: terminal, call: (p) => print(p, "a\tb\nc\r\x1b[1mé\b\n") },
-  "print nothing": { prepare: terminal, call: (p) => p.write(SLAVE, 0) },
+  "print nothing": { prepare: terminal, call: (p) => p.write(SLAVE, 0), notInRust: true },
   "print for somebody who looks": {
     prepare: (p) => {
       terminal(p)
@@ -627,14 +640,18 @@ const PRINTING: Cases = {
 
 /** The settings that a case has got ready, for a call that is made without another one before it. */
 const prepared = new WeakMap<object, Uint8Array>()
-const keep = (p: Program, changes: Changes): void => void prepared.set(p.memory, settings(p, changes))
+const keep = (p: Program, changes: Changes): void =>
+  void prepared.set(p.memory, settings(p, changes))
 const kept = (p: Program): Uint8Array => prepared.get(p.memory)!
 const windowOf = (...sizes: readonly number[]): Uint8Array =>
   new Uint8Array(Uint16Array.from(sizes).buffer)
 
 const SETTING: Cases = {
   "ask for the settings": { prepare: terminal, call: (p) => ioctl(p, SLAVE, Ioctl.TCGETS) },
-  "ask the master for the settings": { prepare: terminal, call: (p) => ioctl(p, MASTER, Ioctl.TCGETS) },
+  "ask the master for the settings": {
+    prepare: terminal,
+    call: (p) => ioctl(p, MASTER, Ioctl.TCGETS),
+  },
   "ask for the settings at a place that is not there": {
     prepare: terminal,
     call: (p) => ioctl(p, SLAVE, Ioctl.TCGETS, OUTSIDE),
@@ -722,7 +739,11 @@ const SETTING: Cases = {
     prepare: terminal,
     call: (p) => ioctl(p, SLAVE, 0x5499 as Ioctl),
   },
-  "ask what is no terminal": { prepare: (p) => pipe(p), call: (p) => ioctl(p, 0, Ioctl.TCGETS) },
+  "ask what is no terminal": {
+    prepare: (p) => pipe(p),
+    call: (p) => ioctl(p, 0, Ioctl.TCGETS),
+    notInRust: true,
+  },
   "ask nothing": { call: (p) => ioctl(p, 9, Ioctl.TCGETS) },
   "ask for the size": { prepare: terminal, call: (p) => ioctl(p, SLAVE, Ioctl.TIOCGWINSZ) },
   "set the size": {
@@ -763,8 +784,14 @@ const SETTING: Cases = {
     prepare: terminal,
     call: (p) => ioctl(p, SLAVE, Ioctl.TIOCGPTN),
   },
-  "lock a terminal": { prepare: terminal, call: (p) => ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(1)) },
-  "ask whether it is locked": { prepare: openMaster, call: (p) => ioctl(p, MASTER, Ioctl.TIOCGPTLCK) },
+  "lock a terminal": {
+    prepare: terminal,
+    call: (p) => ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(1)),
+  },
+  "ask whether it is locked": {
+    prepare: openMaster,
+    call: (p) => ioctl(p, MASTER, Ioctl.TIOCGPTLCK),
+  },
 }
 
 const SESSIONS: Cases = {
@@ -849,7 +876,10 @@ const SESSIONS: Cases = {
 
 /** The first ones of a terminal of the page leave a note, and whoever has the lock next does the rest. */
 const PAGE: Cases = {
-  "print on the page's terminal": { prepare: ofPage, call: (p) => p.writeText(0, "for the page\n") },
+  "print on the page's terminal": {
+    prepare: ofPage,
+    call: (p) => p.writeText(0, "for the page\n"),
+  },
   "print where the page has asked for a size": {
     prepare: (p) => {
       isOwn(p, Signal.WINCH, SignalMode.HANDLE)

@@ -1,14 +1,19 @@
 /** The calls on terminals of a program without code, and what stops in the middle of them. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { terminalsOf } from "../../../kernel/core-ts/terminals/install.ts"
-import { Flush, Ioctl, Lflag, TermiosWord } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  Flush,
+  Ioctl,
+  Lflag,
+  TermiosWord,
+} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
-import { Disposition, Signal, T, Task, TERMINAL_BASE, P } from "../core.ts"
+import { Disposition, P, T, Task, TERMINAL_BASE } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { made, putText, read, waits, wordAt, write } from "./programs.ts"
+import { terminalsOf } from "./with-terminals.ts"
 
 const PROC = "runtime_proc"
 /** Where a program has its settings and its answers. */
@@ -20,7 +25,7 @@ const READ_WRITE = 3 << FILE_ACCESS
 const OUT_RING = 32_768
 const [ROWS, COLUMNS] = [24, 80] as const
 
-const ioctl = (h: Hand, fd: number, request: Ioctl, arg = ANSWER): number =>
+const ioctl = (h: Hand, fd: number, request: Ioctl, arg: number = ANSWER): number =>
   made(h, PROC, "tty_ioctl", fd, request, arg)
 export function terminal(h: Hand, flags: number = PtyFlag.NOCTTY): void {
   made(h, PROC, "tty_openpt", 0, ANSWER)

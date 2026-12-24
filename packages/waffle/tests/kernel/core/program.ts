@@ -3,6 +3,7 @@ import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -26,6 +27,9 @@ const WANTED = [
   [PROC, "clock_nanosleep"],
   [WASI, "poll_oneoff"],
   [PROC, "ppoll"],
+  [PROC, "tty_openpt"],
+  [PROC, "tty_open_peer"],
+  [PROC, "tty_ioctl"],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
 ] as const
@@ -170,6 +174,34 @@ export class Program {
   /** What the last `poll` heard. */
   get heard(): string {
     return answersAt(this.view, ANSWERS, this.moved ?? 0).join(", ")
+  }
+  /** Both sides of a new terminal, or an errno: the one that types and looks, and the one of programs. */
+  terminal(flags = 0): readonly [master: number, slave: number] {
+    const answers = [this.call(PROC, "tty_openpt", 0, OUT)]
+    const master = this.view.getInt32(OUT, true)
+    answers.push(this.ioctl(master, Ioctl.TIOCSPTLCK, new Uint8Array(4)))
+    answers.push(this.call(PROC, "tty_open_peer", master, flags, OUT))
+    if (answers.some((answer) => answer !== 0)) throw new Error(`a terminal: ${answers.join()}`)
+    return [master, this.view.getInt32(OUT, true)]
+  }
+  /** `arg` is a number, or what the call gets a pointer to. The answer is there too, see `told`. */
+  ioctl(fd: number, request: Ioctl, arg: number | Uint8Array = OUT): number | undefined {
+    if (typeof arg === "number") return this.call(PROC, "tty_ioctl", fd, request, arg)
+    this.bytes.set(arg, PATH)
+    return this.call(PROC, "tty_ioctl", fd, request, PATH)
+  }
+  writeText(fd: number, text: string): number | undefined {
+    const { written } = new TextEncoder().encodeInto(text, this.bytes.subarray(BUFFER))
+    this.list([BUFFER, written])
+    return this.write(fd)
+  }
+  /** What a read of up to so many bytes brings, or how it ended. */
+  readText(fd: number, bytes = PAGE): string {
+    this.list([BUFFER, bytes])
+    const answer = this.read(fd)
+    if (answer === undefined) return "waits"
+    if (answer !== 0) return `errno ${answer}`
+    return new TextDecoder().decode(this.bytes.slice(BUFFER, BUFFER + this.moved!))
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)

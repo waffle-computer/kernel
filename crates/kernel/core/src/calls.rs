@@ -149,10 +149,9 @@ impl Behind {
             FileKind::Timer => Behind::Timer,
             FileKind::Signal => Behind::Signals,
             FileKind::Epoll => Behind::Epoll,
-            FileKind::Free
-            | FileKind::Socket
-            | FileKind::Fifo
-            | FileKind::Inotify => Behind::Elsewhere,
+            FileKind::Free | FileKind::Socket | FileKind::Fifo | FileKind::Inotify => {
+                Behind::Elsewhere
+            }
         }
     }
 }

@@ -553,8 +553,12 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   }
   return bad
 }
-export function broken({ kernel, files }: World): string[] {
-  return kernel.audit().concat(auditFiles(kernel, files), check(files))
+/** What else a test file wants to have looked at in every world. */
+export const audits: ((world: World) => readonly string[])[] = []
+export function broken(world: World): string[] {
+  const { kernel, files } = world
+  const more = audits.flatMap((audit) => audit(world))
+  return kernel.audit().concat(auditFiles(kernel, files), check(files), more)
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
 export function allWritten({ words, at }: World): void {
