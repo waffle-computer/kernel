@@ -479,6 +479,21 @@ export const orderMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.TELLS,
   },
   {
+    // Every new volume, also one that has never held anything.
+    name: "new-volume-told-of-a-loss",
+    file: VOLUME,
+    find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
+    replace: "  const loss = lostAll(place)\n",
+    caughtBy: DiskCheck.OPENS,
+  },
+  {
+    name: "loss-of-both-records-not-told",
+    file: VOLUME,
+    find: "  const loss = hasRemains(file) ? lostAll(place) : undefined\n",
+    replace: "  const loss = undefined\n",
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
     name: "commits-after-a-gap-show-nothing",
     file: diskFile("rescue.ts"),
     find: "    index.apply(words, NOBODY)\n  }\n  markLost(",

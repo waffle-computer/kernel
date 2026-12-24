@@ -223,7 +223,8 @@ class LooseVolume {
     const { highest, saved } = traces
     // The next one may never have been flushed.
     const hasTrace = highest > group + 1 || saved > group
-    if (volume.lostSince === undefined) return this.maySayNothing(look, match, hasTrace)
+    if (volume.lostSince === undefined)
+      return this.maySayNothing(look, match, hasTrace || traces.isNameless)
     this.world.sometimes(OrderWitness.GAP)
     return this.tellsRight(look, match, volume.lostSince, hasTrace || later.length > 0)
   }
@@ -255,11 +256,10 @@ class LooseVolume {
     const { volume, traces, shown, isLike } = look
     const { TELLS } = OrderCheck
     const why = (): string => this.whyTold(look)
-    // Without a root record nobody can say whether the first commits of a new volume were saved.
-    const hasLostAll = volume.group === 0 && match.index < match.row.length - 1
     const isMissing =
       heardSince !== undefined ||
-      hasLostAll ||
+      // Without a root record nobody can say whether the first commits of a new volume were saved.
+      traces.isNameless ||
       hasTrace ||
       shown.unread.length > 0 ||
       match.isBack ||

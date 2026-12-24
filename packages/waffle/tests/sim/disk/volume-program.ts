@@ -36,6 +36,7 @@ import { fileState, letGo, lostSince, takeBack } from "../../../store/disk/disk-
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import type { Elsewhere } from "./picture.ts"
 
@@ -640,19 +641,29 @@ export function logPieces(file: OpenFile): readonly Piece[] {
   return root ? pieces(file, root) : []
 }
 
-/** What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees. */
+/** Something is in it beside root records. */
+const hasContents = (file: OpenFile): boolean =>
+  wordsOf(file)
+    .subarray((ROOT_BLOCKS * PAGE) / 4)
+    .some((word) => word !== 0)
+
+/**
+ * What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees.
+ * Without a record only that there was something can be said, and `isNameless` does.
+ */
 export function traces(file: OpenFile): {
   readonly highest: number
   readonly saved: number
   readonly hasTwoTrees: boolean
+  readonly isNameless: boolean
 } {
   const roots = readRoots(file)
   const [root] = roots
-  // Without a record nobody can say of a commit that it belongs to this volume.
-  if (!root) return { highest: 0, saved: 0, hasTwoTrees: false }
+  if (!root) return { highest: 0, saved: 0, hasTwoTrees: false, isNameless: hasContents(file) }
   return {
     highest: Math.max(0, ...pieces(file, root).map(({ group }) => group)),
     saved: Math.max(...roots.map((record) => record[R.LOG_SAVED]!)),
     hasTwoTrees: roots.length > 1 && !leadsToSame(roots[0]!, roots[1]!),
+    isNameless: false,
   }
 }
