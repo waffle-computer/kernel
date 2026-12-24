@@ -306,13 +306,13 @@ test("what was deleted on a nearly full disk is free before a program needs it",
   })
 })
 
-test("a disk that takes nothing is asked once a second for what was deleted, and after a save that it refused only by that one", async () => {
+test("a disk that takes nothing is asked once for what was deleted, and after a save that it refused only by that one", async () => {
   await muchDeleted(function* (day, file) {
     const { store } = day
     file.isDiskFull = true
     yield 10 * SECOND_MS
-    expect(file.tries.length).toBeGreaterThan(8)
-    expect(file.tries.length).toBeLessThan(12)
+    // Nothing waits to be saved, so that is enough until programs change something.
+    expect(file.tries.length).toBe(1)
     put(store, "/new", 2)
     expect(yield* synced(day)).toBe(-Errno.NOSPC)
     file.tries.length = 0
