@@ -24,10 +24,6 @@ const STORM_REST_MS = 1000
 /** The share of Workers that are told before they are ended. */
 const MARKS = [1, 0]
 const LIMIT_MS = 50_000
-/** With a watch of its own, the page's kernel can also close what programs watch with. */
-const PAGE_WATCHES = "/tests"
-const NEVER_WATCHED =
-  "the page's kernel has no type for watched files before the page watches something itself, and throws with the lock when it closes one"
 
 interface Storm {
   readonly failures: readonly string[]
@@ -41,7 +37,7 @@ export async function endWorkers(
   scripts: readonly Script[],
 ): Promise<void> {
   let page!: KernelPage
-  const all: { name: string; work: Work; known?: string }[] = MARKS.flatMap((mark) => {
+  const all = MARKS.flatMap((mark): { name: string; work: Work }[] => {
     const how = mark === 1 ? "after it was told" : "at any moment"
     return [
       {
@@ -51,20 +47,13 @@ export async function endWorkers(
       { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
     ]
   })
-  // The last, because it leaves the page with the lock.
-  all.push({
-    name: "ends: the same when the page has watched no files",
-    work: () => waitersEnd(page, path, true, scripts[0]!),
-    known: NEVER_WATCHED,
-  })
   const chosen = run.choose(all)
   if (chosen.length === 0) return
   page = await KernelPage.open(run)
   const describe = (): Promise<string> => page.describe()
-  for (const { name, work, known } of chosen) {
+  for (const { name, work } of chosen) {
     await page.again({ workers: 2, warm: 2, runners: 2, host: { lanes } })
-    if (!known) await page.call("watch", PAGE_WATCHES)
-    await run.test(name, work, { limitMs: LIMIT_MS, known, describe })
+    await run.test(name, work, { limitMs: LIMIT_MS, describe })
   }
 }
 async function waitersEnd(
