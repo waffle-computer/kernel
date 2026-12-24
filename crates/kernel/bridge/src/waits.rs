@@ -98,7 +98,8 @@ impl Tries {
         }
         self
     }
-    /// The call has done a part. It ends with that now instead of waiting, and when a handler has run.
+    /// The call has done a part, and that is its answer when a handler has run. A read also ends with it where it would wait. A
+    /// write waits until everything is out.
     #[inline(always)]
     pub fn has_done_a_part(&mut self) {
         self.how |= step::LATER;
