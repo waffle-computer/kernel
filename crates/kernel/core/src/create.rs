@@ -1,16 +1,24 @@
 //! A new file, directory or link under a name.
+use crate::calls::Caller;
 use crate::entries::{NewEntry, may_add, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
+use crate::names::new_name;
 use crate::path::{Name, Who};
+use crate::stat::{Head64, Question};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, store};
+use abi::layout::{Errno, FileType, inode, store};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
 use ground::ids::InodeId;
 use ground::lock::Quiet;
+use ground::packed::Packed;
+use ground::tables::area::Side;
 use ground::tables::store::{Inode, Mode, head};
-use ground::word::Word;
+use ground::word::{Named, Word};
+
+/// So one store does for a directory and for another file.
+const _: () = assert!(inode::PARENT == inode::AUX && inode::COUNT == inode::NAMED);
 
 /// The number that programs see. No file of the volume ever had it. All volumes in memory count together, and begin anew.
 #[derive(Clone, Copy)]
@@ -48,6 +56,8 @@ pub struct Maker {
     pub kind: FileType,
     pub who: Who,
     pub permissions: u32,
+    /// What it has beside its size: the socket of a name for one, and 0 for everything else.
+    pub aux: i32,
     pub ms: f64,
 }
 /// A file that is not there yet, and what making it takes.
@@ -116,17 +126,20 @@ impl NewFile {
         marked.fill(new.field(Inode::volume), directory.volume().get());
         marked.fill(new.field(Inode::file), number.file);
         marked.fill(new.field(Inode::above), 0);
+        // A directory has its parent in the word where another file has `aux`, and its count of names where that has `named`.
+        let (aux, cookie) = if is_directory {
+            (parent.word(), store::FIRST_COOKIE)
+        } else {
+            (maker.aux, 0)
+        };
+        marked.fill(new.field(Inode::aux), aux);
+        marked.fill(new.field(Inode::named), 0);
+        marked.fill(new.field(Inode::cookie), cookie);
         if is_directory {
             marked.fill(new.field(Inode::first), None);
             marked.fill(new.field(Inode::last), None);
-            marked.fill(new.field(Inode::parent), Some(parent));
-            marked.fill(new.field(Inode::count), 0);
-            marked.fill(new.field(Inode::cookie), store::FIRST_COOKIE);
         } else {
             marked.fill(new.field(Inode::contents), times.latest);
-            marked.fill(new.field(Inode::aux), 0);
-            marked.fill(new.field(Inode::named), 0);
-            marked.fill(new.field(Inode::cookie), 0);
         }
         dirty_inode(edit, inode.id);
         entry.give(edit, inode.id);
@@ -137,6 +150,61 @@ impl NewFile {
         touch_directory(edit, parent, times);
         new
     }
+}
+/// Makes a file at a path that is laid out in the area. Not inlined, because three calls have it. `number` is how long the text of
+/// a link is, which lies aside, or what a socket has beside it.
+#[inline(never)]
+#[expect(clippy::too_many_arguments, reason = "each is one register")]
+pub fn make_named(
+    edit: Edit,
+    caller: u32,
+    start: InodeId,
+    bytes: u32,
+    kind: FileType,
+    permissions: u32,
+    number: u32,
+    ms: f64,
+) -> Packed<Result<InodeId, Refusal>> {
+    let me = Caller::of(caller);
+    let question = Question {
+        area: me.area(),
+        who: Who::of(me.process),
+        start,
+        bytes,
+        follow: false,
+        path: Head64::at(me.area().path(Side::First)),
+    };
+    Packed::new(make_at(edit, me, question, kind, permissions, number, ms))
+}
+#[inline(always)]
+fn make_at(
+    edit: Edit,
+    me: Caller,
+    question: Question,
+    kind: FileType,
+    permissions: u32,
+    number: u32,
+    ms: f64,
+) -> Result<InodeId, Refusal> {
+    let (parent, name) = new_name(edit.quiet(), question, kind == FileType::Dir)?;
+    let (text, aux) = if kind == FileType::Link {
+        (number, 0)
+    } else {
+        (0, number as i32)
+    };
+    let new = NewFile::plan(edit.quiet(), question.who, parent, name, text)?;
+    let maker = Maker {
+        kind,
+        who: question.who,
+        permissions,
+        aux,
+        ms,
+    };
+    let file = new.make(edit, maker);
+    if text > 0 {
+        put_link_text(edit, file, me.area().aside().part(0, text));
+    }
+    Ok(file.id())
 }
 /// Gives a new link its text.
 #[inline(always)]

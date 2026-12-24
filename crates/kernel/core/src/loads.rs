@@ -4,7 +4,7 @@ use crate::calls::Caller;
 use crate::held::{Step, hold, opened};
 use crate::reads::Reader;
 use crate::waits::wait_on;
-use abi::layout::{FileKind, LoadState, caller};
+use abi::layout::{FileKind, LoadState};
 use abi::{Refusal, Seen, Stop};
 use ground::ids::InodeId;
 use ground::lock::{self, Locked, Outside};
@@ -22,8 +22,7 @@ pub fn ask_for(
     first: u32,
     count: u32,
 ) -> Stop {
-    let caller = me.slot.index() | me.worker.index() << caller::SLOT_BITS;
-    ask_and_wait(outside, caller, fd, step, first, count).unpack()
+    ask_and_wait(outside, me.number(), fd, step, first, count).unpack()
 }
 /// The caller is one number here, because all of it would need a stack.
 #[inline(never)]

@@ -2,9 +2,9 @@
 use super::names::{NAME, set_name, staged};
 use super::{AT_ONCE, socket_of};
 use crate::calls::{AT_CWD, Caller, Given};
-use crate::create::{Maker, NewFile};
+use crate::create::make_named;
 use crate::files::find;
-use crate::names::{new_name, unwatched};
+use crate::names::unwatched;
 use crate::stat::Head64;
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
@@ -88,20 +88,23 @@ pub fn bind_to_path(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> R
         unwatched()?;
         let name = put_aside(me, bytes);
         let question = path_of(me, name).by(me)?;
-        let (parent, last) = new_name(edit.quiet(), question, false).map_err(is_taken)?;
-        let new = NewFile::plan(edit.quiet(), question.who, parent, last, 0)?;
+        let mode = EVERYTHING & !me.process.umask().get();
+        let file = make_named(
+            edit,
+            me.number(),
+            question.start,
+            question.bytes,
+            FileType::Socket,
+            mode,
+            socket.word() as u32,
+            ms,
+        )
+        .unpack()
+        .map_err(is_taken)?;
         if !row.name_length().is(0) {
             return Err(Errno::EINVAL.into());
         }
-        let maker = Maker {
-            kind: FileType::Socket,
-            who: question.who,
-            permissions: EVERYTHING & !me.process.umask().get(),
-            ms,
-        };
-        let file = new.make(edit, maker);
-        edit.fill(file.field(Inode::aux), socket.word());
-        edit.set(row.inode(), number_of(file.id().row()));
+        edit.set(row.inode(), number_of(file.row()));
         set_name(*edit, row, name);
         Ok(())
     })

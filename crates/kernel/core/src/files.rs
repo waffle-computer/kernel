@@ -189,6 +189,7 @@ impl Opening {
                         kind: FileType::File,
                         who: question.who,
                         permissions,
+                        aux: 0,
                         ms,
                     },
                 )
