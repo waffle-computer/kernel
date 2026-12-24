@@ -6,6 +6,8 @@ import { companionOf } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type ForkList, packed, type PackedProgram, usualAndRest } from "../packed.ts"
+import { engine } from "../../../kernel/worker/program.ts"
+import { Doing } from "../core.ts"
 import { FORK_TOOL, RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
 import { testSplit } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -74,6 +76,26 @@ testSplit(
     expect(host.kernel.audit()).toEqual([])
   },
 )
+testSplit("without room for that copy the program ends, and the next one goes on", async () => {
+  const { host, asked, run } = await start(split, { foresees: false })
+  expect((await run("(echo a); :")).out).toBe("a\n")
+  const { doing } = engine
+  let refused = 0
+  engine.doing = (what) => {
+    // Only the second file is new to this instance.
+    if (what !== Doing.NewCompanion || asked.length < 2 || refused > 0) return doing(what)
+    refused++
+    throw new RangeError("Out of memory")
+  }
+  try {
+    const { out, status } = await run("x=$(echo b); echo got $x")
+    expect({ out, status, refused }).toEqual({ out: "", status: 137, refused: 1 })
+  } finally {
+    engine.doing = doing
+  }
+  expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
+  expect(host.kernel.audit()).toEqual([])
+})
 testSplit(
   "copies that come from another Worker just before the program unwinds are used",
   async () => {

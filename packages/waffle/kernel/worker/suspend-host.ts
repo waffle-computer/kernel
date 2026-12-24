@@ -31,15 +31,7 @@ import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
-import {
-  arenaOf,
-  type Image,
-  makeForkable,
-  Mode,
-  type Program,
-  rewind,
-  type Snapshot,
-} from "./program.ts"
+import { arenaOf, type Image, Mode, type Program, rewind, type Snapshot } from "./program.ts"
 import { LEAVE } from "../abi/trap.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { FOREIGN } from "../late/vouched.ts"
@@ -88,6 +80,8 @@ export class SuspendHost extends Host {
   /** The same for those that have used up a slice, and whether they let the others go first the last time. */
   private readonly nextSlice: (() => void)[] = []
   private heldBack = false
+  /** A turn for them is on its way. */
+  private isTurnComing = false
   /** Programs that have used up a slice, and have neither waited nor left their instance since. */
   private readonly computing = new Set<Task>()
   /** Since when a program computes in the background beside one that may start others. */
@@ -118,7 +112,7 @@ export class SuspendHost extends Host {
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.turnStart = performance.now()
-      this.look()
+      this.holding(() => this.look())
     })
     kernel.onWake = (slot) => this.woken(slot)
   }
@@ -141,18 +135,46 @@ export class SuspendHost extends Host {
 
   // Turns
 
+  /**
+   * What fails in `step` is the fault of no program. The page hears of it, and those who wait for a turn still get one. Only a
+   * Worker that was told to stop does nothing more.
+   */
+  private holding(step: () => void): void {
+    try {
+      step()
+    } catch (error) {
+      if (error instanceof Condemned) this.stop()
+      else if (this.nextTurn.length + this.nextSlice.length > 0) this.askTurn()
+      throw error
+    }
+  }
   private turn(): void {
+    this.holding(() => {
+      try {
+        this.lookAround()
+      } finally {
+        this.isTurnComing = false
+      }
+      this.goOnAll()
+    })
+  }
+  private lookAround(): void {
     this.counters.turns++
     this.turnStart = performance.now()
     if (this.turnStart >= this.dueAt) this.wakeDue(this.turnStart)
     this.look()
     if (this.kernel.queued > 0) this.lookAtQueue()
     if (this.computing.size > 0) this.sayNeed()
+  }
+  private goOnAll(): void {
     // Whoever has used up a slice runs when the others wait or have used up theirs, but steps back only once.
     this.heldBack = !this.heldBack && this.nextSlice.length > 0 && this.active > this.computing.size
-    const due = this.nextTurn.splice(0)
+    const turns = this.nextTurn.length
+    const slices = this.heldBack ? 0 : this.nextSlice.length
     if (this.heldBack) this.askTurn()
-    for (const resume of this.heldBack ? due : due.concat(this.nextSlice.splice(0))) resume()
+    // Each leaves its list just before it goes on. If one fails, the others are still there for the next turn.
+    for (let i = 0; i < turns; i++) this.nextTurn.shift()!()
+    for (let i = 0; i < slices; i++) this.nextSlice.shift()!()
   }
   /** Their timers come late or, in WebKit, not at all while turns follow each other. */
   private wakeDue(time: number): void {
@@ -163,16 +185,19 @@ export class SuspendHost extends Host {
    * harm, and an entry for which no turn comes would keep everybody waiting.
    */
   private later(resume: () => void, list = this.nextTurn): void {
-    if (this.nextTurn.length + this.nextSlice.length === 0) this.askTurn()
+    this.askTurn()
     list.push(resume)
   }
   private askTurn(): void {
-    if (this.options.askTurn) return this.options.askTurn(() => this.turn())
-    if (performance.now() - this.timerTurn < TIMER_TURN_MS) return this.turns.ask()
-    setTimeout(() => {
-      this.timerTurn = performance.now()
-      this.turn()
-    }, 0)
+    if (this.isTurnComing) return
+    if (this.options.askTurn) this.options.askTurn(() => this.turn())
+    else if (performance.now() - this.timerTurn < TIMER_TURN_MS) this.turns.ask()
+    else
+      setTimeout(() => {
+        this.timerTurn = performance.now()
+        this.turn()
+      }, 0)
+    this.isTurnComing = true
   }
   protected isCrowded(p: Task): boolean {
     return this.computing.size > Number(this.computing.has(p))
@@ -589,14 +614,16 @@ export class SuspendHost extends Host {
     const p = image.place.seat.proc
     const { program } = image
     // Without more memory not all of its stack was saved, and without the copies it cannot go on.
-    const canGoOn = modeOf(image) !== Mode.FAILED && (await this.bringCopies(p, program))
+    const canGoOn =
+      modeOf(image) !== Mode.FAILED &&
+      (await this.bringCopies(p, program)) &&
+      this.getsCopies(image)
     if (this.calls.gone(p)) throw LEAVE
     if (!canGoOn) {
       p.over = signaled(Signal.KILL)
       image.spoiled = true
       throw LEAVE
     }
-    makeForkable(image)
     const { map } = mapOf(program)
     const arena = endSaving(image, map)
     // The parent goes on at once, also after `vfork`, so the child gets a memory of its own.
@@ -674,9 +701,12 @@ export class SuspendHost extends Host {
     try {
       return step()
     } catch (error) {
-      if (error instanceof Condemned) throw error
-      return this.left(image, error)
+      return this.broke(image, error)
     }
+  }
+  private broke(image: Image, error: unknown): Image | undefined {
+    if (error instanceof Condemned) throw error
+    return this.left(image, error)
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
@@ -724,14 +754,8 @@ export class SuspendHost extends Host {
     this.stopsComputing(proc)
     if (error === undefined && this.captured(image)) {
       this.stopClock(proc)
-      if (this.lacksCopies(image)) {
-        void this.waitForCopies(image)
-        return undefined
-      }
-      if (this.kernel.hasThreads(proc.slot)) {
-        void this.forkApart(image)
-        return undefined
-      }
+      if (this.lacksCopies(image)) return this.inTurns(image, this.waitForCopies(image))
+      if (this.kernel.hasThreads(proc.slot)) return this.inTurns(image, this.forkApart(image))
       this.standStill(proc)
       this.lend(image)
       return image
@@ -769,20 +793,25 @@ export class SuspendHost extends Host {
     if (!next) this.suspended()
     return next
   }
+  /** The fork of `image` takes some turns. What fails in it ends only this program, as in `only`. */
+  private inTurns(image: Image, fork: Promise<Image | undefined>): undefined {
+    void fork.then(
+      (next) => this.go(next),
+      (error: unknown) => this.go(this.broke(image, error)),
+    )
+  }
   /**
    * The stack that `image` has saved needs copies that are not here, and the look before the fork did not see it. Nothing
-   * is forked yet, but the program itself needs them to go on as well, so it waits here.
+   * is forked yet, but the program itself needs them to go on as well, so it waits here. Answers what runs next.
    */
-  private async waitForCopies(image: Image): Promise<void> {
+  private async waitForCopies(image: Image): Promise<Image | undefined> {
     const p = image.place.seat.proc
     this.counters.unforeseen++
-    if (await this.bringCopies(p, image.program)) {
-      makeForkable(image)
-      return this.go(this.left(image, undefined))
-    }
+    const isWhole = await this.bringCopies(p, image.program)
+    if (isWhole && this.getsCopies(image)) return this.left(image, undefined)
     if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
     image.spoiled = true
-    this.go(this.left(image, LEAVE))
+    return this.left(image, LEAVE)
   }
   /** Answers whether all copies are here at last. */
   private async bringCopies(p: Task, program: Program): Promise<boolean> {
@@ -796,23 +825,28 @@ export class SuspendHost extends Host {
     }
     return program.isWhole
   }
-  /** One of several threads forks. The others stand still while their memory is copied. */
-  private async forkApart(image: Image): Promise<void> {
+  /** One of several threads forks. The others stand still while their memory is copied. Answers what goes on in the parent. */
+  private async forkApart(image: Image): Promise<Image> {
     const p = image.place.seat.proc
     const arena = arenaOf(image)
-    const holding = this.holdOthers(p)
-    while (!holding.next().done) await this.pause(p)
-    p.forkResult = -EAGAIN
-    const child = this.calls.gone(p)
-      ? undefined
-      : this.copyApart(image, p, (copy, { entry }) => this.goOnFrom(copy, arena, entry))
-    this.kernel.releaseThreads(p.slot)
+    const child = await this.copyWhileHeld(image, p, arena)
     this.goOnFrom(image, arena, p.entry)
     if (child) {
       this.resumed()
       this.enter(child)
     }
-    this.enter(image)
+    return image
+  }
+  private async copyWhileHeld(image: Image, p: Task, arena: number): Promise<Image | undefined> {
+    try {
+      const holding = this.holdOthers(p)
+      while (!holding.next().done) await this.pause(p)
+      p.forkResult = -EAGAIN
+      if (this.calls.gone(p)) return undefined
+      return this.copyApart(image, p, (copy, { entry }) => this.goOnFrom(copy, arena, entry))
+    } finally {
+      this.kernel.releaseThreads(p.slot)
+    }
   }
   /** Puts the stack at `arena` back when `image` starts. If the program has broken what it saved, it ends by that. */
   private goOnFrom(image: Image, arena: number, entry: ThreadEntry | undefined): void {
