@@ -535,13 +535,23 @@ export class Volume {
     return found
   }
 
+  /** Which place each name in the top directory has. */
+  cookies(): ReadonlyMap<string, number> {
+    const names = this.placesIn("/")
+    return new Map(typeof names === "number" ? [] : names)
+  }
+
   /** Or why they cannot be read. */
   private namesIn(directory: string): string[] | number {
-    const names: string[] = []
+    const names = this.placesIn(directory)
+    return typeof names === "number" ? names : names.map(([name]) => name)
+  }
+  private placesIn(directory: string): (readonly [name: string, cookie: number])[] | number {
+    const names: (readonly [name: string, cookie: number])[] = []
     const handle = this.store.open(ROOT_INO, directory, OpenFlag.DIRECTORY, 0)
     if (handle < 0) return -handle
-    const sink: DirSink = (name) => {
-      if (name !== "." && name !== "..") names.push(name)
+    const sink: DirSink = (name, _number, _type, cookie) => {
+      if (name !== "." && name !== "..") names.push([name, cookie])
       return true
     }
     const errno = -this.store.readdir(handle, 0, sink)

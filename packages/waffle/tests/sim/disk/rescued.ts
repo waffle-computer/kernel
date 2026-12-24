@@ -51,17 +51,30 @@ export interface Commit {
   readonly line: string
   /** What the volume calls it. */
   readonly number: number
+  /** The place of its name in the top directory. */
+  readonly cookie: number | undefined
+}
+/** The commit whose name is gone because `lost+found` has its place now, see `Known.RESCUED_NAME_TAKEN`. */
+export function withoutItsPlace(
+  cookies: ReadonlyMap<string, number>,
+  groups: readonly number[],
+  commits: readonly Commit[],
+): Commit | undefined {
+  const taken = cookies.get(LOST_AND_FOUND.slice(1))
+  if (taken === undefined) return undefined
+  return commits.findLast(({ group, cookie }) => cookie === taken && groups.includes(group))
 }
 /**
  * What the rescue of the commits after a gap leaves out. `groups` are those that can be read, by their numbers. Whatever one of
  * them wrote has to be there, or be an error, unless a later one wrote to the same file. A number can have been given twice,
- * when nothing was left of the first commit with it, so one of the two will do.
+ * when nothing was left of the first commit with it, so one of the two will do. Nobody expects what `unplaced` wrote.
  */
 export function leftOutOfRescue(
   program: VolumeProgram,
   found: readonly FoundEntry[],
   groups: readonly number[],
   commits: readonly Commit[],
+  unplaced: Commit | undefined,
 ): string | undefined {
   const unread = found.filter(({ errno }) => errno !== 0).length
   const read = linesOf(
@@ -73,7 +86,7 @@ export function leftOutOfRescue(
   const gone = written.filter((ones, index) => {
     const later = written.slice(index + 1).flat()
     const isOver = ones.some(({ path }) => later.some((other) => other.path === path))
-    if (ones.length === 0 || isOver) return false
+    if (ones.length === 0 || isOver || ones.some((one) => one === unplaced)) return false
     return !ones.some(({ line }) => there.has(contentsOf(withoutCount(line))))
   })
   return gone.length > unread ? `is silent about ${gone[0]![0]!.line}` : undefined

@@ -20,6 +20,12 @@ export const Known = {
    * nothing is.
    */
   BIG_COMMIT_MESSAGE: "known.big-commit-message",
+  /**
+   * What a rescue shows of the commits after two gaps. The top directory is as the newest of them says, which was made on an
+   * older state than the ones before, so it can have fewer names than they gave it. `lost+found` then gets the cookie of one
+   * of those names, and that file is not shown at all. On the disk it is whole.
+   */
+  RESCUED_NAME_TAKEN: "known.rescued-name-taken",
 } as const
 
 const NAMES: readonly string[] = Object.values(Known)
