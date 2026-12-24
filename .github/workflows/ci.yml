@@ -1641,8 +1641,10 @@ jobs:
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/second-module.ts
           bun packages/waffle/tests/kernel/core/readers.ts
+          bun packages/waffle/tests/kernel/core/terminal-waits.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
+          bun packages/waffle/tests/kernel/core/hard-tests.ts terminals 1 6 3000
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
       - name: Try both versions of the core, also stopped at each step
         working-directory: packages/waffle
