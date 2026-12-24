@@ -1674,7 +1674,8 @@ export class Kernel {
     const row = PROC_BASE + slot * P.WORDS
     const home = rowOf(words[row + P.Home]!)
     const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    return pending !== 0 && (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) !== 0 && words[row + P.Critical] === 0 && words[home + P.Stopped] === 0
+    if (pending === 0 || (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) === 0) return false
+    return words[row + P.Critical] === 0 && words[home + P.Stopped] === 0 && words[home + P.After] === Job.None
   }
   /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
   isPutOff(slot: number): boolean {
@@ -1684,8 +1685,9 @@ export class Kernel {
     return words[row + P.Critical] !== 0 && (pending & ~words[row + P.Blocked]!) !== 0
   }
 
-  /** Signals that wait for this thread or for its process. */
+  /** Signals that wait for this thread or for its process. None while the threads leave, because then they wait for the next program. */
   waitingSignals(slot: number): number {
+    if (this.proc(this.homeOf(slot), P.After) !== Job.None) return 0
     return this.proc(slot, P.Pending) | this.proc(this.homeOf(slot), P.Shared)
   }
   /** One of those has been told by other means than a handler. Part of an update. */
@@ -1703,6 +1705,7 @@ export class Kernel {
   private claimSignalLocked(row: number): number {
     const { words } = this
     const home = rowOf(words[row + P.Home]!)
+    if (words[home + P.After] !== Job.None) return 0
     const open = words[home + P.Caught]! & ~words[row + P.Blocked]!
     const own = words[row + P.Pending]! & open
     const due = own || words[home + P.Shared]! & open
@@ -1712,6 +1715,14 @@ export class Kernel {
     this.isFromThread = own !== 0 && words[home + P.Threads] !== 0
     this.set(from, words[from]! & ~bitOf(signal))
     return signal
+  }
+  /** A thread took this signal for its process and leaves before the handler has begun. The next program gets it, if there is one. */
+  giveBack(slot: number, signal: number): void {
+    this.change(this, this.giveBackLocked, rowOf(this.homeOf(slot)), signal)
+  }
+  private giveBackLocked(home: number, signal: number): void {
+    const { words } = this
+    if (words[home + P.After] !== Job.None) this.set(home + P.Shared, words[home + P.Shared]! | bitOf(signal))
   }
 
   // Threads
