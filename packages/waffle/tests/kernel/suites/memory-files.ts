@@ -215,15 +215,6 @@ const CASES: readonly MemoryCase[] = [
       ),
   },
   {
-    name: "a volume in memory has as much room as the page allows",
-    work: (page) =>
-      prints(
-        page,
-        step("cd /dev/shm; seq 1 4000000 >a; cksum <a", `${NUMBERS.sum}\n`),
-        step("rm /dev/shm/a; ls /dev/shm | wc -l", "0\n"),
-      ),
-  },
-  {
     name: "a hidden page keeps its files, and its programs go on",
     options: TIGHT,
     async work(page) {

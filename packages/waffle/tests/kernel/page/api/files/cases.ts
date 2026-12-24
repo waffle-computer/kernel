@@ -64,6 +64,18 @@ export const filesCases: readonly PageCase[] = [
     },
   },
   {
+    name: "without storage a mounted volume has as much room as the page allows",
+    right: [LARGE, "0\n"],
+    async got() {
+      return inOwn({}, async ({ runtime: { filesystem }, sh }) => {
+        await filesystem.writeFile("/dev/shm/large", new Uint8Array(LARGE))
+        const bytes = await filesystem.readFile("/dev/shm/large")
+        const { out } = await sh("rm /dev/shm/large; ls /dev/shm | wc -l")
+        return [bytes?.length, out]
+      })
+    },
+  },
+  {
     // Nobody but its owner can use this one.
     name: "programs and the page see each other's files",
     right: ["from the page\nfrom sh\n-rw-------\n", "from sh\n", ["a", "b", "dir/c"], 420],
