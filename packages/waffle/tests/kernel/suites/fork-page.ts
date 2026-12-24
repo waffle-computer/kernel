@@ -28,6 +28,7 @@ const plain = ({ out, err, status }: Ended): string =>
 export class ForkPage {
   page!: KernelPage
   answers: Record<Copies, Answer> = { usual: give, rest: give }
+  /** How often, without those for `Files.Whole`. */
   asked: Record<Copies, number> = { usual: 0, rest: 0 }
   private readonly serving = new Map<string, string>()
   private readonly expected = new Map<Program, Promise<readonly string[]>>()
@@ -49,10 +50,10 @@ export class ForkPage {
     const what = this.serving.get(program) ?? Files.Usual
     const isWhole = what === Files.Whole
     if (!kind) return isWhole ? this.file(what, `${program}.wasm`) : this.file(`${program}.wasm`)
+    if (isWhole) return this.file(what, `${program}.fork.wasm`)
     const which = kind === ".fork" ? Copies.Usual : Copies.Rest
     this.asked[which]++
     if (program === TWO_WAYS) return this.answers[which](this.file(`${TWO_WAYS}${kind}.wasm`))
-    if (isWhole) return this.file(what, `${program}.fork.wasm`)
     const ending = which === Copies.Rest ? ".rest.wasm" : ".wasm"
     return this.answers[which](this.file(program, what + ending))
   }

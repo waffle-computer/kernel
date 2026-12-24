@@ -206,7 +206,7 @@ export const TWO_WAYS_CASES: readonly ForkCase[] = [
   {
     name: `${TWO_WAYS}: only its other fork asks for the second file`,
     async work(forks) {
-      await forks.begin({}, { guests: [TWO_WAYS] })
+      await forks.begin({ dash: Files.Whole }, { guests: [TWO_WAYS] })
       const often = await forks.sh(`${TWO_WAYS} often; ${TWO_WAYS} often`)
       const { usual, rest } = forks.asked
       const seldom = await forks.sh(`${TWO_WAYS} seldom; ${TWO_WAYS} seldom`)
@@ -222,7 +222,7 @@ export const TWO_WAYS_CASES: readonly ForkCase[] = [
   {
     name: `${TWO_WAYS}: a missing file is named, and fork fails`,
     async work(forks) {
-      await forks.begin({}, { guests: [TWO_WAYS] })
+      await forks.begin({ dash: Files.Whole }, { guests: [TWO_WAYS] })
       forks.answers.rest = nothing
       const { out } = await forks.sh(`${TWO_WAYS} seldom; ${TWO_WAYS} often`)
       const said = await forks.page.call<string>("diagnostics")
