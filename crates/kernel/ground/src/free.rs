@@ -4,7 +4,7 @@ use crate::abi::layout::{FileKind, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::change::Change;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot, WatchId};
 use crate::lock::Quiet;
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
@@ -100,7 +100,27 @@ impl Fresh<Slot> {
         row.after_wake(row.fd_high().get()).clear();
     }
 }
-/// A field of a row that is free.
+impl WatchId {
+    /// The places of the watches after and before it on the list of those that have something to tell. Nobody looks at them while
+    /// it isn't on that list. Nothing when it is.
+    #[inline(always)]
+    pub fn neighbours(self, _: Quiet) -> Option<Neighbours> {
+        let row = self.row();
+        if row.is_ready().get() {
+            return None;
+        }
+        Some(Neighbours {
+            after: Unread(row.ready_after()),
+            before: Unread(row.ready_before()),
+        })
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Neighbours {
+    pub after: Unread<OrZero<WatchId>>,
+    pub before: Unread<OrZero<WatchId>>,
+}
+/// A field of a row that is free, or one that nobody looks at for another reason.
 pub struct Unread<T: Stored>(&'static Word<T>);
 impl<T: Stored> Clone for Unread<T> {
     #[inline(always)]

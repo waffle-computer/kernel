@@ -9,6 +9,8 @@
  */
 export const Answer = {
   DONE: 0,
+  /** It is over like that, and before the program goes on it has to run a signal handler, stop or leave. In a `Reply` that has an errno, the number beside it says so. */
+  CALLED: 1,
   /** The caller has to wait until its wake word is no longer the one that comes with the answer. */
   NOT_YET: -0x1_0000,
   /** The same, and the disk Worker is what it waits for. */
@@ -22,7 +24,7 @@ export const Answer = {
 /** Who calls: the row of a thread, and above that the number of its Worker. */
 export const Caller = { SLOT_BITS: 16, SLOT: 0xffff } as const
 
-/** What a step of a `read` or a `write` says about itself. */
+/** What a try or a step of a call says about itself. */
 export const Step = {
   /** All bytes go in together, or none. */
   WHOLE: 1,
@@ -30,4 +32,8 @@ export const Step = {
   LATER: 2,
   /** More steps may follow, so the open file has to stay the same. */
   MORE: 4,
+  /** The call has waited and is made again. It goes on in the open file that it kept. */
+  AGAIN: 8,
+  /** Its time is over, so it does not wait any more. */
+  LATE: 16,
 } as const

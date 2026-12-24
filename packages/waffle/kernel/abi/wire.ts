@@ -33,6 +33,13 @@ export enum Whence {
   CUR = 1,
   END = 2,
 }
+/** The clocks that a program can sleep by. */
+export enum Clock {
+  REALTIME = 0,
+  MONOTONIC = 1,
+}
+/** `clock_nanosleep` gets a time of the clock, and not how long to sleep. */
+export const TIMER_ABSTIME = 1
 /** The two rights bits that carry an access mode, in the low word of `rights_base`. */
 export const RIGHT_READ = 0x2
 export const RIGHT_WRITE = 0x40

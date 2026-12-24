@@ -246,6 +246,34 @@ impl Reply {
     pub const fn with(answer: Answer, value: u32) -> Reply {
         Reply((answer.0 as u32 as u64) << 32 | value as u64)
     }
+    /// What a call that can wait answers. With `is_called` its program has to do something before the call returns: run a signal
+    /// handler, stop or leave. That means nothing when the call is not over.
+    #[inline(always)]
+    pub fn of(result: Result<u32, Stop>, is_called: bool) -> Reply {
+        let word = if is_called {
+            answer::CALLED
+        } else {
+            answer::DONE
+        };
+        match result {
+            Ok(value) => Reply::with(Answer(word), value),
+            Err(Stop::NotYet(seen)) => Reply::with(Answer(answer::NOT_YET), seen.0),
+            Err(Stop::FromDisk(seen)) => Reply::with(Answer(answer::FROM_DISK), seen.0),
+            Err(Stop::Refused(refusal)) => Reply::with(refusal.into(), word as u32),
+        }
+    }
+    /// The answer and the number that comes with it, for a call that says more than that.
+    #[inline(always)]
+    pub const fn words(self) -> (Answer, u32) {
+        (Answer((self.0 >> 32) as i32), self.0 as u32)
+    }
+    /// Whether the program has to do something before a call returns that is over now.
+    #[inline(always)]
+    pub const fn is_called(self) -> bool {
+        let answer = (self.0 >> 32) as i32;
+        let is_errno = answer < 0 && answer > answer::NOT_YET;
+        answer == answer::CALLED || is_errno && self.0 as u32 == answer::CALLED as u32
+    }
     /// As whoever made the call takes it.
     #[inline(always)]
     pub const fn result(self) -> Result<u32, StopOf<Failure>> {
@@ -262,21 +290,10 @@ impl Reply {
         }
     }
 }
-impl From<Result<u32, Stop>> for Reply {
-    #[inline(always)]
-    fn from(result: Result<u32, Stop>) -> Reply {
-        match result {
-            Ok(count) => Reply::with(Answer::DONE, count),
-            Err(Stop::NotYet(seen)) => Reply::with(Answer(answer::NOT_YET), seen.0),
-            Err(Stop::FromDisk(seen)) => Reply::with(Answer(answer::FROM_DISK), seen.0),
-            Err(Stop::Refused(refusal)) => Reply::with(refusal.into(), 0),
-        }
-    }
-}
 impl From<Result<u32, Refusal>> for Reply {
     #[inline(always)]
     fn from(result: Result<u32, Refusal>) -> Reply {
-        result.map_err(Stop::Refused).into()
+        Reply::of(result.map_err(Stop::Refused), false)
     }
 }
 

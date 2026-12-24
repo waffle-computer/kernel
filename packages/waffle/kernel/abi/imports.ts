@@ -29,6 +29,7 @@ import { LEAVE } from "./trap.ts"
 import {
   Access,
   accessOfRights,
+  Clock,
   EFAULT,
   EINTR,
   EINVAL,
@@ -45,6 +46,7 @@ import {
   SetTime,
   SignalMode,
   Signal,
+  TIMER_ABSTIME,
   WaitOption,
   WANT_END,
   writeByteString,
@@ -61,11 +63,6 @@ const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24
 const KERNEL_CWD = 1
 const NO_DISPATCH = 0x100
-enum Clock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-}
-const TIMER_ABSTIME = 1
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
 enum Sub {
