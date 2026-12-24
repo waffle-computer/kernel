@@ -88,6 +88,23 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   waited: ["wait for a word until it is late"],
   leave_wait: ["wait for a word, and leave"],
   wake_at: ["wake two of three threads"],
+  send_job: ["give a process to another Worker"],
+  next_job: ["take a process"],
+  finish_job: ["finish a job"],
+  add_program: ["learn a program"],
+  reserve: ["reserve blocks"],
+  release_blocks: ["give blocks back"],
+  prepare_exec: ["begin a program"],
+  replace: ["begin a program in one of two threads"],
+  spawn_thread: ["another thread"],
+  hold_threads: ["hold the other threads"],
+  release_threads: ["let the other threads go on"],
+  forget_child: ["forget a child"],
+  add_memory: ["a memory that this Worker has made"],
+  release_memory: ["give a memory back"],
+  take_memory: ["take a free memory"],
+  learn_memory: ["learn a memory"],
+  pass_memory: ["lend a memory to a child"],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -112,6 +129,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  runs: "what `/proc` tells about a process, whose sequence word is odd until the next change when this one is cut short",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

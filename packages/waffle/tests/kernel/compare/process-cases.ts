@@ -36,7 +36,7 @@ function goesOn(p: Program): void {
   const { kernel } = p
   const slot = thread(p)
   const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  kernel.replace(slot, job)
+  kernel.replace(slot, job, { path: "/bin/next", args: new Uint8Array(3), name: "next" })
   kernel.end(slot, 0)
 }
 const forked = (p: Program): unknown => {

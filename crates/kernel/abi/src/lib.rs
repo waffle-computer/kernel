@@ -229,6 +229,13 @@ impl Small for layout::WaitResult {
         self as u32
     }
 }
+/// 0 for nothing, and one more than the value otherwise.
+impl<T: Small> Small for Option<T> {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.map_or(0, |value| value.small().wrapping_add(1))
+    }
+}
 impl Small for bool {
     #[inline(always)]
     fn small(self) -> u32 {

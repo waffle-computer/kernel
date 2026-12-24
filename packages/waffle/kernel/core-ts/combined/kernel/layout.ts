@@ -222,6 +222,8 @@ export enum P {
   Fds = 80,
   WORDS = Fds + MAX_FDS,
 }
+/** What a process may not give to new files, until it says otherwise. */
+export const FIRST_UMASK = 0o22
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
 /** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */

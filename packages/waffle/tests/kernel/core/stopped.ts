@@ -153,6 +153,9 @@ const FIRST_MAPPED = 7 * 4096
 /** The first one behind a page of such pages. */
 const SECOND_MAPPED = (7 + 1024) * 4096
 
+/** The program that comes next, and the job to start it. */
+const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
+const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 /** The thread or the process that a case has made. */
 const LAST: { at: number; pid: number } = { at: NONE, pid: 0 }
 function aChild(h: Hand): void {
@@ -688,6 +691,89 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wakeAt(h, WORD, 2),
     wakes: true,
   },
+  "give a process to another Worker": {
+    prepare: aChild,
+    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    wakes: true,
+  },
+  "take a process": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.begin()
+      h.world.kernel.giveJob(LAST.at, WORKER, START)
+    },
+    call: (h) => h.world.kernel.nextJob(),
+  },
+  "finish a job": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      aChild(h)
+      const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
+      kernel.giveJob(LAST.at, WORKER, { ...START, block, bytes })
+    },
+    call: (h) => h.world.kernel.finishJob(LAST.at),
+  },
+  "learn a program": { call: (h) => h.world.kernel.addModule(77, Job.Exec) },
+  "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
+  "give blocks back": {
+    prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),
+    call: (h) => h.world.kernel.releaseBlocks(0, 3 * BLOCK_BYTES),
+  },
+  "begin a program": {
+    prepare: (h) => {
+      for (const fd of [h.open("/etc"), h.open("/open/a")]) closeAtExec(h, fd)
+      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    },
+    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+  },
+  "begin a program in one of two threads": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+    },
+    call: (h) => h.world.kernel.replace(LAST.at, START, NEXT),
+    wakes: true,
+  },
+  "another thread": { call: (h) => h.world.kernel.spawnThread(h.task.slot, 0, 0) },
+  "hold the other threads": {
+    prepare: (h) => void thread(h, true),
+    call: (h) => h.world.kernel.holdThreads(h.task.slot),
+  },
+  "let the other threads go on": {
+    prepare: (h) => {
+      thread(h, true)
+      h.world.kernel.holdThreads(h.task.slot)
+    },
+    call: (h) => h.world.kernel.releaseThreads(h.task.slot),
+    wakes: true,
+  },
+  "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
+  "a memory that this Worker has made": {
+    call: (h) => h.world.kernel.addMemory(h.task.slot, 100),
+  },
+  "give a memory back": {
+    prepare: (h) => void h.world.kernel.addMemory(h.task.slot, 100),
+    call: (h) => h.world.kernel.releaseMemory(h.task.slot),
+  },
+  "take a free memory": {
+    prepare: (h) => {
+      h.world.kernel.addMemory(h.task.slot, 100)
+      h.world.kernel.releaseMemory(h.task.slot)
+    },
+    call: (h) => h.world.kernel.takeMemory(h.task.slot, 0),
+  },
+  "learn a memory": {
+    prepare: ({ task, world: { at, kernel, tasks } }) => {
+      newWorker(kernel.memory, at, OTHER, tasks).kernel.addMemory(task.slot, 100)
+    },
+    call: (h) => h.world.kernel.learnMemory(0),
+  },
+  "lend a memory to a child": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.addMemory(h.task.slot, 100)
+    },
+    call: (h) => h.world.kernel.passMemory(h.task.slot, LAST.at),
+  },
   setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
   setsid: {
     prepare: aChild,
@@ -722,8 +808,7 @@ function goesOn(h: Hand, task: Task): void {
   const { kernel } = h.world
   let left: number = NONE
   going(h, () => (left = thread(h, true)), task)
-  const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  kernel.replace(left, job)
+  kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
 const ends: Readonly<Record<string, End>> = {

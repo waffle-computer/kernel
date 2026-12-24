@@ -1,12 +1,12 @@
 //! Free rows. Nobody looks at what is in one, but for the word that says that it is free. So whoever takes one writes down only
 //! that word: an undo makes the row free again, and what was filled in doesn't matter then.
-use crate::abi::layout::{FileKind, ProcessState};
+use crate::abi::layout::{FileKind, MemoryState, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, PipeId, Slot, WatchId};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId, Slot, WatchId};
 use crate::lock::{Locked, Quiet};
 use crate::tables::files::{File, Pipe};
-use crate::tables::processes::Process;
+use crate::tables::processes::{Memory, Process};
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
 use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Named, OrZero, Unnoted, Word, sealed};
@@ -35,6 +35,7 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    MemoryId: Memory;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
@@ -57,6 +58,13 @@ impl HasState for PipeId {
     #[inline(always)]
     fn is_free(self) -> bool {
         !self.row().is_used().get()
+    }
+}
+impl HasState for MemoryId {
+    /// Nobody has made a memory with this number yet.
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().state().is(MemoryState::None)
     }
 }
 
@@ -89,6 +97,13 @@ impl Fresh<PipeId> {
     #[inline(always)]
     pub fn clear(self, _: Quiet) {
         self.0.row().all_but_used().clear();
+    }
+}
+impl Fresh<MemoryId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_state().clear();
     }
 }
 impl Fresh<Slot> {

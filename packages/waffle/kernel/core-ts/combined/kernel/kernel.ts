@@ -26,6 +26,7 @@ import {
   FILE_ACCESS,
   FILE_BASE,
   FIRST_PID,
+  FIRST_UMASK,
   FILE_FLAGS,
   FILE_PATH_ONLY,
   FileKind,
@@ -80,6 +81,8 @@ import {
   WOULD_BLOCK,
 } from "./layout.ts"
 import type { KernelLayout } from "./memory.ts"
+import { JobFor } from "../../../core/shared-numbers.ts"
+import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
 const WORD_BITS = 32
@@ -210,6 +213,31 @@ export interface JobRequest {
   readonly from: number
 }
 
+/** The calls that the Rust module makes in place of the methods here with the same names. `undefined` leaves one to TypeScript. */
+interface InRust {
+  fork(caller: number): number | undefined
+  /** Whether the process goes on with another program that nobody is there to start. */
+  end(slot: number, status: number): boolean | undefined
+  forgetChild(slot: number): true
+  spawnThread(caller: number, module: number, argument: number): number
+  holdThreads(caller: number): boolean
+  releaseThreads(caller: number): true
+  sendJob(slot: number, to: number, job: JobRequest): boolean
+  nextJob(mayQueue: boolean): number
+  finishJob(slot: number): true
+  addProgram(module: number, kind: Job): true
+  reserve(slot: number, bytes: number): number
+  releaseBlocks(first: number, bytes: number): true
+  prepareExec(slot: number): true | undefined
+  replace(caller: number, only: number, job: JobRequest, runs: Runs): true
+  runs(slot: number, runs: Runs): true
+  releaseMemory(slot: number): true
+  takeMemory(slot: number, preferred: number): number
+  addMemory(slot: number, maximum: number): number
+  learnMemory(memory: number): true
+  passMemory(from: number, to: number): true
+}
+
 type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unknown?, unknown?]
 
 /** A bell and the Worker that sleeps on it. */
@@ -246,7 +274,7 @@ export class Kernel {
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
   /** The core in Rust: it makes these changes, or answers `undefined` or false when TypeScript has to. */
-  core: { fork(caller: number): number | undefined; end(slot: number, status: number): boolean } | undefined
+  core: InRust | undefined
   /** Gives the leader of a session this terminal, or says why not. The lock is held. */
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -771,7 +799,7 @@ export class Kernel {
 
   /** Reserves blocks for a job of `slot`. They return with the job, or with the process. */
   reserve(slot: number, bytes: number): number {
-    return this.change(this, this.reserveLocked, slot, bytes)
+    return this.core?.reserve(slot, bytes) ?? this.change(this, this.reserveLocked, slot, bytes)
   }
   private reserveLocked(slot: number, bytes: number): number {
     // Of what is kept for the page, the first program that it starts may have some.
@@ -781,7 +809,7 @@ export class Kernel {
   }
 
   releaseBlocks(first: number, bytes: number): void {
-    this.change(this, this.releaseBlocksLocked, first, bytes)
+    if (!this.core?.releaseBlocks(first, bytes)) this.change(this, this.releaseBlocksLocked, first, bytes)
   }
   private releaseBlocksLocked(first: number, bytes: number): void {
     this.free(first, Math.ceil(bytes / BLOCK_BYTES))
@@ -861,7 +889,7 @@ export class Kernel {
     words[row + P.Group] = group || pid
     words[row + P.Session] = pid
     words[row + P.Worker] = NONE
-    words[row + P.Umask] = 0o22
+    words[row + P.Umask] = FIRST_UMASK
     words[row + P.Home] = slot
     words[row + P.Thread] = MAIN_THREAD
     this.set(row + P.State, state)
@@ -1003,7 +1031,7 @@ export class Kernel {
    * that has nothing to do takes it, or one that the page starts.
    */
   dispatchJob(slot: number, job: JobRequest, queue: boolean): boolean {
-    return this.change(this, this.dispatchJobLocked, slot, job, queue)
+    return this.core?.sendJob(slot, queue ? JobFor.ANYBODY : JobFor.IDLE, job) ?? this.change(this, this.dispatchJobLocked, slot, job, queue)
   }
   private dispatchJobLocked(slot: number, job: JobRequest, queue: boolean): boolean {
     if (!queue && this.idleWorker(job.module, job.kind) === NONE) return false
@@ -1089,7 +1117,7 @@ export class Kernel {
 
   /** Moves a process to one certain Worker, which takes it when it can. */
   giveJob(slot: number, worker: number, job: JobRequest): void {
-    this.change(this, this.giveJobLocked, slot, worker, job)
+    if (!this.core?.sendJob(slot, worker, job)) this.change(this, this.giveJobLocked, slot, worker, job)
   }
   private giveJobLocked(slot: number, worker: number, job: JobRequest): void {
     this.setJob(slot, job)
@@ -1107,6 +1135,9 @@ export class Kernel {
    * Worker busy in the same step. Otherwise it could be given another one that it finds only after the first has ended.
    */
   nextJob(mayQueue = true): number {
+    return this.core?.nextJob(mayQueue) ?? this.findNextJob(mayQueue)
+  }
+  private findNextJob(mayQueue: boolean): number {
     // Without the lock first, because this is asked often and seldom true.
     if (this.givenJob() === NONE && !(mayQueue && this.queuedJob() !== NONE)) return NONE
     return this.change(this, this.nextJobLocked, mayQueue)
@@ -1219,7 +1250,7 @@ export class Kernel {
 
   /** This Worker can take jobs of that kind for the module. */
   addModule(module: number, kind: Job): void {
-    this.change(this, this.addModuleLocked, module, knownAt(this.worker, module, kind))
+    if (!this.core?.addProgram(module, kind)) this.change(this, this.addModuleLocked, module, knownAt(this.worker, module, kind))
   }
   private addModuleLocked(module: number, at: number): void {
     this.set(at, this.words[at]! | (1 << (module % WORD_BITS)))
@@ -1242,9 +1273,7 @@ export class Kernel {
 
   /** The job's data has been copied out. */
   finishJob(slot: number): void {
-    const { words } = this
-    const row = PROC_BASE + slot * P.WORDS
-    this.change(this, this.finishJobLocked, row)
+    if (!this.core?.finishJob(slot)) this.change(this, this.finishJobLocked, rowOf(slot))
   }
   private finishJobLocked(row: number): void {
     const { words } = this
@@ -1254,7 +1283,7 @@ export class Kernel {
 
   /** Drops close-on-exec descriptors and caught signals, as a successful exec does. */
   prepareExec(slot: number): void {
-    this.change(this, this.beginExecLocked, slot)
+    if (!this.core?.prepareExec(slot)) this.change(this, this.beginExecLocked, slot)
   }
   private beginExecLocked(slot: number): void {
     this.prepareExecLocked(slot)
@@ -1304,7 +1333,7 @@ export class Kernel {
   }
   /** Its parent will never ask for it. */
   forgetChild(slot: number): void {
-    this.change(this, this.forgetChildLocked, slot)
+    if (!this.core?.forgetChild(slot)) this.change(this, this.forgetChildLocked, slot)
   }
   private forgetChildLocked(slot: number): void {
     this.set(PROC_BASE + slot * P.WORDS + P.Parent, NONE)
@@ -1313,7 +1342,9 @@ export class Kernel {
   /** The program of `slot` is over. With `THREAD_OVER` only a thread is, or else its whole process. */
   end(slot: number, status: number): void {
     if (slot < 0) throw new RangeError(`no process ${slot}`)
-    if (!this.core?.end(slot, status)) this.change(this, this.leaveLocked, slot, status)
+    const isUnplaced = this.core?.end(slot, status)
+    if (isUnplaced === undefined) this.change(this, this.leaveLocked, slot, status)
+    if (isUnplaced) this.demandWorker()
   }
 
   private endLocked(slot: number, status: number): void {
@@ -1779,7 +1810,7 @@ export class Kernel {
 
   /** Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. */
   spawnThread(caller: number, module: number, argument: number): number {
-    return this.change(this, this.spawnThreadLocked, caller, module, argument)
+    return this.core?.spawnThread(caller, module, argument) ?? this.change(this, this.spawnThreadLocked, caller, module, argument)
   }
   private spawnThreadLocked(caller: number, module: number, argument: number): number {
     const { words } = this
@@ -1940,12 +1971,12 @@ export class Kernel {
   }
   /**
    * The process of `caller` goes on with another program as soon as all of its threads have left this one, in `worker` or in
-   * any that can start it. `name` writes down for `/proc` which one that is, unless it ends or another thread was first.
+   * any that can start it. `/proc` tells which one that is, unless it ends or another thread was first.
    */
-  replace(caller: number, job: JobRequest, worker = NONE, name?: () => void): void {
-    this.change(this, this.replaceLocked, caller, job, worker, name)
+  replace(caller: number, job: JobRequest, runs: Runs, worker = NONE): void {
+    if (!this.core?.replace(caller, worker, job, runs)) this.change(this, this.replaceLocked, caller, job, runs, worker)
   }
-  private replaceLocked(caller: number, job: JobRequest, worker: number, name?: () => void): void {
+  private replaceLocked(caller: number, job: JobRequest, runs: Runs, worker: number): void {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
@@ -1959,8 +1990,12 @@ export class Kernel {
     this.set(row + P.AfterMask, words[own + P.Blocked]!)
     // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
     this.set(row + P.Shared, words[row + P.Shared]! | words[own + P.Pending]!)
-    name?.()
+    this.commands.runs(home, runs)
     this.dismiss(home, 0, LEAVING)
+  }
+  /** The process of `slot` runs that from now on, as `/proc` tells it. */
+  runs(slot: number, runs: Runs): void {
+    if (!this.core?.runs(slot, runs)) this.commands.runs(this.proc(slot, P.Home), runs)
   }
   /** How the process of `slot` ends, for a thread that was told to leave. */
   exitOf(slot: number): number {
@@ -2125,7 +2160,7 @@ export class Kernel {
   }
   /** Keeps all other threads of the process where they are. False when another one already does that. */
   holdThreads(caller: number): boolean {
-    return this.change(this, this.holdThreadsLocked, caller)
+    return this.core?.holdThreads(caller) ?? this.change(this, this.holdThreadsLocked, caller)
   }
   private holdThreadsLocked(caller: number): boolean {
     const { words } = this
@@ -2148,7 +2183,7 @@ export class Kernel {
   }
   /** Lets the other threads go on, when it was `caller` who held them. */
   releaseThreads(caller: number): void {
-    this.change(this, this.releaseThreadsLocked, caller)
+    if (!this.core?.releaseThreads(caller)) this.change(this, this.releaseThreadsLocked, caller)
   }
   private releaseThreadsLocked(caller: number): void {
     const home = this.words[rowOf(caller) + P.Home]!
@@ -2186,17 +2221,18 @@ export class Kernel {
   }
   /** The process of `slot` no longer runs a program in its memory. */
   releaseMemory(slot: number): void {
-    this.change(this, this.releaseMemoryLocked, slot)
+    if (!this.core?.releaseMemory(slot)) this.change(this, this.releaseMemoryLocked, slot)
   }
   private releaseMemoryLocked(slot: number): void {
     this.freeMemoryOf(this.words[rowOf(slot) + P.Home]!)
   }
-  /** A free memory that this Worker has, if possible one that it `prefers`. NONE when there is none. What was in it is still there. */
-  takeMemory(slot: number, prefers: (memory: number) => boolean): number {
-    return this.change(this, this.takeMemoryLocked, slot, prefers)
+  /** A free memory that this Worker has, if possible one with its bit in `preferred`. NONE when there is none. What was in it is still there. */
+  takeMemory(slot: number, preferred: number): number {
+    return this.core?.takeMemory(slot, preferred) ?? this.change(this, this.takeMemoryLocked, slot, preferred)
   }
-  private takeMemoryLocked(slot: number, prefers: (memory: number) => boolean): number {
+  private takeMemoryLocked(slot: number, preferred: number): number {
     const { words } = this
+    const prefers = (memory: number): boolean => (preferred & (1 << memory)) !== 0
     let found = NONE
     for (let memory = 0; memory < MAX_MEMORIES; memory++) {
       const row = MEMORY_BASE + memory * M.WORDS
@@ -2211,7 +2247,7 @@ export class Kernel {
   }
   /** A number for a memory that this Worker has made for the process `slot`, or for later with NONE. NONE when there are too many. */
   addMemory(slot: number, maximum: number): number {
-    return this.change(this, this.addMemoryLocked, slot, maximum)
+    return this.core?.addMemory(slot, maximum) ?? this.change(this, this.addMemoryLocked, slot, maximum)
   }
   private addMemoryLocked(slot: number, maximum: number): number {
     const { words } = this
@@ -2229,7 +2265,7 @@ export class Kernel {
   }
   /** This Worker has received that memory. */
   learnMemory(memory: number): void {
-    this.change(this, this.learnMemoryLocked, memory)
+    if (!this.core?.learnMemory(memory)) this.change(this, this.learnMemoryLocked, memory)
   }
   private learnMemoryLocked(memory: number): void {
     this.mark(MEMORY_BASE + memory * M.WORDS + M.Known, this.worker, true)
@@ -2237,7 +2273,7 @@ export class Kernel {
   /** A child borrows the memory of its parent, which gets another one when it goes on. */
   passMemory(from: number, to: number): void {
     if (this.proc(from, P.Memory) === 0) return
-    this.change(this, this.passMemoryLocked, from, to)
+    if (!this.core?.passMemory(from, to)) this.change(this, this.passMemoryLocked, from, to)
   }
   private passMemoryLocked(from: number, to: number): void {
     this.set(rowOf(to) + P.Memory, this.words[rowOf(from) + P.Memory]!)
