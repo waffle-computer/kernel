@@ -239,6 +239,17 @@ const cases: Cases = {
     const isLimit = (what: string, resource: number, limits: readonly bigint[]): void =>
       f.equal(`the limit ${what}`, String(limitsOf(h, resource)), limits.join())
     isLimit("before anybody sets one", CORE, [INFINITE, INFINITE])
+    const endsOne = (child: Task): void => {
+      kernel.end(child.slot, 0)
+      f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    }
+    const first = childOf(h, task)
+    as(h, first, () => f.equal("a child sets one", setLimits(h, CORE, [7n, 8n]), 0))
+    endsOne(first)
+    const heir = childOf(h, task)
+    f.equal("the row of a child after it", heir.slot, first.slot)
+    as(h, heir, () => isLimit("of a child after it", CORE, [INFINITE, INFINITE]))
+    endsOne(heir)
     as(h, second, () => f.equal("a thread sets one", setLimits(h, CORE, [1n, 1n << 40n]), 0))
     isLimit("that the thread has set", CORE, [1n, 1n << 40n])
     isLimit("of something else", MEMORY, [INFINITE, INFINITE])
@@ -251,8 +262,7 @@ const cases: Cases = {
     })
     isLimit("that the parent still has", CORE, [1n, 1n << 40n])
     isLimit("that only the child has set", MEMORY, [INFINITE, INFINITE])
-    kernel.end(child.slot, 0)
-    f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    endsOne(child)
     const next = childOf(h, task)
     f.equal("the row of the next child", next.slot, child.slot)
     as(h, next, () => {
