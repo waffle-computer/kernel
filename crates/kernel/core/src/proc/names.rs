@@ -153,9 +153,18 @@ pub fn may_open(quiet: Quiet, uid: Uid, file: ProcId, flags: i32) -> Result<(), 
         Err(Errno::EACCES)
     }
 }
-/// Whether this user may go through this directory.
+/// Whether this user may go through this directory. As on Linux not even root goes through that of a process which is gone, or
+/// through that of its threads, and everybody through any other of these.
 #[inline(always)]
 pub fn may_search(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<(), Errno> {
+    let subject = Subject::of(directory).ok_or(Errno::ENOENT)?;
+    if let About::Entry(ProcEntry::Process | ProcEntry::Tasks) = subject.about {
+        return if subject.is_there(quiet) {
+            Ok(())
+        } else {
+            Err(Errno::ESRCH)
+        };
+    }
     if may(quiet, uid, directory, may::SEARCH) {
         Ok(())
     } else {

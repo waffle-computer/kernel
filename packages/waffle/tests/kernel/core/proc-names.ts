@@ -222,6 +222,8 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     errnoOf(want) === Errno.ACCES,
   "the size of a pipe": ({ name, paths = [] }, { got }) =>
     name === "path_truncate" && IS_OPEN_FILE.test(paths[0]!) && errnoOf(got) === Errno.INVAL,
+  "through the directory of a process that is gone": (_attempt, { got, want }) =>
+    errnoOf(got) === Errno.SRCH && [0, Errno.NOENT, Errno.ACCES].includes(errnoOf(want)),
   // As for a file of `/proc`. Here nobody can do that, and Linux lets the owner.
   "the mode of a pipe": ({ name, paths = [] }, { got, want }) =>
     name === "path_filestat_set_mode" &&
