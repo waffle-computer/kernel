@@ -46,11 +46,18 @@ primitives programs need.
     form has two builds: a page loads the companion build lazily, the first time a prepared program
     forks, and only build tools and tests load the build that prepares programs. The runtime rewrites
     unprepared programs in TypeScript;
+  - the kernel's core in `crates/kernel` (ADR 014): what works on the shared tables under the lock.
+    It compiles to wasm32-unknown-unknown without `std`, allocation or dependencies. The page, the
+    Workers and the disk stay TypeScript. `crates/kernel/pauses` is a host tool for its tests only.
+    Nothing of it enters the npm package or a consumer's install while TypeScript is the default;
+  - the build tool in `lab/programs/fork-modules` that splits the module with a program's `fork`
+    copies into the usual ones and the rest. It uses `crates/wafflify`, runs only where programs are
+    built, and never enters browser bundles, the npm package or a consumer's install;
   - the Linux host tool in `tools/rust-sdk/cargo-waffle/` (ADR 012) for Cargo dispatch and
     per-link Clang verification, excluded from runtime builds and package installation;
   - in every case, native OS code never enters browser bundles. Keep Bun APIs, JSON errors, public
     handles and engine policy in Bun. The Rust exceptions and source-install toolchain are recorded
-    in ADR 007, ADR 009 and ADR 012. Do not check in compiled JavaScript, `dist/`, binaries,
+    in ADR 007, ADR 009, ADR 012 and ADR 014. Do not check in compiled JavaScript, `dist/`, binaries,
     screenshots or test evidence: consumers clone this repository.
 - Preserve pay-for-use loading: do not load the process implementation before the
   first spawn. Review the runtime artifact size deltas in the CI job summary

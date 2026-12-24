@@ -6,7 +6,7 @@ import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})
-const { filesystem, mounts, programs, sharedMemory } = runtime
+const { filesystem, mounts, sharedMemory } = runtime
 afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
@@ -20,7 +20,6 @@ const later: Record<string, () => unknown> = {
   "filesystem.root": () => filesystem.root("/"),
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
-  "programs.status": () => programs.status(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
@@ -36,7 +35,10 @@ test("an option that would do nothing is refused at once", async () => {
   expect(() => runtime.spawn("/bin/x", [], { terminal: true })).toThrow(NotBuiltYet)
   // A page has one runtime at a time.
   await runtime.dispose()
-  const refused: readonly RuntimeOptions[] = [{ workers: { media: "/media.js" } }, { programs: {} }]
+  const refused: readonly RuntimeOptions[] = [
+    { workers: { media: "/media.js" } },
+    { memoryGroups: {} },
+  ]
   for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
 })
 test("there is no runtime without a page yet", async () => {

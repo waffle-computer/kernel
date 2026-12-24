@@ -23,13 +23,19 @@ export function closeSequences(all: Int32Array, at: Layout, count: number): void
   }
 }
 
-/** Put back `count` words, newest first. Sequence words move on instead, so no reader takes what it saw for whole. */
+/**
+ * Put back `count` words, newest first. Readers are let in last: one that comes before a name is back would remember the
+ * wrong one for good. Their sequence words move on instead of going back, so no reader takes what it saw for whole.
+ */
 export function undoAll(all: Int32Array, at: Layout, count: number): void {
   const log = at.base + at.undo
   for (let i = count - 1; i >= 0; i--) {
     const address = all[log + i * 2]!
-    const old = all[log + i * 2 + 1]!
-    store(all, address, isSequenceWord(at, address) ? old + 2 : old)
+    if (!isSequenceWord(at, address)) store(all, address, all[log + i * 2 + 1]!)
+  }
+  for (let i = 0; i < count; i++) {
+    const address = all[log + i * 2]!
+    if (isSequenceWord(at, address)) store(all, address, all[log + i * 2 + 1]! + 2)
   }
 }
 

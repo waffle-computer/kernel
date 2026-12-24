@@ -43,18 +43,16 @@ export const startWith =
     get: () => Promise<{ readonly startMachine: StartMachine }>,
     startLimit?: StartLimit,
   ): StartMachine =>
-  async (options, onError, life) => {
+  async (options, onError, life, supplies) => {
     const { startMachine } = await loading((load) => load(get, import.meta.url), {
       signal: life.signal,
       startLimit,
     })
-    return startMachine(options, onError, life)
+    return startMachine(options, onError, life, supplies)
   }
 const startInPage = startWith(() => import("../own/machine.ts"))
-const startLater: StartMachine = (options, onError, life) =>
-  "document" in globalThis
-    ? startInPage(options, onError, life)
-    : startOnHost(options, onError, life)
+const startLater: StartMachine = (...given) =>
+  "document" in globalThis ? startInPage(...given) : startOnHost(...given)
 
 /**
  * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time, and a wrong

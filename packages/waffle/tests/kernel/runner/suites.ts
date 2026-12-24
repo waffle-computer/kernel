@@ -1,6 +1,7 @@
 /** All suites. A new one needs a line here and a file in `../suites/`, or in `../../page/` beside the tests of its subject. */
 import abuse from "../suites/abuse.ts"
 import cPrograms from "../suites/c-programs.ts"
+import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
@@ -13,6 +14,7 @@ import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
+import pageStore from "../../page/store/suite.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
@@ -37,11 +39,13 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   takeover,
   kills,
   crash,
+  "page-store": pageStore,
   abuse,
   hostile,
   faults,
   forks,
   contract,
+  compare,
   "page-calls": pageCalls,
   "page-life": pageLife,
   speed,

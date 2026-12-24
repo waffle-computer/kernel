@@ -1,4 +1,5 @@
 /** What a page and its disk Worker tell each other. */
+import type { ErrnoCode } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
 import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
@@ -41,11 +42,11 @@ export interface GoAhead {
 }
 
 /** Why there is no volume, or why it is gone. An error's class would not arrive. */
-export interface DiskTrouble {
-  readonly code: VfsErrorCode
-  readonly message: string
-  readonly detail?: StorageErrorDetail | undefined
-}
+/** `errno`: the disk failed, and there is nothing more to say of it. */
+export type DiskTrouble = { readonly message: string } & (
+  | { readonly code: VfsErrorCode; readonly detail?: StorageErrorDetail | undefined }
+  | { readonly errno: ErrnoCode }
+)
 export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail) => void
 
 /** To the page. */

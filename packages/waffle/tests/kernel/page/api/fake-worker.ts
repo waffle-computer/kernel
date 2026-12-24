@@ -3,8 +3,10 @@ import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
+import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import type { Machine } from "../../../../kernel/page/api/page.ts"
+import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -29,6 +31,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
+import { startLater } from "./start-later.ts"
 
 const WORKER = 1
 const SIZES = { pages: 512, processes: 64 }
@@ -37,6 +40,7 @@ const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const RUNNABLE = 0o755
 const MOST_SCRIPTS = 5
 const SCRIPT_LINE = 256
+const NEVER = new AbortController().signal
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
@@ -61,6 +65,8 @@ class Killed extends Error {}
 class FakeWorker {
   private isOver = false
   readonly started: string[] = []
+  /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
+  bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private constructor(
     private readonly kernel: Kernel,
     private readonly files: Files,
@@ -92,24 +98,33 @@ class FakeWorker {
     const { block, bytes } = kernel.takeJob(slot)
     const { cwd, request } = unpackStart(kernel.data(block, bytes).slice())
     kernel.finishJob(slot)
-    const found = this.find(cwd, request)
-    if (typeof found === "number") return kernel.end(slot, notStarted(-found))
-    hasBegun(kernel, slot)
-    const program = this.programOf(slot, found, linesOf(request.environ))
-    const path = found[0]!
-    this.started.push(path)
-    await this.play(slot, () => this.programs[path]!(program))
+    await this.play(slot, async () => {
+      const found = await this.find(slot, cwd, request)
+      if (typeof found === "number") return notStarted(-found)
+      hasBegun(kernel, slot)
+      const program = this.programOf(slot, found, linesOf(request.environ))
+      const path = found[0]!
+      kernel.commands.runs(slot, path, encoder.encode(`${found.join("\0")}\0`))
+      this.started.push(path)
+      return exited(await this.programs[path]!(program))
+    })
   }
   private headOf(path: string): Uint8Array {
     const { files } = this
     const head = new Uint8Array(SCRIPT_LINE)
+    // Whoever may run a file need not be allowed to read it.
+    files.actFor(0, 0)
     const handle = files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
     const length = files.read(handle, head, 0)
     files.close(handle)
     return head.subarray(0, length)
   }
   /** The arguments of what runs in the end, or why nothing can. */
-  private find(cwd: string, { executable, argv }: ExecRequest): readonly string[] | number {
+  private async find(
+    slot: number,
+    cwd: string,
+    { executable, argv }: ExecRequest,
+  ): Promise<readonly string[] | number> {
     const { files } = this
     files.actFor(USER, USER)
     const stat = newStat()
@@ -118,9 +133,12 @@ class FakeWorker {
     if (stat.type !== FileType.DIR) return -Errno.NOTDIR
     let found = linesOf(argv)
     for (let path = executable, scripts = 0; scripts < MOST_SCRIPTS; scripts++) {
+      files.actFor(USER, USER)
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
       if (!files.mayRun(stat.row)) return -Errno.ACCES
+      const missing = await this.whole(slot, path)
+      if (missing < 0) return missing
       const head = this.headOf(path)
       if (WASM.every((byte, at) => head[at] === byte)) return found
       const names = interpreterOf(head)
@@ -130,10 +148,31 @@ class FakeWorker {
     }
     return -Errno.LOOP
   }
+  /** Brings what is still to come of the file. 0, or why it does not come. */
+  private async whole(slot: number, path: string): Promise<number> {
+    const { files } = this
+    const stat = newStat()
+    for (;;) {
+      this.checkKilled(slot)
+      files.actFor(USER, USER)
+      const errno = files.stat(ROOT_INO, path, true, stat)
+      if (errno < 0 || stat.type !== FileType.FILE || stat.aux === 0) return errno
+      let failed: number | undefined
+      void this.bring(stat.row, stat.source.slice(), NEVER)
+        .catch((error: unknown) => (error instanceof CannotBring ? -error.errno : -Errno.IO))
+        .then((result) => (failed = result))
+      while (failed === undefined) {
+        await Bun.sleep(1)
+        this.checkKilled(slot)
+      }
+      if (failed < 0) return failed
+    }
+  }
+  /** `behaviour` answers the status word. */
   private async play(slot: number, behaviour: () => Promise<number>): Promise<void> {
     const { kernel } = this
     try {
-      kernel.end(slot, exited(await behaviour()))
+      kernel.end(slot, await behaviour())
     } catch (error) {
       if (!(error instanceof Killed)) throw error
       if (!this.isOver) kernel.end(slot, signaled(kernel.proc(slot, P.Kill)))
@@ -205,41 +244,50 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 export interface Made {
   readonly runtime: Runtime
   readonly files: Files
+  /** What the Workers would know about programs. */
+  readonly image: SystemImage
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
 }
-/** `beside` is there before the page makes its first call. */
+/** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
   programs: Readonly<Record<string, Behaviour>>,
   options: RuntimeOptions = {},
   beside?: (memory: SharedArrayBuffer, at: KernelLayout) => Promise<void>,
+  later: Readonly<Record<string, Behaviour>> = {},
 ): Made {
   const at = kernelLayout(SIZES)
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
+  const files = new PageFiles(memory, at, lastCalls)
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
-  files.lock.mayPark = kernel.mutex.mayPark = false
+  kernel.mutex.mayPark = false
   const own = new Kernel(memory, at, WORKER)
   // The file of a program is open while it runs, and its end closes it.
   const ownFiles = new Files(memory, at, WORKER + 1)
   own.handles = ownFiles
-  const worker = FakeWorker.start(own, ownFiles, programs)
-  const runtime = createRuntime(options, async () => {
-    await beside?.(memory, at)
-    return {
-      kernel,
-      files,
-      image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
-      watches: () => addedTo(kernel).watches,
-      stop: () => {
-        worker.stop()
-        return Promise.resolve(true)
-      },
-    }
-  })
-  return { runtime, files, started: worker.started }
+  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
+  const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
+    files.patient(() => files.fillContents(ino, source, bytes)),
+  )
+  const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
+  worker.bring = bring
+  const machine: Machine = {
+    kernel,
+    files,
+    image,
+    watches: () => addedTo(kernel).watches,
+    bring,
+    stop: () => {
+      worker.stop()
+      return Promise.resolve(true)
+    },
+  }
+  Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
+  return { runtime, files, image, started: worker.started }
 }

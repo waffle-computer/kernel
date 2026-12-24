@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { Head, Kernel, LOCK_WAITERS } from "../../../core.ts"
+import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { makeRuntime } from "../fake-worker.ts"
@@ -104,6 +105,53 @@ test("a call about a file that was open already is answered too, and asks no mor
   const reading = made.runtime.filesystem.readText("/tmp/x").catch(errnoOf)
   await endsInVain(made)
   expect(await reading).toBe(Errno.ECANCELED)
+})
+/** It has heard of a change, so it looks for more. */
+async function watching({ runtime }: Awaited<ReturnType<typeof runtimeWithLock>>): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<unknown>()
+  runtime.filesystem.watch("/tmp", { onBatch: resolve })
+  await Bun.sleep(LAST_TRY_MS)
+  await runtime.filesystem.writeFile("/tmp/before", "x")
+  await promise
+}
+test("a hook that needs a file is told so too when somebody watches files", async () => {
+  const made = await runtimeWithLock(IMPATIENT)
+  const { runtime, lock } = made
+  await watching(made)
+  const seen: unknown[] = []
+  runtime.onDispose(async () => {
+    seen.push(await runtime.filesystem.writeFile("/tmp/x", "x").catch(errnoOf))
+  })
+  lock.keep()
+  expect(await runtime.dispose().catch(String)).toContain(KEPT)
+  expect(seen).toEqual([Errno.ECANCELED])
+  await Bun.sleep(LAST_TRY_MS)
+  expect(await lock.isAskedFor()).toBe(false)
+})
+test("so is a call behind a watch that is being opened", async () => {
+  const made = await runtimeWithLock(IMPATIENT)
+  const { filesystem } = made.runtime
+  made.lock.keep()
+  const watch = filesystem.watch("/tmp", {})
+  await Bun.sleep(LAST_TRY_MS)
+  const reading = filesystem.readText("/tmp/x").catch(errnoOf)
+  await endsInVain(made)
+  expect(await reading).toBe(Errno.ECANCELED)
+  await watch.closed
+})
+test("so are a program that is being installed and a command that waits for it", async () => {
+  const made = await runtimeWithLock(IMPATIENT)
+  const { runtime, lock } = made
+  lock.keep()
+  const heard: unknown[] = []
+  runtime.registerProgram("/bin/late", {
+    source: () => Promise.reject(new Error("nobody runs it")),
+    onLoad: (state) => heard.push(state.kind === ProgramLoadKind.ERROR && errnoOf(state.error)),
+  })
+  const end = runtime.run("/bin/late").catch(String)
+  await endsInVain(made)
+  expect(await end).toBe(ENDED)
+  expect(heard).toEqual([Errno.ECANCELED])
 })
 test("a start that waits for the lock ends with its runtime, and asks no more for it", async () => {
   const { runtime, lock } = await startWithLock(IMPATIENT, true)

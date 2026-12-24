@@ -13,7 +13,6 @@ import {
   Errno,
   F,
   FD_PREOPEN,
-  type Files,
   type Kernel,
   type Lifecycle,
   NONE,
@@ -27,6 +26,8 @@ import {
   WOULD_BLOCK,
 } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
+import type { PageFiles } from "../page-files.ts"
+import { KernelError } from "./kernel-error.ts"
 import type { Notices } from "./notices.ts"
 
 /** Input, output and errors. The root directory comes after them. */
@@ -34,16 +35,6 @@ const STANDARD = 3
 const EMPTY = new Uint8Array(0)
 /** Whoever has the lock for longer never gives it back. */
 const LOCK_LIMIT_MS = 1_000
-
-export class KernelError extends Error {
-  constructor(
-    readonly errno: number,
-    what: string,
-    cause?: unknown,
-  ) {
-    super(`${what}: errno ${errno}`, { cause })
-  }
-}
 
 export type StartPlan = Omit<StartRequest, "uid" | "gid">
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
@@ -111,7 +102,7 @@ export class PageProcess {
 
   private constructor(
     private readonly kernel: Kernel,
-    private readonly files: Files,
+    private readonly files: PageFiles,
     image: SystemImage,
     private readonly slot: number,
     private readonly notices: Notices,
@@ -125,7 +116,7 @@ export class PageProcess {
 
   static async open(
     kernel: Kernel,
-    files: Files,
+    files: PageFiles,
     image: SystemImage,
     notices: Notices,
     { signal, ending }: ProcessLife,

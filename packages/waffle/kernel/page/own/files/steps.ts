@@ -6,7 +6,6 @@
 import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import {
-  type Files,
   FileType,
   newStat,
   OpenFlag,
@@ -15,7 +14,8 @@ import {
   type StoreStat,
   USER,
 } from "../../../core.ts"
-import { canceled, type LastCalls } from "../last-calls.ts"
+import type { PageFiles } from "../../page-files.ts"
+import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { Rights, ROOT } from "./rights.ts"
 
@@ -76,10 +76,7 @@ export class Steps {
 
   readonly rights: Rights
 
-  constructor(
-    readonly files: Files,
-    readonly lastCalls: LastCalls,
-  ) {
+  constructor(readonly files: PageFiles) {
     this.rights = new Rights(files)
   }
 
@@ -102,13 +99,11 @@ export class Steps {
 
   /** What `work` answers, once it need not wait. Below zero that is an errno of the store. */
   attempt(work: () => number, user = ROOT): Promise<number> {
-    const { files, lastCalls } = this
-    return files.patient(
-      lastCalls.step(() => {
-        files.actFor(user, user)
-        return work()
-      }),
-    )
+    const { files } = this
+    return files.patient(() => {
+      files.actFor(user, user)
+      return work()
+    })
   }
   /** The same, but an errno is thrown. `name` says what it was about. */
   async step(name: string, work: () => number, user = ROOT): Promise<number> {

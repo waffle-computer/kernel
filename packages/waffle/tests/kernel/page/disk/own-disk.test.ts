@@ -8,7 +8,12 @@ import { lossOf, OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
 import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
-import { UnsupportedFormatError, type VfsError } from "../../../../vfs/runtime-error.ts"
+import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
+import {
+  StorageUnavailableError,
+  UnsupportedFormatError,
+  type VfsError,
+} from "../../../../vfs/runtime-error.ts"
 import {
   DiskHold,
   Files,
@@ -27,6 +32,7 @@ const NEVER = 60_000
 const QUIET_MS = 20
 /** Long enough for a test to change something meanwhile. */
 const LIMIT_MS = 1000
+const DEVICE = { errno: PageErrno.EIO, message: "device" } as const
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => undefined,
@@ -48,10 +54,38 @@ test("why a volume can't be had reaches the page as today's errors", () => {
   const codeOf = (error: unknown): string => (seen(error) as VfsError).code
   expect(codeOf(new VolumeError(Trouble.DAMAGED, "torn"))).toBe("CORRUPT_DISK")
   expect(codeOf(new SiteCleared())).toBe("OWNER_LOST")
-  expect(codeOf(new Error("nobody knows"))).toBe("IO_ERROR")
   const detail = { name: "SecurityError", message: "no", file: "/" }
   const refused = new DiskRefusal({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
   expect(seen(refused)).toMatchObject({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
+  expect(seen(refused)).toBeInstanceOf(StorageUnavailableError)
+})
+test.each(["SecurityError", "NotAllowedError"])(
+  "a lock that ends in %s was denied, so there is no storage",
+  (name) => {
+    const error = errorOf(troubleOf(new DOMException("not here", name)))
+    expect(error).toBeInstanceOf(StorageUnavailableError)
+    expect(error).toMatchObject({ code: "STORAGE_UNAVAILABLE" })
+    expect(error.message).toContain(`${name}: not here`)
+  },
+)
+test.each([
+  { name: "NotReadableError", errno: PageErrno.EIO },
+  { name: "AbortError", errno: PageErrno.EIO },
+  { name: "QuotaExceededError", errno: PageErrno.ENOSPC },
+])("$name of the disk is an errno, with the volume and the browser's word", ({ name, errno }) => {
+  const error = errorOf(troubleOf(new DOMException("the disk", name), "work"))
+  expect(error).toBeInstanceOf(VfsErrnoError)
+  expect(error).toMatchObject({ errno })
+  expect(error.message).toStartWith(`volume work: ${name}: the disk`)
+})
+test("an error that has no word for itself in its stack still says what it is", () => {
+  class NotReadable extends Error {
+    override readonly name = "NotReadableError"
+    override readonly stack = "read@worker.js:1:2"
+  }
+  expect(troubleOf(new NotReadable("the disk")).message).toBe(
+    "NotReadableError: the disk\nread@worker.js:1:2",
+  )
 })
 test("a start that fails ends its Worker, whatever was wrong", async () => {
   const failed = async (fail: (worker: QuietWorker) => void): Promise<unknown> => {
@@ -186,11 +220,11 @@ test("a start fails only once others can have the volume", async () => {
   const starting = reasonOf(
     startQuiet(worker, { stuck: { isThere: async () => true, free: () => freed.promise } }),
   ).finally(() => (hasFailed = true))
-  worker.say({ trouble: { code: "IO_ERROR", message: "device" } })
+  worker.say({ trouble: DEVICE })
   await Bun.sleep(QUIET_MS)
   expect([worker.isEnded, hasFailed]).toEqual([true, false])
   freed.resolve()
-  expect(await starting).toMatchObject({ code: "IO_ERROR" })
+  expect(await starting).toMatchObject({ errno: PageErrno.EIO, message: "device" })
 })
 test.each([
   { how: "closes in time", last: FileState.CLOSED, isSaved: true },
@@ -225,7 +259,7 @@ test("a disk that fails at the end is not waited for", async () => {
   const worker = new QuietWorker()
   const disk = await mountedDisk(worker)
   const closing = disk.close(w, NEVER)
-  worker.say({ trouble: { code: "IO_ERROR", message: "device" } })
+  worker.say({ trouble: DEVICE })
   expect(await closing).toBe(false)
 })
 test.each([0, Errno.NOSPC])(
@@ -296,5 +330,5 @@ test("a lost volume says how it was lost", () => {
   expect(lossAt(FileState.BROKEN)).toBe("fault")
   // The Worker ended without a word.
   expect(lossAt(FileState.OPEN)).toBe("fault")
-  expect(lossOf(words(), { code: "IO_ERROR", message: "device" }).message).toBe("device")
+  expect(lossOf(words(), DEVICE).message).toBe("device")
 })

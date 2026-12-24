@@ -1,11 +1,12 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
 import { SystemImage } from "../kernel/late/system-image.ts"
 import type { Machine } from "../kernel/page/api/page.ts"
+import type { LastCalls } from "../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../kernel/page/page-files.ts"
 import { addedTo } from "../kernel/core-install.ts"
 import {
   DISK_OWNER,
   DiskState,
-  Files,
   Head,
   Kernel,
   type KernelLayout,
@@ -16,6 +17,7 @@ import {
   PAGE_OWNER,
   ROOT_INO,
   SharedStore,
+  StoreErrno,
   USER,
 } from "../kernel/core.ts"
 import type { SharedDisk } from "../store/disk/disk.ts"
@@ -89,7 +91,7 @@ class DiskTurns {
 }
 
 /** `maxBytes` is what files in memory may take. With a disk they may take what the computer has. */
-export function memoryMachine(isOnDisk: boolean, maxBytes: number): Machine {
+export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: LastCalls): Machine {
   const most = Math.floor(maxBytes / PAGE)
   const pages = Math.max(FEWEST_PAGES, most + Math.ceil(most / PAGES_PER_MAP))
   const at = kernelLayout({ ...NO_PROGRAMS, pages })
@@ -97,7 +99,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number): Machine {
   const disk = isOnDisk ? diskIn(memory, at) : undefined
   if (!disk) formatFor(memory, at, most)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const files = new PageFiles(memory, at, lastCalls)
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/", USER, USER)
   void disk?.run()
@@ -106,6 +108,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number): Machine {
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
+    bring: () => Promise.resolve(-StoreErrno.IO),
     stop: () => {
       disk?.stop()
       return Promise.resolve(true)

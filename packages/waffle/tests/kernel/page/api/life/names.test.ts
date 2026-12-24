@@ -6,9 +6,11 @@ import { BLOCK } from "../../../../../kernel/abi/calls.ts"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
+import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { type Files, newStat, ROOT_INO, StoreErrno as Errno, Volumes } from "../../../core.ts"
-import { machineOf, rootOf } from "./machine.ts"
+import { machineOf } from "./machine.ts"
 
 const ID = "0123456789abcdef0123456789abcdef"
 const OTHER_ID = "fedcba9876543210fedcba9876543210"
@@ -22,14 +24,15 @@ const HERE: readonly string[] = [".", ".."]
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 
-async function zonesIn(files: Files, zone = TOKYO) {
+async function zonesIn(files: PageFiles, zone = TOKYO) {
   const read: string[] = []
-  const zones = new Zones(zone, async (entry: ZoneEntry) => {
+  const supplies = new Supplies()
+  const zones = new Zones(zone, supplies, async (entry: ZoneEntry) => {
     read.push(entry.id)
     return (await readZoneTzif(entry.id))!
   })
-  await zones.open(rootOf(files))
-  return { zones, read }
+  await zones.open(new AsRoot(files))
+  return { zones, supplies, read }
 }
 function namesIn(files: Files, path: string): string[] {
   const names = files.namesIn(path)
@@ -46,7 +49,7 @@ function statOf(files: Files, path: string) {
 
 test("the machine's name is written once, and again only when it is another one", async () => {
   const { files } = machineOf()
-  const root = rootOf(files)
+  const root = new AsRoot(files)
   await nameMachine(root, ID)
   expect(textOf(await contentsOf(files, MACHINE_ID))).toBe(`${ID}\n`)
   const { stat } = statOf(files, MACHINE_ID)
@@ -59,19 +62,18 @@ test("the machine's name is written once, and again only when it is another one"
 test("a machine's name that is a directory is an error, not a second name", async () => {
   const { files } = machineOf()
   files.makeDirs(MACHINE_ID)
-  const failing = nameMachine(rootOf(files), ID).then(
+  const failing = nameMachine(new AsRoot(files), ID).then(
     () => "named",
     () => "refused",
   )
   expect(await failing).toBe("refused")
 })
 test("what the page writes for itself waits no longer than its runtime's end allows", async () => {
-  const { files } = machineOf()
   const end = new AbortController()
-  const root = new AsRoot(files, new LastCalls(files.w, 0, end.signal))
+  const { files } = machineOf(undefined, new LastCalls(0, end.signal))
   // As when the disk has to bring the directory, and never does.
   files.open = () => BLOCK
-  const naming = nameMachine(root, ID).catch(String)
+  const naming = nameMachine(new AsRoot(files), ID).catch(String)
   await Bun.sleep(WAITS_MS)
   end.abort()
   const late = Bun.sleep(TOO_LATE_MS).then(() => "still waits")
@@ -80,7 +82,7 @@ test("what the page writes for itself waits no longer than its runtime's end all
 
 test("the page's zone is a link, and nothing is loaded before somebody reads a zone", async () => {
   const { files } = machineOf()
-  const { zones, read } = await zonesIn(files)
+  const { zones, supplies, read } = await zonesIn(files)
   expect(linkOf(files)).toBe(`${ZONES}/${TOKYO}`)
   // What the page does when a program asks for the two names.
   await zones.name(`${ZONES}/Asia`)
@@ -91,7 +93,7 @@ test("the page's zone is a link, and nothing is loaded before somebody reads a z
   const wanted = (await readZoneTzif(TOKYO))!
   expect(stat.size).toBe(wanted.length)
   const source = stat.source.slice()
-  const bytes = await zones.contents(source)
+  const bytes = await supplies.contents(source, new AbortController().signal)
   expect(files.fillContents(stat.row, source, bytes)).toBe(0)
   expect(await contentsOf(files, LOCALTIME)).toEqual(new Uint8Array(wanted))
   expect(read).toEqual([TOKYO])
@@ -104,9 +106,9 @@ test("a name that is no zone stays without a file, and so does one elsewhere", a
   expect(namesIn(files, ZONES)).toEqual([])
   expect(files.stat(ROOT_INO, "/usr/share/other", false, newStat())).toBe(-Errno.NOENT)
 })
-test("contents that are no zone's are refused", async () => {
-  const { zones } = await zonesIn(machineOf().files)
-  const failing = zones.contents(new Int32Array(8)).then(
+test("contents that nobody has named are refused", async () => {
+  const { supplies } = await zonesIn(machineOf().files)
+  const failing = supplies.contents(new Int32Array(8), new AbortController().signal).then(
     () => "brought",
     () => "refused",
   )

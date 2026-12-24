@@ -47,3 +47,10 @@ test("after a start that failed, the hooks still run, and the end tells only wha
   expect(ran).toEqual(["second", "first"])
   expect(runtimeAvailability().state).toBe("free")
 })
+test("a hook can't begin to watch files, because nobody would end that", async () => {
+  const { runtime } = makeRuntime({})
+  await runtime.filesystem.ready()
+  runtime.onDispose(() => void runtime.filesystem.watch("/tmp", {}))
+  expect(await runtime.dispose().catch(String)).toBe("Error: Runtime is disposed")
+  expect(runtimeAvailability().state).toBe("free")
+})

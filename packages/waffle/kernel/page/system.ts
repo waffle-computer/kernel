@@ -3,7 +3,6 @@ import {
   Head,
   SharedStore,
   auditFiles,
-  Files,
   type BellOf,
   Kernel,
   DISK_OWNER,
@@ -13,7 +12,10 @@ import {
   PAGE_OWNER,
   type KernelLayout,
   kernelLayout,
+  type BytesOf,
+  loadCore,
   newMemory,
+  wordsOf,
   type Sizes,
   MEMORY_PLACES,
 } from "../core.ts"
@@ -32,6 +34,8 @@ import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-mess
 import { errorOf } from "./disk-errors.ts"
 import { DISK_ENDED, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
+import { LastCalls } from "./own/last-calls.ts"
+import { PageFiles } from "./page-files.ts"
 import { fetchBytes, fetchJson, type Load, loading } from "./runtime-files.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
@@ -56,6 +60,8 @@ import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutMs: 20_000 }
 
 export interface SystemOptions extends Sizes {
+  /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
+  readonly core?: BytesOf
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -72,6 +78,8 @@ export interface SystemOptions extends Sizes {
   readonly startLimit?: StartLimit
   /** How long the disk may take nothing at the end, before what isn't saved is given up. */
   readonly saveLimitMs?: number
+  /** How long calls about files may still wait at the end. Without it, nobody has begun that end. */
+  readonly lastCalls?: LastCalls
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
   readonly sources?: Partial<WorkerSources> | undefined
@@ -168,7 +176,7 @@ const copiesOf = ({ companions = [] }: Compiled): number => companions.length
 
 export class System {
   readonly kernel: Kernel
-  readonly files: Files
+  readonly files: PageFiles
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
   private diskGone: Promise<void> | undefined
@@ -213,10 +221,10 @@ export class System {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
-    this.files = new Files(memory, at, PAGE_OWNER + 1)
+    this.files = new PageFiles(memory, at, options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
-    this.files.lock.mayPark = this.kernel.mutex.mayPark = false
+    this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(
       this.kernel,
@@ -237,21 +245,31 @@ export class System {
     }
   }
   private static async begin(options: SystemOptions): Promise<System> {
-    const { signal, counted, guests = [], onError = console.error } = options
+    const { signal, counted, core: coreBytes, guests = [], onError = console.error } = options
     signal?.throwIfAborted()
-    const image = await loading((load) => loadPrograms(load, guests), options)
     const at = kernelLayout(options)
-    const memory = counted?.makeTables(at) ?? newMemory(at)
+    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+    const [image, core] = await loading(
+      (load) =>
+        Promise.all([
+          loadPrograms(load, guests),
+          coreBytes && loadCore((file) => load(coreBytes, file), at),
+        ]),
+      options,
+    )
+    const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
     let system: System | undefined
     try {
-      counted?.add(image.bytes.byteLength)
+      counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
+      if (core) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
       const bell = options.host?.lanes?.length
         ? { worker: LANES, words: new Int32Array(makeBell()) }
         : undefined
       const { own, worker } = await openFiles(memory, at, options, pageLock, bell)
-      system = new System(memory, at, image, options, pageLock, own, worker, bell)
+      const chosen = core ? { ...options, host: { ...options.host, core } } : options
+      system = new System(memory, at, image, chosen, pageLock, own, worker, bell)
       await system.openWithDisk()
     } catch (error) {
       // What goes wrong there doesn't hide why the start failed.

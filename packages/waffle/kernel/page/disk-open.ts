@@ -12,7 +12,15 @@ import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 import { FileState } from "../core.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
-import { DiskRefusal, detailOf, explained, restartNeeded } from "./disk-trouble.ts"
+import {
+  DENIED,
+  DiskRefusal,
+  detailOf,
+  explained,
+  nameOf,
+  notAllowed,
+  restartNeeded,
+} from "./disk-trouble.ts"
 
 /** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
 const RETURN_MS = 1000
@@ -21,7 +29,6 @@ const HANDOFF_LOOK_MS = 20
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
 /** So long a browser may need when its process for storage is starting again. */
 const RESTART_MS = 1000
-const nameOf = (error: unknown): string => String((error as Partial<Error> | undefined)?.name)
 
 /** How to ask for the volume's lock. A test plays the browser. */
 export interface VolumeLock {
@@ -122,8 +129,10 @@ export class HandoffStorage implements SiteStorage {
       try {
         return await entry.createSyncAccessHandle()
       } catch (error) {
+        if (isDenied(error)) return this.giveUp(error, new DiskRefusal(notAllowed(error, file)))
         if (!HELD.includes(nameOf(error))) throw error
-        if (performance.now() >= end) return this.giveUp(error, file, isNew)
+        if (performance.now() >= end)
+          return this.giveUp(error, isNew ? restartNeeded(error, file) : stillHeld(error, file))
         if (!isNew) this.tellOnce(error, file)
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
@@ -134,9 +143,9 @@ export class HandoffStorage implements SiteStorage {
     this.isTold = true
     this.tellStage(Stage.StorageHandoff, detailOf(error, file))
   }
-  private giveUp(error: unknown, file: string, isNew: boolean): Promise<never> {
+  private giveUp(error: unknown, refusal: DiskRefusal): Promise<never> {
     if (!this.isStarting) throw error
-    this.refuse(isNew ? restartNeeded(error, file) : stillHeld(error, file))
+    this.refuse(refusal)
     return new Promise(() => {})
   }
 }
@@ -166,6 +175,8 @@ class HandoffDirectory implements Directory {
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<Entry> {
     const entry = (await this.directory.getFileHandle(name, options)) as Entry
+    if (!("createSyncAccessHandle" in entry))
+      throw new DiskRefusal(notAllowed("it has no createSyncAccessHandle"))
     const isNew = !this.old.has(name)
     return { createSyncAccessHandle: () => this.storage.open(entry, name, isNew) }
   }
@@ -197,15 +208,14 @@ export async function openOwn(
   storage.started()
   return { file, giveBack }
 }
-/** A browser without this storage, or a private window, says so here. */
+/** A private window of WebKit has another word for it, and a browser without this storage lacks the function. */
+const NO_ROOT: readonly string[] = ["UnknownError", "TypeError"]
+const isDenied = (error: unknown): boolean => DENIED.includes(nameOf(error))
 async function rootOf(storage: HandoffStorage): Promise<Directory> {
   try {
     return await VolumeFile.root(storage)
   } catch (error) {
-    throw new DiskRefusal({
-      code: Code.StorageUnavailable,
-      message: `This browser does not give the site any storage for files (${String(error)})`,
-      detail: detailOf(error, "/"),
-    })
+    if (!isDenied(error) && !NO_ROOT.includes(nameOf(error))) throw error
+    throw new DiskRefusal(notAllowed(error, "/"))
   }
 }

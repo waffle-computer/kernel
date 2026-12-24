@@ -13,6 +13,7 @@ import {
   type Files,
 } from "../core.ts"
 import { isSameSource, sourceOf } from "./source.ts"
+import { makeVouched, Vouched } from "./vouched.ts"
 
 export interface ProgramRow {
   readonly id: string
@@ -30,6 +31,8 @@ export interface ImageEntry {
 export interface ImageData {
   readonly entries: readonly ImageEntry[]
   readonly bytes: SharedArrayBuffer
+  /** Without it nobody hears of a program that the page vouches for. */
+  readonly vouched?: SharedArrayBuffer
 }
 
 export class SystemImage {
@@ -37,12 +40,14 @@ export class SystemImage {
   private readonly bytes: Uint8Array
   /** What stands for the bytes of each, one after another. */
   private readonly sources: Int32Array
-  constructor({ entries, bytes }: ImageData) {
+  readonly vouched: Vouched
+  constructor({ entries, bytes, vouched = makeVouched() }: ImageData) {
     if (entries.length > MAX_PROGRAMS)
       throw new RangeError(
         `the system has ${entries.length} programs, and at most ${MAX_PROGRAMS} are possible`,
       )
     this.entries = entries
+    this.vouched = new Vouched(vouched, entries.length)
     this.bytes = new Uint8Array(bytes)
     this.sources = new Int32Array(entries.length * SOURCE_WORDS)
     for (const [i, { source }] of entries.entries()) this.sources.set(source, i * SOURCE_WORDS)
@@ -60,6 +65,10 @@ export class SystemImage {
       if (i === SOURCE_WORDS) return at / SOURCE_WORDS
     }
     return NONE
+  }
+  /** For reports. A program that the page vouches for has only its number. */
+  nameOf(number: number): string {
+    return this.entries[number]?.name ?? `program ${number}`
   }
   bytesOf(index: number): Uint8Array {
     const { at, size } = this.entries[index]!
@@ -100,7 +109,7 @@ export async function loadImage(
     at += entry.size
     return entry
   })
-  return { entries, bytes }
+  return { entries, bytes, vouched: makeVouched() }
 }
 
 const DEVICES = {

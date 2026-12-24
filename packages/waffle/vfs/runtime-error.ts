@@ -46,6 +46,15 @@ export class VfsError extends Error {
   }
 }
 
+/** @public A package entry exports it. The browser denies the site its storage or its locks. */
+export class StorageUnavailableError extends VfsError {
+  override readonly name = "StorageUnavailableError"
+
+  constructor(message: string, options?: ConstructorParameters<typeof VfsError>[3]) {
+    super(VfsErrorCode.StorageUnavailable, OPFS_VFS, message, options)
+  }
+}
+
 /** @public A package entry exports it. */
 export class UnsupportedFormatError extends Error {
   override readonly name = "UnsupportedFormatError"

@@ -20,6 +20,7 @@ test("without options the files are in memory, and nobody waits for anything for
     park: "auto",
     signal: undefined,
     shutdownTimeoutMs: 10_000,
+    receipts: [],
   })
   expect(machineId).toMatch(/^[0-9a-f]{32}$/)
   expect(readLife({}).machineId).not.toBe(machineId)

@@ -1,19 +1,22 @@
 /**
  * How long the page's calls about files may still wait once the end of their runtime has begun. The page's hooks use files then,
  * and calls from before may be open. But no end may wait for good: for a disk that hangs, for a Worker that keeps the lock, or
- * for a volume that the page has given away and doesn't take back any more. This is the only limit for such calls.
+ * for a volume that the page has given away and doesn't take back any more. A runtime has one of these, and `PageFiles` lets no
+ * call go around it.
  */
 import { isAway } from "../../../store/disk/disk-hold.ts"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
+
+/** Whether one wait has lasted too long. `needsDisk` says what for: for the disk, or for whoever has the lock. */
+export type IsTooLate = (needsDisk: boolean) => boolean
 
 export class LastCalls {
   private endedAt = Infinity
   /** One has waited for all of `limitMs`. What it waited for won't come for the others either. */
   private isHopeless = false
 
-  /** `w` are the words of the files. One of `ends` is aborted when the runtime begins to end, or its start is given up. */
+  /** One of `ends` is aborted when the runtime begins to end, or its start is given up. */
   constructor(
-    private readonly w: Int32Array,
     private readonly limitMs: number,
     ...ends: readonly AbortSignal[]
   ) {
@@ -24,14 +27,14 @@ export class LastCalls {
 
   /**
    * One step of a call, for `Files.patient`, which does it again until it need not wait. Each is tried at least once, and has its
-   * own time, so a slow hook takes none from the files that it needs later.
+   * own time, so a slow hook takes none from the files that it needs later. `w` are the words of the files.
    */
-  step(work: () => number): () => number {
-    const mustGoOn = this.waiting()
+  step(w: Int32Array, work: () => number): () => number {
+    const isTooLate = this.waiting(w)
     let isTried = false
     let needsDisk = false
     return () => {
-      if (isTried) mustGoOn(needsDisk)
+      if (isTried && isTooLate(needsDisk)) throw canceled()
       isTried = true
       // It throws when the lock is taken. When it answers and is asked again, the disk has to bring something.
       needsDisk = false
@@ -40,16 +43,15 @@ export class LastCalls {
       return result
     }
   }
-  /** For one wait: the answer throws when that has lasted too long. */
-  waiting(): (needsDisk: boolean) => void {
+  /** For one wait that begins now. */
+  waiting(w: Int32Array): IsTooLate {
     const began = performance.now()
     return (needsDisk) => {
       const waited = performance.now() - Math.max(began, this.endedAt)
-      if (waited < 0) return
-      if (needsDisk && isAway(this.w)) throw canceled()
-      if (!this.isHopeless && waited < this.limitMs) return
-      this.isHopeless = true
-      throw canceled()
+      if (waited < 0) return false
+      if (needsDisk && isAway(w)) return true
+      this.isHopeless ||= waited >= this.limitMs
+      return this.isHopeless
     }
   }
 }

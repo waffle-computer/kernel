@@ -2,29 +2,38 @@
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
-import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
-import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
-import { Files, Kernel, kernelLayout, newMemory, PAGE_OWNER, SharedStore } from "../../../core.ts"
+import { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import {
+  Kernel,
+  kernelLayout,
+  newMemory,
+  PAGE_OWNER,
+  SharedStore,
+  StoreErrno,
+} from "../../../core.ts"
+import { NO_END } from "../start-later.ts"
 
 const SIZES = { pages: 512, processes: 64 }
 const FOLDERS = ["/bin", "/etc", "/tmp"]
 
 /** `stop` says at the end whether all files were saved. */
-export function machineOf(stop: () => Promise<boolean> = () => Promise.resolve(true)): Machine {
+export function machineOf(
+  stop: () => Promise<boolean> = () => Promise.resolve(true),
+  lastCalls = NO_END,
+): Machine {
   const at = kernelLayout(SIZES)
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const files = new PageFiles(memory, at, lastCalls)
   for (const path of FOLDERS) files.makeDirs(path)
-  files.lock.mayPark = kernel.mutex.mayPark = false
+  kernel.mutex.mayPark = false
   return {
     kernel,
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
+    bring: () => Promise.resolve(-StoreErrno.IO),
     stop,
   }
 }
-/** What the page does in these files for the system, in a runtime that doesn't end. */
-export const rootOf = (files: Files): AsRoot => new AsRoot(files, new LastCalls(files.w, 0))

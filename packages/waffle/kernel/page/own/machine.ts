@@ -8,17 +8,19 @@ import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
-import { LastCalls } from "./last-calls.ts"
 import { nameMachine } from "./machine-id.ts"
+import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
 export async function startMachine(
   { workers }: RuntimeOptions,
   onError: (error: unknown) => void,
   life: Life,
+  supplies: Supplies,
 ): Promise<Machine> {
-  const zones = new Zones(life.plan.timezone)
-  const system = await boot({ supplier: zones, sources: workers }, onError, life)
+  const zones = new Zones(life.plan.timezone, supplies)
+  const supplier = { name: zones.name, contents: supplies.contents }
+  const system = await boot({ supplier, sources: workers }, onError, life)
   const { kernel, files } = system
   await furnish(system, zones, onError, life)
   return {
@@ -26,6 +28,7 @@ export async function startMachine(
     files,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
+    bring: (...file) => system.pending.bringContents(...file),
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }
@@ -33,7 +36,7 @@ export async function startMachine(
 async function boot(
   given: Pick<SystemOptions, "sources" | "supplier">,
   onError: (error: unknown) => void,
-  { plan, ownership, tellStage, memory, signal }: Life,
+  { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -41,6 +44,7 @@ async function boot(
       volume: plan.volume,
       patience: plan,
       saveLimitMs: plan.shutdownTimeoutMs,
+      lastCalls,
       tellStage,
       signal,
       counted: memory,
@@ -59,11 +63,10 @@ async function furnish(
   system: System,
   zones: Zones,
   onError: (error: unknown) => void,
-  { plan, signal, ending }: Life,
+  { plan, signal }: Life,
 ): Promise<void> {
-  const { files } = system
-  const { machineId, shutdownTimeoutMs } = plan
-  const root = new AsRoot(files, new LastCalls(files.w, shutdownTimeoutMs, signal, ending))
+  const { machineId } = plan
+  const root = new AsRoot(system.files)
   try {
     await unlessAborted(zones.open(root), signal)
     if (machineId) await unlessAborted(nameMachine(root, machineId), signal)

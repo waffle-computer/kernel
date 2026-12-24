@@ -1,0 +1,40 @@
+# The kernel's core as a WebAssembly module, and the small module beside each program. A workspace of its own: the one in
+# `crates/` is part of every program's source archive, and nothing here belongs there. It has no dependencies.
+#
+# `packages/waffle/scripts/build-kernel.ts` builds it and looks at what came out. `cargo check` in this folder works too.
+[workspace]
+members = ["abi", "bridge", "checks", "core", "ground"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+overflow-checks = false
+# So that a test can say which line a store comes from. `build-kernel.ts` leaves it out of what a page loads.
+debug = "line-tables-only"
+
+# With 3, `open` and `stat` have the loop around their call four times, and are no faster for it.
+[profile.release.package.waffle-kernel-bridge]
+opt-level = 2
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+improper_ctypes = "allow"
+improper_ctypes_definitions = "allow"
+
+# Nobody has to believe a block: what it relies on stands above it.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# These build, and then trap with the lock taken, or leave it taken.
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+mem_forget = "deny"

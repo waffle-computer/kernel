@@ -1,10 +1,12 @@
 /** What a runtime is told about its life. It is read once and checked before anything starts, so a wrong option leaves nothing to end. */
 import { resolveAmbientTimeZone } from "../../../../core/tz/ambient.ts"
 import { validateExplicitTimeZone } from "../../../../core/tz/lookup.ts"
+import type { PreparedReceipt } from "../../../../core/wasi/prepared-receipt.ts"
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { Busy, type Patience } from "../../disk-messages.ts"
+import { receiptsOf } from "../catalog/receipts.ts"
 
 type FileOptions = NonNullable<RuntimeOptions["filesystem"]>
 type Ownership = NonNullable<RuntimeOptions["workspaceOwnership"]>
@@ -24,6 +26,8 @@ export interface LifePlan extends Patience {
   /** What `/etc/machine-id` says. A volume keeps the one that it has. */
   readonly machineId: string | undefined
   readonly timezone: string
+  /** Programs that the page vouches for although it doesn't install them. */
+  readonly receipts: readonly PreparedReceipt[]
 }
 
 const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
@@ -48,6 +52,7 @@ export function readLife(options: RuntimeOptions): LifePlan {
     shutdownTimeoutMs: msOf("shutdownTimeoutMs", files.shutdownTimeoutMs, SHUTDOWN_MS),
     machineId: machineIdOf(files.machineId, volume),
     timezone: timezoneOf(options.timezone ?? files.timezone),
+    receipts: receiptsOf(options.preparedReceipts),
   }
 }
 function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {

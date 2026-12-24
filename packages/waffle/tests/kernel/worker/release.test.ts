@@ -64,19 +64,24 @@ same(
 )
 testReleased("output is handed over at once when somebody takes times from it", async () => {
   const host = await bootReleased()
-  const written = (): boolean => host.files.stat(ROOT_INO, "/work/f", true, newStat()) === 0
-  const seen: [string, boolean][] = []
   const text = new TextDecoder()
-  const script = "echo before; echo x >f; echo after"
-  await sh(host, script, {
-    env: ENV,
-    atOnce: true,
-    stdout: (bytes) => void seen.push([text.decode(bytes), written()]),
+  // Both run at once, and each has its own reader.
+  const all = ["f", "g"].map(async (file) => {
+    const written = (): boolean => host.files.stat(ROOT_INO, `/work/${file}`, true, newStat()) === 0
+    const seen: [string, boolean][] = []
+    await sh(host, `echo before; echo x >${file}; echo after`, {
+      env: ENV,
+      atOnce: true,
+      stdout: (bytes) => void seen.push([text.decode(bytes), written()]),
+    })
+    return seen
   })
-  expect(seen).toEqual([
+  const right = [
     ["before\n", false],
     ["after\n", true],
-  ])
+  ]
+  expect<unknown>(await Promise.all(all)).toEqual([right, right])
+  expect(host.kernel.audit()).toEqual([])
 })
 testReleased(
   "only a fork asks for the module with a program's copies, and one that did not come is asked for again",
