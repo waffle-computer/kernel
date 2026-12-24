@@ -37,11 +37,13 @@ export {
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
-export { LOCK_MISUSED } from "../../kernel/core-ts/files/src/shared/lock.ts"
+export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
-export { takeSignal } from "../../kernel/core-ts/terminals/kernel/events.ts"
+export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
+export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
+export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
