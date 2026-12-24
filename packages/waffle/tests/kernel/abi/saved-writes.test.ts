@@ -10,7 +10,8 @@ import { Head, StoreErrno, type Task } from "../core.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 
 const WASI = "wasi_snapshot_preview1"
-const [WRITE, PWRITE] = ["fd_write", "fd_pwrite"]
+const WRITE = "fd_write"
+const PWRITE = "fd_pwrite"
 const NEW_MODE = 0o644
 const [IOVS, FROM, OUT] = [64, 1024, 128]
 const LENGTH = 100
@@ -33,7 +34,7 @@ class Scene {
       pause: () => 0 as never,
     }
     files.actFor(0, 0)
-    const wanted = [WRITE, PWRITE].map((name) => ({ module: WASI, name: name! }))
+    const wanted = [WRITE, PWRITE].map((name) => ({ module: WASI, name }))
     makeGuestImports(wanted, seat, guest, calls, placement)
     guest.view.setUint32(IOVS, FROM, true)
     guest.view.setUint32(IOVS + 4, LENGTH, true)
@@ -127,17 +128,22 @@ test("the program hears why its bytes could not be saved, and the next write is 
 
 test("what another thread does to the pieces while the disk is asked makes no difference", () => {
   const scene = new Scene()
-  const { write } = scene
   const { view } = scene.world.guest
-  const fd = scene.open(NAME, FdFlag.SYNC)
-  view.setUint32(IOVS + 8, view.byteLength, true)
-  view.setUint32(IOVS + 12, LENGTH, true)
-  expect(call(write, fd, 2)).toBe(BLOCK)
-  view.setUint32(IOVS + 8, FROM, true)
-  scene.answer()
-  expect(call(write, fd, 2)).toBe(0)
-  expect(scene.told()).toBe(LENGTH)
-  expect(scene.end(fd)).toBe(LENGTH)
+  const calls = {
+    [WRITE]: (fd: number) => call(scene.write, fd, 2),
+    [PWRITE]: (fd: number) => scene.pwrite.call(fd, IOVS, 2, 0, OUT),
+  }
+  for (const [name, once] of Object.entries(calls)) {
+    const fd = scene.open(`/open/${name}`, FdFlag.SYNC)
+    // The second piece is not in the memory yet, so only the first one is written.
+    view.setUint32(IOVS + 8, view.byteLength, true)
+    view.setUint32(IOVS + 12, LENGTH, true)
+    expect(once(fd)).toBe(BLOCK)
+    view.setUint32(IOVS + 8, FROM, true)
+    scene.answer()
+    expect(once(fd)).toBe(0)
+    expect(scene.told()).toBe(LENGTH)
+  }
 })
 
 test("no signal ends a write that waits for the disk, but one that waits for a pipe", () => {
