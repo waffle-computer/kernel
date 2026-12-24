@@ -1,5 +1,15 @@
 /** Reads what the merge has to know about a module that `checkLinkPlan` has let through. */
-import { Cursor, fail, type Kind, Op, type Part, Section, sections } from "../worker/wasm-code.ts"
+import type { CheckedMember } from "../../link/check.ts"
+import {
+  type Cursor,
+  fail,
+  type Kind,
+  Op,
+  type Part,
+  Section,
+  sections,
+} from "../worker/wasm-code.ts"
+import { CarefulCursor } from "./careful-cursor.ts"
 
 const NOTHING = new Uint8Array([0])
 const HAS_MAXIMUM = 1
@@ -51,12 +61,22 @@ interface Place {
 
 export class ModuleParts {
   private readonly parts: ReadonlyMap<Section, Part>
-  constructor(readonly bytes: Uint8Array) {
+  readonly id: string
+  readonly bytes: Uint8Array
+  constructor({ id, source }: CheckedMember) {
+    this.id = id
+    this.bytes = source
     this.parts = new Map(
-      sections(bytes)
+      sections(source)
         .filter(({ id }) => id !== Section.CUSTOM)
         .map((part) => [part.id, part]),
     )
+    // The new module counts its data itself, and would hide that some is missing.
+    if (
+      this.part(Section.DATA_COUNT) &&
+      this.count(Section.DATA_COUNT) !== this.count(Section.DATA)
+    )
+      fail("a data section that isn't whole")
   }
   part(id: Section): Part | undefined {
     return this.parts.get(id)
@@ -64,7 +84,7 @@ export class ModuleParts {
   /** At the number of entries. A section that is absent has none. */
   cursor(id: Section): Cursor {
     const part = this.parts.get(id)
-    return part ? new Cursor(this.bytes, part.from) : new Cursor(NOTHING)
+    return part ? new CarefulCursor(this.bytes, part.from) : new CarefulCursor(NOTHING)
   }
   count(id: Section): number {
     return this.cursor(id).u32()

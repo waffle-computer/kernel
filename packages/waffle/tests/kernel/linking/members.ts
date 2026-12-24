@@ -144,8 +144,8 @@ export function core({
 }
 
 export interface LibraryShape {
-  /** A function of the host that the core doesn't import. */
-  readonly asks?: boolean
+  /** The name of a function of the host that the core doesn't import. */
+  readonly asks?: string
   readonly alignment?: number
   /** The same for its part of the table, as a power of 2. */
   readonly tableAlignment?: number
@@ -161,7 +161,7 @@ export const FILL = 8
  * core's `double`, which is in the table, of its own `triple`, which is there too, and of `reserve`, which isn't.
  */
 export function library({
-  asks = false,
+  asks,
   alignment = 4,
   tableAlignment = 0,
   fills = false,
@@ -175,7 +175,7 @@ export function library({
     imported("env", "double", [Kind.FUNCTION, ONE]),
     imported("env", "triple", [Kind.FUNCTION, ONE]),
     asks
-      ? imported("other", "ask", [Kind.FUNCTION, ONE])
+      ? imported("other", asks, [Kind.FUNCTION, ONE])
       : imported("env", "double", [Kind.FUNCTION, ONE]),
     imported("env", "memory", [Kind.MEMORY, 0, 1]),
     imported("env", "__indirect_function_table", [Kind.TABLE, FUNCREF, 0, 1]),

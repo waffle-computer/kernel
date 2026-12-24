@@ -1,6 +1,7 @@
 /** Moves functions into another module, where everything that they name has another number. */
-import { Cursor, fail, i32, Misc, Op, type Part, skipType, walk } from "../worker/wasm-code.ts"
+import { type Cursor, fail, i32, Misc, Op, type Part, skipType, walk } from "../worker/wasm-code.ts"
 import { Bytes } from "./bytes.ts"
+import { CarefulCursor } from "./careful-cursor.ts"
 
 /** What a member's own numbers are in the merged module. */
 export interface Numbers {
@@ -28,7 +29,7 @@ export function renumbered(
   numbers: Numbers,
 ): Uint8Array {
   if (!part) return new Uint8Array(0)
-  const cursor = new Cursor(source, part.from)
+  const cursor = new CarefulCursor(source, part.from)
   const all = new Bytes()
   const mover = new Mover(source, numbers)
   for (let left = cursor.u32(); left > 0; left--) {
@@ -52,7 +53,7 @@ class Mover {
     private readonly source: Uint8Array,
     private readonly numbers: Numbers,
   ) {
-    this.ahead = new Cursor(source)
+    this.ahead = new CarefulCursor(source)
   }
   move(cursor: Cursor): Uint8Array {
     this.copied = cursor.at

@@ -194,7 +194,9 @@ function validateStages(member: LinkMemberSource, profile: ModuleProfile, side: 
     if (fn.index === relocation?.index && !memoryStages.some((stage) => stage === name))
       invalid(member.id, `relocation ${name} must be a memory stage`)
   }
-  if (profile.passiveData && !memoryStages.length && profile.start === undefined)
+  // Its start function runs before the relocation and all stages.
+  const isFilledByStage = profile.passiveData && profile.start === undefined
+  if (isFilledByStage && !memoryStages.length)
     invalid(member.id, "passive data requires declared memory stages")
   const listedRelocation = Boolean(
     relocation &&
@@ -202,13 +204,13 @@ function validateStages(member: LinkMemberSource, profile: ModuleProfile, side: 
   )
   const firstStage = memoryStages[0]
   if (
-    profile.passiveData &&
+    isFilledByStage &&
     relocation &&
     firstStage !== undefined &&
     profile.functions.get(firstStage)?.index === relocation.index
   )
     invalid(member.id, "relocation cannot precede passive memory initialization")
-  if (relocation && !listedRelocation && (profile.passiveData || profile.pie))
+  if (relocation && !listedRelocation && (isFilledByStage || profile.pie))
     invalid(member.id, `${RELOCATION} must be a declared memory stage`)
   return Boolean(relocation && side && !listedRelocation)
 }

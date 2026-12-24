@@ -66,7 +66,7 @@ interface Numbered {
 }
 
 export function layOut({ core: checked, libraries }: CheckedPlan): Layout {
-  const core = new ModuleParts(checked.source)
+  const core = new ModuleParts(checked)
   const host = hostFunctions(checked, libraries)
   const coreFunctions = coreNumbers(checked, core, host.length)
   const numbered = numberAll(checked, core, coreFunctions, host, libraries)
@@ -145,7 +145,7 @@ function numberAll(
   let elements = core.count(Section.ELEMENT)
   let data = core.count(Section.DATA)
   return libraries.map((library) => {
-    const parts = new ModuleParts(library.source)
+    const parts = new ModuleParts(library)
     const { functionImports, functions: exported } = library.profile
     const imported = functionImports.length
     const functions = Uint32Array.from(
@@ -202,8 +202,6 @@ class Globals {
   private readonly first: number
   private readonly memoryBytes: number
   private readonly named: ReadonlyMap<string, number>
-  /** All libraries share the globals that hold an address of the core. */
-  private readonly shared = new Map<string, number>()
   constructor(
     private readonly checked: CheckedMember,
     private readonly core: ModuleParts,
@@ -225,17 +223,13 @@ class Globals {
     return this.named.get(name)!
   }
   addressOf(name: string, library: string): number {
-    const known = this.shared.get(name)
-    if (known !== undefined) return known
     const address = this.core.globals()[this.ofCore(name)]!.value >>> 0
     const isInside = BOUNDS.has(name)
       ? address <= this.memoryBytes
       : address !== 0 && address < this.memoryBytes
     if (!isInside)
       invalid(library, `${ADDRESSES}.${name} address is outside ${this.checked.id} memory`)
-    const global = this.add(Changes.MAY, address)
-    this.shared.set(name, global)
-    return global
+    return this.add(Changes.MAY, address)
   }
 }
 

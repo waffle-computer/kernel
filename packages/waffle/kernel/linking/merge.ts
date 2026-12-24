@@ -5,11 +5,10 @@
  * What the libraries have comes after what the core has. Where a library lies in the table is known here. Where it lies in
  * memory only the core can say, once it runs. So the data of a library has no address, and `start-function.ts` puts it there.
  */
-import { checkLinkPlan, type LinkPlanSource } from "../../link/check.ts"
+import { checkLinkPlan, formatError, type LinkPlanSource } from "../../link/check.ts"
 import { type FunctionSignature, invalid } from "../../link/metadata.ts"
 import {
   body,
-  Cursor,
   FUNCREF,
   HEADER_BYTES,
   i32,
@@ -20,6 +19,7 @@ import {
   sections,
   u32,
 } from "../worker/wasm-code.ts"
+import { CarefulCursor } from "./careful-cursor.ts"
 import { type Layout, layOut, type PlacedLibrary } from "./layout.ts"
 import { DataKind, ElementKind, type Elements, isActive, type ModuleParts } from "./module-parts.ts"
 import { type Numbers, renumbered } from "./renumber.ts"
@@ -42,8 +42,9 @@ export function mergeLinked(source: LinkPlanSource): Uint8Array<ArrayBuffer> {
   const { core } = plan
   if (core.profile.pie) invalid(core.id, "this core runs only in a memory group")
   // The copy would go on in the middle of the core, and nobody has prepared what the program begins with for that.
-  if (core.profile.functionImports.some((entry) => entry.name === FORK))
-    invalid(core.id, "a program with libraries cannot fork")
+  for (const { id, profile } of [core].concat(plan.libraries))
+    if (profile.functionImports.some((entry) => entry.name === FORK))
+      invalid(id, "a program with libraries cannot fork")
   const layout = layOut(plan)
   const pieces: Piece[] = [core.source.subarray(0, HEADER_BYTES)]
   pieces.push(...engineSections(layout, startFunction(plan, layout)), ...customSections(layout))
@@ -120,13 +121,18 @@ const typeOf = ({ params, results }: FunctionSignature): number[] =>
   [FUNCTION_TYPE].concat(u32(params.length), params, u32(results.length), results)
 const typesOfFunctions = ({ parts, numbers }: PlacedLibrary): number[] =>
   parts.functionTypes().flatMap((type) => u32(type + numbers.types))
-const codeOf = (parts: ModuleParts, numbers: Numbers): Uint8Array =>
-  renumbered(parts.bytes, parts.part(Section.CODE), numbers)
+function codeOf(parts: ModuleParts, numbers: Numbers): Uint8Array {
+  try {
+    return renumbered(parts.bytes, parts.part(Section.CODE), numbers)
+  } catch (error) {
+    return formatError(parts.id, error)
+  }
+}
 
 /** What only tools read. The names go when the core's functions have got other numbers. */
 function customSections({ core, added }: Layout): Piece[] {
   const isKept = (from: number): boolean =>
-    added.length === 0 || new Cursor(core.bytes, from).name() !== NAMES
+    added.length === 0 || new CarefulCursor(core.bytes, from).name() !== NAMES
   return sections(core.bytes)
     .filter(({ id, from }) => id === Section.CUSTOM && isKept(from))
     .flatMap(({ from, end }): Piece[] => [

@@ -2,12 +2,15 @@
 import { expect, test } from "bun:test"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
+import { Op, Section, sections } from "../../../kernel/worker/wasm-code.ts"
 import { source as groupMember } from "../../fixtures/link-initialization.ts"
 import { core, coreMember, FILL, library, member } from "./members.ts"
 
 const RESERVE = "reserve"
 const PAGE = 65536
 const STACK = PAGE
+/** The kind of a small section, and its length. */
+const SECTION_HEAD = 2
 type Merged = Uint8Array<ArrayBuffer>
 
 const merged = (main = core(), libraries = [library()]): Merged =>
@@ -57,7 +60,7 @@ test("a library calls a function of the kernel that its core does not know", () 
   const numbers = run.library(1024, 3, 5)
   // The third function that it calls is this one here.
   numbers[10] = 1004
-  expect(told(merged(core(), [library({ asks: true })]))).toEqual(
+  expect(told(merged(core(), [library({ asks: "ask" })]))).toEqual(
     run.begins.concat(numbers, run.ends),
   )
 })
@@ -84,7 +87,7 @@ test("a table with a maximum still has the room that the core may use itself", (
   expect(() => table.grow(1)).toThrow(RangeError)
 })
 test("the core's own exports are what they were, also when the libraries bring functions of the host", () => {
-  for (const asks of [false, true]) {
+  for (const asks of [undefined, "ask"]) {
     const module = new WebAssembly.Module(merged(core(), [library({ asks })]))
     const { exports } = new WebAssembly.Instance(module, {
       host: { check: () => {}, tell: () => {} },
@@ -135,7 +138,47 @@ for (const [what, reserves] of [
     expect(() => told(merged(core({ reserves })))).toThrow(WebAssembly.RuntimeError)
   })
 test("a program that forks is refused", () => {
-  expect(() => merged(core({ forks: true }))).toThrow("cannot fork")
+  expect(() => merged(core({ forks: true }))).toThrow(
+    "link core: a program with libraries cannot fork",
+  )
+  expect(() => merged(core(), [library({ asks: "fork_reserve" })])).toThrow("link library 0: a pro")
+})
+test("a part that is cut off anywhere never becomes a whole program", () => {
+  const cuts = (whole: Merged): Merged[] =>
+    Array.from(whole, (_, length) => whole.slice(0, length)).filter(
+      // Without the last custom sections it is still whole.
+      (cut) => !WebAssembly.validate(cut),
+    )
+  const isRefused = (join: () => Merged): boolean => {
+    try {
+      return !WebAssembly.validate(join())
+    } catch {
+      return true
+    }
+  }
+  for (const cut of cuts(core())) expect(isRefused(() => merged(cut))).toBe(true)
+  for (const fills of [false, true])
+    for (const cut of cuts(library({ fills })))
+      expect(isRefused(() => merged(core(), [cut]))).toBe(true)
+})
+test("a function that goes on behind the end of the file is refused, and doesn't hold up the page", () => {
+  const whole = library()
+  const data = sections(whole).find(({ id }) => id === Section.DATA)!
+  // Now the code comes last, and ends with a store.
+  const code = whole.slice(0, data.from - SECTION_HEAD)
+  for (const op of [Op.CALL, Op.GLOBAL_GET, Op.I32_CONST]) {
+    const [drop, firstOfTwo] = [0x1a, 0x80]
+    code.set([drop, drop, op, firstOfTwo], code.length - 4)
+    expect(() => merged(core(), [code])).toThrow(
+      "link library 0: cannot prepare the program: the file ends too early",
+    )
+  }
+})
+test("a library without its data is refused, and does not take the data of the next one", () => {
+  const whole = library({ fills: true })
+  const data = sections(whole).find(({ id }) => id === Section.DATA)!
+  const cut = whole.slice(0, data.from - SECTION_HEAD)
+  expect(() => merged(core(), [cut, whole])).toThrow("a data section that isn't whole")
 })
 test("a core that is made for a memory group is refused", () => {
   expect(() => mergeLinked(groupMember())).toThrow("runs only in a memory group")
