@@ -1,4 +1,4 @@
-/** All suites. A new one needs a line here and a file in `../suites/`. */
+/** All suites. A new one needs a line here and a file in `../suites/`, or in `../../page/` beside the tests of its subject. */
 import abuse from "../suites/abuse.ts"
 import cPrograms from "../suites/c-programs.ts"
 import contract from "../suites/contract.ts"
@@ -10,6 +10,7 @@ import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
 import memoryFiles from "../suites/memory-files.ts"
+import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import packaged from "../suites/package.ts"
 import programs from "../suites/programs.ts"
@@ -26,6 +27,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   package: packaged,
   programs,
   "c-programs": cPrograms,
+  "no-memory": noMemory,
   scripts,
   terminals,
   threads,

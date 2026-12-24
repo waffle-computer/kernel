@@ -62,10 +62,10 @@ function takeAway(owner: object, names: readonly string[]): void {
 async function run(
   caller: Caller,
   guest: Guest,
-  { name, module, argv, environ }: RunnerStart,
+  { name, module, adapter: url, argv, environ }: RunnerStart,
 ): Promise<void> {
   try {
-    const adapter = (await adapterOf(name))?.(guest, caller)
+    const adapter = (await adapterOf(name, url))?.(guest, caller)
     const imports = joined(
       caller.imports(
         (WebAssembly.Module.imports(module) as readonly GuestImport[]).concat(ALWAYS),

@@ -67,6 +67,11 @@ const TIMESPEC_BYTES = 12
 /** A signal mask, or one of the two halves of a limit. */
 const LONG_BYTES = 8
 const NO_DISPATCH = 0x100
+/**
+ * The C library ends each handler with such a change of the mask. The next handler begins when this one has returned. If it
+ * began within the change, each signal of many would run its handler within the one before, on one more stack.
+ */
+export const isQuietMask = (how: number): boolean => (how & NO_DISPATCH) !== 0
 const TIMER_ABSTIME = 1
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
@@ -705,7 +710,10 @@ export function makeImports<P>(
           ? 0
           : result,
     },
-    "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
+    "runtime_proc.signal_mask": {
+      ...waits(3, signalMask, Restart.NOINTR),
+      isQuiet: isQuietMask,
+    },
     "runtime_proc.sigsuspend": waits(
       2,
       (mask, len) => {

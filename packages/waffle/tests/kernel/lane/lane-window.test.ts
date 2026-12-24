@@ -1,0 +1,196 @@
+/** What the program's end of a lane copies between the program's memory and the window, and what it does with what doesn't fit. */
+import { afterEach, expect, test } from "bun:test"
+import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
+import { ENOSYS, Guest } from "../../../kernel/abi/wire.ts"
+import { Caller } from "../../../kernel/lane/caller.ts"
+import {
+  Handled,
+  makeBell,
+  makeLane,
+  PIECE_BYTES,
+  WINDOW_BYTES,
+} from "../../../kernel/lane/layout.ts"
+import { ASKED_WORDS, FILL, type Scripted, type ScriptedAnswer } from "./scripted-end.ts"
+
+const NET = "runtime_net"
+const NAMES = ["accept4", "recv", "send", "not_yet"]
+const FS = "runtime_fs"
+const PROC = "runtime_proc"
+const WASI = "wasi_snapshot_preview1"
+const PAGES = 16
+const FD = 3
+/** Places in the program's memory. */
+const [MOVED, LENGTH, ADDRESS, IOVEC, BUFFER] = [64, 72, 80, 96, 0x1000]
+const OUTSIDE = PAGES * 65536 - 4
+const EAGAIN = 6
+const EPIPE = 64
+const EFAULT = 21
+const MSG_WAITALL = 2
+const MSG_DONTWAIT = 0x40
+const MSG_NOSIGNAL = 0x4000
+/** What `fd_fdstat_get` says of a pipe is no kind at all. */
+const [NO_KIND, REGULAR_FILE] = [0, 4]
+const UNTOUCHED = 1
+let worker: Worker | undefined
+afterEach(() => worker?.terminate())
+
+async function lane(...answers: ScriptedAnswer[]) {
+  const guest = new Guest()
+  guest.bind(new WebAssembly.Memory({ initial: PAGES }))
+  guest.bytes.fill(UNTOUCHED)
+  const buffers = makeLane(makeBell())
+  const caller = new Caller(buffers, guest)
+  const wanted = NAMES.map((name) => ({ module: NET, name })).concat([
+    { module: FS, name: "not_yet" },
+    { module: PROC, name: "not_yet" },
+    { module: WASI, name: "fd_write" },
+    { module: WASI, name: "fd_fdstat_get" },
+    { module: WASI, name: "poll_oneoff" },
+  ])
+  const imports = caller.imports(wanted, NO_STRINGS, NO_STRINGS)
+  const asked = new Int32Array(
+    new SharedArrayBuffer(answers.length * ASKED_WORDS * Int32Array.BYTES_PER_ELEMENT),
+  )
+  worker = new Worker(new URL("./scripted-end.ts", import.meta.url))
+  const ready = Promise.withResolvers<unknown>()
+  worker.onmessage = ready.resolve
+  worker.postMessage({ lane: buffers, asked, answers } satisfies Scripted)
+  await ready.promise
+  const call = (module: string, name: string, ...args: number[]): number =>
+    (imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  const askedOf = (index: number): number[] =>
+    Array.from(asked.subarray(index * ASKED_WORDS + 1, (index + 1) * ASKED_WORDS))
+  const filled = (at: number, bytes: number): number =>
+    guest.bytes.subarray(at, at + bytes).filter((byte) => byte === FILL).length
+  return { guest, caller, call, askedOf, filled }
+}
+
+test("only what a call has received is copied", async () => {
+  const { guest, call, filled } = await lane({
+    result: 0,
+    bytes: { argument: 1, count: 100 },
+    number: { argument: 4, value: 10 },
+  })
+  expect(call(NET, "recv", FD, BUFFER, 100, 0, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(10)
+  expect([filled(BUFFER, 10), filled(BUFFER, 100)]).toEqual([10, 10])
+})
+test("a call that fails changes no buffer", async () => {
+  const { call, filled } = await lane({ result: EPIPE, bytes: { argument: 1, count: 100 } })
+  expect(call(NET, "recv", FD, BUFFER, 100, 0, MOVED)).toBe(EPIPE)
+  expect(filled(BUFFER, 100)).toBe(0)
+})
+test("an address that is longer than its room is cut, and its whole length is told", async () => {
+  const { guest, call, filled } = await lane({
+    result: 0,
+    bytes: { argument: 1, count: 4 },
+    number: { argument: 2, value: 7 },
+  })
+  guest.view.setUint32(LENGTH, 4, true)
+  expect(call(NET, "accept4", FD, ADDRESS, LENGTH, 0, MOVED)).toBe(0)
+  expect(guest.view.getUint32(LENGTH, true)).toBe(7)
+  expect([filled(ADDRESS, 4), guest.bytes[ADDRESS + 4]]).toEqual([4, UNTOUCHED])
+})
+test("the kernel finds a pointer that leads out of the memory, and nothing of the window is behind it", async () => {
+  const { call, askedOf } = await lane({ result: EFAULT }, { result: EFAULT }, { result: EFAULT })
+  expect(call(NET, "send", FD, OUTSIDE, 8, 0, MOVED)).toBe(EFAULT)
+  expect(call(NET, "accept4", FD, ADDRESS, OUTSIDE + 2, 0, MOVED)).toBe(EFAULT)
+  expect(askedOf(0).slice(0, 3)).toEqual([FD, -1, 8])
+  expect(askedOf(1).slice(0, 3)).toEqual([FD, -1, -1])
+  expect(call(WASI, "poll_oneoff", OUTSIDE, OUTSIDE, 1, OUTSIDE + 1)).toBe(EFAULT)
+  expect(askedOf(2).slice(0, 4)).toEqual([-1, -1, 1, -1])
+})
+test("a large message goes in pieces, and only the first may raise a signal", async () => {
+  const moved = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 4, value } })
+  const { guest, call, askedOf } = await lane(moved(PIECE_BYTES), moved(PIECE_BYTES), moved(5))
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2 + 5, 0, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES * 2 + 5)
+  expect([0, 1, 2].map((piece) => askedOf(piece)[2])).toEqual([PIECE_BYTES, PIECE_BYTES, 5])
+  expect([0, 1, 2].map((piece) => askedOf(piece)[3])).toEqual([0, MSG_NOSIGNAL, MSG_NOSIGNAL])
+})
+for (const [name, flags, waits] of [
+  ["without SA_RESTART it may not wait", Handled.RAN, MSG_DONTWAIT],
+  ["with SA_RESTART it goes on as before", Handled.RAN | Handled.RESTARTS, 0],
+  [
+    "for a thread that is cancelled it may not wait",
+    Handled.RAN | Handled.NO_RESTART,
+    MSG_DONTWAIT,
+  ],
+] as const)
+  test(`a handler runs between two pieces of a message: ${name}`, async () => {
+    const { guest, caller, call, askedOf } = await lane(
+      { result: 0, number: { argument: 4, value: PIECE_BYTES }, afterHandlers: true },
+      { result: EAGAIN },
+    )
+    caller.dispatch = () => flags
+    expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
+    expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
+    expect(askedOf(1)[3]).toBe(MSG_NOSIGNAL | waits)
+  })
+test("a handler of an earlier call does not count", async () => {
+  const moved = { result: 0, number: { argument: 4, value: PIECE_BYTES } }
+  const { caller, call, askedOf } = await lane({ ...moved, afterHandlers: true }, moved, moved)
+  caller.dispatch = () => Handled.RAN
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES, 0, MOVED)).toBe(0)
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
+  expect(askedOf(2)[3]).toBe(MSG_NOSIGNAL)
+})
+for (const [name, kind, isWhole] of [
+  ["to a pipe ends with its part", NO_KIND, false],
+  ["to a file goes on", REGULAR_FILE, true],
+] as const)
+  test(`a handler runs between two pieces of a write: one ${name}`, async () => {
+    // Beside the bytes, the window has their address, their length and how many were moved.
+    const [largest, rest] = [WINDOW_BYTES - 24, 100]
+    const { guest, caller, call } = await lane(
+      { result: 0, number: { argument: 3, value: largest }, afterHandlers: true },
+      { result: 0, number: { argument: 1, value: kind } },
+      { result: 0, number: { argument: 3, value: rest } },
+    )
+    caller.dispatch = () => Handled.RAN
+    guest.view.setUint32(IOVEC, BUFFER, true)
+    guest.view.setUint32(IOVEC + 4, largest + rest, true)
+    expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
+    expect(guest.view.getUint32(MOVED, true)).toBe(isWhole ? largest + rest : largest)
+  })
+test("a large message whose count has no place is not sent at all", async () => {
+  const { call, askedOf } = await lane({ result: 0 })
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, OUTSIDE + 1)).toBe(EFAULT)
+  expect(askedOf(0)).toEqual(Array(ASKED_WORDS - 1).fill(0))
+})
+test("an error after the first piece is for the next call", async () => {
+  const { guest, call } = await lane(
+    { result: 0, number: { argument: 4, value: PIECE_BYTES } },
+    { result: EPIPE },
+  )
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
+})
+test("a receive that waits for all goes on until all is there or the other side has ended", async () => {
+  const piece = (count: number): ScriptedAnswer => ({
+    result: 0,
+    bytes: { argument: 1, count },
+    number: { argument: 4, value: count },
+  })
+  const { guest, call, filled } = await lane(piece(PIECE_BYTES), piece(3))
+  expect(call(NET, "recv", FD, BUFFER, PIECE_BYTES * 3, MSG_WAITALL, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES + 3)
+  expect(filled(BUFFER, PIECE_BYTES * 3)).toBe(PIECE_BYTES + 3)
+})
+test("a receive that takes what there is asks once, for no more than fits", async () => {
+  const { guest, call, askedOf } = await lane({
+    result: 0,
+    bytes: { argument: 1, count: PIECE_BYTES },
+    number: { argument: 4, value: PIECE_BYTES },
+  })
+  expect(call(NET, "recv", FD, BUFFER, PIECE_BYTES * 3, 0, MOVED)).toBe(0)
+  expect(askedOf(0)[2]).toBe(PIECE_BYTES)
+  expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
+})
+test("a call that the lane does not know is missing, with the sign of its module", async () => {
+  const { caller, call } = await lane()
+  expect(call(NET, "not_yet")).toBe(ENOSYS)
+  expect(call(FS, "not_yet")).toBe(ENOSYS)
+  expect(call(PROC, "not_yet")).toBe(-ENOSYS)
+  expect(() => caller.call(`${NET}.never`)).toThrow(TypeError)
+})

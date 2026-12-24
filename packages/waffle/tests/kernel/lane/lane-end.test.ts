@@ -26,7 +26,6 @@ async function lane() {
   const names = [
     "fd_read",
     "fd_write",
-    "poll_oneoff",
     "args_sizes_get",
     "args_get",
     "random_get",
@@ -101,9 +100,6 @@ test("an address outside the memory is EFAULT for every call that looks at it he
       ["fd_read", FD, LIST, 2, OUT],
       ["fd_write", FD, LIST, 1, bad],
       ["fd_write", FD, LIST, 2, OUT],
-      ["poll_oneoff", bad, OUT, 1, OUT],
-      ["poll_oneoff", LIST, bad, 1, OUT],
-      ["poll_oneoff", LIST, OUT, 1, bad],
       ["args_sizes_get", bad, OUT],
       ["args_sizes_get", OUT, bad],
       ["args_get", bad, OUT],

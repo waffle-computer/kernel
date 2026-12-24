@@ -1,6 +1,12 @@
 import * as fc from "@shaulavo/standards/dist/fast-check.js"
 import { expect, test } from "bun:test"
-import { pathByteLength, writePathBytes } from "../core/path-bytes.js"
+import {
+  decodePathBytes,
+  encodePathBytes,
+  isCanonicalPath,
+  pathByteLength,
+  writePathBytes,
+} from "../core/path-bytes.js"
 
 /** Every place where the bytes can be cut off. */
 function writesEachPrefix(path: string, bytes: Uint8Array): void {
@@ -21,7 +27,13 @@ test("path bytes distinguish invalid bytes, valid scalars, BOM and UTF-8 boundar
     [[0xed, 0xa0, 0x80, 0xc0, 0xaf, 0xe0, 0x80], "\udced\udca0\udc80\udcc0\udcaf\udce0\udc80"],
     [[0xf4, 0x90, 0x80, 0x80, 0xf0, 0x80, 0xc2, 0xa2], "\udcf4\udc90\udc80\udc80\udcf0\udc80¢"],
   ] as const
-  for (const [values, path] of examples) writesEachPrefix(path, Uint8Array.from(values))
+  for (const [values, path] of examples) {
+    const bytes = Uint8Array.from(values)
+    writesEachPrefix(path, bytes)
+    expect(decodePathBytes(bytes)).toBe(path)
+    expect(encodePathBytes(path)).toEqual(bytes)
+    expect(isCanonicalPath(path)).toBe(true)
+  }
 })
 
 test("every byte that is no text is written as itself", () => {
@@ -44,4 +56,26 @@ test("bounded writes preserve exactly the prefix of any text, and what is behind
     }),
     { seed: 0xb17e, numRuns: 256 },
   )
+})
+
+test("any bytes come back from their name, which is the one spelling they have", () => {
+  fc.assert(
+    fc.property(fc.uint8Array({ maxLength: 256, size: "max" }), (bytes) => {
+      const path = decodePathBytes(bytes)
+      expect(isCanonicalPath(path)).toBe(true)
+      expect(encodePathBytes(path)).toEqual(bytes)
+    }),
+    { seed: 0xb17e, numRuns: 256 },
+  )
+})
+
+test("another spelling of a text, and what no byte can be, are no names", () => {
+  const others = [
+    "\udcc3\udca9",
+    "\udcef\udcbf\udcbd",
+    "\udcf0\udc9f\udc99\udc82",
+    "\ud800",
+    "\udc7f",
+  ]
+  expect(others.filter(isCanonicalPath)).toEqual([])
 })
