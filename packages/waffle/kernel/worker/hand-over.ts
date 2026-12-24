@@ -13,29 +13,19 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
   return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
-/** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
-export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
+/** What a process has in its Worker beside its memory: how its thread began, its limits, and before them how many bytes that is. */
+export function packState({ entry, limits }: Task): Uint8Array {
   const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
-  const numbers = new Float64Array(
-    [
-      0,
-      alarm + performance.timeOrigin,
-      alarmEvery,
-      entry?.number ?? 0,
-      entry?.argument ?? 0,
-    ].concat(rows),
-  )
+  const numbers = new Float64Array([0, entry?.number ?? 0, entry?.argument ?? 0].concat(rows))
   numbers[0] = numbers.byteLength
   return new Uint8Array(numbers.buffer)
 }
 /** Gives it to the process here, and answers the bytes after it. */
 export function unpackState(data: Uint8Array, p: Task): Uint8Array {
   const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
-  const [, alarm, every, number, argument, ...rows] = new Float64Array(
+  const [, number, argument, ...rows] = new Float64Array(
     data.slice(0, length).buffer,
-  ) as unknown as [number, number, number, number, number, ...number[]]
-  p.alarm = alarm - performance.timeOrigin
-  p.alarmEvery = every
+  ) as unknown as [number, number, number, ...number[]]
   if (number > 0) p.entry = { number, argument }
   for (let at = 0; at < rows.length; at += 3)
     p.limits.set(rows[at]!, [rows[at + 1]!, rows[at + 2]!])
