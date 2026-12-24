@@ -7,6 +7,7 @@ import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
+import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
@@ -246,6 +247,8 @@ export class Kernel {
   onLeaderEnd: ((slot: number) => void) | undefined
   /** The core in Rust: it makes these changes, or answers `undefined` or false when TypeScript has to. */
   core: { fork(caller: number): number | undefined; end(slot: number, status: number): boolean } | undefined
+  /** Gives the leader of a session this terminal, or says why not. The lock is held. */
+  giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */
@@ -356,7 +359,7 @@ export class Kernel {
   }
 
   /** The last update queued a program, and no Worker was free for it. */
-  private unplaced = false
+  unplaced = false
   /** The update is complete once the count is zero. Wakes follow the unlock. */
   commit(): void {
     this.mutex.mustHold()
@@ -792,7 +795,7 @@ export class Kernel {
     while (high > 0 && words[rowOf(high - 1) + P.State] === ProcState.Free) high--
     this.set(G.ProcHigh, high)
   }
-  private freeSlot(isForPage = false): number {
+  freeSlot(isForPage = false): number {
     const { words } = this
     const { processes } = this.at
     const end = isForPage ? processes : processes - Kept.Procs
@@ -818,6 +821,7 @@ export class Kernel {
       if (words[row + P.Pid] === pid || words[row + P.Group] === pid || words[row + P.Session] === pid) return true
       // The leader of a session that lost its terminal still ends the group that was in its foreground.
       if (words[row + P.Terminal] === -pid) return true
+      if (appOf(this, slot) === pid) return true
     }
     return this.isInForeground(pid)
   }
@@ -829,7 +833,7 @@ export class Kernel {
   }
 
   /** Fills a free slot. Nobody reads it until its state changes, so only the state is noted for an undo. */
-  private claim(slot: number, parent: number, group: number, state: ProcState): number {
+  claim(slot: number, parent: number, group: number, state: ProcState): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
     const pid = this.newPid()
@@ -906,12 +910,13 @@ export class Kernel {
       words[row + P.Fds + fd] = word
       this.addRef((word & FD_FILE) - 1)
     }
+    joinApp(this, parent, slot)
     this.commands.born(parent, slot)
     return slot
   }
 
   /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. So does the file of a program that `opener` has opened. */
-  private setJob(slot: number, job: JobRequest, opener = slot): void {
+  setJob(slot: number, job: JobRequest, opener = slot): void {
     const row = PROC_BASE + slot * P.WORDS
     const blocks = Math.ceil(job.bytes / BLOCK_BYTES)
     for (let i = 0; i < blocks; i++) this.set(BLOCK_BASE + job.block + i, slot + 1)
@@ -940,7 +945,7 @@ export class Kernel {
   }
 
   /** Gives `slot`, which has a job, to an idle Worker, or else puts it into the queue. */
-  private place(slot: number): void {
+  place(slot: number): void {
     this.set(QUEUE_BASE + slot, clock())
     if (this.dispatch(slot)) return
     const row = rowOf(slot)
@@ -1192,7 +1197,7 @@ export class Kernel {
 
   private knows(module: number, kind: Job, worker = this.worker): boolean {
     // Any Worker can read a program from its file.
-    if (module === NONE) return kind === Job.Exec
+    if (module === NONE) return kind === Job.Exec || kind === Job.Begin
     return (this.words[knownAt(worker, module, kind)]! & (1 << (module % WORD_BITS))) !== 0
   }
 
@@ -1268,7 +1273,7 @@ export class Kernel {
   get isFull(): boolean {
     return this.freeSlot() === NONE || this.isAtLimit
   }
-  private get isAtLimit(): boolean {
+  get isAtLimit(): boolean {
     const { words } = this
     if (words[G.Over]) return true
     const limit = words[G.ProcessLimit]!
@@ -1332,6 +1337,7 @@ export class Kernel {
       if (words[at + P.State] === ProcState.Zombie) this.tellParentOfEnd(other)
       this.savepoint()
     }
+    leaveApp(this, slot)
     this.tellParentOfEnd(slot)
     afterEnd(this, slot, status)
   }
@@ -2876,6 +2882,7 @@ export class Kernel {
       for (const use of [P.Uses, P.UsesToo, P.Program]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
     }
     this.auditThreads(wrong)
+    auditApps(this, wrong)
     const readers = new Int32Array(this.at.pipes)
     const writers = new Int32Array(this.at.pipes)
     for (let file = 0; file < MAX_FILES; file++) {

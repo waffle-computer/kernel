@@ -47,6 +47,7 @@ const ONE_CALLER_INLINE_MAX_NODES = 10_000
 
 const programOptimizationBaseFlags: readonly string[] = [
   "--mvp-features",
+  "--enable-simd",
   "--enable-sign-ext",
   "--enable-mutable-globals",
   "--enable-nontrapping-float-to-int",
@@ -182,6 +183,8 @@ const supportedFeatures = new Set([
   "call-indirect-overlong",
   // wasm32-wasip1-threads programs: shared memory and atomic instructions.
   "atomics",
+  // Vector instructions, for programs whose own build asks for them.
+  "simd128",
 ])
 
 function targetFeatures(metadata: ReturnType<typeof sections>) {

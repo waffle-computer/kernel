@@ -8,11 +8,12 @@ import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import { FileState, Head, isSaved } from "../core.ts"
+import { FileState, Head } from "../core.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "./patience.ts"
 import { type RecordBook, Records, type VolumeRecord } from "./record.ts"
+import { takesTooLong } from "./start-limit.ts"
 import { isOver, Losses, type NoteStore } from "./unsaved.ts"
 import { View } from "./view.ts"
 import { changeOrLook, lookLater } from "../events/page-waits.ts"
@@ -266,22 +267,35 @@ export class Tab<S extends TabSystem = System> {
   /** Answers nothing if the site was cleared, the page hidden or the tab closed meanwhile. Then what has started has ended. */
   private async start(disk: DiskLink): Promise<S | undefined> {
     const over = Promise.withResolvers<void>()
+    let hasSettled = false
     try {
       const system = await this.browser.boot({
         ...this.options,
         volume: `${this.volume}/${this.id}-${++this.mounts}`,
-        startDisk: (setup) => {
+        startDisk: async (setup) => {
           // Before this it only loads programs. If it is given up by then, the mount fails, and nobody has to wait for it.
           this.ending = Promise.all([this.ending, over.promise])
-          return this.mount(disk, setup)
+          const worker = await this.mount(disk, setup)
+          void this.watchStart(disk, () => hasSettled)
+          return worker
         },
       })
       this.times.booted = Date.now()
       if (this.disk === disk) return system
       await system.stop()
     } finally {
+      hasSettled = true
       over.resolve()
     }
+  }
+  /**
+   * What is left of a start is mostly loading Workers for programs. The browser may have ended one in silence, and the start waits
+   * for that one for ever. It ends with its disk Worker, so the tab begins with a new one.
+   */
+  private async watchStart(disk: DiskLink, hasSettled: () => boolean): Promise<void> {
+    const isAnswered = (): boolean => hasSettled() || this.disk !== disk
+    if (await takesTooLong(isAnswered, this.failures, this.browser.startLimitMs))
+      this.startAgain("the start failed: the Workers for its programs took too long")
   }
   private async mount(disk: DiskLink, setup: DiskSetup): Promise<Worker> {
     const { worker, mountMs } = await disk.mount(setup)
@@ -346,7 +360,10 @@ export class Tab<S extends TabSystem = System> {
     this.system = undefined
     this.view.lead(undefined)
     // The disk Worker is this tab's and outlives the system.
-    const stopped = system.stop().catch((error: unknown) => console.error(error))
+    const stopped = system
+      .stop()
+      .catch((error: unknown) => console.error(error))
+      .then(() => this.tellLate(this.losses.ended(this.isSeen)))
     this.ending = Promise.all([this.ending, stopped])
     return this.ending
   }
@@ -374,6 +391,9 @@ export class Tab<S extends TabSystem = System> {
   private tellEnd(why: string): void {
     const loss = this.losses.end(this.isSeen)
     this.say(why + loss, loss !== "")
+  }
+  private tellLate(loss: string): void {
+    if (loss !== "") this.say(`a program was still at work when it was ended${loss}`, true)
   }
   /** A start that fails again and again has only one thing to say, but each loss is a new one. */
   private say(what: string, isNew = false): void {
@@ -403,18 +423,19 @@ export class Tab<S extends TabSystem = System> {
    * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved
    * yet. WebKit ends the Worker together with the page, so the page stays until that is done. It must not sleep, so it looks.
    * It does not ask for a sync: that would write this tab's mark, and the programs of a tab that comes back would end although
-   * this one only looked. Returns false if something is not saved: the disk did not take it or took too long, or a program
-   * has changed it since the last commit began. Nobody hears of a change that comes after the answer if the page ends then.
+   * this one only looked. Returns false if something is not saved: the disk did not take it or took too long, a program has
+   * changed it since the last commit began, or it went with a system that has ended since somebody looked last. Nobody hears of a
+   * change that comes after the answer if the page ends then.
    */
   leave(): boolean {
     const w = this.system?.files.w
     this.goAway()
-    // `close` may still wait for the programs of its system.
-    if (!w) return this.losses.left()
-    if (this.waitForLastSave(w)) return this.losses.left()
     // A page that the browser keeps would keep the file from all other tabs.
-    this.startAgain("the disk was too slow when this page was left, so its programs have ended")
-    return isSaved(w)
+    if (w && !this.waitForLastSave(w))
+      this.startAgain("the disk was too slow when this page was left, so its programs have ended")
+    // Also without a system: its programs may still be ending, or it has lost something that nobody has heard of.
+    this.tellLate(this.losses.late(false))
+    return this.losses.left()
   }
   /** False if the disk Worker still saves after all this time. */
   private waitForLastSave(w: Int32Array): boolean {
@@ -513,13 +534,11 @@ export class Tab<S extends TabSystem = System> {
     await this.endSystem()
   }
 
-  /** Save and let go. False if something is not saved, whoever asks and how often. */
+  /** Save and let go. False if something is not saved, as `leave` says it, whoever asks and how often. */
   close(): Promise<boolean> {
     return (this.closing ??= this.saveAndEnd())
   }
   private async saveAndEnd(): Promise<boolean> {
-    // It can end while this waits for it, and what it had not saved is still the answer.
-    const { system } = this
     clearInterval(this.checks)
     if (this.state === TabState.LEADING) {
       this.goAway()
@@ -531,8 +550,7 @@ export class Tab<S extends TabSystem = System> {
     this.view.close()
     this.records.close()
     // Not before: until the system has ended, a program can change something that nobody saves any more.
-    this.losses.left()
-    return !system || isSaved(system.files.w)
+    return this.losses.close()
   }
 
   /** Run a command wherever the programs are. */

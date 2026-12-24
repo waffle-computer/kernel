@@ -224,6 +224,7 @@ const features: readonly Numbers[] = [
   fields("inotify", rows.Inotify),
   fields("file_watch", rows.FileWatch),
   fields("watching", rows.Watching),
+  fields("app", rows.App),
   states("SocketState", SocketState),
   states("SocketType", SocketType),
   values("shut", Shut),

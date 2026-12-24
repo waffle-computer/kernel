@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1821563269;
+pub const VERSION: i32 = -336330636;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -101,7 +101,8 @@ pub mod proc {
     pub const HELD_BY: u32 = 256;
     pub const CPU_CHILDREN: u32 = 260;
     pub const PAGES: u32 = 264;
-    pub const AFTER_MASK: u32 = 268;
+    pub const APP: u32 = 268;
+    pub const AFTER_MASK: u32 = 272;
     pub const FDS: u32 = 320;
     pub const WORDS: u32 = 4416;
 }
@@ -167,6 +168,7 @@ crate::numbered! { Job
     Resume = 2,
     Thread = 3,
     ResumeWhole = 4,
+    Begin = 5,
 }
 crate::numbered! { ProcessState
     Free = 0,
@@ -864,6 +866,13 @@ pub mod watching {
     pub const BLOCKS: u32 = 12;
     pub const WORDS: u32 = 44;
 }
+pub mod app {
+    pub const FIRST: u32 = 0;
+    pub const OWNER: u32 = 4;
+    pub const LEFT: u32 = 8;
+    pub const BEGINS: u32 = 12;
+    pub const WORDS: u32 = 64;
+}
 crate::numbered! { SocketState
     Free = 0,
     New = 1,
@@ -898,6 +907,7 @@ crate::numbered! { InotifyState
     Page = 2,
 }
 pub mod feature {
+    pub const APP_BASE: i32 = 329360;
     pub const EPOLL_BASE: i32 = 201520;
     pub const EVENT_BASE: i32 = 191280;
     pub const FIFO_BASE: i32 = 324024;
@@ -906,6 +916,7 @@ pub mod feature {
     pub const LOCK_BASE: i32 = 317616;
     pub const LOCK_LISTS: i32 = 8;
     pub const LOCK_WAIT_BASE: i32 = 321712;
+    pub const MAX_APPS: i32 = 256;
     pub const MAX_EPOLLS: i32 = 64;
     pub const MAX_EVENTS: i32 = 128;
     pub const MAX_FIFOS: i32 = 32;
@@ -926,9 +937,6 @@ pub mod feature {
     pub const WATCH_LIST_BASE: i32 = 329091;
 }
 pub mod region {
-    pub const APP_BASE: i32 = 329360;
-    pub const APP_WORDS: i32 = 16;
-    pub const MAX_APPS: i32 = 256;
     pub const MAX_MEMORY_MAPS: i32 = 1024;
     pub const MAX_MEMORY_OBJECTS: i32 = 1024;
     pub const MAX_PORTS: i32 = 256;
