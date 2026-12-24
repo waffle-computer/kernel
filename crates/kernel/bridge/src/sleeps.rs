@@ -1,0 +1,75 @@
+//! `clock_nanosleep`.
+use crate::program::Span;
+use crate::turns::{Call, caller, finish, missed, turns};
+use crate::waits::{Handled, Tries};
+use crate::{Here, host, or_negative};
+use abi::Numbered;
+use abi::layout::{Clock, Errno, wire};
+
+mod kernel {
+    use abi::Reply;
+    // SAFETY: the kernel's module offers a function with this type. It takes numbers.
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub safe fn pause(caller: u32, how: u32) -> Reply;
+    }
+}
+/// The import as it was. It has the name of the export that stands in for it.
+mod slow {
+    // SAFETY: the program was made for this type. The host looks at every address.
+    #[link(wasm_import_module = "slow")]
+    unsafe extern "C" {
+        #[link_name = "runtime_proc.clock_nanosleep"]
+        pub safe fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> i32;
+    }
+}
+
+const MS_PER_SECOND: f64 = 1e3;
+const NS_PER_MS: f64 = 1e6;
+/// `struct timespec`: seconds in 64 bits, and nanoseconds in 32.
+const TIME_BYTES: u32 = 16;
+
+#[unsafe(export_name = "runtime_proc.clock_nanosleep")]
+pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> i32 {
+    let Some(slept) = sleep(clock, flags & wire::TIMER_ABSTIME != 0, time, left) else {
+        missed(Call::Sleep, 0, 0);
+        return slow::clock_nanosleep(clock, flags, time, left);
+    };
+    finish(Call::Sleep, 0, or_negative(slept))
+}
+/// Until a time of the clock, or for so long. `left` is where the rest goes when a signal ends it, or 0.
+#[inline(always)]
+fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
+    turns(0)?;
+    // Both clocks of a page run together, so a time means the same for both.
+    let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)?;
+    let time = milliseconds(Span::of(time, TIME_BYTES)?);
+    let left = Span::of(left, TIME_BYTES)?.unless_at_zero();
+    let begin = if is_absolute {
+        -host::origin()
+    } else {
+        host::now()
+    };
+    let until = begin + time;
+    let mut tries = Tries::new(Handled::Ends).until(until);
+    let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
+    let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
+    if let Some(left) = left.filter(|_| is_cut && !is_absolute) {
+        tell(left, until - host::now());
+    }
+    tries.over();
+    Some(slept)
+}
+#[inline(always)]
+fn milliseconds(time: Span) -> f64 {
+    let seconds = time.long::<0>() as i64 as f64;
+    seconds * MS_PER_SECOND + time.word::<8>() as i32 as f64 / NS_PER_MS
+}
+#[inline(always)]
+fn tell(out: Span, milliseconds: f64) {
+    // Both conversions cut a number below 0 to 0.
+    let seconds = (milliseconds / MS_PER_SECOND) as u64;
+    let rest = milliseconds - seconds as f64 * MS_PER_SECOND;
+    out.put_long::<0>(seconds);
+    out.put_word::<8>((rest * NS_PER_MS) as u32);
+}

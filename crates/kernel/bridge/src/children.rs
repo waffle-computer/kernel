@@ -1,9 +1,9 @@
 //! `pipe2`, and `waitid`, which may have to wait for a child.
 use crate::program::Span;
 use crate::turns::{Call, caller, finish, missed, turns};
-use crate::{Here, host, once_free, or_negative, registers};
+use crate::waits::{Handled, Tries};
+use crate::{Here, once_free, or_negative, registers};
 use abi::layout::{ChildCode, WaitFor, WaitId, child_status, signal, wait_event, wait_option};
-use abi::{RefusalOf, StopOf};
 
 mod kernel {
     use abi::Answer;
@@ -76,29 +76,21 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
             INFO_BYTES
         },
     )?;
-    loop {
-        let (reply, status) = registers::wait(kind, id, how);
-        let pid = match reply.result() {
-            Ok(pid) => pid,
-            Err(StopOf::NotYet(seen) | StopOf::FromDisk(seen)) => {
-                match host::wait_for_child(seen) {
-                    Ok(()) => continue,
-                    Err(failure) => return Some(Err(failure)),
-                }
-            }
-            Err(StopOf::Refused(RefusalOf::Busy)) => {
-                host::wait_for_lock();
-                continue;
-            }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => return None,
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Some(Err(failure)),
-        };
+    let mut tries = Tries::new(Handled::Restarts).for_child();
+    let mut status = 0;
+    let waited = tries.until_over(|_| {
+        let (reply, said) = registers::wait(kind, id, how);
+        status = said;
+        reply
+    })?;
+    if let Ok(pid) = waited {
         tell(out, pid, status);
         if has_usage {
             out.put_long::<24>(0);
         }
-        return Some(Ok(0));
     }
+    tries.over();
+    Some(waited.map(|_| 0))
 }
 /// What the kernel takes besides the kind of children: two options, and from bit 8 on the events. Nothing when no event is asked.
 #[inline(always)]

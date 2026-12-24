@@ -17,6 +17,7 @@ export const CALLS = [
   "fd_write",
   "pipe2",
   "waitid",
+  "clock_nanosleep",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

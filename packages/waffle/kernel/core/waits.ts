@@ -3,14 +3,19 @@ import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import { P } from "../core-ts/combined/kernel/layout.ts"
 import type { Task } from "../core-ts/combined/task.ts"
+
+const nothing = (): void => {}
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
 export type Waits = Readonly<
   Record<
     | "wait"
-    | "wait_for_rest"
-    | "wait_for_child"
+    | "wait_once"
+    | "called"
+    | "now"
+    | "origin"
     | "wait_for_lock"
     | "let_go"
     | "broken_pipe"
@@ -19,38 +24,53 @@ export type Waits = Readonly<
   >
 >
 
-const HAS_WAITED = 1
+const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
-  const wait = (forChild: boolean, restart: Restart): WebAssembly.ImportValue =>
-    placement.blocking(seat, {
-      arity: 1,
-      restart,
-      interrupted: () => EINTR,
-      // Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more.
-      call: (seen) => {
-        const isOver = seat.progress === HAS_WAITED
-        seat.progress = isOver ? 0 : HAS_WAITED
-        if (isOver) return 0
-        calls.kernel.parkedAt = seen
-        seat.proc.forChild = forChild
-        return BLOCK
-      },
-    })
+  const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
+  seat.notes.push({
+    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux.
+    putAside() {
+      if (calls.kernel.proc(seat.proc.slot, P.Uses) !== 0) letGo()
+      return nothing
+    },
+    forget: nothing,
+  })
+  // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
+  // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. When a
+  // handler or an exception has come between the two, the next wait is over at once, and its call only looks once more.
+  let isAsked = false
+  const ask = ((seen: number, until: number, isForChild: number): number => {
+    isAsked = !isAsked
+    if (!isAsked) return 0
+    calls.kernel.parkedAt = seen
+    seat.proc.deadline = until
+    seat.proc.forChild = isForChild !== 0
+    return BLOCK
+  }) as WebAssembly.ImportValue
+  const wait = (restart: Restart): WebAssembly.ImportValue =>
+    placement.plain(seat, ask, "idi", { restart, interrupted })
   const brokenPipe = (): number => {
     const result = calls.brokenPipe(seat.proc)
     return result === GONE ? GONE : -result
   }
   return {
-    wait: wait(false, Restart.SYS),
-    // Once a part is done, the call ends with that part when a handler has run, whatever SA_RESTART says.
-    wait_for_rest: wait(false, Restart.NOHAND),
-    wait_for_child: wait(true, Restart.SYS),
-    wait_for_lock: (() => calls.kernel.update(() => {})) as WebAssembly.ImportValue,
-    let_go: (() => calls.kernel.releaseFiles(seat.proc.slot)) as WebAssembly.ImportValue,
+    wait: wait(Restart.SYS),
+    wait_once: wait(Restart.NOHAND),
+    // The handlers that are due run after every call that can wait, and before that a program that is stopped waits to go on.
+    called: placement.blocking(seat, {
+      arity: 0,
+      restart: Restart.NOINTR,
+      interrupted,
+      call: () => (calls.gone(seat.proc) ? GONE : 0),
+    }),
+    now: (() => performance.now()) as WebAssembly.ImportValue,
+    origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
+    wait_for_lock: (() => calls.kernel.update(nothing)) as WebAssembly.ImportValue,
+    let_go: letGo as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,
       restart: Restart.NOINTR,
-      interrupted: () => EINTR,
+      interrupted,
       call: brokenPipe,
     }),
     progress: ((bytes: number, fd: number) => {

@@ -7,10 +7,11 @@
 //!
 //! A page that is only on disk is asked for as TypeScript does it, in the row that each process has for that. The disk Worker
 //! answers and wakes whoever waits.
-use crate::calls::{Caller, begin, is_called};
+use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::pages::{Halt, page_index, page_offset, place_of};
-use crate::pipes::{self, wait_on};
+use crate::pipes;
+use crate::waits::wait_on;
 use abi::layout::{Device, FileKind, FileType, LoadState, told};
 use abi::{Refusal, Reply, Stop};
 use ground::bytes::Bytes;
@@ -28,7 +29,7 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    me.reply(read_to_stage(&mut outside, me, fd, bytes, Step(how)))
 }
 #[inline(always)]
 fn read_to_stage(
@@ -45,7 +46,7 @@ fn read_to_stage(
     }
     // Whoever watches files wants to hear of reads.
     let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
-    if !is_usual || is_called(me) {
+    if !is_usual {
         return Err(Refusal::NotHere.into());
     }
     if kind == Some(FileKind::Device) {

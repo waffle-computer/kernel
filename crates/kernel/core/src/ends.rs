@@ -1,14 +1,15 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
-use crate::calls::{Caller, begin, is_called, is_stored};
+use crate::calls::{Caller, begin, is_stored};
 use crate::files::{Dropped, is_leaving, is_watched};
-use crate::pipes::{End, can_close, close_end};
+use crate::pipes::{End, close_end};
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
 };
+use crate::waits::wait_alone;
 use abi::layout::{
     ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
 };
-use abi::{Answer, Numbered, Refusal, Seen, Stop};
+use abi::{Answer, Numbered, Refusal, Stop};
 use ground::Cut;
 use ground::ids::{BlockId, FileId, Slot, TerminalId};
 use ground::lock::{self, Locked, Outside, Quiet};
@@ -93,8 +94,7 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     }
     let kind = row.kind().get();
     match kind {
-        Some(FileKind::PipeRead | FileKind::PipeWrite) => return can_close(row.pipe().get()),
-        Some(FileKind::Terminal) => return true,
+        Some(FileKind::PipeRead | FileKind::PipeWrite | FileKind::Terminal) => return true,
         _ if !is_stored(kind) => return false,
         _ => {}
     }
@@ -445,8 +445,7 @@ struct Child {
     pid: Pid,
     status: Status,
 }
-/// An [`Answer`], then the child's number and its status, or zeros when there is none yet. After `NOT_YET`, the second is the wake
-/// word to wait for.
+/// The two words of a [`Reply`](abi::Reply) with the child's number, and then its status. Both are 0 when there is none yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
     let (me, mut outside) = begin(caller);
@@ -457,20 +456,15 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
         Pid(id),
         Wait::from_number(how),
     );
-    let (first, second) = match result {
-        Ok(Some(Child {
-            pid: Pid(pid),
-            status,
-        })) => (pid, status.number()),
-        Err(Stop::NotYet(Seen(word)) | Stop::FromDisk(Seen(word))) => (word as i32, 0),
-        Ok(None) | Err(Stop::Refused(_)) => (0, 0),
+    let (pid, status) = match result {
+        Ok(Some(Child { pid, status })) => (pid.0, status.number()),
+        Ok(None) | Err(_) => (0, 0),
     };
+    let (answer, value) = me.reply(result.map(|_| pid as u32)).words();
     let reply = me.area().reply();
-    reply
-        .at(0)
-        .put(result.map_or_else(Answer::from, |_| Answer::DONE).number());
-    reply.at(1).put(first);
-    reply.at(2).put(second);
+    reply.at(0).put(answer.number());
+    reply.at(1).put(value as i32);
+    reply.at(2).put(status);
     reply.into()
 }
 /// Nothing when no child has anything to tell and the caller does not wait.
@@ -489,9 +483,6 @@ fn wait_for(
         WaitFor::Any => Which::Any,
     };
     lock::with(outside, me.worker, |locked| {
-        if is_called(me) {
-            return Err(Refusal::NotHere.into());
-        }
         let home = me.thread.home().get();
         let mut has_children = false;
         for slot in rows_in_use(locked.quiet()) {
@@ -531,7 +522,7 @@ fn wait_for(
         }
         // The end of a child moves the wake word also when nobody has said that they wait. So this word, read while the lock is
         // held, is all there is to it.
-        Err(Stop::NotYet(Seen(me.thread.wake().load() as u32)))
+        Err(wait_alone(me.slot))
     })
 }
 /// Whether a child has stopped or gone on since its parent was last told.

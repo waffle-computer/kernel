@@ -1,15 +1,20 @@
 //! What only JavaScript can do for a call. The errnos are 0 when there is none.
+use crate::waits::Handled;
 use abi::{Failure, Seen};
 
 // SAFETY: JavaScript offers functions with these types. They take numbers, and look at every address themselves.
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
     #[link_name = "wait"]
-    safe fn wait_until_changed(seen: Seen) -> i32;
-    #[link_name = "wait_for_rest"]
-    safe fn wait_until_rest(seen: Seen) -> i32;
-    #[link_name = "wait_for_child"]
-    safe fn wait_until_child(seen: Seen) -> i32;
+    safe fn wait_and_restart(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    #[link_name = "wait_once"]
+    safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    #[link_name = "called"]
+    safe fn run_due_handlers() -> i32;
+    /// The clock of all time limits, in milliseconds.
+    pub safe fn now() -> f64;
+    /// When that clock began, in milliseconds since 1970.
+    pub safe fn origin() -> f64;
     /// Wait until the lock was free once, and repair what an earlier call left. It does not return to a Worker that was told
     /// to stop.
     pub safe fn wait_for_lock();
@@ -21,20 +26,26 @@ unsafe extern "C" {
     /// call kept.
     pub safe fn progress(bytes: u32, fd: i32);
 }
-/// Wait until the caller's wake word is no longer `seen`, and run the signal handlers that are due. Then the call is made again, or
-/// it ends with an errno. This does not return to a program that has ended.
+/// Wait until the caller's wake word is no longer `seen` or the clock says `until`, and run the signal handlers that are due. Then
+/// the call is made again, or it ends with an errno. This does not return to a program that has ended.
 #[inline(always)]
-pub fn wait(seen: Seen) -> Result<(), Failure> {
-    Failure::from_wait(wait_until_changed(seen))
+pub fn wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -> Result<(), Failure> {
+    Failure::from_wait(errno_of_wait(seen, until, is_for_child, handled))
 }
-/// The same for a call that has done a part. It ends with that part when a handler has run, as on Linux.
-#[inline(always)]
-pub fn wait_for_rest(seen: Seen) -> Result<(), Failure> {
-    Failure::from_wait(wait_until_rest(seen))
+/// Not inlined, because every call that can wait has this. A `Result` would need a stack here.
+#[inline(never)]
+fn errno_of_wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -> i32 {
+    match handled {
+        Handled::Restarts => wait_and_restart(seen, until, is_for_child),
+        Handled::Ends => wait_and_end(seen, until, is_for_child),
+    }
 }
+/// The call of the program is over but for its signal handlers. A program that is stopped goes on after this when it is continued,
+/// and one that has ended does not.
 #[inline(always)]
-pub fn wait_for_child(seen: Seen) -> Result<(), Failure> {
-    Failure::from_wait(wait_until_child(seen))
+pub fn run_handlers() {
+    // It never waits for anything that a handler could cut short, so there is no errno.
+    run_due_handlers();
 }
 /// Nobody can read what the caller writes. The errno, once its handler has run.
 #[inline(always)]

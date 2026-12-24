@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1388942611;
+pub const VERSION: i32 = -1725781589;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -780,6 +780,11 @@ pub mod link {
     pub const PREVIOUS: u32 = 8;
     pub const WORDS: u32 = 12;
 }
+pub mod epoll_bit {
+    pub const EXCLUSIVE: i32 = 268435456;
+    pub const ONESHOT: i32 = 1073741824;
+    pub const ET: i32 = -2147483648;
+}
 pub mod socket {
     pub const STATE: u32 = 0;
     pub const DOMAIN: u32 = 4;
@@ -1078,6 +1083,10 @@ crate::numbered! { Whence
     Cur = 1,
     End = 2,
 }
+crate::numbered! { Clock
+    Realtime = 0,
+    Monotonic = 1,
+}
 pub mod set_time {
     pub const ATIME: i32 = 1;
     pub const ATIME_NOW: i32 = 2;
@@ -1108,6 +1117,7 @@ pub mod wire {
     pub const RIGHT_READ: i32 = 2;
     pub const RIGHT_WRITE: i32 = 64;
     pub const SUCCESS: i32 = 0;
+    pub const TIMER_ABSTIME: i32 = 1;
     pub const WANT_END: i32 = 4;
     pub const FOLLOW: i32 = 1;
     pub const STAT_BYTES: i32 = 96;
@@ -1117,6 +1127,7 @@ pub mod wire {
 }
 pub mod answer {
     pub const DONE: i32 = 0;
+    pub const CALLED: i32 = 1;
     pub const NOT_YET: i32 = -65536;
     pub const FROM_DISK: i32 = -65537;
     pub const BUSY: i32 = -2147483647;
@@ -1130,6 +1141,8 @@ pub mod step {
     pub const WHOLE: u32 = 1;
     pub const LATER: u32 = 2;
     pub const MORE: u32 = 4;
+    pub const AGAIN: u32 = 8;
+    pub const LATE: u32 = 16;
 }
 pub mod area {
     pub const STAGE: u32 = 64;

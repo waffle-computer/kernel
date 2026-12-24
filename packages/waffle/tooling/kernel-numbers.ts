@@ -46,6 +46,7 @@ import {
   ROOT_INO,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
 import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
@@ -218,6 +219,7 @@ const features: readonly Numbers[] = [
   fields("epoll", rows.Epoll),
   fields("watch", rows.Watch),
   fields("link", rows.Link),
+  values("epoll_bit", EpollBit),
   fields("socket", rows.Socket),
   fields("network", rows.Network),
   fields("lock", rows.Lock),
@@ -249,6 +251,7 @@ const program: readonly Numbers[] = [
   states("WaitId", wire.WaitId),
   states("ChildCode", wire.ChildCode),
   states("Whence", wire.Whence),
+  states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
   values("signal_mode", wire.SignalMode),
   values("wire", {

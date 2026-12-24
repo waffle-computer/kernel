@@ -305,7 +305,7 @@ const VOLUMES = [{ at: "/open/d" }, { at: "/open/d", pages: 5 }] as const
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 4 === 1,
   hasHandlers: false,
-  changesFlags: false,
+  watches: false,
   isDurable: seed % 2 === 0,
   ...(seed % 3 === 0 ? { volume: VOLUMES[(seed / 3) % VOLUMES.length] } : {}),
 })

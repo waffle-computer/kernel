@@ -1,7 +1,7 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write needs several
 //! steps, and TypeScript makes those.
-use crate::calls::{Caller, begin, is_called};
+use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use crate::inodes::{Times, lacks_room, touch_file};
 use crate::pages::{
@@ -25,7 +25,13 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
+    me.reply(write_from_stage(
+        &mut outside,
+        me,
+        fd,
+        bytes.min(STAGE_BYTES),
+        Step(how),
+    ))
 }
 #[inline(always)]
 fn write_from_stage(
@@ -40,7 +46,7 @@ fn write_from_stage(
     if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
         return pipes::write(outside, me, fd, bytes, step);
     }
-    if step.is_of_several() || is_called(me) {
+    if step.is_of_several() {
         return Err(Refusal::NotHere.into());
     }
     if kind == Some(FileKind::Device) {

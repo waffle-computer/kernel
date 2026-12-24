@@ -2,7 +2,7 @@
 use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId};
+use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, WatchId};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -105,12 +105,12 @@ impl Named for Descriptor {
     }
 }
 
-/// Who waits for something: a bit for each process.
+/// Who waits for something: a bit for each thread, and the watches of `epoll` that want to hear of every change.
 #[repr(C)]
 pub struct WaitList {
     pub waiting: [Word<u32>; kernel::MASK_WORDS as usize],
-    /// JavaScript, or a list of `epoll`, wants to hear of every change.
-    pub is_watched: Word<bool>,
+    /// The first of them. Each names the one after it, see `WatchId::after_on`.
+    pub watch: Word<OrZero<WatchId>>,
 }
 const _: () = assert!(size_of::<WaitList>() == kernel::LIST_WORDS as usize * WORD as usize);
 // SAFETY: words, without anything between them.

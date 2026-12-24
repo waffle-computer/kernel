@@ -5,7 +5,7 @@
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Clock, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
 import { AT_CWD, makeWorld, stopClock } from "../world.ts"
@@ -36,8 +36,10 @@ function thingsOf(): Readonly<Record<string, Once>> {
   files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), 0o666)
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), 0o666)
-  const program = new Program(h)
+  const [program, waker] = [new Program(h), new Program(h)]
   mustBeDone("pipe", program.pipe())
+  waker.list([BUFFER, 1])
+  program.onPark = () => mustBeDone("write", waker.write(1))
   const file = h.open("/open/file")
   let at = 0
   const readFile = (size: number): Once => {
@@ -102,6 +104,12 @@ function thingsOf(): Readonly<Record<string, Once>> {
     },
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    // Without what an engine needs to put a program aside.
+    "pipe, a read that waits and is woken": () => {
+      program.list([BUFFER, 1])
+      mustBeDone("read", program.read(0))
+    },
+    "sleep for no time": () => mustBeDone("sleep", program.sleep(Clock.MONOTONIC, 0, true)),
     "fork, exit and wait": () => {
       forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))

@@ -17,6 +17,8 @@ const WANTED = [
   [WASI, "fd_write"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  // A program that can have threads keeps the files of its calls.
+  ["wasi", "thread-spawn"],
 ] as const
 
 /** What comes out of a call that would wait. */

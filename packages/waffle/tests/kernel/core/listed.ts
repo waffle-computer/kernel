@@ -22,11 +22,19 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   stat_into: ["stat"],
   fork: ["fork", "fork in a thread"],
   pipe: ["pipe"],
-  read: ["read a part", "read everything", "read of several steps in a thread"],
+  read: [
+    "read a part",
+    "read everything",
+    "read of several steps in a thread",
+    "read in a thread that has to wait",
+    "read that an epoll hears of",
+  ],
   write: [
     "write a little",
     "write much",
     "write of several steps in a thread",
+    "write in a thread that has to wait",
+    "write that an epoll of an epoll hears of",
     "write over several pages of a file",
   ],
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
@@ -43,6 +51,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take: "bytes from the stage",
   take_long: "bytes from the stage",
   file_over: "the row for questions to the disk, which is the process's own",
+  pause: "it only tells the wake word of the thread",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
