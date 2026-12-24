@@ -16,11 +16,11 @@ const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "path_rename"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
-  [WASI, "path_rename"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
@@ -43,9 +43,9 @@ const STAT_SIZE = STAT + 32
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
 const PIECE_BYTES = 8
-const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** Where the second path of a call begins. */
 const SECOND_PATH = BUFFER + 256
+const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 

@@ -83,7 +83,7 @@ export default cases
 
 ## A call in both versions of the core
 
-While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts`, `compare/name-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
 
 ```ts
 "rename a file onto another": {
@@ -147,6 +147,17 @@ It isn't in this repository any more. `runner/today.ts` names the last commit th
 ## A new suite
 
 A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads.ts` is a short one. A page of the new kernel does what `KernelPage` offers, and `call` reaches every operation of the test page.
+
+## What one call costs
+
+The suite `costs` times the calls that programs make most, in both versions of the core, and prints nanoseconds. `core/two-builds.ts` does the same in Bun for two builds of the core in Rust. A new call is a line in `core/costs.ts`.
+
+```sh
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts costs chromium           # TypeScript beside Rust
+bun tests/kernel/core/two-builds.ts /tmp/before /tmp/after                  # two folders of `build-kernel.ts`
+```
+
+A Wasm program makes the calls, as in a system. Don't time a call from JavaScript: turning its arguments into those of a program can take longer than the call. In a page the program is on a stack that the browser can put aside, and from there the way to JavaScript is longer, above all in Firefox.
 
 ## How fast it is
 

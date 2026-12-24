@@ -7,15 +7,23 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { P, type Task } from "../core.ts"
-import type { World } from "../world.ts"
+import { AT_CWD, type World } from "../world.ts"
 
 const GUEST_PAGES = 2
 const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
+/** Where the texts of a call are. */
+const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
+  [WASI, "path_create_directory"],
+  [WASI, "path_link"],
+  [WASI, "path_remove_directory"],
+  [WASI, "path_rename"],
+  [WASI, "path_symlink"],
+  [WASI, "path_unlink_file"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   // A program that can have threads keeps the files of its calls.
@@ -72,6 +80,14 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
   })
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
 }
+/** Writes `length` bytes that are not zero. */
+export function fill(h: Hand, fd: number, length: number): number {
+  const {
+    guest: { bytes },
+  } = placeOf(h.world)
+  for (let i = 0; i < length; i++) bytes[BUFFER + i] = 1 + (i % 251)
+  return write(h, fd, length)
+}
 /** What the last read brought, of one piece. */
 export function bytesOf(h: Hand): Uint8Array {
   const {
@@ -86,6 +102,30 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+// ---- Names ----
+
+/** Puts a text into the memory of the program, and answers what a call says of it. */
+function text(h: Hand, place: 0 | 1, value: string): [at: number, bytes: number] {
+  const { written } = new TextEncoder().encodeInto(
+    value,
+    placeOf(h.world).guest.bytes.subarray(TEXTS[place]),
+  )
+  return [TEXTS[place], written]
+}
+const withPath =
+  (name: "path_create_directory" | "path_remove_directory" | "path_unlink_file") =>
+  (h: Hand, path: string): number =>
+    made(h, WASI, name, AT_CWD, ...text(h, 0, path))
+export const mkdir = withPath("path_create_directory")
+export const rmdir = withPath("path_remove_directory")
+export const unlink = withPath("path_unlink_file")
+export const symlink = (h: Hand, target: string, path: string): number =>
+  made(h, WASI, "path_symlink", ...text(h, 1, target), AT_CWD, ...text(h, 0, path))
+export const link = (h: Hand, from: string, to: string): number =>
+  made(h, WASI, "path_link", AT_CWD, 0, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+export const rename = (h: Hand, from: string, to: string): number =>
+  made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+
 /** Makes a call that has to wait, and leaves it there. */
 export function waits(call: () => number): void {
   try {

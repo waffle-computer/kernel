@@ -6,7 +6,7 @@ use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel};
-use abi::{Answer, Refusal, Reply, Small, Stop};
+use abi::{Answer, Refusal, Small, Stop};
 use ground::bytes::Bytes;
 use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
@@ -100,13 +100,8 @@ pub fn read(
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
-#[unsafe(no_mangle)]
-pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
-}
 #[inline(always)]
-fn write_from_stage(
+pub fn write(
     outside: &mut Outside,
     me: Caller,
     fd: i32,

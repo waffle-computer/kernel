@@ -52,6 +52,7 @@ function instanceOf(
       woken: nothing,
       ring: nothing,
       notes: nothing,
+      spend: nothing,
     },
     sim: { ...transparent(tables, before) },
   })

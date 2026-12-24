@@ -8,8 +8,9 @@
  */
 import type { Case } from "./case.ts"
 import { FILE_CASES } from "./file-cases.ts"
+import { NAME_CASES } from "./name-cases.ts"
 import { PROCESS_CASES } from "./process-cases.ts"
 
 export const CASES: ReadonlyMap<string, Case> = new Map(
-  Object.entries(FILE_CASES).concat(Object.entries(PROCESS_CASES)),
+  [FILE_CASES, NAME_CASES, PROCESS_CASES].flatMap((cases) => Object.entries(cases)),
 )

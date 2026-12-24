@@ -42,6 +42,7 @@ export {
   ONE_TURN,
   PAGE_WAITS,
   PageField,
+  PageState,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,

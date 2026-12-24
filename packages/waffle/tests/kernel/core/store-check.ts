@@ -39,22 +39,21 @@ const WITHOUT_LOCK: Reasons = {
   "calls::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
   "reads::mark_used": "a hint for the disk Worker",
-  "reads::ask_and_wait": "the word on which the disk Worker sleeps",
-  "reads::put_question": "the question for the disk Worker, which is the process's own",
-  "reads::file_over": "the same",
+  "loads::ask_and_wait": "the word on which the disk Worker sleeps",
+  "loads::file_over": "the question for the disk Worker, which is the thread's own",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
   "lock::wake_all": "words that only wake others",
-  "change::tell_disk": "the word on which the disk Worker sleeps",
+  "edit::wake_disk": "the word on which the disk Worker sleeps",
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
-  "undo::settle": "the same for somebody who is gone",
-  "change::let_readers_in": "sequence words, once the change is done",
-  "change::tell_disk": "the word on which the disk Worker sleeps, once the change is done",
-  "change::count_change": "one change too many for the disk does no harm",
+  "undo::undo_with_readers": "the same",
+  "edit::let_readers_in": "sequence words, once the change is done",
+  "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
+  "edit::count_change": "one change too many for the disk does no harm",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -66,14 +65,22 @@ const CONFIRMS = "lock::confirm"
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
   "reads::mark_used": "a hint for the disk Worker",
+  "loads::put_question": "the question for the disk Worker, which is the thread's own",
+  "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
+  "inodes::take": "a time that nobody may get again, even if the change is undone",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
-  "create::put_words": "a part of a name that is free until its last word",
+  "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write_from_stage": "room in a pipe that its row does not count yet",
+  "pipes::write": "room in a pipe that its row does not count yet",
+  "pages::made_within": "a page that no file names yet",
+  "pages::find_page_to_write": "the same",
+  "writes::copy_in":
+    "a page that no file named before, or the only one of a write, which may be cut short",
+  "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
 }
-const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
+const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
 export const ownerOf = ({ within }: Site): string =>
   within.find((name) => !OF_GROUND.test(name)) ?? ""

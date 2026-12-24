@@ -11,6 +11,7 @@ export type Waits = Readonly<
   Record<
     | "wait"
     | "wait_once"
+    | "wait_on"
     | "called"
     | "now"
     | "origin"
@@ -57,6 +58,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
   return {
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
+    wait_on: wait(Restart.NOINTR),
     // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
     called: placement.blocking(seat, {
       arity: 0,

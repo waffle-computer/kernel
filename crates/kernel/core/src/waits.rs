@@ -97,8 +97,8 @@ pub fn give_up_after(me: Caller, seen: Seen, limit: Option<Limit>) -> Stop {
     };
     me.area().limit().put(limit.time);
     match limit.handled {
-        Handled::Restarts => Stop::Limited(seen),
         Handled::Ends => Stop::LimitedOnce(seen),
+        Handled::Restarts | Handled::GoesOn => Stop::Limited(seen),
     }
 }
 /// What comes with the answer `LOOK_AT`.

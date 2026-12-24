@@ -58,7 +58,7 @@ import {
   SocketType,
 } from "../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
 import { LANES } from "../kernel/lane/runners.ts"
@@ -210,6 +210,8 @@ const files: readonly Numbers[] = [
   values("store", {
     ...constantsOf(store),
     PAGE_BYTES: store.PAGE,
+    /** All files in memory together may have one of so many parts of the pages. */
+    MEMORY_PARTS: 1 / store.MEMORY_SHARE,
     ROOT_INO,
     FIRST_PROCESS_LOAD,
   }),
@@ -248,6 +250,7 @@ const features: readonly Numbers[] = [
   values("feature", constantsOf(rows)),
   values("region", constantsOf(regions)),
   states("Device", Device),
+  values("terminal_device", { PTY_MAJOR }),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */

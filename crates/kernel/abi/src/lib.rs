@@ -129,6 +129,11 @@ impl Seen {
     pub const fn at_the_start_of_a_wait(word: u32) -> Seen {
         Seen(word)
     }
+    /// What the word said when it has changed since. To wait with this is over at once.
+    #[inline(always)]
+    pub const fn over(self) -> Seen {
+        Seen(self.0.wrapping_sub(1))
+    }
 }
 
 /// Why a step of a call that can wait has no result, or none yet.
@@ -209,6 +214,12 @@ impl Small for () {
     #[inline(always)]
     fn small(self) -> u32 {
         answer::DONE as u32
+    }
+}
+impl Small for bool {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
     }
 }
 

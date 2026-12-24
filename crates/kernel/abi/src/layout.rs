@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1931952980;
+pub const VERSION: i32 = -1906731187;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -635,6 +635,7 @@ pub mod store {
     pub const UNDO_PAIRS: i32 = 16384;
     pub const WRITE_PAGES: i32 = 64;
     pub const PAGE_BYTES: i32 = 4096;
+    pub const MEMORY_PARTS: i32 = 2;
     pub const ROOT_INO: i32 = 1;
     pub const FIRST_PROCESS_LOAD: i32 = 128;
 }
@@ -983,6 +984,9 @@ crate::numbered! { Device
     Urandom = 265,
     Tty = 1280,
 }
+pub mod terminal_device {
+    pub const PTY_MAJOR: i32 = 34816;
+}
 pub mod file_system {
     pub const PIPES: i32 = 1;
     pub const TERMINALS: i32 = 2;
@@ -1166,28 +1170,37 @@ pub mod step {
     pub const LATE: u32 = 16;
 }
 pub mod area {
-    pub const STAGE: u32 = 384;
+    pub const STAGE: u32 = 64;
     pub const STAGE_BYTES: u32 = 8192;
-    pub const WAKES: u32 = 90624;
-    pub const WAKES_SYSTEM: u32 = 90752;
-    pub const ANY_WAKES: u32 = 90756;
-    pub const POSITION: u32 = 90760;
-    pub const TEXT_END: u32 = 90768;
-    pub const HAS_WAITED: u32 = 90772;
-    pub const LOOK_AT: u32 = 90776;
-    pub const LIMIT: u32 = 90784;
+    pub const WAKES: u32 = 90304;
+    pub const WAKES_SYSTEM: u32 = 90432;
+    pub const ANY_WAKES: u32 = 90436;
+    pub const POSITION: u32 = 90440;
+    pub const TEXT_END: u32 = 90448;
+    pub const LINKED: u32 = 90456;
+    pub const TRAIL: u32 = 90460;
+    pub const TRAIL_ROOM: u32 = 64;
+    pub const TRAIL_BYTES: u32 = 8;
+    pub const OPENED: u32 = 90972;
+    pub const OPENED_ROOM: u32 = 8;
+    pub const OPENED_COUNT: u32 = 91004;
+    pub const AT_END: u32 = 91008;
+    pub const TAKEN: u32 = 91012;
+    pub const TAKEN_SINCE: u32 = 91016;
+    pub const LOOK_AT: u32 = 91024;
+    pub const LIMIT: u32 = 91032;
+    pub const ASIDE: u32 = 91072;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
     pub const PATH_ROOM: u32 = 4160;
     pub const OUT: u32 = 0;
     pub const FENCE: u32 = 56;
-    pub const NAME: u32 = 64;
-    pub const PATHS: u32 = 384;
-    pub const KEPT: u32 = 8704;
+    pub const PATHS: u32 = 64;
+    pub const KEPT: u32 = 8384;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 90816;
+    pub const BYTES: u32 = 95232;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;
