@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
-import { aroundMask, GOES_ON, type GuestImport, makeImports } from "../abi/imports.ts"
+import { GOES_ON, type GuestImport, isQuietMask, makeImports } from "../abi/imports.ts"
 import { MOST_AT_ONCE } from "../abi/results.ts"
 import {
   type BlockingImport,
@@ -301,7 +301,8 @@ export function makeGuestImports(
       placement.blocking(seat, {
         ...waits(3, five.mask, Restart.NOINTR, never),
         quick: five.quickMask,
-        ...aroundMask(calls, seat),
+        isQuiet: isQuietMask,
+        holdsBack: (how) => !isQuietMask(how) && calls.deliverable(seat.proc),
       }),
   }
   let more: ReturnType<typeof moreImports> | undefined

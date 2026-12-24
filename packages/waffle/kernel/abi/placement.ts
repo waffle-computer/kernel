@@ -80,13 +80,13 @@ export interface BlockingImport {
    * signal interrupts a program, so one that has come is handled before the next call. Nothing interrupts a Worker.
    */
   readonly holdsBack?: (a: number, b: number, c: number, d: number, e: number) => boolean
-  /** Whether no handler runs before the program goes on, although one may be due. Whoever runs the program's handlers looks for it next. */
-  readonly leavesHandlers?: (a: number) => boolean
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
   /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
   readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
+  /** With this first argument no handler runs before the call returns, also when one is due. */
+  readonly isQuiet?: (a: number) => boolean
   /** How many i32 arguments the import has. */
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate.ts`. */
@@ -175,6 +175,14 @@ export function jspiEntrance(once = true): Entrance {
   }
 }
 
+/** Whether a handler has to run before this call returns. */
+const isDue = <P>(
+  calls: Calls<P>,
+  { proc }: Seat<P>,
+  { isQuiet }: BlockingImport,
+  a: number,
+): boolean => calls.deliverable(proc) && !isQuiet?.(a)
+
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran. */
 function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
@@ -193,13 +201,6 @@ function madeAfter(
   const mayBegin = restart === Restart.NOINTR || (ran & NO_RESTART) === 0
   return mayBegin ? call(a, b, c, d, e) : interrupted(a, b, c, d, e)
 }
-/** Whether handlers run between a call and what the program does next. */
-const runsHandlers = <P>(
-  calls: Calls<P>,
-  { proc }: Seat<P>,
-  { leavesHandlers }: BlockingImport,
-  a: number,
-): boolean => calls.deliverable(proc) && leavesHandlers?.(a) !== true
 /** Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and makes the call again. */
 function isCut<P>(
   calls: Calls<P>,
@@ -300,7 +301,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (calls.spent(seat.proc)) await rest(seat.proc)
     let ran = 0
     // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
-    while (runsHandlers(calls, seat, spec, a)) {
+    while (isDue(calls, seat, spec, a)) {
       const flags = await handlers(seat)
       if (flags === 0) break
       ran = join(ran, flags)
@@ -319,7 +320,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (spec.holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
     const result = spec.call(a, b, c, d, e)
     if (result === GONE) throw LEAVE
-    if (result !== BLOCK && !runsHandlers(calls, seat, spec, a)) return result
+    if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
     return finish(seat, spec, result, a, b, c, d, e)
   }
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
@@ -443,7 +444,7 @@ export function jspiPlacement<P>(
         }
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
-        if (result !== BLOCK && !runsHandlers(calls, seat, spec, a) && !calls.spent(seat.proc))
+        if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc))
           return result
         first = result
         return SLOW
@@ -514,7 +515,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     if (result === GONE) throw LEAVE
     endCall(seat)
     rest(seat.proc)
-    const ran = runsHandlers(calls, seat, spec, a) ? handlers(seat) : 0
+    const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
     return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   /** As with JSPI: `BLOCK` to make the call again, or its result. */
@@ -555,7 +556,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK) rest(seat.proc)
-        if (result !== BLOCK && !runsHandlers(calls, seat, spec, a)) return result
+        if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
         return finish(seat, spec, result, a, b, c, d, e)
       })
     },

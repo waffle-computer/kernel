@@ -65,6 +65,11 @@ const TIMESPEC_BYTES = 12
 /** A signal mask, or one of the two halves of a limit. */
 const LONG_BYTES = 8
 const NO_DISPATCH = 0x100
+/**
+ * The C library ends each handler with such a change of the mask. The next handler begins when this one has returned. If it
+ * began within the change, each signal of many would run its handler within the one before, on one more stack.
+ */
+export const isQuietMask = (how: number): boolean => (how & NO_DISPATCH) !== 0
 enum Clock {
   REALTIME = 0,
   MONOTONIC = 1,
@@ -174,21 +179,6 @@ const UNMETERED = new Set([
 ])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
-
-/**
- * When handlers run at a change of the mask. The C library changes it around each handler too, and asks for none then: the
- * next one runs after that handler, and not inside it, or a handler that sends its own signal would use up the stack.
- */
-export function aroundMask<P>(
-  calls: Calls<P>,
-  seat: Seat<P>,
-): Pick<BlockingImport, "holdsBack" | "leavesHandlers"> {
-  const leavesHandlers = (how: number): boolean => (how & NO_DISPATCH) !== 0
-  return {
-    leavesHandlers,
-    holdsBack: (how) => !leavesHandlers(how) && calls.deliverable(seat.proc),
-  }
-}
 
 /**
  * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
@@ -684,7 +674,8 @@ export function makeImports<P>(
     },
     "runtime_proc.signal_mask": {
       ...waits(3, signalMask, Restart.NOINTR),
-      ...aroundMask(calls, seat),
+      isQuiet: isQuietMask,
+      holdsBack: (how) => !isQuietMask(how) && calls.deliverable(seat.proc),
     },
     "runtime_proc.sigsuspend": {
       ...waits(

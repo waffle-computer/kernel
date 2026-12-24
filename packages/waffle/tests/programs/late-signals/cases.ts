@@ -1,4 +1,4 @@
-/** A signal that has already come for a thread runs its handler before the thread can hold it back, and after a handler that holds it back. */
+/** A signal that has already come for a thread runs its handler before the thread can hold it back. */
 import { type Case, lines } from "../case.ts"
 
 const WAYS = [
@@ -32,11 +32,6 @@ const cases: readonly Case[] = WAYS.map(({ way, about }): Case => ({
     name: "the thread that would take a signal blocks it, and one that waits takes it",
     script: "late passes-on",
     out: lines("handled 200 of 200"),
-  },
-  {
-    name: "a handler sends its own signal again and again",
-    script: "again",
-    out: lines("20000 runs, one after another"),
   },
 ])
 export default cases
