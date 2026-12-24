@@ -1,5 +1,5 @@
 //! `read` and `write` of the programs that run in a terminal.
-use super::line::{finished_lines, is_line_mode, readable};
+use super::line::{finished_lines, has_input, is_line_mode, readable};
 use super::notes::{go_on, show};
 use super::screen::{can_write, has, print, shown_end};
 use super::sessions::{WhenDeaf, in_foreground};
@@ -79,9 +79,13 @@ pub fn read(
     }
     let settings = row.settings();
     let needs = begun.unwrap_or(needs_of(settings));
+    let comes_no_more = row.input_over().get();
     if there == 0 {
         if is_hung_up {
             return Err(Errno::EIO.into());
+        }
+        if comes_no_more {
+            return Ok(0);
         }
         let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;
         let until = if begun.is_some() {
@@ -104,6 +108,7 @@ pub fn read(
     let is_over = count >= needs.least as u32
         || count == bytes
         || is_hung_up
+        || comes_no_more
         || step.is_later() && begun.is_none()
         || file.row().flags().get().is_nonblocking();
     if is_over {
@@ -295,6 +300,11 @@ fn pass_on(locked: Locked, row: &Terminal) {
 
 // For whoever asks whether it is ready
 
+/// There is something to read, or never will be.
+#[inline(always)]
+pub fn can_read(row: &Terminal) -> bool {
+    has_input(row) || row.input_over().get()
+}
 /// Nobody types or looks any more.
 #[inline(always)]
 pub fn is_hung_up(row: &Terminal) -> bool {

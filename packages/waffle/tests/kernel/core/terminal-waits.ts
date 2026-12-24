@@ -705,6 +705,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "a poll finds the end of the input where nobody ever types"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const [, slave] = program.terminal(PtyFlag.NOCTTY)
+    kernel.update(() => terminalsOf(kernel).put(FIRST, Y.InputOver, 1))
+    f.equal("poll", program.poll(toRead(slave), toWrite(slave)), 0)
+    f.equal("the answers", program.heard, "1 in, 2 out")
+    f.equal("read", program.readText(slave), "")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
   "a poll for room in line mode wants it for the end of a line"(f) {
     const h = new Hand(false)
     const program = new Program(h)

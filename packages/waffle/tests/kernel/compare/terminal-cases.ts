@@ -140,6 +140,10 @@ function pageTypes(p: Program, keys: string): void {
   terminals.note(FIRST)
 }
 
+/** Nobody types any more. A starter that collects what a program prints says so. */
+const endInput = (p: Program): void =>
+  p.kernel.update(() => terminalsOf(p.kernel).put(FIRST, Y.InputOver, 1))
+
 type Child = ReturnType<typeof child>
 /** A child waits for a line, and now there is one. It hasn't looked yet. */
 function firstInLine(p: Program): void {
@@ -663,6 +667,53 @@ const READING: Cases = {
       p.call("kill", task.pid, Signal.STOP)
       type(p, "one\r")
       p.as(task)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read a line where nobody types any more": {
+    prepare: (p) => {
+      terminal(p)
+      type(p, "last\rhalf")
+      endInput(p)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read where nobody ever types": {
+    prepare: (p) => {
+      terminal(p)
+      endInput(p)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read where nobody ever types, without waiting": {
+    prepare: (p) => {
+      terminal(p)
+      neverWaits(p, SLAVE)
+      endInput(p)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read in raw mode where nobody ever types": {
+    prepare: (p) => {
+      strangeAndRaw(p)
+      endInput(p)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read less than a program wants, and nobody types any more": {
+    prepare: (p) => {
+      strange(p)
+      raw(p, 5)
+      type(p, "ab")
+      endInput(p)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read in the background where nobody ever types": {
+    prepare: (p) => {
+      terminal(p)
+      inBackground(p)
+      endInput(p)
     },
     call: (p) => p.read(SLAVE, 100),
   },

@@ -46,10 +46,16 @@ export enum Y {
    */
   Writer = Owner + 1,
   /**
+   * 1 when nobody will ever type, for a terminal whose output a program's starter collects. It is set in the step that makes
+   * the terminal. Reads find the end of the input then, whatever the settings are, as with a pipe that nobody writes to. Linux
+   * has no such thing: a terminal there has input until it hangs up, and then it is no terminal any more.
+   */
+  InputOver = Writer + 1,
+  /**
    * The thread whose `read` has waited longest, counted the same. Others get nothing until that is over, whoever wakes first. On
    * Linux a `read` has `atomic_read_lock` for that.
    */
-  Reader = Writer + 1,
+  Reader = InputOver + 1,
   END = Reader + 1,
 }
 if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
@@ -330,13 +336,13 @@ export class Terminals implements FileType {
     const line = this.line(terminal)
     const read = begun || readFrom(line)
     if (begun === 0 && !line.isLineMode && line.key(Cc.MIN) === 0) state.until = performance.now() + line.key(Cc.TIME) * TENTH_MS
-    const isLate = performance.now() >= state.until
-    const count = this.isFirst(slot, terminal) ? line.read(into, nonblocking || isLate ? 1 : leastOf(read)) : NOTHING
+    const isOver = performance.now() >= state.until || this.get(terminal, Y.InputOver) !== 0
+    const count = this.isFirst(slot, terminal) ? line.read(into, nonblocking || isOver ? 1 : leastOf(read)) : NOTHING
     if (count !== NOTHING) {
       this.goOn(terminal)
       return count
     }
-    if (isLate) return 0
+    if (isOver) return 0
     if (nonblocking) return NOTHING
     if (read !== begun) this.kernel.set(procRow(slot) + P.TtyCall, read)
     if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))
@@ -460,7 +466,7 @@ export class Terminals implements FileType {
     const [read, write] = [want & Access.Read ? Ready.In : 0, want & Access.Write ? Ready.Out : 0]
     if (this.get(terminal, Y.Master) === Master.NOBODY) return read | write | Ready.Hup | Ready.Err
     const line = this.line(terminal)
-    return (line.hasInput ? read : 0) | (this.takesMore(terminal, line) ? write : 0)
+    return (line.hasInput || this.get(terminal, Y.InputOver) ? read : 0) | (this.takesMore(terminal, line) ? write : 0)
   }
   /** As on Linux, nobody can write while somebody else does, whatever room there is. */
   private takesMore(terminal: number, line: Line): boolean {

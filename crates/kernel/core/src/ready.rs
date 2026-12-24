@@ -167,7 +167,7 @@ fn readiness_of(
             if terminals::is_hung_up(terminal) {
                 reads.and(writes).and(Ready::HANGUP).and(Ready::ERROR)
             } else {
-                let can_read = reads.only_if(terminals::has_input(terminal));
+                let can_read = reads.only_if(terminals::can_read(terminal));
                 can_read.and(writes.only_if(terminals::can_print(terminal)))
             }
         }

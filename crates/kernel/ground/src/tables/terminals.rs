@@ -59,6 +59,9 @@ row! {
         /// The thread whose `write` has begun and isn't through. Others wait, or a short text would land in the middle of a long
         /// one. Linux has a lock for that, `tty->atomic_write_lock`.
         writer: Word<OrZero<Slot>> = WRITER;
+        /// Nobody will ever type, because a program's starter collects what is printed here. Reads find the end of the input, whatever
+        /// the settings are.
+        input_over: Word<bool> = INPUT_OVER;
         /// The thread whose `read` has waited longest. Others get nothing until that is over, whoever wakes first. On Linux a `read`
         /// has `atomic_read_lock` for that.
         reader: Word<OrZero<Slot>> = READER;
