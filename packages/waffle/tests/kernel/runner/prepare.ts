@@ -1,6 +1,7 @@
 /** Builds everything that the chosen jobs need, once, into the folder of the run. */
 import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
+import { modulesForPages } from "../core/files.ts"
 import type { Job } from "./command.ts"
 import { buildForLinux, type Guest } from "./guests.ts"
 import { Engine, isBrowser, Kernel } from "./names.ts"
@@ -16,15 +17,20 @@ export async function prepare(
   folder: string,
 ): Promise<void> {
   const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
-  const sites = new Set(inBrowsers.map(({ suite, kernel }) => SUITES[suite]!.site(kernel)))
+  const sites = new Set(
+    inBrowsers.flatMap(({ suite, kernel }) => SUITES[suite]!.site?.(kernel) ?? []),
+  )
   const guests = await guestsOf(jobs, wanted)
   const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
   const onKernels = Object.values(Kernel).map((kernel) => ({
     kernel,
     own: jobs.filter((job) => job.engine !== Engine.Linux && job.kernel === kernel),
   }))
+  const modules = sites.size > 0 ? modulesForPages() : undefined
   await Promise.all([
-    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site), true)),
+    ...Array.from(sites, (site) =>
+      buildSite(site, planned.site(folder, site), { isChecked: true, modules }),
+    ),
     buildLinux(neededBy(onLinux, guests), planned.linux(folder)),
     ...onKernels
       .filter(({ own }) => own.length > 0)
