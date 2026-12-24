@@ -6,7 +6,7 @@ import type { TestRun } from "../runner/test-run.ts"
 
 /** It starts a program with `posix_spawn`, and prints how that ends. */
 const STARTER = "late"
-/** The others are large, because a small one is often through before anybody could sleep. */
+/** Compiled where it is needed. The others are large enough to be checked in another Worker, which takes longer. */
 const SMALL = 0
 const LIMIT_MS = 20_000
 

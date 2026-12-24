@@ -10,7 +10,7 @@ const HANG_MS = 20_000
 const STARTED = "/started"
 /** How the program ends that is started. */
 const STATUS = 7
-/** Most are large, because a small one is often through before its Worker could sleep. */
+/** This one is read in one go. */
 const SMALL = 0
 const STARTERS = { exec: execs(STARTED), spawn: spawns(STARTED) }
 

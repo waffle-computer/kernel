@@ -22,6 +22,8 @@ export interface Failed {
 }
 export type FromLane = Extract<FromLaneWorker, { compiled: unknown } | { wanted: number }> | Failed
 
+/** Longer than this Worker looks for something to do before it sleeps. Else it would be luck whether it is asleep by then. */
+const COMPILE_MS = 50
 const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
 let host: LaneHost | undefined
 function start({ memory, at, bell, image, lanes }: LaneStart): void {
@@ -34,8 +36,11 @@ function start({ memory, at, bell, image, lanes }: LaneStart): void {
       spare: 1,
       lanes,
       askTurn: (turn) => void setImmediate(turn),
-      // As in a page, the tool that checks a stranger is loaded with the first one.
-      compile: (id, source, checked, signal) => compile(id, source, { admitter }, checked, signal),
+      compile: async (id, source, checked, signal) => {
+        await Bun.sleep(COMPILE_MS)
+        // As in a page, the tool that checks a stranger is loaded with the first one.
+        return compile(id, source, { admitter }, checked, signal)
+      },
       companion: () => Promise.reject(new Error("no program forks here")),
       share: (compiled) => post({ compiled }),
       onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
