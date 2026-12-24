@@ -30,6 +30,8 @@ export class Lookout {
   stop(): void {
     this.isStopped = true
     this.stopLook()
+    // Until the word changes, its wait would keep the tables, long after the runtime has ended.
+    Atomics.notify(this.words, this.word)
   }
   private listen(): void {
     if (this.isStopped) return
