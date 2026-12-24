@@ -163,6 +163,7 @@ export const signal = (h: Hand, number: number, mode: SignalMode): number =>
 export const threadKill = (h: Hand, thread: number, number: number): number =>
   made(h, PROC, "thread_kill", thread, number)
 export const closeAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 1)
+export const closesAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 2)
 export const setFlags = (h: Hand, fd: number, flags: number): number =>
   made(h, WASI, "fd_fdstat_set_flags", fd, flags)
 export const renumber = (h: Hand, from: number, to: number): number =>

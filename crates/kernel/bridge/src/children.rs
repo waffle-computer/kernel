@@ -3,7 +3,9 @@ use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
-use abi::layout::{ChildCode, WaitFor, WaitId, child_status, signal, wait_event, wait_option};
+use abi::layout::{
+    ChildCode, WaitFor, WaitId, child_status, signal, wait_event, wait_how, wait_option,
+};
 
 mod kernel {
     use abi::Answer;
@@ -89,12 +91,9 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     }
     Some(waited.map(|_| 0))
 }
-/// What the kernel takes besides the kind of children: two options, and from bit 8 on the events. Nothing when no event is asked.
+/// What the kernel takes besides the kind of children, see `layout::wait_how`. Nothing when no event is asked.
 #[inline(always)]
 fn asked(options: i32) -> Option<i32> {
-    const RETURNS: i32 = 1;
-    const KEEPS: i32 = 2;
-    const EVENTS_SHIFT: i32 = 8;
     let if_asked = |option: i32, bit: i32| if options & option != 0 { bit } else { 0 };
     let events = if_asked(wait_option::EXITED, wait_event::ENDED)
         | if_asked(wait_option::STOPPED, wait_event::STOPPED)
@@ -102,8 +101,9 @@ fn asked(options: i32) -> Option<i32> {
     if events == 0 {
         return None;
     }
-    let ways = if_asked(wait_option::NOHANG, RETURNS) | if_asked(wait_option::NOWAIT, KEEPS);
-    Some(ways | events << EVENTS_SHIFT)
+    let ways = if_asked(wait_option::NOHANG, wait_how::RETURNS)
+        | if_asked(wait_option::NOWAIT, wait_how::KEEPS);
+    Some(ways | events << wait_how::EVENTS_SHIFT)
 }
 /// The fields of `siginfo`. All are 0 when there is no child to tell of yet.
 #[inline(always)]

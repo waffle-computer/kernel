@@ -33,12 +33,10 @@ import type { Index } from "./index.ts"
 import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { APART, R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
-import { NotWritten, reserveFor, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
+import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /** Bring the tree on disk up to date once the log has grown by this much. A mount reads at most about this much of it. */
 const CHECKPOINT_BYTES = 4 << 20
-/** On a full disk the log must not take what is left. */
-const CHECKPOINT_BYTES_WHEN_FULL = SEGMENT / 2
 /** Nodes of the tree that stay in memory: 4 MiB. */
 const NODES_KEPT = 1024
 /** So much may wait for one commit: 16 MiB of contents, and records that fit into one segment of the log. */
@@ -285,12 +283,7 @@ export class SharedDisk {
   }
   /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
   private mustFlush(): boolean {
-    if (
-      !this.isProven ||
-      this.mustStartOver ||
-      this.isRefusing ||
-      this.space.empty < this.space.reserve
-    )
+    if (!this.isProven || this.mustStartOver || this.isRefusing || this.space.isShortOfSegments)
       return true
     return (
       this.gatheredBlocks > GATHERED_BLOCKS ||
@@ -339,7 +332,7 @@ export class SharedDisk {
     this.wasAsked ||= isSync
     if (!this.prove() || !this.startOver()) return
     const needsRoom = this.hasToSave(isSync)
-    if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
+    if (needsRoom && this.lacksSegments) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
     // Programs may have changed something since `startOver` looked. Behind a gap that has to wait for the next save.
     const copies = this.mustStartOver ? [] : this.takeChanges()
@@ -348,7 +341,10 @@ export class SharedDisk {
     while (this.held.count > HELD_MOST && this.flushAgain());
     // Nobody needs room before the file is back, and whoever closes it should not wait for more flushes.
     if (!this.space.mayGrow) return this.letNobodyAdd()
-    if (this.isRefusing) this.refuse(needsRoom ? this.findRoom() : this.makeSure())
+    if (!this.isRefusing) return
+    // Before anybody is refused, a tree gives back all of the log that is older.
+    if (needsRoom && !this.hurryTree()) return
+    this.refuse(needsRoom ? this.findRoom() : this.makeSure())
   }
 
   private get held(): Held {
@@ -462,25 +458,28 @@ export class SharedDisk {
    */
   private savedGroup = 0
 
-  /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
+  /** Blocks that must be free for all that programs could write until the next commit, and for a new tree with its map. */
+  private get promised(): number {
+    return this.at.pages + this.index.tree.nodes + this.mapBlocks.length + 1
+  }
+  /** Room for that and for more log. 0, or why not. */
   private makeSure(): number {
-    const { space, at } = this
-    space.keepBack(reserveFor(this.index.tree.nodes + this.mapBlocks.length))
+    const { space, promised } = this
     // The last save leaves that to the first one after the file is back.
-    if (!space.mayGrow && !space.hasRoom(at.pages)) return this.w[Head.FULL]!
-    return space.ensure(at.pages)
+    if (!space.mayGrow && !space.hasRoom(promised)) return this.w[Head.FULL]!
+    return space.ensure(promised)
   }
 
   /** The next save could make the file grow. */
   get isTight(): boolean {
     if (performance.now() < this.growAt) return false
-    return !this.space.isEnough(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   /** Before this the disk is not asked again to let the file grow for later saves. One that needs it asks all the same. */
   private growAt = 0
   /** Let the file grow now, so that the next saves don't have to. */
   growAhead(): void {
-    const errno = this.space.growAhead(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    const errno = this.space.growAhead(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
     if (errno !== 0) this.growAt = performance.now() + RETRY_MS
   }
 
@@ -502,7 +501,7 @@ export class SharedDisk {
    */
   private letNobodyAdd(): void {
     const { w, space } = this
-    if (space.mayGrow || this.isRefusing || w[Head.FAILED] !== 0 || space.hasRoom(this.at.pages))
+    if (space.mayGrow || this.isRefusing || w[Head.FAILED] !== 0 || space.hasRoom(this.promised))
       return
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - 1
     Atomics.store(w, Head.FULL, Errno.NOSPC)
@@ -822,12 +821,17 @@ export class SharedDisk {
    * for a second commit. The same when the log has become long. False when a flush has failed.
    */
   private hurryTree(): boolean {
-    if (!this.hasLittleRoom && !this.log.isLong) return true
+    if (!this.lacksSegments && !this.log.isLong) return true
     if (isDirty(this.w)) this.claim()
     if (!this.next && !this.outdated && !this.begin()) return true
     while (this.next && this.w[Head.FAILED] === 0) this.stepTree(this.next)
     while (this.outdated && this.flushAgain());
     return this.w[Head.FAILED] === 0
+  }
+
+  /** A whole segment that the log no longer needs would help. */
+  private get lacksSegments(): boolean {
+    return this.isRefusing || this.space.isShortOfSegments
   }
 
   /** The next one may take blocks that were freed during this one. */
@@ -841,22 +845,11 @@ export class SharedDisk {
     this.base = this.baseBefore
   }
 
-  private get hasLittleRoom(): boolean {
-    return this.space.empty < this.space.reserve
-  }
-
   private begin(): boolean {
-    const limit = this.isRefusing
-      ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL)
-      : this.checkpointAt
+    const isDue =
+      this.log.length - this.base > this.checkpointAt || (this.lacksSegments && this.log.hasPast)
     // The tree must be as some commit left it, and nothing goes to the file before our mark.
-    if (
-      !this.isOurs ||
-      this.mustStartOver ||
-      this.unlogged.length > 0 ||
-      this.log.length - this.base <= limit
-    )
-      return false
+    if (!isDue || !this.isOurs || this.mustStartOver || this.unlogged.length > 0) return false
     // One tree after the other, or the old ones would never be given up when each commit makes the log grow a lot.
     if (this.outdated) return false
     this.beginTree()
@@ -886,8 +879,6 @@ export class SharedDisk {
     this.baseBefore = this.base
     this.mapBlocks = mapBlocks
     this.outdated = { blocks: (this.outdated?.blocks ?? []).concat(dead), place }
-    // Whoever was refused before may ask again.
-    if (this.isRefusing) this.refuse(this.w[Head.FULL]!)
     this.root.change(
       (words) => {
         words.set(

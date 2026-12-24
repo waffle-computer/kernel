@@ -108,7 +108,7 @@ fn forget(me: Locked, home: Slot, signals: SignalSet) {
     }
 }
 #[inline(always)]
-fn drop(me: Locked, waiting: &Word<SignalSet>, signals: SignalSet) {
+pub fn drop(me: Locked, waiting: &Word<SignalSet>, signals: SignalSet) {
     let before = waiting.get();
     if !before.within(signals).is_empty() {
         me.set(waiting, before.without(signals));

@@ -1,7 +1,9 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
+use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin};
 use crate::exec::go_on;
 use crate::files::{Dropped, is_leaving, is_watched};
+use crate::first::end_system;
 use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::memories::free_memory;
@@ -11,7 +13,9 @@ use crate::signals::{
     wake_threads,
 };
 use crate::waits::wait_alone;
-use abi::layout::{ChildNews, Errno, FileKind, Job, Over, ProcessState, WaitFor, wait_event};
+use abi::layout::{
+    ChildNews, Errno, FileKind, Job, Over, ProcessState, WaitFor, wait_event, wait_how,
+};
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
@@ -101,7 +105,8 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         return true;
     };
     let row = file.row();
-    if !row.watches().is(0) {
+    // Whoever lets go of a file may give up locks on it, and that is not for here.
+    if !row.watches().is(0) || global::locks().get() {
         return false;
     }
     match Behind::of(row.kind().get()) {
@@ -135,6 +140,23 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Terminal => {}
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
+    }
+}
+/// Puts `next` in the place of a descriptor, and closes what was there. Every descriptor that closes goes through here, with `close`,
+/// `dup2`, `exec` or the end of a process, but for the short way in `files.rs`. So what a process gives up with a descriptor belongs
+/// here. `can_drop` has said that the old file can close here.
+///
+/// The number leads to the new file, and that has its holder, before the old one closes. So no other thread finds the number empty.
+/// And closing may take several savepoints, where each open file has to have as many holders as it counts. One that has none and
+/// isn't free is closed by whoever clears up after this Worker.
+pub fn put_descriptor(me: Locked, place: &Word<OrZero<Descriptor>>, next: Option<Descriptor>) {
+    let old = place.get();
+    if let Some(next) = next {
+        me.add(next.file().row().refs(), 1);
+    }
+    me.set(place, next);
+    if let Some(old) = old {
+        drop_file(me, old.file());
     }
 }
 /// As `close` does it. The words written down before it stay so.
@@ -283,10 +305,9 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     unqueue(me, row);
     for fd in 0..row.fd_high().get() {
-        let descriptor = row.fds().at(fd);
-        if let Some(open) = descriptor.get() {
-            me.set(descriptor, None);
-            drop_file(me, open.file());
+        let place = row.fds().at(fd);
+        if !place.is(None) {
+            put_descriptor(me, place, None);
             me.savepoint();
         }
     }
@@ -318,21 +339,7 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     leave_app(me, row);
     tell_parent_of_end(me, slot);
     if global::first().is(Some(slot)) && global::over().is(Over::No) {
-        end_system(me, status);
-    }
-}
-/// One that has ended and waits for its parent to ask belongs to no app any more. The last one makes room for another app, and
-/// whoever has started it hears that.
-fn leave_app(me: Locked, row: &Process) {
-    let Some(app) = row.app().get() else {
-        return;
-    };
-    let app = app.row();
-    me.set(row.app(), None);
-    me.add(app.left(), -1);
-    if app.left().is(0) {
-        me.set(app.first(), Pid(0));
-        me.wake(app.owner().get());
+        end_system(me, Over::Init, status);
     }
 }
 /// Lets go of the open file that a word names, if it names one.
@@ -369,23 +376,6 @@ fn heir_of(slot: Slot) -> Option<Slot> {
         None
     }
 }
-/// Process number 1 has ended, and everybody else ends with it.
-fn end_system(me: Locked, status: Status) {
-    me.set(global::over_status(), status);
-    // From here on nothing new starts, and whoever is left can be ended by anybody.
-    me.set(global::over(), Over::Init);
-    me.wake_system();
-    me.savepoint();
-    for slot in rows_in_use(me.quiet()) {
-        let row = slot.row();
-        let is_there = !row.state().is(ProcessState::Free) && !row.state().is(ProcessState::Zombie);
-        if is_there && row.home().is(slot) && !row.is_page().get() {
-            send(me, slot, Signal::KILL);
-            me.savepoint();
-        }
-    }
-}
-
 /// The process or thread in `row` is about to go, and waits for a Worker no more.
 fn unqueue(me: Locked, row: &Process) {
     if row.state().is(ProcessState::Ready) {
@@ -430,16 +420,13 @@ struct Wait {
     keeps: bool,
 }
 impl Wait {
-    /// As the part beside the program puts it: two bits, and from bit 8 on the events.
+    /// With the bits in `layout::wait_how`.
     #[inline(always)]
     fn from_number(how: i32) -> Wait {
-        const RETURNS: i32 = 1;
-        const KEEPS: i32 = 2;
-        const EVENTS_SHIFT: i32 = 8;
         Wait {
-            events: how >> EVENTS_SHIFT,
-            returns: how & RETURNS != 0,
-            keeps: how & KEEPS != 0,
+            events: how >> wait_how::EVENTS_SHIFT,
+            returns: how & wait_how::RETURNS != 0,
+            keeps: how & wait_how::KEEPS != 0,
         }
     }
     #[inline(always)]

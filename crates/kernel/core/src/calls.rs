@@ -3,14 +3,13 @@
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
 use crate::pipes::End;
-use crate::signals::UNCATCHABLE;
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{Errno, FileKind, Job, MaskChange, VERSION, caller};
-use abi::{Answer, Numbered, Refusal, Reply};
+use abi::layout::{Errno, FileKind, Job, VERSION, caller};
+use abi::{Answer, Refusal};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Owner, Slot};
-use ground::lock::{self, Outside};
+use ground::lock::Outside;
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
 use ground::tables::processes::{Process, SignalSet};
@@ -300,7 +299,7 @@ pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i3
     files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
 }
 
-// Signals, and the mask of a thread
+// Signals that a call finds at its end
 
 /// Whether the program has to do something before its call returns: run a signal handler, stop or leave. The part beside it asks
 /// that at the end of every call, so no call here has to think of it.
@@ -320,54 +319,9 @@ pub extern "C" fn is_called(caller: u32) -> bool {
     seems_due && is_due(thread)
 }
 
-/// The mask as it was comes with the answer. A signal that this would uncover is not for here, because what it does
-/// without a handler is still in TypeScript.
-#[unsafe(no_mangle)]
-pub extern "C" fn mask(caller: u32, change: i32, bits: u32) -> Reply {
-    let change = MaskChange::from_number(change);
-    change_mask(Caller::of(caller), change, SignalSet::from_bits(bits))
-        .map(SignalSet::bits)
-        .into()
-}
-/// Without a change it only tells the mask.
-#[inline(always)]
-fn change_mask(
-    me: Caller,
-    change: Option<MaskChange>,
-    signals: SignalSet,
-) -> Result<SignalSet, Refusal> {
-    let mask = me.thread.blocked();
-    let old = mask.get();
-    let next = match change {
-        Some(MaskChange::Block) => old.and(signals),
-        Some(MaskChange::Unblock) => old.without(signals),
-        Some(MaskChange::Set) => signals,
-        None => old,
-    }
-    .without(UNCATCHABLE);
-    // A signal that this thread let through before is not held back now: its handler runs first.
-    let held = old.within(next);
-    if uncovers(me, held) {
-        return Err(Refusal::NotHere);
-    }
-    if next == old {
-        return Ok(old);
-    }
-    // Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its look at
-    // the mask until it has written down what follows: in `pending` or `kill`, or in `shared` or `stopped` of the process. This
-    // stores the mask first and looks then, so one of the two sees the other. The lock comes first: who has given it back has
-    // written everything else before.
-    mask.without_lock().store(next);
-    let holds_more = !next.without(old).is_empty();
-    if holds_more && lock::is_taken() || uncovers(me, held) {
-        mask.without_lock().store(old);
-        return Err(Refusal::NotHere);
-    }
-    Ok(old)
-}
 /// Whether something is there that this mask does not hold back, for the thread or for its process.
 #[inline(always)]
-fn uncovers(me: Caller, mask: SignalSet) -> bool {
+pub fn uncovers(me: Caller, mask: SignalSet) -> bool {
     let waiting = me.thread.pending().load().and(me.process.shared().load());
     has_to_stop(me) || !waiting.without(mask).is_empty()
 }

@@ -9,8 +9,9 @@
  *
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
+import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, JobFor, Step } from "../kernel/core/shared-numbers.ts"
+import { Answer, Caller, Claimed, JobFor, Step, WaitHow } from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
   LIBC_CANCEL,
@@ -178,6 +179,7 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
+  unsigned("reboot_command", RebootCommand),
   states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
   values("ready", Ready),
@@ -290,6 +292,8 @@ const core: readonly Numbers[] = [
   unsigned("caller", Caller),
   unsigned("step", Step),
   values("job_for", JobFor),
+  unsigned("claimed", Claimed),
+  values("wait_how", WaitHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

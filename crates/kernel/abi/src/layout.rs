@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -283774317;
+pub const VERSION: i32 = 758773458;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -241,6 +241,11 @@ crate::numbered! { Over
     Halt = 3,
     Init = 4,
     Stopped = 5,
+}
+pub mod reboot_command {
+    pub const AUTOBOOT: u32 = 19088743;
+    pub const HALT_SYSTEM: u32 = 3454992675;
+    pub const POWER_OFF: u32 = 1126301404;
 }
 crate::numbered! { FileKind
     Free = 0,
@@ -1180,6 +1185,15 @@ pub mod step {
 pub mod job_for {
     pub const ANYBODY: i32 = -1;
     pub const IDLE: i32 = -2;
+}
+pub mod claimed {
+    pub const SIGNAL: u32 = 63;
+    pub const FROM_THREAD: u32 = 64;
+}
+pub mod wait_how {
+    pub const RETURNS: i32 = 1;
+    pub const KEEPS: i32 = 2;
+    pub const EVENTS_SHIFT: i32 = 8;
 }
 pub mod area {
     pub const STAGE: u32 = 64;
