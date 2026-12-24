@@ -20,6 +20,7 @@ import { CONSOLE_TERMINAL } from "../../devices/number.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
 import { KernelError } from "./kernel-error.ts"
+import { LOCK_LIMIT_MS } from "./lock-limit.ts"
 import type { Notices } from "./notices.ts"
 
 export interface Size {
@@ -31,8 +32,8 @@ export interface Owner {
   readonly kernel: Kernel
   readonly slot: number
   readonly notices: Notices
-  /** Makes one change of the kernel's tables as soon as the lock is free. */
-  readonly change: <R>(work: UnderLock<R>) => Promise<R>
+  /** Makes one change of the kernel's tables as soon as the lock is free. Throws when it isn't after `limitMs`. */
+  readonly change: <R>(work: UnderLock<R>, limitMs?: number) => Promise<R>
 }
 /** A terminal that no person sees has the usual size. */
 const UNSEEN: Size = { rows: 24, cols: 80 }
@@ -96,7 +97,7 @@ export class PageTerminals {
   }
   /**
    * Takes all that programs have printed, and hangs up in the same step, so nothing can come after it. Whoever waits for output
-   * gets none any more.
+   * gets none any more. The end of a system waits for this, so it throws when somebody keeps the lock.
    */
   async drain(screen: Screen): Promise<readonly Uint8Array<ArrayBuffer>[]> {
     const { terminals, screens } = this
@@ -105,7 +106,7 @@ export class PageTerminals {
       const pieces = this.rest(screen.terminal)
       terminals.hangUp(screen.terminal)
       return pieces
-    })
+    }, LOCK_LIMIT_MS)
     // Without any screen the page needs no news of them.
     screens.look()
     return pieces

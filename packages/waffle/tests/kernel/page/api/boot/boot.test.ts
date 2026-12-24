@@ -1,5 +1,6 @@
 /** The start and the end of a booted system on real tables, whose programs are functions here. */
 import { expect, test } from "bun:test"
+import type { Runtime } from "../../../../../runtime.ts"
 import { Errno, G, P, PROC_BASE } from "../../../core.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
@@ -33,6 +34,7 @@ test("a start that the kernel refuses leaves no process number 1", async () => {
   const refused = await runtime.boot(INIT, { args: [TOO_LONG] }).catch((error: unknown) => error)
   expect(refused).toMatchObject({ errno: Errno.NOMEM })
   expect(worker.words[G.First]).toBe(0)
+  expect(worker.words[G.NextPid]).toBe(2)
   expect(worker.audit()).toEqual([])
   await runtime.dispose()
 })
@@ -54,6 +56,27 @@ test("a runtime that ends before it has started boots nothing", async () => {
   reject(new Error("no start"))
   expect(await booting).not.toBe("nothing")
   await disposed
+})
+test("a result comes when the terminals are over with all their output", async () => {
+  const { runtime } = makeRuntime({ [INIT]: async () => 0 })
+  const { console, result } = await runtime.boot(INIT)
+  await result
+  expect(() => console.write(new Uint8Array(1))).toThrow("Terminal is closed")
+  await runtime.dispose()
+})
+test("a runtime that has started a command or a terminal boots nothing", async () => {
+  const starts: readonly ((runtime: Runtime) => unknown)[] = [
+    (runtime) => runtime.run(INIT),
+    (runtime) => runtime.openTerminal(),
+  ]
+  for (const start of starts) {
+    const { runtime } = makeRuntime({ [INIT]: async () => 0 })
+    await start(runtime)
+    expect(await messageOf(runtime.boot(INIT))).toBe(
+      "A runtime with commands or terminals can't boot",
+    )
+    await runtime.dispose()
+  }
 })
 test("wrong options are refused, and the runtime can still boot", async () => {
   const { runtime } = makeRuntime({ [INIT]: async () => 0 })

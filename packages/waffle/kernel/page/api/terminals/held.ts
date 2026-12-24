@@ -76,13 +76,17 @@ export class HeldTerminal {
     if (this.over) throw this.over
   }
 
-  /** Ends it with all that was printed: whoever reads it later still gets everything. */
+  /**
+   * Ends it with all that was printed: whoever reads it later still gets everything. One that isn't there yet ends at once,
+   * because nobody has printed there.
+   */
   drain(): Promise<void> {
     return (this.drained ??= this.takeRest())
   }
   private async takeRest(): Promise<void> {
-    const screen = await this.opened
-    if (!screen || this.over) return
+    const { screen } = this
+    if (!screen) return this.end(new Error(Over.CLOSED))
+    if (this.over) return
     try {
       const { process } = await this.page.started
       const rest = await (await process.terminals()).drain(screen)
