@@ -229,7 +229,7 @@ class DiskLoop {
     // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
     const isAnswered = await this.workUntil(this.ask(), trustedUntil)
-    if (!isAnswered || this.isGivenUp || file.isLost) return false
+    if (!isAnswered || this.isGivenUp || file.isLost || this.hasToWait()) return false
     disk.growAhead()
     return true
   }
@@ -307,9 +307,13 @@ class DiskLoop {
   private get isAnswerOld(): boolean {
     return performance.now() - this.askedAt >= ASK_EVERY_MS
   }
-  /** Is the file still the site's? If not, the mount is over, unless only the handle has ended. */
+  /**
+   * Is the file still the site's? If not, the mount is over, unless only the handle has ended. While `hasToWait`, nobody is asked,
+   * so look at that again before anything is said about the file.
+   */
   private async ask(): Promise<void> {
     const { file } = this.job
+    if (this.hasToWait()) return
     this.askedAt = performance.now()
     if (!(await file.isCurrent()) && !file.isLost)
       throw new MountOver(FileState.CLEARED, "the site's data was cleared")
