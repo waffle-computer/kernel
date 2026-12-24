@@ -25,6 +25,7 @@ mod inodes;
 mod jobs;
 mod kill;
 mod leaf;
+mod limits;
 mod loads;
 mod masks;
 mod memories;
@@ -95,6 +96,40 @@ core::arch::global_asm!(
     "i64.load 48",
     "end_function",
     ".export_name stat, stat",
+);
+
+// The same for `prlimit`, which answers two numbers of 64 bits, see `limits.rs`.
+core::arch::global_asm!(
+    ".functype prlimit_into (i32, i32, i32, i32, i64, i64) -> (i32)",
+    ".globl prlimit",
+    ".type prlimit, @function",
+    "prlimit:",
+    ".functype prlimit (i32, i32, i32, i32, i64, i64) -> (i32, i64, i64)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "local.get 3",
+    "local.get 4",
+    "local.get 5",
+    "call prlimit_into",
+    "local.tee 0",
+    "i32.const 0",
+    "local.get 0",
+    "i32.const 0",
+    "i32.lt_s",
+    "i32.select",
+    "local.get 0",
+    "i32.const 0",
+    "local.get 0",
+    "i32.const 0",
+    "i32.gt_s",
+    "i32.select",
+    "local.tee 0",
+    "i64.load 0",
+    "local.get 0",
+    "i64.load 8",
+    "end_function",
+    ".export_name prlimit, prlimit",
 );
 
 // 64 bytes from the stage, see `Area::staged`.

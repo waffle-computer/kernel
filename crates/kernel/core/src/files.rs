@@ -395,10 +395,10 @@ pub fn free_file(quiet: Quiet, me: Caller) -> Option<Fresh<FileId>> {
 /// How many descriptors the process may have.
 #[inline(always)]
 pub fn fd_limit(me: Caller) -> u32 {
-    match me.process.file_limit().get() {
-        0 => Fd::MOST,
-        limit => limit.min(Fd::MOST),
-    }
+    me.process
+        .file_limit()
+        .get()
+        .map_or(Fd::MOST, |limit| limit.min(Fd::MOST))
 }
 /// The first free descriptor from `from` on.
 #[inline(always)]

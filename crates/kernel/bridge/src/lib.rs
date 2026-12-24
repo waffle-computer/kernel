@@ -18,6 +18,7 @@ mod futexes;
 mod groups;
 mod host;
 mod kill;
+mod limits;
 mod names;
 mod paths;
 mod program;

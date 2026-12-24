@@ -4,25 +4,39 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
+import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
-import { kill, setpgid, signal, threadExit, threadKill } from "./programs.ts"
+import {
+  INFINITE,
+  kill,
+  limitsOf,
+  setLimits,
+  setpgid,
+  signal,
+  threadExit,
+  threadKill,
+} from "./programs.ts"
 import { OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
 
 const FIRST_THREAD = 1
+/** Which of the first processes belong to somebody else than root. */
+const [OWNER, STRANGER] = [1, 3]
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 /** Signals that the list for programs doesn't have. */
 const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
+/** Limits that are only remembered: how large a core dump may be, and all memory of a program. */
+const [CORE, MEMORY] = [4, 9]
 /** Signals in a mask of the tables. */
 const maskOf = (...signals: readonly number[]): number =>
   signals.reduce((mask, one) => mask | (1 << one), 0)
@@ -215,6 +229,109 @@ const cases: Cases = {
     }
     takes("the thread's own", [Signal.TERM, FROM_THREAD, task.pid, 0])
     takes("the one of the process", [Signal.INT, 0, 0, 0])
+    f.isWhole(h)
+  },
+  "a limit belongs to the process, and a child begins with it"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const second = new Task(thread(h, task, true), task.pid, task.slot)
+    const isLimit = (what: string, resource: number, limits: readonly bigint[]): void =>
+      f.equal(`the limit ${what}`, String(limitsOf(h, resource)), limits.join())
+    isLimit("before anybody sets one", CORE, [INFINITE, INFINITE])
+    as(h, second, () => f.equal("a thread sets one", setLimits(h, CORE, [1n, 1n << 40n]), 0))
+    isLimit("that the thread has set", CORE, [1n, 1n << 40n])
+    isLimit("of something else", MEMORY, [INFINITE, INFINITE])
+    const child = childOf(h, task)
+    as(h, child, () => {
+      isLimit("of the child", CORE, [1n, 1n << 40n])
+      f.equal("the child sets another one", setLimits(h, MEMORY, [2n, 3n]), 0)
+      f.equal("and changes this one", setLimits(h, CORE, [0n, 0n]), 0)
+      isLimit("that the child has changed", CORE, [0n, 0n])
+    })
+    isLimit("that the parent still has", CORE, [1n, 1n << 40n])
+    isLimit("that only the child has set", MEMORY, [INFINITE, INFINITE])
+    kernel.end(child.slot, 0)
+    f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    const next = childOf(h, task)
+    f.equal("the row of the next child", next.slot, child.slot)
+    as(h, next, () => {
+      isLimit("of the next child", CORE, [1n, 1n << 40n])
+      isLimit("that only the last child had", MEMORY, [INFINITE, INFINITE])
+    })
+    f.isWhole(h)
+  },
+  "a limit of processes counts the threads and the processes of a user"(f) {
+    const h = new Hand(false).as(OWNER)
+    const { task, world } = h
+    const { kernel } = world
+    const limits = (soft: bigint, hard: bigint): number =>
+      setLimits(h, Resource.PROCESSES, [soft, hard])
+    const refused = (what: string): void => {
+      f.equal(`a child ${what}`, kernel.fork(task.slot), -Errno.AGAIN)
+      f.equal(`a thread ${what}`, kernel.spawnThread(task.slot, 0, 0), -Errno.AGAIN)
+    }
+    f.equal("a limit", limits(3n, 4n), 0)
+    const child = childOf(h, task)
+    const last = thread(h, task, true)
+    refused("above the limit")
+    as(h, child, () => refused("of a child, above the limit that it got"))
+    f.equal("a higher limit", limits(4n, 4n), 0)
+    const other = childOf(h, task)
+    refused("above the higher limit")
+    f.equal("a limit above the highest", limits(4n, 5n), -Errno.PERM)
+    kernel.end(other.slot, 0)
+    refused("while one that has ended is still there")
+    f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    f.isTrue("another child", kernel.fork(task.slot) > 0)
+    as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
+    f.isTrue("a child in place of a thread", kernel.fork(task.slot) > 0)
+    h.as(STRANGER)
+    f.isTrue("a child of another user", kernel.fork(h.task.slot) > 0)
+    f.isWhole(h)
+  },
+  "no limit of processes holds for root, which may raise all others"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    f.equal("a limit", setLimits(h, Resource.PROCESSES, [1n, 1n]), 0)
+    f.isTrue("a child", kernel.fork(h.task.slot) > 0)
+    f.equal("a higher one", setLimits(h, Resource.PROCESSES, [2n, 3n]), 0)
+    f.equal("a lower one of descriptors", setLimits(h, Resource.DESCRIPTORS, [1n, 1n]), 0)
+    const all = BigInt(MAX_FDS)
+    f.equal("the highest", setLimits(h, Resource.DESCRIPTORS, [all, all]), 0)
+    f.equal("more than there are", setLimits(h, Resource.DESCRIPTORS, [all, all + 1n]), -Errno.PERM)
+    f.isWhole(h)
+  },
+  "a process may have a limit of no descriptors"(f) {
+    const h = new Hand(false)
+    f.equal("a file", h.open("/etc"), 0)
+    f.equal("no more", setLimits(h, Resource.DESCRIPTORS, [0n, 9n]), 0)
+    f.equal("the limit", String(limitsOf(h, Resource.DESCRIPTORS)), "0,9")
+    f.equal("another file", h.open("/etc"), -Errno.MFILE)
+    f.equal("a copy", h.world.five.dup(0, 0, 0), -Errno.MFILE)
+    f.equal("more", setLimits(h, Resource.DESCRIPTORS, [2n, 9n]), 0)
+    f.equal("a copy then", h.world.five.dup(0, 0, 0), 1)
+    f.isWhole(h)
+  },
+  "a user may ask for the limits of its other processes, and set them"(f) {
+    const h = new Hand(false).as(OWNER)
+    const [owner, child] = [h.task, childOf(h, h.task)]
+    const nobody = 99_999
+    f.equal(
+      "the limits of a child",
+      String(limitsOf(h, CORE, child.pid)),
+      `${INFINITE},${INFINITE}`,
+    )
+    f.equal("another limit for it", setLimits(h, CORE, [5n, 6n], child.pid), 0)
+    as(h, child, () => f.equal("its limit", String(limitsOf(h, CORE)), "5,6"))
+    f.equal("the own limit", String(limitsOf(h, CORE)), `${INFINITE},${INFINITE}`)
+    f.equal("of nobody", limitsOf(h, CORE, nobody), -Errno.SRCH)
+    f.equal("of a negative number", limitsOf(h, CORE, -1), -Errno.SRCH)
+    f.equal("of nobody, and of nothing", limitsOf(h, 16, nobody), -Errno.SRCH)
+    f.equal("of nothing", limitsOf(h, 16), -Errno.INVAL)
+    h.as(STRANGER)
+    f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
+    f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
     f.isWhole(h)
   },
 }

@@ -25,7 +25,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   mask: ["block a signal"],
   stat: ["stat"],
   stat_into: ["stat"],
-  fork: ["fork", "fork in a thread"],
+  fork: ["fork", "fork in a thread", "fork with limits"],
   pipe: ["pipe"],
   read: [
     "read a part",
@@ -75,6 +75,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   close_program: ["close the program that was read"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
+  prlimit: ["set a limit", "set the limit of descriptors"],
+  prlimit_into: ["set a limit", "set the limit of descriptors"],
   end: [
     "exit",
     "exit of the last that has a pipe",

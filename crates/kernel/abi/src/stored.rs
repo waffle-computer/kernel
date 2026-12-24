@@ -60,5 +60,6 @@ stored_as! {
     u32: i32, |bits: i32| bits as u32, |value: u32| value as i32;
     bool: i32, |bits| bits != 0, |value| value as i32;
     i64: i64, |bits| bits, |value| value;
+    u64: i64, |bits: i64| bits as u64, |value: u64| value as i64;
     f64: f64, |bits| bits, |value| value;
 }

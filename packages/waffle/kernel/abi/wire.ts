@@ -95,6 +95,11 @@ export enum SignalMode {
   ABORT = 9,
   MASK = 0xff,
 }
+/** What `setrlimit` can limit. These two limits hold, and all others are only remembered. */
+export enum Resource {
+  PROCESSES = 6,
+  DESCRIPTORS = 7,
+}
 export enum WaitOption {
   NOHANG = 1,
   STOPPED = 2,

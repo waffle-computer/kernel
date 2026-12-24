@@ -1,6 +1,7 @@
 //! The threads of a program, which know each other by numbers of their own.
 use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
+use crate::limits;
 use crate::processes::{begin_row, free_slot, is_at_limit};
 use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
 use abi::layout::{ChildNews, Errno, Job, kernel};
@@ -13,7 +14,7 @@ use ground::tables::processes::{Lives, Process, Reason, Signal, SignalSet};
 use ground::word::{Named, OrMinusOne};
 
 /// The number of a thread that is about to end. In a call it stands for the caller.
-const NO_THREAD: i32 = 0;
+pub const NO_THREAD: i32 = 0;
 
 #[inline(always)]
 fn find(quiet: Quiet, me: Caller, thread: i32) -> Result<Slot, Errno> {
@@ -124,7 +125,9 @@ fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
 fn make_thread(me: Locked, caller: Caller) -> Result<(Slot, i32), Errno> {
     let (own, process) = (caller.thread, caller.process);
     let new = free_slot(me.quiet(), false).ok_or(Errno::EAGAIN)?;
-    let is_full = has_all_threads(me.quiet(), own.home().get()) || is_at_limit(me.quiet());
+    let is_full = has_all_threads(me.quiet(), own.home().get())
+        || is_at_limit(me.quiet())
+        || !limits::allow_one_more(me.quiet(), process);
     if is_full || !own.kill().is(None) {
         return Err(Errno::EAGAIN);
     }

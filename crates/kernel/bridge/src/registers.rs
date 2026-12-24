@@ -39,6 +39,9 @@ global_asm!(
     ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
     ".import_module take_signal, kernel",
     ".import_name take_signal, take_signal",
+    ".functype prlimit (i32, i32, i32, i32, i64, i64) -> (i32, i64, i64)",
+    ".import_module prlimit, kernel",
+    ".import_name prlimit, prlimit",
     // 64 bytes from the stage into the program's memory. Rust's inline assembly has no operands of this size.
     ".globl take_whole",
     ".type take_whole, @function",
@@ -275,6 +278,29 @@ pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32, u32) {
         )
     };
     (Reply::with(Answer::from_number(answer), pid), status, time)
+}
+/// What the limit was, the soft one and the hard one. They mean nothing when the answer is an error. `to` is what it becomes, if it
+/// is to change.
+#[inline(always)]
+pub fn prlimit(pid: i32, resource: i32, to: Option<(u64, u64)>) -> (Answer, u64, u64) {
+    let (soft, hard) = to.unwrap_or((0, 0));
+    let changes = i32::from(to.is_some());
+    let answer: i32;
+    let (was_soft, was_hard): (u64, u64);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {pid}", "local.get {resource}", "local.get {changes}",
+            "local.get {soft}", "local.get {hard}",
+            "call prlimit",
+            "local.set {was_hard}", "local.set {was_soft}", "local.set {answer}",
+            caller = in(local) caller(), pid = in(local) pid, resource = in(local) resource, changes = in(local) changes,
+            soft = in(local) soft, hard = in(local) hard,
+            was_hard = out(local) was_hard, was_soft = out(local) was_soft, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    (Answer::from_number(answer), was_soft, was_hard)
 }
 /// A signal as `claim_signal` tells it, then the process that sent it, or 0, and what became of that child. `how` is in the bits
 /// of `layout::step`.

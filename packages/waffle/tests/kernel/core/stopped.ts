@@ -2,7 +2,7 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Resource, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -75,6 +75,7 @@ import {
   renumber,
   rmdir,
   setFlags,
+  setLimits,
   setpgid,
   setsid,
   signal,
@@ -98,6 +99,8 @@ class Stopped extends Error {}
 
 const TIMER_BYTES = 8
 const LONG_MS = 1e9
+/** How large a core dump may be: a limit that is only remembered. */
+const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
 
@@ -222,6 +225,13 @@ const single: Readonly<Record<string, Stop>> = {
       )
       h.world.kernel.end(one.slot, 0)
       wait(h)
+    },
+    call: (h) => h.world.kernel.fork(h.task.slot),
+  },
+  "fork with limits": {
+    prepare: (h) => {
+      setLimits(h, CORE, [1n, 2n])
+      setLimits(h, Resource.DESCRIPTORS, [3n, 4n])
     },
     call: (h) => h.world.kernel.fork(h.task.slot),
   },
@@ -760,6 +770,12 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
   },
   "another umask": { call: (h) => umask(h, 0o077) },
+  // Of these two the TypeScript core changes nothing in the tables, or not in one step.
+  "set a limit": { call: (h) => setLimits(h, CORE, [1n, 2n]), quiet: true },
+  "set the limit of descriptors": {
+    call: (h) => setLimits(h, Resource.DESCRIPTORS, [1n, 2n]),
+    quiet: true,
+  },
   "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
   "wait for a word until it is late": { call: (h) => waitAt(h, WORD, 0n), several: true },
   // The wait ends for a signal that the C library has put off.
