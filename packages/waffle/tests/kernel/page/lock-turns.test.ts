@@ -3,14 +3,20 @@ import { afterEach, expect, test } from "bun:test"
 import {
   Files,
   Head,
+  Kernel,
   LOCK_WAITERS,
   OpenFlag,
+  PAGE_OWNER,
+  PAGE_WAITS,
   ROOT_INO,
   SharedLock,
   SharedStore,
   kernelLayout,
   newMemory,
 } from "../core.ts"
+import { watchesFor } from "../../../kernel/core-install.ts"
+import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import { Outside } from "../../../kernel/sockets/outside.ts"
 import { type Played, Side, STEPS } from "./lock-worker.ts"
 
 const HANG_MS = 20_000
@@ -43,15 +49,20 @@ test(
   },
   HANG_MS,
 )
-/** A store without a disk, and what a page has of it. */
+/** A store without a disk, what a page has of it, and a Worker. */
 function pageStore() {
   const at = kernelLayout({ pages: 512, processes: 64 })
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
-  const files = new Files(memory, at, PAGE)
-  files.lock.mayPark = false
-  return { files, words: new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT) }
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  const files = new Files(memory, at, PAGE_OWNER + 1)
+  files.lock.mayPark = page.mutex.mayPark = false
+  page.handles = files
+  const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  return { page, files, words, worker: new Kernel(memory, at, 0) }
 }
+const pageWaits = (words: Int32Array): boolean =>
+  (Atomics.load(words, Head.TURNS) & PAGE_WAITS) !== 0
 test.each<[what: string, use: (files: Files) => Promise<unknown>]>([
   ["for a change of its own", ({ lock }) => lock.whenTaken(() => lock.drop())],
   [
@@ -103,4 +114,43 @@ test("a page's mark that another writer takes back is nobody's turn", async () =
   first!.stepAside()
   second!.stepAside()
   expect(await Promise.all(asleep)).toEqual(["ok", "ok", "ok", "ok"])
+})
+test("a page whose file call throws doesn't wait for the lock any more", async () => {
+  const { files, words, worker } = pageStore()
+  worker.lock()
+  const call = files.patient(() => {
+    files.lock.take()
+    files.lock.drop()
+    throw new Error("out of memory")
+  })
+  while (!pageWaits(words)) await Bun.sleep(1)
+  worker.commit()
+  await expect(call).rejects.toThrow("out of memory")
+  expect(pageWaits(words)).toBe(false)
+})
+type Stop = () => Promise<void>
+test.each<[what: string, listen: (page: Kernel, files: Files) => Promise<Stop>]>([
+  [
+    "connections",
+    async (page) => {
+      const outside = await Outside.start(page)
+      return () => outside.stop()
+    },
+  ],
+  [
+    "files that it watches",
+    async (page, files) => {
+      const watches = new PageWatches(page, files, watchesFor(page, files))
+      const leave = await watches.watch("/", { onBatch: () => {} })
+      return () => leave().then(() => watches.stop())
+    },
+  ],
+])("a page that looks for news of its %s asks for the lock when it is taken", async (_, listen) => {
+  const { page, files, words, worker } = pageStore()
+  const stop = await listen(page, files)
+  worker.lock()
+  while (!pageWaits(words)) await Bun.sleep(1)
+  worker.commit()
+  while (pageWaits(words)) await Bun.sleep(1)
+  await stop()
 })

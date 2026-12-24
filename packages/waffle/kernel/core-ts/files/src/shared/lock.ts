@@ -249,6 +249,20 @@ export class SharedLock {
     if (performance.now() - begin < EAGER_MS) return nextTurn()
     return new Promise((resolve) => setTimeout(resolve))
   }
+  /** For a page that has found the lock taken: does `work` again until that answers something. Meanwhile a long write steps aside for it. */
+  async again<T>(work: () => T | undefined): Promise<T> {
+    const begin = performance.now()
+    try {
+      for (;;) {
+        await this.nextLook(begin)
+        const result = work()
+        if (result !== undefined) return result
+      }
+    } finally {
+      // Also when `work` throws, or a writer steps aside for a page that doesn't come.
+      this.endLooking()
+    }
+  }
   /** After `nextLook` the page has had the lock, or it doesn't want it any more. */
   endLooking(): void {
     Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)

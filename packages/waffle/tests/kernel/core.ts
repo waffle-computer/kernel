@@ -27,6 +27,7 @@ export {
   LAST_FILE,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  PAGE_WAITS,
   PageField,
   type Sizes as StoreSizes,
   fileAt,
