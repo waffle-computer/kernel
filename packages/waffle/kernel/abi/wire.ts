@@ -1,6 +1,7 @@
 /** Preview 1 and `runtime_*` numbers, and the few encoders every kernel shares. See docs/host-abi.md. */
+import { EFAULT, EINVAL } from "../../core/control/errno.ts"
 import { TIME_NOW } from "../../store/time.ts"
-import type { LentView } from "./guest.ts"
+import type { GuestMemory, LentView } from "./guest.ts"
 export * from "./guest.ts"
 export * from "../../core/control/errno.ts"
 export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
@@ -115,6 +116,18 @@ export function writeNs(view: LentView, ptr: number, ms: number): void {
   const sum = (scaledHigh % 0x1000) * 0x100000 + low
   view.setUint32(ptr, sum % 0x100000000, true)
   view.setUint32(ptr + 4, Math.floor(scaledHigh / 0x1000) + Math.floor(sum / 0x100000000), true)
+}
+/** The clocks of Preview 1. */
+export enum Clock {
+  REALTIME = 0,
+  MONOTONIC = 1,
+  PROCESS_CPU = 2,
+  THREAD_CPU = 3,
+}
+/** Why there is no answer about `clock` for a program that wants it at `out`, or 0. */
+export function clockErrno(guest: GuestMemory, clock: number, out: number): number {
+  if (clock >>> 0 > Clock.THREAD_CPU) return EINVAL
+  return guest.holds(out >>> 0, 8) ? 0 : EFAULT
 }
 /** `fd_filestat_set_times` flags. */
 export enum SetTime {

@@ -3,6 +3,8 @@ import type { StringBlock } from "../abi/calls.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import {
+  Clock,
+  clockErrno,
   E2BIG,
   EFAULT,
   EINVAL,
@@ -62,8 +64,6 @@ const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
 const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
-/** Clocks with this number and the next one count CPU time. */
-const CPU_CLOCKS = 2
 const MASK_BYTES = 8
 const LENGTH_BYTES = 4
 /** Stands in the window for a pointer that leads out of the program's memory. The kernel finds the same wrong with it, and says so when it would without a lane. */
@@ -341,7 +341,9 @@ export class Caller implements LaneCalls, Cut {
       // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get":
         () => (clock: number, _precision: bigint, out: number) => {
-          writeNs(guest.view, out >>> 0, clock < CPU_CLOCKS ? wallTime() : now())
+          const errno = clockErrno(guest, clock, out)
+          if (errno !== 0) return errno
+          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? wallTime() : now())
           return 0
         },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) =>
