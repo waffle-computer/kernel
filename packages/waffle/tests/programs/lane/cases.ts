@@ -4,6 +4,7 @@ import { type Case, lines } from "../case.ts"
 export const OPENED = lines(
   "0123456789",
   "open: 1",
+  "it waited: 1",
   "write: 11",
   "read: 7",
   "through",
