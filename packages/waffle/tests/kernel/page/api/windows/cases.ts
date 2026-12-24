@@ -229,7 +229,9 @@ export const windowsCases: readonly PageCase[] = [
     name: "a killed program leaves no connection and no memory, and its session goes on",
     right: [true, true, true, ["open 0", "ask 0"]],
     got: (place) =>
-      withCard(place, async ({ card, start, clients }) => {
+      withCard(place, async ({ place: own, card, start, clients }) => {
+        // The memory of the system itself comes with the start.
+        await own.runtime.filesystem.ready()
         const before = counted()
         const program = start("open", "wait")
         await until(() => clients.length === 1)
