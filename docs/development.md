@@ -105,8 +105,8 @@ them, and `--seconds 60` shows each for a minute.
 
 Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
 change touches such a line, the suite says that it cannot find the text. Write the new line into the
-list in the same commit. `test:sim` plants all of them but two. `freed-block-waits-for-one-flush-less`
-and `left-out-commits-come-back` show in about one seed of a hundred, so only `sim:long` plants them.
+list in the same commit. `test:sim` plants all of them but one. `left-out-commits-come-back` shows in
+about one seed of a hundred, so only `sim:long` plants it.
 
 ## Run the browser suites
 

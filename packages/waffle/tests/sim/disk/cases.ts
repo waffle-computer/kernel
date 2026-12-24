@@ -914,8 +914,8 @@ export const cases = {
     pages: SMALL_CACHE,
   },
   /**
-   * The same on a disk that is full for a moment. The program that waited hears of it. The one that reads the file after the
-   * next sync does not.
+   * The same on a disk that is full for a moment. Only the sync hears of that. The program that waits gets the simulator's
+   * own `EAGAIN`, and the read after the next sync does not get the error that was meant for it.
    */
   "contents-wait-for-room-on-a-full-disk": {
     ...scenario(
