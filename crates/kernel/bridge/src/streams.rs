@@ -32,6 +32,9 @@ mod slow {
     }
 }
 
+/// What an `eventfd` takes in one write.
+const COUNT_BYTES: u32 = size_of::<u64>() as u32;
+
 /// The tries of a call that is to move `total` bytes.
 #[inline(always)]
 fn tries_for(total: u32) -> Tries {
@@ -152,7 +155,13 @@ fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> M
         if staged == 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
-        let gone = match tries.after(kernel::write(caller(), fd, staged, tries.how())) {
+        let split = if staged == COUNT_BYTES && !pieces.begin_with(staged) {
+            step::SPLIT
+        } else {
+            0
+        };
+        let how = tries.how() | split;
+        let gone = match tries.after(kernel::write(caller(), fd, staged, how)) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) if failure.is(Errno::EPIPE) => {

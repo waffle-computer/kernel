@@ -20,7 +20,8 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe, or whatever else its kind says.
+        /// What it is open on: a handle of the store, a pipe, or whatever else its kind says. For the others it is the number of a row.
+        target: Word<u32> = TARGET;
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
         terminal: Word<TerminalId> = TARGET;

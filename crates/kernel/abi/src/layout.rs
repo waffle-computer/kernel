@@ -1275,6 +1275,7 @@ pub mod step {
     pub const LATE: u32 = 16;
     pub const PEEK: u32 = 32;
     pub const ALL: u32 = 64;
+    pub const SPLIT: u32 = 128;
 }
 pub mod area {
     pub const STAGE: u32 = 384;

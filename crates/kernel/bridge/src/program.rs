@@ -340,6 +340,11 @@ impl Pieces {
         }
         done
     }
+    /// Whether the next so many bytes are together.
+    #[inline(always)]
+    pub fn begin_with(mut self, bytes: u32) -> bool {
+        self.next(bytes).bytes == bytes
+    }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]
     pub fn gather(&mut self, most: u32) -> u32 {

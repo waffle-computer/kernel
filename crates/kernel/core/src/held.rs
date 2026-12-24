@@ -31,6 +31,11 @@ impl Step {
     pub fn is_late(self) -> bool {
         self.0 & step::LATE != 0
     }
+    /// Its eight bytes are in several pieces of the program.
+    #[inline(always)]
+    pub fn is_split(self) -> bool {
+        self.0 & step::SPLIT != 0
+    }
     /// Its bytes have to go out together.
     #[inline(always)]
     pub fn is_whole(self) -> bool {

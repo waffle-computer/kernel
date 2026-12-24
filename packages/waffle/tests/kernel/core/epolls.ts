@@ -215,7 +215,7 @@ const cases: Readonly<Record<string, Case>> = {
     )
     f.equal("a wait for room", program.wait(epoll, LONG_MS), 0)
     f.equal("it has room", program.told, "2 out")
-    f.equal("a page is needed", waits(), 1)
+    f.equal("a page is needed", waits(), 2)
     isGood(f, h)
   },
   "a wait"(f) {

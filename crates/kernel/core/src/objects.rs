@@ -4,18 +4,9 @@ use crate::files::{bind, new_file};
 use crate::{epoll, events, signal_files, timers};
 use abi::layout::{Errno, FileKind, access, fd_flag, object_flag};
 use abi::{Answer, Numbered, Refusal};
-use ground::ids::{EpollId, EventId, Fd, SignalFileId, TimerId};
+use ground::ids::Fd;
 use ground::lock::{self, Locked};
 use ground::tables::files::{File, FileFlags};
-
-/// What the new open file leads to.
-#[derive(Clone, Copy)]
-enum Object {
-    Event(EventId),
-    Timer(TimerId),
-    Signals(SignalFileId),
-    Epoll(EpollId),
-}
 
 /// The descriptor of a new object. What `about` says depends on the kind: the number that an `eventfd` begins with, the clock of
 /// a timer, or the signals of a `signalfd`.
@@ -46,24 +37,24 @@ fn make_object(
         }
     };
     let mut allowed = access::READ | access::WRITE;
-    let object = match kind {
+    let target = match kind {
         FileKind::Event => {
             knows(PLAIN | object_flag::SEMAPHORE)?;
-            Object::Event(events::make(locked, about, flags)?)
+            events::make(locked, about, flags)?.index()
         }
         FileKind::Timer => {
             let clock = timers::clock_of(about as i32)?;
             knows(PLAIN)?;
-            Object::Timer(timers::make(locked, clock)?)
+            timers::make(locked, clock)?.index()
         }
         FileKind::Signal => {
             knows(PLAIN)?;
-            Object::Signals(signal_files::make(locked, about)?)
+            signal_files::make(locked, about)?.index()
         }
         FileKind::Epoll => {
             knows(object_flag::CLOEXEC)?;
             allowed = access::READ;
-            Object::Epoll(epoll::make(locked)?)
+            epoll::make(locked)?.index()
         }
         _ => return Err(Refusal::NotHere),
     };
@@ -73,11 +64,8 @@ fn make_object(
         0
     };
     let flags_of_file = FileFlags::new(nonblocking, allowed, false);
-    let file = new_file(locked, me, kind, flags_of_file, |file| match object {
-        Object::Event(event) => locked.fill(file.field(File::event), event),
-        Object::Timer(timer) => locked.fill(file.field(File::timer), timer),
-        Object::Signals(signals) => locked.fill(file.field(File::signals), signals),
-        Object::Epoll(epoll) => locked.fill(file.field(File::epoll), epoll),
+    let file = new_file(locked, me, kind, flags_of_file, |file| {
+        locked.fill(file.field(File::target), target);
     })?;
     Ok(bind(locked, me, file, flags & object_flag::CLOEXEC != 0)?)
 }

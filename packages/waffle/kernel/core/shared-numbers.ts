@@ -44,4 +44,6 @@ export const Step = {
   PEEK: 32,
   /** The call waits until it has everything, also when it has moved some already. */
   ALL: 64,
+  /** The eight bytes that a program writes are in several pieces. An `eventfd` takes each piece alone. */
+  SPLIT: 128,
 } as const

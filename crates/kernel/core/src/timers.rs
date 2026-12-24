@@ -60,7 +60,7 @@ pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period
         } else {
             now.after(Milliseconds(first))
         };
-        locked.set(timer.due(), Some(due).filter(|_| first > 0.0));
+        locked.set(timer.due(), (first > 0.0).then_some(due));
         locked.set(timer.period(), Milliseconds(period));
         locked.set(timer.ticks(), 0);
         // Whoever sleeps until the old moment has to look at the new one.

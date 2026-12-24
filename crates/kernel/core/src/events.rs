@@ -84,8 +84,8 @@ pub fn write(
     let answer = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let event = event_of(file)?;
-        // What Linux says to a longer one depends on the pieces that it is in.
-        if bytes != BYTES {
+        // Each piece is a write of its own then, as on Linux.
+        if bytes != BYTES || step.is_split() {
             return Err(Refusal::NotHere.into());
         }
         let more = me.area().staged(0).long(0);

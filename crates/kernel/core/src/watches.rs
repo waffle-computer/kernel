@@ -3,8 +3,9 @@ use crate::calls::Behind;
 use crate::epoll::news_of;
 use crate::ready::{Halt, Now, Unsaid, lists_of, readiness};
 use crate::waits::wake_waiters;
-use abi::layout::{Errno, FileKind};
+use abi::layout::{Errno, FileKind, feature};
 use abi::questions::Want;
+use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{EpollId, FileId, Slot, WatchId};
 use ground::lock::{Locked, Quiet};
@@ -43,8 +44,8 @@ pub fn add(
     me.fill(new.field(Watch::file), file);
     me.fill(new.field(Watch::fd), fd);
     me.fill(new.field(Watch::is_ready), false);
-    for number in 0..2 {
-        me.fill(new.field(|row| row.links()[number].list()), 0);
+    for number in 0..feature::LINKS as u32 {
+        me.fill(new.field(|row| row.links().at(number).list()), 0);
     }
     let row = new.id().row();
     me.set(row.epoll(), Some(epoll));
@@ -218,11 +219,11 @@ pub fn tell_last(me: Locked, watch: WatchId) {
 const DEEPEST: u32 = 4;
 /// They may not do so in a circle either.
 #[inline(always)]
-fn is_too_deep(quiet: Quiet, epoll: EpollId, file: FileId) -> bool {
+fn is_too_deep(_: Quiet, epoll: EpollId, file: FileId) -> bool {
     let Some(inner) = epoll_of(file) else {
         return false;
     };
-    inner == epoll || below(quiet, inner, epoll, 0) + above(quiet, epoll, 0) + 1 > DEEPEST
+    inner == epoll || below(inner, epoll, 0) + above(epoll, 0) + 1 > DEEPEST
 }
 #[inline(always)]
 fn epoll_of(file: FileId) -> Option<EpollId> {
@@ -232,8 +233,8 @@ fn epoll_of(file: FileId) -> Option<EpollId> {
         None
     }
 }
-/// How many are below this one in the longest row, or more than there may be when `banned` is one of them.
-fn below(quiet: Quiet, epoll: EpollId, banned: EpollId, level: u32) -> u32 {
+/// With the lock taken. How many are below this one in the longest row, or more than there may be when `banned` is one of them.
+fn below(epoll: EpollId, banned: EpollId, level: u32) -> u32 {
     let mut most = 0;
     if level > DEEPEST {
         return level;
@@ -249,12 +250,12 @@ fn below(quiet: Quiet, epoll: EpollId, banned: EpollId, level: u32) -> u32 {
         if inner == banned {
             return DEEPEST + 1;
         }
-        most = most.max(1 + below(quiet, inner, banned, level + 1));
+        most = most.max(1 + below(inner, banned, level + 1));
     }
     most
 }
 /// How many are above it.
-fn above(quiet: Quiet, epoll: EpollId, level: u32) -> u32 {
+fn above(epoll: EpollId, level: u32) -> u32 {
     let mut most = 0;
     if level > DEEPEST {
         return level;
@@ -265,7 +266,7 @@ fn above(quiet: Quiet, epoll: EpollId, level: u32) -> u32 {
             continue;
         };
         if epoll_of(row.file().get()) == Some(epoll) {
-            most = most.max(1 + above(quiet, outer, level + 1));
+            most = most.max(1 + above(outer, level + 1));
         }
     }
     most
