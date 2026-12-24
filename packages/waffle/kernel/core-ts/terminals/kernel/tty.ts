@@ -456,11 +456,21 @@ export class Terminals implements FileType {
   goOn(terminal: number): void {
     const line = this.line(terminal)
     const { arrived } = line
-    const isDone = line.waiting === 0 || line.drain(DRAIN_BUDGET)
-    if (!isDone) this.note(terminal)
+    if (!this.takesKeys(terminal, line)) this.note(terminal)
     if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
     if (this.get(terminal, Y.Master) === Master.PROGRAM) this.kernel.wakeWaiters(rowOf(terminal) + Y.MasterWait)
     this.show(terminal)
+  }
+  /** The rules take typed keys. Answers whether that is all for now. A page that had more than there was room for goes on typing. */
+  private takesKeys(terminal: number, line: Line): boolean {
+    if (line.waiting === 0) return true
+    const { words } = this.kernel
+    const row = rowOf(terminal) + T.Rules
+    const tail = words[row + L.RawTail]!
+    const isDone = line.drain(DRAIN_BUDGET)
+    const isFull = ((Atomics.load(words, row + L.RawHead) - tail) | 0) >= RINGS.raw
+    if (isFull && words[row + L.RawTail] !== tail) this.showPage(terminal)
+    return isDone
   }
   /** Tells whoever looks that there is output, and writers that there is room. */
   private show(terminal: number): void {
@@ -749,7 +759,7 @@ export class Terminals implements FileType {
   }
   /** Keys that were typed before have their effect first, because one of them may be a Ctrl-C. Those that no rule has seen by then stay. */
   private flush(terminal: number, what: Flush): void {
-    if (what !== Flush.OUTPUT) this.line(terminal).drain(DRAIN_BUDGET)
+    if (what !== Flush.OUTPUT) this.takesKeys(terminal, this.line(terminal))
     this.line(terminal).flush(what)
   }
 

@@ -200,5 +200,21 @@ const cases: readonly Case[] = [
       "status 0",
     ),
   },
+  {
+    name: "a key that sends a signal, when nobody reads what is printed",
+    script: "signal-key full; echo status $?",
+    out: lines(
+      'alone: ended by 2, the last bytes "^C"',
+      'behind a letter: ended by 2, the last bytes "^C"',
+      'behind a line: ended by 2, the last bytes "^C"',
+      'behind a quoted one: ended by 2, the last bytes "^C"',
+      "status 0",
+    ),
+  },
+  {
+    name: "the same with settings that throw nothing away",
+    script: "signal-key keeps; echo status $?",
+    out: lines("ended by 2", "status 0"),
+  },
 ]
 export default cases

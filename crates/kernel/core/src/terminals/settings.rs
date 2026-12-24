@@ -215,14 +215,14 @@ impl Control<'_> {
                     self.after_writer()?;
                 }
                 if self.asked == request::TCSETSF {
-                    line::flush(locked, row, Flush::Input);
+                    line::flush(locked, self.terminal, Flush::Input);
                 }
                 line::set(locked, row, told);
                 go_on(locked, self.terminal);
             }
             request::TCFLSH => {
                 let what = Flush::from_number(self.arg).ok_or(Errno::EINVAL)?;
-                line::flush(locked, row, what);
+                line::flush(locked, self.terminal, what);
                 go_on(locked, self.terminal);
             }
             // Output counts as sent once it is in the ring, as for every pseudo-terminal on Linux.

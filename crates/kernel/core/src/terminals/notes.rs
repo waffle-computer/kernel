@@ -16,7 +16,7 @@ use ground::tables::terminals::noted;
 pub fn go_on(locked: Locked, terminal: TerminalId) {
     let row = terminal.row();
     let arrived = row.line().arrived().get();
-    if !is_through(locked, row) {
+    if !is_through(locked, terminal) {
         terminal.note(locked);
     }
     if !row.line().arrived().is(arrived) || has_input(row) {

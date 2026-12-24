@@ -183,22 +183,16 @@ pub fn emit(line: Edit, byte: u8) {
     cursor.keep(line);
 }
 #[inline(always)]
-pub fn as_caret(settings: &Settings, byte: u8, is_literal: bool) -> bool {
+fn as_caret(settings: &Settings, byte: u8, is_literal: bool) -> bool {
     has(settings.local().get(), local_flag::ECHOCTL) && (is_literal || is_control(byte))
 }
 #[inline(always)]
-pub fn echo_length(settings: &Settings, byte: u8, is_caret: bool, column: u32) -> u32 {
+fn echo_length(settings: &Settings, byte: u8, is_caret: bool, column: u32) -> u32 {
     if is_caret {
         2
     } else {
         output_length(settings.output().get(), byte, column)
     }
-}
-/// Whether there is room for the echo of a byte when output goes on from `head`, in that column.
-#[inline(always)]
-pub fn can_echo(terminal: &Terminal, head: u32, byte: u8, is_caret: bool, column: u32) -> bool {
-    let used = head.wrapping_sub(terminal.ends().out_tail().load());
-    echo_length(terminal.settings(), byte, is_caret, column) <= ring::OUT.wrapping_sub(used)
 }
 /// Puts a byte behind the output as it is. The cursor stays where it is for the program.
 #[inline(always)]
@@ -209,7 +203,7 @@ pub fn send(line: Edit, byte: u8) {
 }
 /// Shows a typed byte, as it is or as `^` and a letter. The caller has looked for room.
 #[inline(always)]
-pub fn echo(line: Edit, byte: u8, is_caret: bool) {
+fn echo(line: Edit, byte: u8, is_caret: bool) {
     if !is_caret {
         return emit(line, byte);
     }

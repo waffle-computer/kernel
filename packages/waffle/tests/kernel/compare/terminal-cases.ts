@@ -96,6 +96,12 @@ function withLittleRoom(p: Program): void {
   strangeAndRaw(p)
   p.write(SLAVE, OUT_RING - 5000)
 }
+/** There is no room for any echo. */
+function fullOutput(p: Program): void {
+  terminal(p)
+  isOwn(p, Signal.INT, SignalMode.HANDLE)
+  p.write(SLAVE, OUT_RING)
+}
 /** A child in a group of its own, in the background. The next calls are the child's. */
 function inBackground(p: Program): void {
   const child = p.fork()
@@ -901,6 +907,49 @@ const SETTING: Cases = {
       flow(p, FlowCall.STOP)
     },
     call: (p) => type(p, "ab\x03c"),
+  },
+  "type an interrupt when nobody has read what is printed": {
+    prepare: fullOutput,
+    call: (p) => type(p, "\x03c"),
+  },
+  "type an interrupt behind keys whose echo has no room": {
+    prepare: fullOutput,
+    call: (p) => type(p, "a\x16\x03\r\x03c"),
+  },
+  "type an interrupt behind a quote, when nobody has read what is printed": {
+    prepare: fullOutput,
+    call: (p) => type(p, "\x16a\x03c"),
+  },
+  "type a quoted interrupt when nobody has read what is printed": {
+    prepare: fullOutput,
+    call: (p) => type(p, "a\x16\x03c"),
+  },
+  "type an interrupt that keeps what is there, when nobody has read it": {
+    prepare: (p) => {
+      terminal(p)
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      set(p, { local: Lflag.NOFLSH })
+      p.write(SLAVE, OUT_RING)
+    },
+    call: (p) => type(p, "\x03a\x03"),
+  },
+  "type an interrupt in raw mode, when nobody has read what is printed": {
+    prepare: (p) => {
+      terminal(p)
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      set(p, { local: Lflag.ICANON })
+      p.write(SLAVE, OUT_RING)
+    },
+    call: (p) => type(p, "a\x16\x03c"),
+  },
+  "type an interrupt behind more than a program has room for": {
+    prepare: (p) => {
+      terminal(p)
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      set(p, { local: Lflag.ICANON | Lflag.ECHO })
+      for (let i = 0; i < 3; i++) p.write(MASTER, 5000)
+    },
+    call: (p) => type(p, "\x03"),
   },
   "set without a stop key when a call has stopped the output": {
     prepare: (p) => {

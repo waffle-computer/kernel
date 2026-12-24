@@ -1,8 +1,9 @@
 //! The rules of a line: what each typed byte does to it, and what new settings do. They need the lock and no program, so whoever
 //! has the lock can apply them, for any terminal.
+use super::notes::show_page;
 use super::screen::{
-    as_caret, ascii, can_echo, echo, emit, has, has_echoed, has_shown_erased, is_continuation,
-    is_muted, is_stopped, output_length, room, send, shown_end, typed, typed_byte,
+    ascii, emit, has, has_echoed, has_shown_erased, is_continuation, is_muted, is_stopped,
+    output_length, room, send, shown_end, typed, typed_byte,
 };
 use crate::groups::signal_group;
 use abi::layout::{
@@ -10,6 +11,7 @@ use abi::layout::{
 };
 use ascii::{BEL, BS, CARET, CR, LF};
 use ground::bytes::Bytes;
+use ground::ids::TerminalId;
 use ground::lock::Locked;
 use ground::tables::processes::Signal;
 use ground::tables::terminals::{Edit, Editing, Line, Settings, Terminal};
@@ -78,10 +80,12 @@ impl Taken {
 
 /// Takes typed bytes in their order, until one has to wait for room. False when others shall have the lock first, and there is more.
 #[inline(never)]
-pub fn is_through(locked: Locked, terminal: &'static Terminal) -> bool {
+pub fn is_through(locked: Locked, id: TerminalId) -> bool {
+    let terminal = id.row();
     if waiting(terminal) == 0 {
         return true;
     }
+    let first = terminal.line().raw_tail().get();
     let mut editing = Editing::begin(locked, terminal);
     if !is_stopped(terminal) {
         mark(editing.line());
@@ -93,7 +97,16 @@ pub fn is_through(locked: Locked, terminal: &'static Terminal) -> bool {
         let (edited, printed) = (line.edit_head().get(), line.out_head().get());
         let taken = take(&mut editing, terminal.raw().byte(raw_tail));
         if let Taken::Not = taken {
-            break;
+            let before = keys_before_signal(terminal);
+            if before == 0 {
+                break;
+            }
+            // They are typed for nobody, because the signal key throws them away.
+            editing
+                .line()
+                .put(Line::raw_tail, raw_tail.wrapping_add(before));
+            editing.line().put(Line::literal, false);
+            continue;
         }
         editing.line().put(Line::raw_tail, raw_tail.wrapping_add(1));
         let head = line.out_head().get();
@@ -114,7 +127,45 @@ pub fn is_through(locked: Locked, terminal: &'static Terminal) -> bool {
         }
     }
     editing.end(shown_end(terminal));
+    let typed = terminal.ends().raw_head().load().wrapping_sub(first);
+    if typed >= ring::RAW && !line.raw_tail().is(first) {
+        // The page may have more than there was room for, and goes on now.
+        show_page(locked, id);
+    }
     work > 0 || waiting(terminal) == 0
+}
+/// The first of the typed keys waits for room for its echo. On Linux no key does, so a signal key behind it has to be found here.
+/// So many keys are before that one, or 0 if there is none, or if it would not throw them away.
+#[inline(never)]
+fn keys_before_signal(terminal: &Terminal) -> u32 {
+    let (settings, line) = (terminal.settings(), terminal.line());
+    let (input, local) = (settings.input().get(), settings.local().get());
+    let throws = local & (local_flag::ISIG | local_flag::NOFLSH) == local_flag::ISIG;
+    if !throws || !takes_input(terminal) {
+        return 0;
+    }
+    let quotes = is_line_mode(settings) && has(local, local_flag::IEXTEN);
+    let mut is_quoted = line.literal().get();
+    let first = line.raw_tail().get();
+    for index in 0..waiting(terminal) {
+        let key = stripped(input, terminal.raw().byte(first.wrapping_add(index)));
+        if !is_quoted && signal_of(settings, key).is_some() {
+            return index;
+        }
+        let is_quote = mapped(input, key).is_some_and(|key| is_key(settings, key::LNEXT, key));
+        is_quoted = !is_quoted && quotes && is_quote;
+    }
+    0
+}
+/// Whether there is room for one more byte of input.
+#[inline(always)]
+fn takes_input(terminal: &Terminal) -> bool {
+    let line = terminal.line();
+    if is_line_mode(terminal.settings()) {
+        takes_line(line, typed(line) + 1)
+    } else {
+        readable(line) < ring::READABLE
+    }
 }
 /// Echo behind the mark can still be taken back, so nobody may see it yet.
 #[inline(always)]
@@ -182,11 +233,7 @@ fn take(editing: &mut Editing, raw: u8) -> Taken {
     let line = editing.line();
     let settings = line.settings();
     let (input, local) = (settings.input().get(), settings.local().get());
-    let byte = if has(input, input_flag::ISTRIP) {
-        raw & SEVEN_BITS
-    } else {
-        raw
-    };
+    let byte = stripped(input, raw);
     if line.line().literal().get() {
         let is_taken = is_added(line, byte, has(local, local_flag::ECHO));
         if is_taken {
@@ -200,7 +247,8 @@ fn take(editing: &mut Editing, raw: u8) -> Taken {
     // Asked for the byte that was typed, not for what the settings make of a return.
     let signal = signal_of(settings, byte).filter(|_| has(local, local_flag::ISIG));
     if let Some(signal) = signal {
-        return take_signal_key(editing, byte, signal);
+        take_signal_key(editing, byte);
+        return Taken::Signals(signal);
     }
     if has(input, input_flag::IXANY) {
         restart(line);
@@ -213,6 +261,14 @@ fn take(editing: &mut Editing, raw: u8) -> Taken {
     } else {
         is_added_raw(line, mapped, byte)
     })
+}
+#[inline(always)]
+fn stripped(input: i32, byte: u8) -> u8 {
+    if has(input, input_flag::ISTRIP) {
+        byte & SEVEN_BITS
+    } else {
+        byte
+    }
 }
 /// Nothing for a byte that the settings leave out.
 #[inline(always)]
@@ -256,39 +312,34 @@ fn signal_of(settings: &Settings, byte: u8) -> Option<Signal> {
         None
     }
 }
+/// The signal never waits for its echo.
 #[inline(always)]
-fn take_signal_key(editing: &mut Editing, byte: u8, signal: Signal) -> Taken {
-    let line = editing.line();
-    let (settings, state) = (line.settings(), line.line());
-    let local = settings.local().get();
-    let is_caret = as_caret(settings, byte, byte == LF);
-    let echoes = has(local, local_flag::ECHO);
+fn take_signal_key(editing: &mut Editing, byte: u8) {
+    let terminal = editing.terminal();
+    let local = terminal.settings().local().get();
     let flushes = !has(local, local_flag::NOFLSH);
-    let (head, column) = if flushes {
-        (state.mark_at().get(), state.mark_column().get())
-    } else {
-        (state.out_head().get(), state.column().get())
-    };
-    let fits = can_echo(&line, head, byte, is_caret, column);
-    if echoes && !fits {
-        // Shows the rest as it is, so that somebody reads it and makes room.
-        restart(line);
-        if !has_muted(line) {
-            return Taken::Not;
-        }
-    }
     if flushes {
-        drop_input(line);
-        back_to_mark(line);
+        drop_input(editing.line());
+        back_to_mark(editing.line());
         // The echo goes over what an undo would bring back.
-        editing.save(shown_so_far(editing.terminal()));
+        editing.save(shown_so_far(terminal));
     }
-    let line = editing.line();
-    restart(line);
-    if echoes && fits {
-        echo(line, byte, is_caret);
+    restart(editing.line());
+    let shows = |line: Edit| !has(local, local_flag::ECHO) || has_echoed(line, byte, byte == LF, 0);
+    if shows(editing.line()) || !flushes {
+        return;
     }
-    Taken::Signals(signal)
+    // On Linux the key throws away the output that nobody has seen, too. Here only when its echo needs the room.
+    let end = shown_so_far(terminal);
+    editing.save(end);
+    drop_output(terminal, end);
+    shows(editing.line());
+}
+/// Everything that may be seen, which ends there.
+#[inline(always)]
+fn drop_output(terminal: &Terminal, end: u32) {
+    // The page moves this too, and without the lock. When it is in the middle of that, it finds out and looks again.
+    terminal.ends().out_tail().without_lock().store(end);
 }
 /// Finished lines and the one that is being typed.
 #[inline(always)]
@@ -658,13 +709,14 @@ fn send_key(line: Edit, which: i32) {
 /// Throws away what nobody has read, or what nobody has seen. Keys that were typed before have their effect first, because one of
 /// them may be a Ctrl-C. Those that no rule has seen by then stay.
 #[inline(never)]
-pub fn flush(locked: Locked, terminal: &'static Terminal, what: Flush) {
+pub fn flush(locked: Locked, id: TerminalId, what: Flush) {
     if what != Flush::Output {
-        is_through(locked, terminal);
+        is_through(locked, id);
     }
+    let terminal = id.row();
     let editing = Editing::begin(locked, terminal);
     let edit = editing.line();
-    let (line, ends) = (terminal.line(), terminal.ends());
+    let line = terminal.line();
     if what != Flush::Output {
         drop_input(edit);
     }
@@ -679,8 +731,7 @@ pub fn flush(locked: Locked, terminal: &'static Terminal, what: Flush) {
         }
     }
     editing.end(end);
-    // The page moves this too, and without the lock. When it is in the middle of that, it finds out and looks again.
-    ends.out_tail().without_lock().store(end);
+    drop_output(terminal, end);
 }
 /// Nobody will type or look any more. What is finished can still be read.
 ///

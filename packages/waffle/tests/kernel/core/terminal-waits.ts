@@ -13,7 +13,7 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { clearSeat } from "../../../kernel/abi/placement.ts"
 import { Disposition, Errno, P, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
@@ -31,6 +31,8 @@ import { terminalsOf } from "./with-terminals.ts"
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const OUT_RING = 32_768
+/** So much may be typed that no rule has seen yet. */
+const KEY_RING = 8192
 const TENTH_MS = 100
 /** The unit of the longest time that a terminal can be told. */
 const LONGEST = 255
@@ -605,6 +607,31 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("the signal", kernel.claimSignal(h.task.slot), Signal.INT)
       program.ioctl(fd, Ioctl.TCSETS, raw(0, 0))
       f.equal("what is left of the input", program.readText(fd), "")
+      f.isWhole(h)
+      isInRust(f, h)
+    }
+  },
+  "a page that pastes more than there is room for hears of room"(f) {
+    for (const takesInput of [
+      (program: Program, fd: number): unknown => program.read(fd),
+      (program: Program, fd: number): unknown => program.ioctl(fd, Ioctl.TCFLSH, Flush.INPUT),
+    ]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const { words } = kernel
+      const program = new Program(h)
+      const terminals = terminalsOf(kernel)
+      const fd = pageTerminal(h, false)
+      program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+      const keys = new Uint8Array(KEY_RING).fill(0x61)
+      while (terminals.type(FIRST, keys) > 0) continue
+      words[G.Screens] = 0
+      const wakes = words[G.ScreenWake]!
+      program.list([BUFFER, KEY_RING])
+      f.equal("the call", takesInput(program, fd), 0)
+      f.equal("the terminal that the page looks at", words[G.Screens], 1 << FIRST)
+      f.equal("wakes of the page", words[G.ScreenWake]! - wakes, 1)
+      f.equal("whether it can paste more", terminals.type(FIRST, keys) > 0, true)
       f.isWhole(h)
       isInRust(f, h)
     }
