@@ -505,6 +505,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
