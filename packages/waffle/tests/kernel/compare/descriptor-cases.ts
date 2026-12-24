@@ -1,6 +1,6 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, F, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
+import { DupFlag, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
 import {
   as,
   type Cases,

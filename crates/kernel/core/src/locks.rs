@@ -512,7 +512,7 @@ fn kept_by_ended(_: Quiet, file: FileId, ending: Option<Slot>) -> u32 {
         if row.held_by().is(None) {
             continue;
         }
-        let kept = [row.uses(), row.uses_too(), row.closing()];
+        let kept = [row.uses(), row.uses_too()];
         count += kept.iter().filter(|word| word.is(Some(file))).count() as u32;
         if ending != Some(slot) && row.state().is(ProcessState::Running) {
             continue;

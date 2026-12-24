@@ -46,11 +46,10 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
-import { kill, setpgid, signal, threadKill } from "./programs.ts"
+import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
-import { Rights } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -1784,6 +1783,22 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
   },
+  "a circle with one in it that was woken already"(f) {
+    const h = new Hand(false)
+    const [one, two] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", one.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", two.lock(0, Command.SET, WRITE, 1, 1), 0)
+    onFirstWait(one, () => {
+      f.equal("unlock", two.lock(0, Command.SET, NONE_THERE, 1, 1), 0)
+      // The first will get on, though it has not looked yet. So the other one waits, and there is no answer.
+      const answer = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      f.equal("the other one waits", answer, undefined)
+    })
+    f.equal("the first gets on", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
+    f.equal("and unlocks", one.lock(0, Command.SET, NONE_THERE), 0)
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
+  },
   "a circle of processes in which a second thread waits"(f) {
     const h = new Hand(false)
     const [one, two] = lockers(h, 2) as [Program, Program]
@@ -2001,6 +2016,13 @@ const cases: Readonly<Record<string, Case>> = {
       // As `put_descriptor` leaves it after its first step.
       const row = PROC_BASE + slot * P.WORDS
       words[row + P.Closing] = words[row + P.Fds]! & FD_FILE
+      words[row + P.Fds] = 0
+    }),
+  "a lock goes though a call of a Worker that was told to stop still has the file": (f) =>
+    outlivesTheLost(f, ({ words }, { slot }) => {
+      // Another thread has closed the descriptor during the call.
+      const row = PROC_BASE + slot * P.WORDS
+      words[row + P.Uses] = words[row + P.Fds]! & FD_FILE
       words[row + P.Fds] = 0
     }),
   "the locks of a program go when its Worker is told to stop, and its file later"(f) {
