@@ -79,7 +79,7 @@ import {
   whole,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
-import { isOverflow, PATIENCE_MS, STDERR } from "./last-words.ts"
+import { isOverflow, PATIENCE_MS, STDERR } from "../abi/last-words.ts"
 import { keyOf, ProgramFile } from "./program-file.ts"
 import { SCRIPT_LINE, Starting } from "./starting.ts"
 import { MemoryBudget } from "./memory-budget.ts"

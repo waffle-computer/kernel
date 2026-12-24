@@ -20,7 +20,7 @@ import {
 import { Host, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
-import { lastWordsOf } from "./last-words.ts"
+import { lastWordsOf } from "../abi/last-words.ts"
 import type { ProgramFile } from "./program-file.ts"
 import {
   arenaOf,
