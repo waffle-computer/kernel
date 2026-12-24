@@ -515,7 +515,7 @@ export abstract class Host implements Lifecycle {
   protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
+    if (kernel.mustHold(p.home)) kernel.tellHolder(p.slot)
     kernel.stoodStill(p.home)
     kernel.parkedAt = seen
   }

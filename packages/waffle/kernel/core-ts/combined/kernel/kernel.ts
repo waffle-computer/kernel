@@ -2098,10 +2098,10 @@ export class Kernel {
     for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
-  /** A thread that must hold has stopped. */
-  tellHolder(home: number): void {
-    const holder = this.proc(home, P.Still) - 1
-    if (holder !== NONE) this.wakeProcess(holder)
+  /** The thread `slot` stands still, and whoever holds the threads of its process looks again. The holder itself waits for the others. */
+  tellHolder(slot: number): void {
+    const holder = this.proc(this.proc(slot, P.Home), P.Still) - 1
+    if (holder !== NONE && holder !== slot) this.wakeProcess(holder)
   }
   /** Lets the other threads go on, when it was `caller` who held them. */
   releaseThreads(caller: number): void {

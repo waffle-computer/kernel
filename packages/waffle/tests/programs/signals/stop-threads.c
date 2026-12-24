@@ -1,10 +1,13 @@
-/* A stop holds every thread, also one that waits in memory and one whose first thread has ended. */
+/*
+ * A stop holds every thread, also one that waits in memory or for its turn, and also when the first thread has ended. The
+ * same for a program with one thread that never waits.
+ */
 #include "threads.h"
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 
-enum { LINE = 3, THREADS = 3, QUIET_MS = 100, MANY = 100 };
+enum { LINE = 3, THREADS = 3, QUIET_MS = 100, MANY = 100, BEGINNINGS = 30 };
 static char *program;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -23,6 +26,29 @@ static void writers(int leaves) {
   for (intptr_t at = 0; at < THREADS; at++) pthread_create(&thread, NULL, write_often, (void *)at);
   if (leaves) pthread_exit(NULL);
   for (;;) pause();
+}
+/* The first thread writes while the others begin. */
+static void *write_locked(void *arg) {
+  for (int at = 1;; at++) {
+    pthread_mutex_lock(&lock);
+    if (at % 50 == 0) tell(LINE, 'a' + (int)(intptr_t)arg);
+    pthread_mutex_unlock(&lock);
+    if (at % 200 == 0) usleep(100);
+  }
+}
+static void lockers(void) {
+  pthread_t thread;
+  for (intptr_t at = 1; at < THREADS; at++) pthread_create(&thread, NULL, write_locked, (void *)at);
+  write_locked(NULL);
+}
+/* One thread that never waits. It gives up its turn in the middle of its calls. */
+static void caller(void) {
+  struct timespec time;
+  for (int at = 0;; at++) {
+    getppid();
+    clock_gettime(CLOCK_REALTIME, &time);
+    tell(LINE, 'a' + at % THREADS);
+  }
 }
 static void *wait_in_memory(void *arg) {
   pthread_mutex_lock(&lock);
@@ -89,6 +115,22 @@ static int late_ones(pid_t child, int line) {
   }
   return late;
 }
+static void while_they_begin(void) {
+  int late = 0;
+  for (int round = 0; round < BEGINNINGS; round++) {
+    int line;
+    pid_t child = start("lockers", &line);
+    hear(line);
+    send_to(child, SIGSTOP);
+    stop_of(child);
+    while (comes(line, 0)) hear(line);
+    late += comes(line, 10);
+    send_to(child, SIGKILL);
+    news_of(child);
+    close(line);
+  }
+  printf("stopped while its threads begin: late in %d of %d programs\n", late, BEGINNINGS);
+}
 static void all_of_them(char *scene) {
   int line;
   pid_t child = start(scene, &line);
@@ -117,11 +159,15 @@ int main(int count, char **args) {
   if (count > 1) {
     if (strcmp(args[1], "threads") == 0) writers(0);
     if (strcmp(args[1], "without-the-first") == 0) writers(1);
+    if (strcmp(args[1], "lockers") == 0) lockers();
+    if (strcmp(args[1], "caller") == 0) caller();
     waiter();
     return 0;
   }
   all_of_them("threads");
   all_of_them("without-the-first");
+  all_of_them("caller");
+  while_they_begin();
   int line;
   pid_t child = start("waiter", &line);
   hear(line);

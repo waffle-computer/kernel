@@ -1,6 +1,6 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
 import { expect, test } from "bun:test"
-import { bootReleased } from "../check.ts"
+import { bootReleased, bootWith } from "../check.ts"
 import {
   CONTINUED,
   Job,
@@ -10,6 +10,7 @@ import {
   PAGE_OWNER,
   SharedStore,
   Signal,
+  Task,
   WaitEvent,
   WaitFor,
   kernelLayout,
@@ -25,6 +26,8 @@ import { build, call, constant, DROP } from "./module.ts"
 
 const PROGRAM = 3
 const SOME_PAGES = 10
+/** A few can come from other wake-ups. */
+const MOST_LOOKS = 5
 const ANY_NEWS = WaitEvent.Ended | WaitEvent.Stopped | WaitEvent.Continued
 const STOPPED = stoppedBy(Signal.STOP)
 
@@ -117,6 +120,82 @@ test("a program that loses the Worker of a running thread has ended, and not sto
   expect(news()).toBe(0)
   first.end(slot, signaled(Signal.KILL))
   expect(news()).toBe(signaled(Signal.KILL))
+})
+
+/** What a Worker does with a program that waits, without any program. */
+interface Inside {
+  resumed(): void
+  mayRun(p: Task): boolean
+  pause(p: Task): Promise<void>
+  holdOthers(p: Task): Generator<undefined, void>
+}
+async function bareHost() {
+  const host = await bootWith([], () => "")
+  const { kernel } = host
+  const parent = kernel.createHost(0)
+  const slot = kernel.fork(parent)
+  const p = new Task(slot, kernel.proc(slot, P.Pid))
+  const out = new Int32Array(2)
+  const news = (): number => {
+    kernel.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
+    return out[1]!
+  }
+  const inside = host as unknown as Inside
+  inside.resumed()
+  return { kernel, p, news, inside }
+}
+test("a program that is stopped before it begins, or gets its turn back, doesn't run", async () => {
+  const { kernel, p, news, inside } = await bareHost()
+  // Its Worker has just taken it up.
+  kernel.setRunning(p.slot, true)
+  kernel.kill(p.pid, Signal.STOP)
+  expect(news()).toBe(0)
+  expect(inside.mayRun(p)).toBe(false)
+  expect([news(), news()]).toEqual([STOPPED, 0])
+  kernel.kill(p.pid, Signal.CONT)
+  expect(inside.mayRun(p)).toBe(true)
+})
+test("a program that waits only for its turn has not stopped yet", async () => {
+  const { kernel, p, news, inside } = await bareHost()
+  expect(inside.mayRun(p)).toBe(true)
+  p.yielding = true
+  const turn = inside.pause(p)
+  kernel.kill(p.pid, Signal.STOP)
+  expect(news()).toBe(0)
+  await turn
+  expect(news()).toBe(0)
+  // At its next check it waits for SIGCONT.
+  void inside.pause(p)
+  expect([news(), news()]).toEqual([STOPPED, 0])
+})
+test("a thread that forks sleeps until the others stand still", async () => {
+  const { kernel, p, inside } = await bareHost()
+  kernel.addMemory(p.slot, SOME_PAGES)
+  // The second thread runs in another Worker.
+  const other = new Kernel(kernel.memory, kernel.at, 1)
+  other.begin()
+  other.addModule(PROGRAM, Job.Thread)
+  other.learnMemory(kernel.memoryOf(p.slot))
+  expect(kernel.spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
+  const thread = other.nextJob()
+  other.finishJob(thread)
+  other.setRunning(thread, true)
+  p.threaded = true
+  expect(inside.mayRun(p)).toBe(true)
+  const holding = inside.holdOthers(p)
+  let looks = 0
+  const isHeld = (async () => {
+    while (!holding.next().done) {
+      if (++looks > MOST_LOOKS) throw new Error("it wakes itself")
+      await inside.pause(p)
+    }
+  })()
+  await Promise.race([isHeld, Bun.sleep(1)])
+  expect(looks).toBeGreaterThan(0)
+  other.setRunning(thread, false)
+  other.tellHolder(thread)
+  await isHeld
+  expect(kernel.areHeld(p.slot)).toBe(true)
 })
 
 const four = [I32, I32, I32, I32]
