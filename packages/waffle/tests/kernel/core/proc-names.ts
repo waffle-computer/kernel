@@ -201,6 +201,10 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     paths[0]!.includes("exe") &&
     (/ \(d?e?l?e?t?e?d?\)?"$/.test(want) || isCut(want, Number(args[4]))) &&
     errnoOf(got) === 0,
+  "the number of a pipe": ({ name }, { got, want }) =>
+    name === "path_readlink" &&
+    [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&
+    errnoOf(got) === errnoOf(want),
   "the mode of a link itself": ({ name, args }, { got }) =>
     name === "path_filestat_set_mode" && args[3] === 0 && errnoOf(got) === FileErrno.NOTSUP,
   // Whoever may write a file can only give it the time that it is.

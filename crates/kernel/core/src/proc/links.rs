@@ -5,14 +5,13 @@ use crate::calls::{Caller, begin, is_stored};
 use crate::commands::copy_path;
 use crate::path::walk_all;
 use crate::whole_path::{Called, TextBytes, say_entry, say_path as say_stored};
-use abi::Refusal;
-use abi::layout::{Errno, FileKind, FileType, ProcEntry};
-use ground::ids::{InodeId, Node, ProcId, Slot, VolumeId};
+use abi::layout::{Device, Errno, FileKind, FileType, ProcEntry};
+use abi::{Numbered, Refusal};
+use ground::ids::{FileId, InodeId, Node, ProcId, Slot, VolumeId};
 use ground::lock::{self, Ending, Quiet};
 use ground::packed::Packed;
 use ground::say;
 use ground::tables::area::Side;
-use ground::tables::files::File;
 use ground::tables::processes::{Gid, Uid};
 use ground::text::Text;
 
@@ -113,8 +112,7 @@ fn say_link(
         About::Open(fd) => {
             let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
             if !is_stored(file.row().kind().get()) {
-                say_nameless(text, file.row());
-                return Ok(());
+                return Ok(say_nameless(text, file)?);
             }
             let node = node_of(file).ok_or(Errno::ENOENT)?;
             say_file(quiet, text, node, called)
@@ -168,23 +166,52 @@ fn say_exe(
         Err(elsewhere) => Err(elsewhere.into()),
     }
 }
-/// What stands for a file without a name.
-#[inline(always)]
-fn say_nameless(text: Text, file: &File) {
-    let number = file.handle().get().map_or(0, |handle| handle.number());
-    match file.kind().get() {
+/// What stands for a file without a name. Pipes and sockets say the number that `fstat` tells.
+#[inline(never)]
+fn say_nameless(text: Text, file: FileId) -> Result<(), Refusal> {
+    let row = file.row();
+    match row.kind().get() {
+        Some(FileKind::PipeRead | FileKind::PipeWrite) => {
+            say!(text, "pipe:");
+            say_number(text, row.pipe().get().index());
+        }
+        Some(FileKind::Socket) => {
+            say!(text, "socket:");
+            say_number(text, file.index());
+        }
+        Some(FileKind::Event) => say!(text, "anon_inode:[eventfd]"),
+        Some(FileKind::Timer) => say!(text, "anon_inode:[timerfd]"),
+        Some(FileKind::Signal) => say!(text, "anon_inode:[signalfd]"),
+        Some(FileKind::Epoll) => say!(text, "anon_inode:[eventpoll]"),
+        Some(FileKind::Inotify) => say!(text, "anon_inode:inotify"),
         Some(FileKind::Terminal) => say!(text, "/dev/tty"),
+        // It keeps the name by which somebody has opened it.
+        Some(FileKind::Tty) if row.aux().is(Device::Tty.number()) => say!(text, "/dev/tty"),
         Some(FileKind::Tty) => {
             say!(text, "/dev/pts/");
-            text.number(number as u64);
+            text.number(row.terminal().get().index() as u64);
         }
         Some(FileKind::Master) => say!(text, "/dev/ptmx"),
-        _ => {
-            say!(text, "pipe:[");
-            text.number(number as u64);
-            text.byte(b']');
-        }
+        // A named one has a path, and TypeScript knows it.
+        Some(FileKind::Fifo) => return Err(Refusal::NotHere),
+        // It has just been closed, or it is one of the store.
+        Some(
+            FileKind::Free
+            | FileKind::Regular
+            | FileKind::Directory
+            | FileKind::Device
+            | FileKind::Image
+            | FileKind::Computed,
+        )
+        | None => return Err(Errno::ENOENT.into()),
     }
+    Ok(())
+}
+#[inline(always)]
+fn say_number(text: Text, index: u32) {
+    text.byte(b'[');
+    text.number(index as u64 + 1);
+    text.byte(b']');
 }
 
 /// Writes the path of a file of `/proc`. `ENOENT` when it is gone.

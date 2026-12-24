@@ -202,6 +202,46 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isWhole(look.h)
   },
+  "the link of a pipe says the number that fstat tells"(f) {
+    const look = new Look(f)
+    f.equal("pipe", look.program.pipe(), 0)
+    const ends = [0, 4].map((at) => look.program.view.getInt32(OUT + at, true))
+    const says = ends.map((fd) => look.program.readlink(`/proc/self/fd/${fd}`))
+    for (const [index, fd] of ends.entries()) {
+      fstat(look.h, fd)
+      f.equal(`end ${index}`, says[index], `pipe:[${identityOf(look.h).split(",")[1]}]`)
+    }
+    f.equal("both ends", says[0], says[1])
+    f.isWhole(look.h)
+  },
+  "the links of files without a name say what they are"(f) {
+    const look = new Look(f)
+    f.equal("pipe", look.program.pipe(), 0)
+    const fd = look.program.view.getInt32(OUT, true)
+    const { h } = look
+    const kinds: readonly (readonly [kind: Kind, aux: number, says: string])[] = [
+      [Kind.EVENT, 0, "anon_inode:[eventfd]"],
+      [Kind.TIMER, 0, "anon_inode:[timerfd]"],
+      [Kind.SIGNAL, 0, "anon_inode:[signalfd]"],
+      [Kind.EPOLL, 0, "anon_inode:[eventpoll]"],
+      [Kind.INOTIFY, 0, "anon_inode:inotify"],
+      [Kind.TERMINAL, 0, "/dev/pts/0"],
+      [Kind.TERMINAL, Device.TTY, "/dev/tty"],
+      [Kind.MASTER, 0, "/dev/ptmx"],
+    ]
+    const { kernel } = h.world
+    const at = FILE_BASE + kernel.file(h.task.slot, fd) * F.WORDS
+    const row = kernel.words.subarray(at, at + F.WORDS)
+    const before = row.slice()
+    row[F.Target] = 0
+    for (const [kind, aux, says] of kinds) {
+      row[F.Kind] = kind
+      row[F.Aux] = aux
+      f.equal(says, look.program.readlink(`/proc/self/fd/${fd}`), says)
+    }
+    row.set(before)
+    f.isWhole(h)
+  },
   "the process with the last number has a directory too"(f) {
     const look = new Look(f)
     const { words } = look.h.world.kernel
