@@ -173,7 +173,7 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
-              - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "lab/files/src/shared/**"
               - "lab/isolation/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
