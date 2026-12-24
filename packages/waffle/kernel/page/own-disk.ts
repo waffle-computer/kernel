@@ -41,6 +41,7 @@ export class OwnDisk {
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
+  private readonly lost = Promise.withResolvers<void>()
 
   private constructor(
     readonly worker: Worker,
@@ -100,11 +101,18 @@ export class OwnDisk {
     if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
     this.opened.resolve()
   }
-  /** Its Web Lock is free only when it is gone, and that is what everybody is told by. */
+  /**
+   * Settled when the Worker has said that it saves nothing any more, and others can have the volume. That says it also when the
+   * browser never frees the Worker's Web Lock.
+   */
+  get whenLost(): Promise<void> {
+    return this.lost.promise
+  }
+  /** Whoever hears of it may open the files again at once, so the Worker is ended before. */
   private fail(trouble: DiskTrouble): void {
     this.trouble = trouble
     this.opened.reject(errorOf(trouble))
-    void this.end()
+    void this.end().then(this.lost.resolve)
   }
   /** Ends the Worker at once. Resolves when others can have the volume, and never rejects. */
   end(): Promise<void> {
