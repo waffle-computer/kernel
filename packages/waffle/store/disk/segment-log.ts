@@ -281,13 +281,13 @@ export class SegmentLog {
 export interface Told {
   /** The highest group whose flush had returned. */
   readonly saved: number
-  /** A mount has left out the groups after this one, up to number `seen`. They do not count, whatever arrives later. */
+  /**
+   * A mount has left out the groups after this one, up to number `seen`. They do not count, whatever arrives later. `saved`
+   * is never below `seen` then, so that every mount finds this gap until another log has begun.
+   */
   readonly after: number
   readonly seen: number
 }
-/** A root record tells of a gap after this group, and no other log has begun since. Nothing else in the file has to show it. */
-export const isBeforeGap = (group: number, { seen }: Told): boolean => seen > 0 && group <= seen
-
 interface Piece {
   readonly body: Int32Array
   readonly isLast: boolean

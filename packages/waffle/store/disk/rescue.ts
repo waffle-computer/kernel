@@ -21,7 +21,7 @@ import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { Kept } from "./loss.ts"
 import { R, readRoot, readRoots, Root } from "./root.ts"
-import { type Group, isBeforeGap, type LogPlace, SegmentLog } from "./segment-log.ts"
+import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
 import { idOf, logPlace, open, startIndex, toldBy } from "./volume.ts"
@@ -83,7 +83,7 @@ export function rescueVolume(
     )
   missing.nodes = holes.length
   const told = toldBy(words)
-  const { hasGap, here } = SegmentLog.read(
+  const { hasGap } = SegmentLog.read(
     fixed,
     idOf(words),
     logPlace(words),
@@ -91,7 +91,7 @@ export function rescueVolume(
     (group) => index.apply(group, NOBODY),
     () => true,
   )
-  missing.isLogCut = hasGap || isBeforeGap(here.group, told)
+  missing.isLogCut = hasGap
   markLost(index.tree, holes, words[R.NEXT_FILE]!)
   return show(memory, at, owner, fixed, words, index, missing)
 }
