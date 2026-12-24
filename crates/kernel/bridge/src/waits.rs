@@ -45,8 +45,8 @@ pub struct Tries {
     is_for_child: bool,
     /// When the call stops waiting, on the clock of `host::now`.
     until: f64,
-    /// Whether the kernel has told a limit, which is in `until` since then.
-    is_limited: bool,
+    /// Whether the call has begun to wait. Its limit counts as it was then, and is in `until` since.
+    has_waited: bool,
     /// How often it has waited for the disk.
     loads: u32,
     /// What there is to do when the call is over, in the bits of `left`.
@@ -73,7 +73,7 @@ impl Tries {
             handled,
             is_for_child: false,
             until: f64::INFINITY,
-            is_limited: false,
+            has_waited: false,
             loads: 0,
             left: 0,
         }
@@ -118,7 +118,10 @@ impl Tries {
     pub fn after(&mut self, reply: Reply) -> Tried {
         let (seen, until) = match reply.result() {
             Ok(value) => return Tried::Done(value),
-            Err(StopOf::NotYet(seen)) => (seen, self.until),
+            Err(StopOf::NotYet(seen)) => {
+                self.has_waited = true;
+                (seen, self.until)
+            }
             Err(StopOf::FromDisk(seen)) => {
                 if !self.may_load() {
                     return Tried::NotHere;
@@ -127,7 +130,7 @@ impl Tries {
             }
             Err(StopOf::LookAt(seen)) => (seen, sooner(self.until)),
             Err(stop @ (StopOf::Limited(seen) | StopOf::LimitedOnce(seen))) => {
-                if let StopOf::LimitedOnce(_) = stop {
+                if !self.has_waited && matches!(stop, StopOf::LimitedOnce(_)) {
                     self.handled = Handled::Ends;
                 }
                 (seen, self.limited())
@@ -177,8 +180,8 @@ impl Tries {
     /// When a call with a limit gives up. The limit begins with its first wait, and later ones find it here.
     #[inline(always)]
     fn limited(&mut self) -> f64 {
-        self.until = end_of_limit(self.until, self.is_limited);
-        self.is_limited = true;
+        self.until = end_of_limit(self.until, self.has_waited);
+        self.has_waited = true;
         self.until
     }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
@@ -237,10 +240,10 @@ fn late(until: f64) -> u32 {
 fn sooner(until: f64) -> f64 {
     until.min(kernel::look_at(caller()).0 - host::origin())
 }
-/// When a limit is over that begins now, on the same clock.
+/// When a limit is over that begins now, on the same clock. A call that has waited before stays with what it had then.
 #[inline(never)]
-fn end_of_limit(until: f64, is_limited: bool) -> f64 {
-    if is_limited {
+fn end_of_limit(until: f64, has_waited: bool) -> f64 {
+    if has_waited {
         return until;
     }
     until.min(host::now() + kernel::limit(caller()).0)

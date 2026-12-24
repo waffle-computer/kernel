@@ -10,12 +10,17 @@ import { Errno, P } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
+import { Asleep } from "./program.ts"
 import { inet, putAddress, unix, VALUE } from "./socket-steps.ts"
 import { isInRust, onWaits, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
 const [PORT, OTHER_PORT] = [5000, 5001] as const
 const HERE = inet(PORT)
+const ONE = 0x4f
+const LIMIT_MS = 20
+/** A call with a time limit looks at the clock each time that it wakes, and here nothing else wakes it. */
+const MANY = 1_000_000
 function bindErrno(talker: Talker, fd: number, address: Uint8Array): number | undefined {
   return talker.net("bind", fd, ...putAddress(talker.program.place.memory!, address))
 }
@@ -123,6 +128,26 @@ const cases: Cases = {
     })
     f.equal("one that waits", client.connect(client.socket(), HERE), 0)
     f.isTrue("nobody woke it", wakes !== 0)
+    f.isWhole(h)
+  },
+  "a call waits as long as its socket said when the wait began"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [one, other] = talker.pair()
+    talker.limit(one, SocketOption.RCVTIMEO, LIMIT_MS)
+    let waits = 0
+    talker.program.onPark = () => {
+      if (waits++ === 0) talker.limit(one, SocketOption.RCVTIMEO, 0)
+      if (waits > MANY) throw new Asleep("it waits on")
+    }
+    f.equal("a limit that is taken back", talker.receive(one), Errno.AGAIN)
+    onWaits(
+      talker,
+      () => talker.limit(one, SocketOption.RCVTIMEO, LIMIT_MS),
+      () => Bun.sleepSync(2 * LIMIT_MS),
+      () => f.equal("send", talker.send(other, ONE), 0),
+    )
+    talker.receives(one, ONE, 100)
     f.isWhole(h)
   },
 }

@@ -548,7 +548,7 @@ const alone: readonly Case[] = [
       "its time is over although there is none any more: 1, 1 byte",
       "one without a time goes on: 1, 2 bytes",
     ),
-    fails: { new: "a new SO_RCVTIMEO changes a wait that has begun" },
+    fails: { typescript: "a new SO_RCVTIMEO changes a wait that has begun" },
   },
   {
     name: "a datagram socket has no listener's calls and no peer",
