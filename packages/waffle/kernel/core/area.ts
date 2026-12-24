@@ -73,6 +73,7 @@ export const AREA = {
   ANY_WAKES,
   POSITION,
   TEXT_END,
+  HAS_WAITED,
   LINKED,
   TRAIL,
   TRAIL_ROOM,
