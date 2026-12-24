@@ -336,7 +336,8 @@ export class SharedDisk {
     const needsRoom = this.hasToSave(isSync)
     if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    const copies = this.takeChanges()
+    // Programs may have changed something since `startOver` looked. Behind a gap that has to wait for the next save.
+    const copies = this.mustStartOver ? [] : this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     while (this.held.count > HELD_MOST && this.flushAgain());

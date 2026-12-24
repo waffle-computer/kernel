@@ -213,6 +213,21 @@ export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks
 /** Lists of watches, by the number of the file. */
 export const WATCH_LISTS = 256
 
+/** A command or app that the page has started: its first process and all that came of it, see `combined/kernel/apps.ts`. */
+export enum App {
+  /** The number of its first process, which is its own number too. */
+  First = 0,
+  /** The process that started it, which hears when the last one has ended. */
+  Owner = 1,
+  /** How many of its processes have not ended. */
+  Left = 2,
+  /** 1 until its first program runs. */
+  Begins = 3,
+  /** The rest is for its limits, and for what it may use. */
+  WORDS = 16,
+}
+export const MAX_APPS = 256
+
 export const EVENT_BASE = MODULE_BASE
 /** Doubles stand at even words. */
 export const TIMER_BASE = (EVENT_BASE + MAX_EVENTS * Event.WORDS + 1) & ~1
@@ -229,4 +244,6 @@ export const INOTIFY_BASE = FIFO_BASE + MAX_FIFOS * Fifo.WORDS
 export const WATCHING_BASE = INOTIFY_BASE + MAX_INOTIFY * Inotify.WORDS
 export const WATCH_LIST_BASE = WATCHING_BASE + Watching.WORDS
 export const NETWORK_BASE = WATCH_LIST_BASE + WATCH_LISTS
-if (NETWORK_BASE + Network.WORDS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")
+/** Each row has a cache line of its own. */
+export const APP_BASE = (NETWORK_BASE + Network.WORDS + 15) & ~15
+if (APP_BASE + MAX_APPS * App.WORDS > MODULE_BASE + MODULE_WORDS) throw new RangeError("the tables of modules are too small")

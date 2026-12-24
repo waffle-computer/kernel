@@ -176,8 +176,7 @@ test.each([1, 2, 3, 4, 5, 6])(
 
 const MIB = SEGMENT / PAGE
 /** A volume that may have so many MiB, filled with files of 1 MiB until nothing more is taken. */
-function full(mib: number): Opened & { file: MemoryFile; made: number } {
-  const file = new MemoryFile()
+function full(mib: number, file = new MemoryFile()): Opened & { file: MemoryFile; made: number } {
   file.limit = mib * SEGMENT
   const opened = volume(file)
   let made = 0
@@ -646,4 +645,41 @@ test("after a gap, a flush that fails while blocks are held back is the last thi
   put(next.store, "/d", 5)
   expect(next.store.sync()).toBe(-Errno.IO)
   expect([next.store.w[Head.FAILED], late]).toEqual([1, []])
+})
+
+/** Full, and the log of one of the last commits is missing. The commits around it gave blocks up. */
+function fullWithGap(): Recorder {
+  const file = new Recorder()
+  const { store } = full(24, file)
+  const flushes = ["/f1", "/f2", "/f3", "/f4"].map((path) => {
+    expect([store.unlink(ROOT_INO, path), store.sync()]).toEqual([0, 0])
+    return file.steps.length - 2
+  })
+  const left = new Recorder(file.after((step, write) => step !== flushes[2] || !isLog(write)))
+  left.limit = file.limit
+  return left
+}
+/** Delete a file while the sync of another program flushes for the `moment`th time after a gap. False if it doesn't flush so often. */
+function deleteDuringSync(moment: number): boolean {
+  const file = fullWithGap()
+  const { store, disk } = volume(file)
+  expect([disk.volume.hasGap, store.w[Head.FULL]]).toEqual([true, Errno.NOSPC])
+  let flushes = 0
+  file.flush = () => {
+    Recorder.prototype.flush.call(file)
+    if (++flushes === moment) store.unlink(ROOT_INO, "/f7")
+  }
+  expect(store.sync()).toBe(0)
+  if (flushes < moment) return false
+  expect(store.sync()).toBe(0)
+  const after = volume(file)
+  expect([moment, look(after.store, "/f7", MIB)]).toEqual([moment, -Errno.NOENT])
+  allRight(after)
+  return true
+}
+
+test("what a program deletes while the sync of another one makes room after a gap stays deleted", () => {
+  let moments = 0
+  while (deleteDuringSync(moments + 1)) moments++
+  expect(moments).toBeGreaterThan(1)
 })
