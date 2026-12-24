@@ -29,7 +29,8 @@ test("every changed number changes the version of the tables", () => {
   const [name, value] = Object.entries(first.values).find(
     (entry): entry is [string, number] => typeof entry[1] === "number",
   )!
-  const changed = { ...first, values: { ...first.values, [name]: value + 1 } }
+  // So far that no other name has that word.
+  const changed = { ...first, values: { ...first.values, [name]: value + 1_000 } }
   expect(versionOf([changed as Numbers].concat(rest))).not.toBe(versionOf(NUMBERS))
 })
 test("fields of a row become bytes, and names become Rust's", () => {
@@ -50,6 +51,21 @@ test("a number that Rust could not hold, or two with one name, stop the build", 
   expect(() => kernelTables([table({ FileHint: 1, FILE_HINT: 2 })])).toThrow("two numbers")
   // An enum that takes a number from a file which a bundler has not read yet.
   expect(() => kernelTables([table({ Next: undefined })])).toThrow("Next is no number")
+})
+test("two names for one word of a row stop the build, unless the list says that they share it", () => {
+  const row = (values: Readonly<Record<string, number>>, shared: Numbers["shared"] = []) => [
+    table(values, { type: RustType.U32, scale: 4, shared }),
+  ]
+  const both = { Wake: 1, App: 67, AfterMask: 67 }
+  expect(() => kernelTables(row(both))).toThrow("proc: AfterMask and App are both word 67")
+  expect(kernelTables(row(both, [["App", "AfterMask"]])).get(RUST)).toContain(
+    "AFTER_MASK: u32 = 268;",
+  )
+  // A third name is a new one, and a list that is too long would let the next two pass.
+  expect(() => kernelTables(row({ ...both, Late: 67 }, [["App", "AfterMask"]]))).toThrow("Late")
+  expect(() => kernelTables(row({ App: 67, AfterMask: 68 }, [["App", "AfterMask"]]))).toThrow(
+    "are not one word any more",
+  )
 })
 test("a number that Rust writes down once more is found", () => {
   const rust = [

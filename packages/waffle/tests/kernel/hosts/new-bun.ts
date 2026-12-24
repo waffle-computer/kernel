@@ -3,7 +3,7 @@ import { bootWith } from "../check.ts"
 import { type ExitStatus, sh } from "../../../kernel/worker/driver.ts"
 import { auditFiles, Kernel, PAGE_OWNER } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import { addDevices } from "../../../../../lab/terminals/devices.ts"
+import { addDevices, addNameFiles } from "../../../../../lab/terminals/devices.ts"
 import { auditAdded, terminalsOf } from "../../../kernel/core-ts/terminals/install.ts"
 import { Screens } from "../../../kernel/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
@@ -27,6 +27,11 @@ import type { Programs } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
 
+/** 32 MiB, because nothing can go to a disk. Python's modules take 15 of them, and a case has to have room beside them. */
+const PAGES = 8192
+/** The programs and Python take about 1,100, and a case makes 3,000 of its own. */
+const FILE_ROWS = 8192
+
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 
 export class NewInBun implements Machine {
@@ -40,8 +45,12 @@ export class NewInBun implements Machine {
 
   async boot(): Promise<void> {
     const rows: readonly ProgramRow[] = await this.programs.rows()
-    this.host = await bootWith(rows, this.fileOf)
+    this.host = await bootWith(rows, this.fileOf, undefined, {
+      pages: PAGES,
+      fileRows: FILE_ROWS,
+    })
     await addDevices(this.host.files)
+    await addNameFiles(this.host.files)
     const { memory, at } = this.host.kernel
     this.screens = new Screens(terminalsOf(new Kernel(memory, at, PAGE_OWNER)))
     if (this.hasPython) await this.addPython()

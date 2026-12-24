@@ -19,7 +19,7 @@ use ground::free::Fresh;
 use ground::ids::{BlockId, FileWatchId, InodeId, InotifyId};
 use ground::lock::Locked;
 use ground::tables::files::BlockOwner;
-use ground::tables::notices::{BLOCK_ROWS, FileWatch, Heard, Inotify, watches_near, watching};
+use ground::tables::notices::{BLOCK_ROWS, FileWatch, Heard, watches_near, watching};
 use ground::tables::store::head;
 use ground::word::{OrZero, Word};
 use records::note;

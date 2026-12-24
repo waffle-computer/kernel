@@ -156,7 +156,9 @@ impl Poll {
             let question = if let Some(want) = want {
                 Question::of_file(about, want, kind as u8)
             } else {
-                let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(about as i32)?;
+                let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(about as i32)? else {
+                    return None;
+                };
                 timed += 1;
                 Question::of_nothing(kind as u8)
             };

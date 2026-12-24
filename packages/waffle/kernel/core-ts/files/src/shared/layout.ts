@@ -89,6 +89,8 @@ export enum Head {
   LOSS = 331, LOSS_SINCE = 332,
   /** 1 once this mount has flushed a mark of its own. Until then a sync asks the disk Worker, also when nothing has changed. */
   MARKED = 334,
+  /** Goes up by `ONE_TURN` whenever somebody has the lock who had to wait for it. With `PAGE_WAITS`, a page has asked for it. */
+  TURNS = 335,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 336,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -307,6 +309,9 @@ export enum PageState {
 /** The lock word: who has it, and this bit when somebody may be asleep on it. */
 export const LOCK_WAITERS = 1 << 30
 export const LOCK_OWNER = LOCK_WAITERS - 1
+/** In `Head.TURNS`. */
+export const PAGE_WAITS = 1
+export const ONE_TURN = 2
 /** Who has it is a Worker's number, and how often that number was given to another Worker. */
 const TURN_SHIFT = 8
 export const LOCK_NUMBER = (1 << TURN_SHIFT) - 1
@@ -321,8 +326,12 @@ export const IS_RETIRED = 1
 export const ownerWord = (number: number, life: number): number => ((life >>> 1) << TURN_SHIFT | number) & LOCK_OWNER
 export const END = -1
 export const NO_CUT = 0x7fffffff
-/** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
-export const UNDO_PAIRS = 8192
+/**
+ * Pairs of address in the whole memory and old value. An operation changes fewer words than this. One change can wake every
+ * `epoll` for everything that it watches, which is half of them. The other half is for what else it changes. A power of two,
+ * because Rust cuts an index to it.
+ */
+export const UNDO_PAIRS = 16384
 /**
  * Names that one bucket of the name table can have. There are as many buckets as names, so by chance it is hardly ever
  * more than eight. A program can choose names for one bucket, and every lookup there would take long under the lock.

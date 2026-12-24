@@ -198,8 +198,29 @@ test("a lock that was taken from somebody at work is found when that one gives i
   expect(() => other.commit()).toThrow("3 gives the lock back, and 0 is at work under it")
 })
 
+test("a full stack cuts a call short when it has the lock and hasn't noted its work: the next one goes on and frees the lock", () => {
+  const all = scene()
+  const { files, other } = all
+  // It is the same when the end is noted already, and the lock not yet given back.
+  pretend(all, other.mutex.mine)
+  expect(files.w[Head.AT_WORK]).toBe(0)
+  other.update(() => other.set(G.Blocks, other.words[G.Blocks]!))
+  expect(other.mutex.holder).toBe(0)
+  expect(files.w[Head.AT_WORK]).toBe(0)
+})
+
 test("whoever tells a Worker to stop must have the lock", () => {
   const { page, other } = scene()
   beginChange(other)
   expect(() => page.dismissAll()).toThrow("tells 1 to stop, and 3 has the lock")
+})
+
+test("whoever gives a Worker's number free must have the lock", () => {
+  const { page, files, other } = scene()
+  page.condemn(GONE)
+  const mark = Head.RETIRED + GONE + 1
+  const before = files.w[mark]
+  beginChange(other)
+  expect(() => page.mutex.admit(GONE + 1)).toThrow("lets 4 begin again, and 3 has the lock")
+  expect(files.w[mark]).toBe(before)
 })

@@ -30,8 +30,11 @@ pub fn make(me: Locked, clock: Clock) -> Result<TimerId, Errno> {
 /// The clock that a program has named. All but the first run together, because no computer sleeps here.
 #[inline(always)]
 pub fn clock_of(name: i32) -> Result<Clock, Errno> {
-    if let Some(clock) = Clock::from_number(name) {
-        return Ok(clock);
+    match Clock::from_number(name) {
+        Some(clock @ (Clock::Realtime | Clock::Monotonic)) => return Ok(clock),
+        // Nobody can wait for processor time.
+        Some(Clock::ProcessCpu | Clock::ThreadCpu) => return Err(Errno::EINVAL),
+        None => {}
     }
     match TimerClockName::from_number(name).ok_or(Errno::EINVAL)? {
         TimerClockName::Boottime => Ok(Clock::Monotonic),

@@ -139,6 +139,50 @@
           ]
         }
       },
+      // Calls see a program's memory as a `GuestMemory`, which has no way to look at a place twice by accident.
+      {
+        "files": ["packages/waffle/kernel/{abi,calls,lane,threads,worker}/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "regex": "/core-ts/|^(\\.\\./)+lab/",
+                  "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
+                },
+                {
+                  "regex": "/(guest|wire)\\.ts$",
+                  "importNames": ["Guest"],
+                  "message": "Take a GuestMemory. Only what moves whole memories, or hands them to the core, needs a Guest."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      // They make the memory's object, bind it, copy whole memories, or hand it to the core.
+      {
+        "files": [
+          "packages/waffle/kernel/abi/wire.ts",
+          "packages/waffle/kernel/calls/imports.ts",
+          "packages/waffle/kernel/lane/runner.ts",
+          "packages/waffle/kernel/worker/program.ts"
+        ],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "regex": "/core-ts/|^(\\.\\./)+lab/",
+                  "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
+                }
+              ]
+            }
+          ]
+        }
+      },
       {
         "files": [
           "packages/waffle/kernel/core.ts",
@@ -192,7 +236,7 @@
         "exports",
         "types"
       ],
-      "packages/waffle/testing/{interrupt,interrupt-browser-runner-control}.ts": [
+      "packages/waffle/testing/{filesystem,interrupt,interrupt-browser-runner-control}.ts": [
         "exports",
         "types"
       ],
@@ -265,7 +309,8 @@
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
           "tests/kernel/hosts/{core,new}-page.ts",
-          // The core's tests that somebody starts by hand: with other sizes than in the suites, and in V8.
+          // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
+          // two builds.
           "tests/kernel/core/{borders-node,hard-tests,listed,readers,thrown,two-builds}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so

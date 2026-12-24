@@ -3,7 +3,21 @@
  * must come out is what Linux does.
  */
 import { expect, test } from "bun:test"
-import { Disposition, MaskChange, P, Signal, THREAD_OVER } from "../core.ts"
+import { GONE, SignalInfo } from "../../../kernel/abi/calls.ts"
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { SystemImage } from "../../../kernel/late/system-image.ts"
+import {
+  CombinedCalls,
+  Disposition,
+  Files,
+  MaskChange,
+  P,
+  Signal,
+  THREAD_OVER,
+  Task,
+  takeSignal,
+} from "../core.ts"
+import { idle } from "../world.ts"
 import {
   FIRST,
   TERM,
@@ -11,6 +25,7 @@ import {
   USR1,
   type Prepare,
   type Scene,
+  type Thread,
   type Time,
   Who,
   always,
@@ -152,6 +167,85 @@ test("a signal waits for the next program, and a thread that leaves lets it in: 
   mask(third)
   for (const thread of [second, third, all.first]) leave(thread)
   expect(outcome(all)).toBe(runs(bits(TERM), bits(TERM)))
+})
+
+/** The old program has a handler for SIGTERM. */
+function caught(): Scene {
+  const all = scene()
+  dispose(all, TERM, Disposition.Handle)
+  return all
+}
+/** What a thread does that has not learned yet that it has to leave. */
+const LAST_CALLS: Readonly<Record<string, (thread: Thread) => void>> = {
+  "runs the handlers that are due": ({ kernel, slot }) => {
+    expect(kernel.deliverable(slot)).toBe(false)
+    expect(kernel.claimSignal(slot)).toBe(0)
+  },
+  "asks with sigtimedwait": ({ kernel, slot }) =>
+    void expect(takeSignal(kernel, slot, bits(TERM), true)).toBeLessThan(0),
+}
+for (const [name, call] of Object.entries(LAST_CALLS))
+  test(`a thread that leaves ${name}, and gets no signal of the next program`, () => {
+    for (const time of ["before the exec", "after it"]) {
+      const all = caught()
+      const { first, second, third, page, pid } = all
+      mask(second, TERM)
+      const send = (now: string): void => void (now === time && page.kill(pid, TERM))
+      send("before the exec")
+      exec(second)
+      send("after it")
+      call(first)
+      for (const thread of [second, third, first]) leave(thread)
+      expect(outcome(all)).toBe(runs(bits(TERM), bits(TERM)))
+    }
+  })
+test("a thread has taken a signal and has to leave before the handler begins: the next program gets it", () => {
+  for (const isHeld of [false, true]) {
+    const all = caught()
+    const { first, second, third, page, pid } = all
+    if (isHeld) mask(second, TERM)
+    expect(page.kill(pid, TERM)).toBe(0)
+    expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
+    exec(second)
+    first.kernel.giveBack(first.slot, TERM)
+    for (const thread of [first, third, second]) leave(thread)
+    expect(outcome(all)).toBe(isHeld ? runs(bits(TERM), bits(TERM)) : ended(TERM))
+  }
+})
+test("a taken signal counts as handled when the C library begins the handler, and not before", () => {
+  const { page, pid, slot, first, second } = caught()
+  const { kernel } = first
+  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
+  const calls = new CombinedCalls(kernel, new Files(page.memory, page.at, FIRST), image, idle)
+  const task = new Task(slot, pid)
+  const begins = (): number => {
+    calls.signal(task, 0, SignalMode.CRITICAL_ENTER)
+    expect(calls.claim(task, new SignalInfo())).toBe(TERM)
+    expect(task.taken).toBe(TERM)
+    return calls.signal(task, 0, SignalMode.CRITICAL_EXIT)
+  }
+  page.kill(pid, TERM)
+  expect(begins()).toBe(0)
+  expect(task.taken).toBe(0)
+  page.kill(pid, TERM)
+  const claim = calls.claim.bind(calls)
+  calls.claim = (...args) => {
+    const signal = claim(...args)
+    exec(second)
+    return signal
+  }
+  expect(begins()).toBe(GONE)
+  expect(task.taken).toBe(TERM)
+})
+test("a signal that a thread has taken goes back for a next program only", () => {
+  const all = caught()
+  const { first, slot, page, pid } = all
+  mask(all.second, TERM)
+  mask(all.third, TERM)
+  expect(page.kill(pid, TERM)).toBe(0)
+  expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
+  first.kernel.giveBack(first.slot, TERM)
+  expect(page.waitingSignals(slot)).toBe(0)
 })
 
 test("the first thread has ended by itself before another one calls exec", () => {

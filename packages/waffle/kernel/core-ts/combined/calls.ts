@@ -66,11 +66,30 @@ enum Ioctl {
 const TERMIOS_BYTES = TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT
 /** Bytes behind the pointer, where it is not a `termios`. */
 const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
-/** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
+/** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 enum LibcOpen {
+  FDFLAGS = 0x1f,
   OFLAGS_SHIFT = 12,
+  OFLAGS = 0xf,
+  NOFOLLOW = 0x01000000,
+  EXEC = 0x02000000,
   READ = 0x04000000,
+  PATH = 0x08000000,
   WRITE = 0x10000000,
+  CLOEXEC = 0x20000000,
+  NOCTTY = 0x40000000,
+}
+/** Both open only the name, as in libc's `openat`. */
+const PATH_ONLY = LibcOpen.PATH | LibcOpen.EXEC
+/** Preview 1's flags for `open`, with those that Waffle adds. */
+function openFlagsOf(oflags: number): number {
+  return ((oflags >> LibcOpen.OFLAGS_SHIFT) & LibcOpen.OFLAGS) | (oflags & PATH_ONLY ? Open.PATH : 0)
+    | (oflags & LibcOpen.CLOEXEC ? Open.CLOEXEC : 0) | (oflags & LibcOpen.NOCTTY ? Open.NOCTTY : 0)
+}
+/** Code for Linux names no access when it only reads, because `O_RDONLY` is 0 there. */
+function accessOfFlags(oflags: number): number {
+  const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
+  return access || Access.READ
 }
 
 /** Preview 1 has no number for a FIFO. */
@@ -211,11 +230,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.deadline = Infinity
     }
     return {
-      putAside() {
+      putAside: () => {
         const { proc } = seat
-        const { ticket } = proc
+        const { ticket, slot } = proc
+        const wasWoken = this.kernel.endWaitAt(slot)
         clear(seat)
-        return () => void (proc.ticket = ticket)
+        return () => {
+          proc.ticket = ticket
+          if (wasWoken) this.kernel.wakeAgain(slot)
+        }
       },
       forget: () => {
         clear(seat)
@@ -900,10 +923,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
   }
   private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
-    const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
-    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    const follow = (oflags & LibcOpen.NOFOLLOW) === 0
+    const opened = this.open(p, AT_CWD, path, follow, openFlagsOf(oflags), accessOfFlags(oflags), oflags & LibcOpen.FDFLAGS, mode & 0o7777)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened
@@ -1007,11 +1030,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
         return 0
       case SignalMode.CRITICAL_EXIT:
         kernel.critical(p.slot, -1)
-        return this.gone(p) ? GONE : 0
+        if (this.gone(p)) return GONE
+        p.taken = 0
+        return 0
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return fromTables(kernel.claimSignal(p.slot))
+        return fromTables(this.take(p))
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
@@ -1056,8 +1081,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
   }
-  claim(p: Task, out: SignalInfo): number {
+  private take(p: Task): number {
     const signal = this.kernel.claimSignal(p.slot)
+    p.taken = this.kernel.isFromThread ? 0 : signal
+    return signal
+  }
+  claim(p: Task, out: SignalInfo): number {
+    const signal = this.take(p)
     this.describeSignal(p, signal, out)
     return fromTables(signal)
   }

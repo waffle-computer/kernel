@@ -252,7 +252,28 @@ class Side {
     if (kernel.proc(slot, P.Wake) !== kernel.parkedAt)
       this.wrong.push(`${slot} waits for a word that has moved`)
     this.woken.delete(slot)
+    this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
+  }
+  begin(slot: number): void {
+    this.runners.get(slot)!.worker.kernel.setRunning(slot, true)
+  }
+  /** Its thread runs no more. Its parent may be waiting to hear that all of the program has stopped. */
+  standStill(slot: number): void {
+    const { kernel } = this.runners.get(slot)!.worker
+    kernel.setRunning(slot, false)
+    kernel.stoodStill(kernel.homeOf(slot))
+  }
+  /** Those that were told to stop and haven't looked yet. */
+  stopping(): number[] {
+    const all = Array.from(this.runners.values())
+    return all
+      .filter(({ busy, task: { slot }, worker: { kernel } }) => {
+        const isTold = !busy && kernel.isStopped(slot)
+        return isTold && kernel.proc(slot, P.Active) !== 0
+      })
+      .map(({ task }) => task.slot)
+      .toSorted((a, b) => a - b)
   }
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
@@ -297,6 +318,7 @@ class Side {
       const resume = this.waiting.get(slot)!
       this.waiting.delete(slot)
       this.woken.delete(slot)
+      this.begin(slot)
       resume()
       await this.settle(this.runners.get(slot)!)
     }
@@ -815,6 +837,19 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   }
 }
 
+const running = (slot: number, { text, run }: Step): Step => ({
+  text,
+  run: (at) => {
+    at.begin(slot)
+    return run(at)
+  },
+})
+/** The next check of a program that was told to stop. */
+const stopAt = (slot: number): Step => ({
+  text: "stand still",
+  run: (at) => at.standStill(slot),
+})
+
 function isSame(one: Place, two: Place): boolean {
   const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
     BigInt64Array,
@@ -912,13 +947,15 @@ async function run(
     if (free.join() !== freeToo.join())
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
-    if (free.length === 0) {
+    const stopping = typescript.stopping()
+    if (free.length === 0 && stopping.length === 0) {
       // Everybody waits or is stopped. Something from outside happens.
       for (const side of sides) side.killSome(i % 2)
       said.push(`${i}: everybody waits, so some are killed`)
     } else {
-      const slot = dice.of(free)
-      const step = stepOf(dice, typescript, slot, i)
+      const stops = stopping.length > 0 && (free.length === 0 || dice.rarely(4))
+      const slot = dice.of(stops ? stopping : free)
+      const step = stops ? stopAt(slot) : running(slot, stepOf(dice, typescript, slot, i))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(

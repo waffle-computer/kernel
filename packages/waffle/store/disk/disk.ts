@@ -135,6 +135,7 @@ export class SharedDisk {
     Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
     this.mustStartOver = volume.hasGap
+    if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
     this.names = new NameCache(
       this.w,
@@ -147,6 +148,7 @@ export class SharedDisk {
     this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
     this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
     this.refuse(this.makeSure())
+    if (this.isTight) this.growAhead()
     this.tellClean()
     this.tellLoss()
   }
@@ -239,9 +241,13 @@ export class SharedDisk {
     return this.answer(want)
   }
 
-  /** Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it. */
-  save(isSync = false): void {
+  /**
+   * Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it.
+   * `isLast`: the file is closed right after, so it does not grow for what programs could write later.
+   */
+  save(isSync = false, isLast = false): void {
     if (this.w[Head.FAILED] !== 0) return
+    this.space.beginSave(isLast)
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && this.hasToSave(isSync))
@@ -335,10 +341,13 @@ export class SharedDisk {
     const needsRoom = this.hasToSave(isSync)
     if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    const copies = this.takeChanges()
+    // Programs may have changed something since `startOver` looked. Behind a gap that has to wait for the next save.
+    const copies = this.mustStartOver ? [] : this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     while (this.held.count > HELD_MOST && this.flushAgain());
+    // Nobody needs room before the file is back, and whoever closes it should not wait for more flushes.
+    if (!this.space.mayGrow) return this.letNobodyAdd()
     if (this.isRefusing) this.refuse(needsRoom ? this.findRoom() : this.makeSure())
   }
 
@@ -346,13 +355,16 @@ export class SharedDisk {
     return this.volume.held
   }
   private get canHaveRoom(): boolean {
-    return this.w[Head.FULL] === Errno.NOSPC && this.isProven && this.held.count > 0
+    return this.w[Head.FULL] === Errno.NOSPC && this.isProven && this.isWaitingForRoom
+  }
+  /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
+  private get isWaitingForRoom(): boolean {
+    return this.held.count > 0 || this.outdated !== undefined
   }
   /** As `makeSure`, but nothing is refused as long as something only waits to be free. It flushes no more often than it has to. */
   private findRoom(): number {
     let errno = this.makeSure()
-    while (errno !== 0 && (this.held.count > 0 || this.outdated) && this.flushAgain())
-      errno = this.makeSure()
+    while (errno !== 0 && this.isWaitingForRoom && this.flushAgain()) errno = this.makeSure()
     return errno
   }
   /** Flush until every block that is held back can be used again. */
@@ -401,6 +413,7 @@ export class SharedDisk {
       // Before any of these pages can be changed again: programs may fill all pages before the next commit, and what
       // they were told is written must fit on the disk. With less room than that, calls that add something fail from now on.
       this.refuse(this.makeSure())
+      this.letNobodyAdd()
     } catch (error) {
       if (error instanceof NotWritten) this.refuse(error.errno)
       throw error
@@ -443,13 +456,32 @@ export class SharedDisk {
   }
   /** The root record carries the mark of this opening of the file. */
   private isOurs: boolean
-  /** The last group that a flush has returned for. */
+  /**
+   * The last group that a flush has returned for. After a gap that is one of the missing ones, until the log goes on behind all
+   * of them: with a lower number in the root record, the next mount would see no gap and go on in the old log.
+   */
   private savedGroup = 0
 
   /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
   private makeSure(): number {
-    this.space.keepBack(reserveFor(this.index.tree.nodes + this.mapBlocks.length))
-    return this.space.ensure(this.at.pages)
+    const { space, at } = this
+    space.keepBack(reserveFor(this.index.tree.nodes + this.mapBlocks.length))
+    // The last save leaves that to the first one after the file is back.
+    if (!space.mayGrow && !space.hasRoom(at.pages)) return this.w[Head.FULL]!
+    return space.ensure(at.pages)
+  }
+
+  /** The next save could make the file grow. */
+  get isTight(): boolean {
+    if (performance.now() < this.growAt) return false
+    return !this.space.isEnough(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+  }
+  /** Before this the disk is not asked again to let the file grow for later saves. One that needs it asks all the same. */
+  private growAt = 0
+  /** Let the file grow now, so that the next saves don't have to. */
+  growAhead(): void {
+    const errno = this.space.growAhead(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    if (errno !== 0) this.growAt = performance.now() + RETRY_MS
   }
 
   /** Let calls that add something fail with `errno`, or go on. */
@@ -458,9 +490,22 @@ export class SharedDisk {
     // A disk that has failed for good says that, and not that it is full.
     if (w[Head.FAILED] !== 0) return
     // As long as something only waits to be free, whoever wants to write has to ask, and gets it flushed.
-    const canAsk = errno === Errno.NOSPC && this.held.count > 0
+    const canAsk = errno === Errno.NOSPC && this.isWaitingForRoom
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - (canAsk ? 1 : 0)
     Atomics.store(w, Head.FULL, errno)
+  }
+
+  /**
+   * The file does not grow in its last save, so there can be less room afterwards than programs could still fill. From then
+   * on they have to ask, and wait until the file is back. If they just went on, more could be waiting for the disk than it
+   * has room for, and then nothing could be saved any more, not even that a file is gone.
+   */
+  private letNobodyAdd(): void {
+    const { w, space } = this
+    if (space.mayGrow || this.isRefusing || w[Head.FAILED] !== 0 || space.hasRoom(this.at.pages))
+      return
+    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - 1
+    Atomics.store(w, Head.FULL, Errno.NOSPC)
   }
 
   private planRetry(): void {
@@ -543,7 +588,7 @@ export class SharedDisk {
     }
     this.flushes++
     if (this.isOurs) Atomics.store(this.w, Head.MARKED, Flag.UP)
-    this.savedGroup = this.log.group
+    this.savedGroup = Math.max(this.savedGroup, this.log.group)
     this.root.flushed()
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
@@ -841,6 +886,8 @@ export class SharedDisk {
     this.baseBefore = this.base
     this.mapBlocks = mapBlocks
     this.outdated = { blocks: (this.outdated?.blocks ?? []).concat(dead), place }
+    // Whoever was refused before may ask again.
+    if (this.isRefusing) this.refuse(this.w[Head.FULL]!)
     this.root.change(
       (words) => {
         words.set(
