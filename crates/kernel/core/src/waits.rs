@@ -45,7 +45,7 @@ pub fn wait_if_it_may(
 #[inline(always)]
 pub fn wait_on(locked: Locked, slot: Slot, list: &WaitList) -> Seen {
     let word = list.waiting.at(slot.index() / u32::BITS);
-    locked.set(word, word.get() | bit_of(slot));
+    locked.set_hot(word, word.get() | bit_of(slot));
     wait_alone(slot)
 }
 /// For what moves the wake word of the thread itself and needs no list: a signal, the end of a child, or only the clock.
@@ -125,7 +125,7 @@ pub fn wake_waiters(me: Locked, list: &WaitList) {
         if waiting == 0 {
             continue;
         }
-        me.set(word, 0);
+        me.set_hot(word, 0);
         while waiting != 0 {
             me.wake(Slot::at(part * u32::BITS + waiting.trailing_zeros()));
             waiting &= waiting - 1;

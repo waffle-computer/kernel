@@ -51,6 +51,35 @@ pub fn edit<T, E: Ending>(
     worker: WorkerId,
     work: impl FnOnce(Edit<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
+    let Some(held) = Held::take_rarely(outside, worker) else {
+        return Err(Refusal::Busy.into());
+    };
+    let edit = Edit(held.changes());
+    edit.begin();
+    let result = work(edit);
+    held.end_edit(matches!(result, Err(ending) if ending.takes_back()));
+    result
+}
+/// The end of a change, see [`edit`].
+#[inline(always)]
+pub(crate) fn end(held: Held, takes_back: bool) {
+    let edit = Edit(held.changes());
+    if !takes_back {
+        edit.end();
+        held.release();
+    } else if edit.has_readers() {
+        held.give_up_with_readers();
+    } else {
+        held.give_up();
+    }
+}
+/// [`edit`] with all of it in the caller, for a call that is hot.
+#[inline(always)]
+pub fn edit_hot<T, E: Ending>(
+    outside: &mut Outside,
+    worker: WorkerId,
+    work: impl FnOnce(Edit<'_>) -> Result<T, E>,
+) -> Result<T, E> {
     let Some(held) = Held::take(outside, worker) else {
         return Err(Refusal::Busy.into());
     };
@@ -118,14 +147,14 @@ impl Edit<'_> {
             return;
         }
         let mut notes = self.notes();
-        notes.note(seq);
+        notes.note_hot(seq);
         notes.mark();
         self.remember(inode);
         bump(seq);
         settle(seq);
     }
     /// The same for names, and for two inodes, which may be one.
-    #[inline(always)]
+    #[inline(never)]
     pub fn open_names(self, names: Names, one: InodeId, two: InodeId) {
         let (words, seq, other) = (head(), one.row().seq(), two.row().seq());
         let opens_moved = names == Names::Move && is_even(words.moved());

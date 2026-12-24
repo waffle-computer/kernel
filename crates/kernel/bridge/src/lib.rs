@@ -15,11 +15,11 @@ mod children;
 mod descriptors;
 mod epoll;
 mod events;
-#[cfg(feature = "shared")]
 mod futexes;
 mod groups;
 mod host;
 mod kill;
+mod limits;
 mod names;
 mod notices;
 mod paths;

@@ -10,7 +10,10 @@ use crate::waits::{Handled, Tries};
 use crate::{Here, host, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
-use abi::layout::{Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, wire};
+use abi::layout::{
+    Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
+};
+use abi::{RefusalOf, StopOf};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -39,6 +42,8 @@ mod slow {
         pub safe fn sigsuspend(mask: u32, bytes: u32) -> i32;
         #[link_name = "runtime_proc.sigtimedwait"]
         pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
+        #[link_name = "runtime_proc.claim_signal"]
+        pub safe fn claim_signal(info: u32) -> i32;
         #[link_name = "runtime_proc.signal_pending"]
         pub safe fn signal_pending(out: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
@@ -50,6 +55,8 @@ mod slow {
 /// mask starts at bit 0 with signal 1.
 const CANCEL_BIT: u32 = wire::LIBC_CANCEL as u32 - 1;
 const MASK_BYTES: u32 = wire::MASK_BYTES as u32;
+/// What a program learns of a signal besides its number, see [`tell`].
+const INFO_BYTES: u32 = 24;
 /// The number that the tables have for a signal of the program. Nothing for one that they don't have.
 #[inline(always)]
 pub fn in_tables(number: i32) -> Option<i32> {
@@ -58,6 +65,14 @@ pub fn in_tables(number: i32) -> Option<i32> {
         wire::LIBC_CANCEL => Some(signal::CANCEL),
         _ => None,
     }
+}
+/// And the number that the program has for one of the tables.
+#[inline(always)]
+fn from_tables(number: u32) -> i32 {
+    if number == signal::CANCEL as u32 {
+        return wire::LIBC_CANCEL;
+    }
+    number as i32
 }
 #[inline(always)]
 fn from_program(set: u64) -> u32 {
@@ -187,7 +202,6 @@ pub extern "C" fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> D
 #[inline(always)]
 fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
     const NUMBER_BYTES: u32 = 4;
-    const INFO_BYTES: u32 = 24;
     turns(0);
     let signals = mask_at(set).filter(|_| set != 0)?;
     let signal = Span::of(signal, NUMBER_BYTES)?.unless_at_zero()?;
@@ -206,12 +220,44 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         reply
     })?;
     Some(taken.map(|taken| {
+        let taken = taken - 1;
         signal.put_word::<0>(taken & claimed::SIGNAL);
         if let Some(info) = info {
             tell(info, taken, sender);
         }
         0
     }))
+}
+/// The next signal whose handler is due, or 0, and who sent it. The program asks this to call the handler itself, so none runs
+/// before it returns.
+#[unsafe(export_name = "runtime_proc.claim_signal")]
+pub extern "C" fn claim_signal(info: u32) -> Done {
+    let claimed = claim(info);
+    if claimed.is_some() {
+        taken(Call::ClaimSignal);
+    } else {
+        missed(Call::ClaimSignal, 0, 0);
+    }
+    returns_quietly(claimed.unwrap_or_else(|| slow::claim_signal(info)))
+}
+#[inline(always)]
+fn claim(info: u32) -> Option<i32> {
+    mask_turns();
+    let info = Span::of(info, INFO_BYTES)?;
+    loop {
+        let (reply, pid, status) = registers::take_signal(0, step::HANDLES);
+        match reply.result() {
+            // None is due.
+            Ok(0) => return Some(0),
+            Ok(taken) => {
+                let taken = taken - 1;
+                tell(info, taken, (pid, status));
+                return Some(from_tables(taken & claimed::SIGNAL));
+            }
+            Err(StopOf::Refused(RefusalOf::Busy)) => host::wait_for_lock(),
+            Err(_) => return None,
+        }
+    }
 }
 /// The code, who sent it and what became of that child. All are 0 when nobody knows.
 #[inline(always)]

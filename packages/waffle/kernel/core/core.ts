@@ -1,5 +1,6 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
 import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
+import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -10,30 +11,28 @@ import type { Waits } from "./waits.ts"
 
 /** The file that a page loads, which `scripts/build-kernel.ts` makes. */
 export const CORE_FILE = "kernel.wasm"
-/** Custom sections of that file with the small modules beside programs, because each file that a page asks for delays its start. */
-export const BridgeSection = { OWN: "bridge", SHARED: "bridge-shared" } as const
-export type BridgeSection = (typeof BridgeSection)[keyof typeof BridgeSection]
+/** The custom section of that file with the small module beside programs, because each file that a page asks for delays its start. */
+export const BRIDGE_SECTION = "bridge"
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules {
   readonly kernel: WebAssembly.Module
   readonly bridge: WebAssembly.Module
-  /** The same for a program whose threads share its memory: a module has to say which kind it wants. */
+  /** The same code for a program whose threads share its memory: a module has to say which kind it wants. */
   readonly sharedBridge: WebAssembly.Module
   readonly tables: WebAssembly.Memory
 }
 type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
-  /** Only beside a program whose threads share its memory. */
-  readonly wake?: Wake
+  readonly wake: Wake
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 /** The part beside one instance of a program. */
 export class Beside {
   /** Wakes threads of the program that wait for a word of its memory. A Wasm function, for the program's own table. */
-  readonly wake: Wake | undefined
+  readonly wake: Wake
   private readonly current: WebAssembly.Global<"i32">
   constructor(
     exports: BridgeExports,
@@ -62,6 +61,8 @@ function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
     return { whole, module: whole.slice(0, dot), name: whole.slice(dot + 1) }
   })
 }
+/** Waits for a word of the memory. Where no thread shares it they end the program, and the imports that were there before do that. */
+const WAITS: ReadonlySet<string> = new Set(Object.values(WasmWaitImport))
 const missing = (): never => {
   throw new Error("the program does not import this")
 }
@@ -89,7 +90,7 @@ export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
-  private readonly offered: Readonly<Record<BridgeSection, readonly Offered[]>>
+  private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   protected readonly stage: Uint8Array
   protected readonly words: Int32Array
@@ -105,10 +106,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
-    this.offered = {
-      [BridgeSection.OWN]: offeredBy(modules.bridge),
-      [BridgeSection.SHARED]: offeredBy(modules.sharedBridge),
-    }
+    this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
@@ -188,8 +186,7 @@ export class RustCore extends HostCalls {
     this.budget = budget
     const own = imports as Imports
     const isShared = memory.buffer instanceof SharedArrayBuffer
-    const offered = this.offered[isShared ? BridgeSection.SHARED : BridgeSection.OWN]
-    const wanted = offered.map(({ whole, module, name }) => ({
+    const wanted = this.offered.map(({ whole, module, name }) => ({
       whole,
       from: own[module],
       name,
@@ -209,7 +206,8 @@ export class RustCore extends HostCalls {
         ...this.test(memory),
       },
     )
-    for (const { whole, from, name } of wanted) if (from?.[name]) from[name] = exports[whole]!
+    for (const { whole, from, name } of wanted)
+      if (from?.[name] && (isShared || !WAITS.has(name))) from[name] = exports[whole]!
     return new Beside(exports as unknown as BridgeExports, this)
   }
 }

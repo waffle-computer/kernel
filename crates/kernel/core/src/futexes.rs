@@ -18,15 +18,15 @@ use ground::tables::processes::Process;
 #[unsafe(no_mangle)]
 pub extern "C" fn enter_wait(caller: u32, address: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         let (row, process) = (me.thread, me.process);
         // An exception may have cut off the wait before, and a thread waits in one place.
         stop_waiting(locked, row);
-        locked.add(process.turns(), 1);
-        locked.set(row.futex_turn(), process.turns().get());
-        locked.set(row.futex_at(), address);
-        locked.set(row.futex(), Futex::Waiting);
-        locked.add(process.waiters(), 1);
+        locked.add_hot(process.turns(), 1);
+        locked.set_hot(row.futex_turn(), process.turns().get());
+        locked.set_hot(row.futex_at(), address);
+        locked.set_hot(row.futex(), Futex::Waiting);
+        locked.add_hot(process.waiters(), 1);
         locked.confirm(process.waiters());
         Ok(())
     })
@@ -44,7 +44,7 @@ pub extern "C" fn waited(caller: u32, how: u32) -> Reply {
     if goes_on && row.futex().load() == Some(Futex::Waiting) {
         return Err(Stop::NotYet(seen)).into();
     }
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         // Whoever had woken it may have been cut off, and then that was taken back.
         if goes_on && row.futex().is(Futex::Waiting) {
             return Err(Stop::NotYet(seen));
@@ -66,7 +66,7 @@ pub extern "C" fn leave_wait(caller: u32) -> Answer {
     if me.thread.futex().is(Futex::None) {
         return Ok(WaitResult::Changed).into();
     }
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         Ok(leave(locked, me.thread, WaitResult::Changed))
     })
     .into()
@@ -88,10 +88,10 @@ pub fn stop_waiting(me: Locked, row: &Process) {
     }
     if row.futex().is(Futex::Waiting) {
         let waiters = row.home().get().row().waiters();
-        me.add(waiters, -1);
+        me.add_hot(waiters, -1);
         me.confirm(waiters);
     }
-    me.set(row.futex(), Futex::None);
+    me.set_hot(row.futex(), Futex::None);
 }
 fn leave(me: Locked, row: &Process, otherwise: WaitResult) -> WaitResult {
     let is_woken = row.futex().is(Futex::Woken);
@@ -120,15 +120,15 @@ pub extern "C" fn wake_at(caller: u32, address: u32, count: u32) -> Answer {
     if waiters.load() == 0 {
         return Ok(Woken(0)).into();
     }
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         let home = me.thread.home().get();
         let most = count.min(waiters.get());
         for woken in 0..most {
             let Some(slot) = next_waiter(locked.quiet(), home, address) else {
                 return Ok(Woken(woken));
             };
-            locked.set(slot.row().futex(), Futex::Woken);
-            locked.add(waiters, -1);
+            locked.set_hot(slot.row().futex(), Futex::Woken);
+            locked.add_hot(waiters, -1);
             locked.confirm(waiters);
             locked.wake(slot);
         }

@@ -11,8 +11,6 @@ const LOOK_MS = 20
 export interface PageCase {
   readonly name: string
   readonly known?: string
-  /** Where it fails. In all engines when nothing is said. */
-  readonly knownIn?: Engine
   /** All of them when nothing is said. */
   readonly engines?: readonly Engine[]
   work(t: Tabs, volume: string): Promise<void>

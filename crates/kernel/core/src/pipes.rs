@@ -97,7 +97,7 @@ pub fn read(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    lock::with(outside, me.worker, |locked| {
+    lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
@@ -144,7 +144,7 @@ pub fn write(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    lock::with(outside, me.worker, |locked| {
+    lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;

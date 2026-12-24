@@ -2,6 +2,7 @@
 use crate::calls::{Caller, begin, due, uncovers};
 use crate::held::Step;
 use crate::signals::{UNCATCHABLE, drop, pass_on, settle};
+use crate::threads::has_to_end;
 use crate::waits::wait_alone;
 use abi::layout::{Errno, Job, MaskChange, claimed};
 use abi::{Answer, Numbered, Refusal, Reply, Small, Stop};
@@ -157,7 +158,8 @@ pub extern "C" fn set_suspended(caller: u32, is_suspended: i32, saved: u32) -> A
 
 // Handlers
 
-/// From now on no signal cuts the thread short, or it may again. One such part can be within another.
+/// From now on no signal cuts the thread short, or it may again. One such part can be within another. The end of one is where the
+/// handler of a signal begins that the thread has taken. Answers false when the thread has to leave, and then no handler begins.
 #[unsafe(no_mangle)]
 pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -165,15 +167,20 @@ pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
         let depth = me.thread.critical();
         if begins != 0 {
             locked.add(depth, 1);
-            return Ok::<_, Refusal>(());
+        } else {
+            locked.set(depth, (depth.get() - 1).max(0));
+            settle(locked, me.thread);
         }
-        locked.set(depth, (depth.get() - 1).max(0));
-        settle(locked, me.thread);
-        Ok(())
+        let goes_on = !has_to_end(me.process, me.thread);
+        if goes_on && begins == 0 {
+            locked.set(me.thread.taken(), None);
+        }
+        Ok::<_, Refusal>(goes_on)
     })
     .into()
 }
 /// A signal whose handler begins now.
+#[derive(Clone, Copy)]
 pub struct Claimed {
     pub signal: Signal,
     /// Another thread of the process has sent it.
@@ -213,17 +220,35 @@ pub fn take_next(locked: Locked, me: Caller, signals: SignalSet) -> Option<Claim
         is_from_thread: false,
     })
 }
+/// Takes the next signal whose handler is due. Until that begins, the thread has written down that it has taken one of its process.
+#[inline(always)]
+fn claim(locked: Locked, me: Caller) -> Option<Claimed> {
+    let open = me.process.caught().get().without(me.thread.blocked().get());
+    let claimed = take_next(locked, me, open);
+    // While the threads leave for the next program nobody claims anything, and what was claimed before stays written down.
+    if me.process.after().is(Job::None) {
+        let of_process = match claimed {
+            Some(Claimed {
+                signal,
+                is_from_thread: false,
+            }) => Some(signal),
+            _ => None,
+        };
+        locked.set(me.thread.taken(), of_process);
+    }
+    claimed
+}
 /// Takes the next signal whose handler is due. Answers 0 for none, else one more than the signal with `claimed::FROM_THREAD`.
 #[unsafe(no_mangle)]
 pub extern "C" fn claim_signal(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let open = me.process.caught().get().without(me.thread.blocked().get());
-        Ok::<_, Refusal>(take_next(locked, me, open))
+        Ok::<_, Refusal>(claim(locked, me))
     })
     .into()
 }
-/// Takes the next of these signals, whether it is held back or has a handler, or waits for one. The words of the answer are the two
+/// Takes the next of these signals, whether it is held back or has a handler, or waits for one. In a call that says
+/// `step::HANDLES` it is any whose handler is due, as [`claim_signal`] takes it. The words of the answer are the two
 /// of a [`Reply`] with the signal as [`claim_signal`] tells it, then who sent it, and what became of that child.
 #[unsafe(no_mangle)]
 pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loaded {
@@ -233,7 +258,17 @@ pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loade
     let signals = SignalSet::from_bits(signals).without(NEVER);
     let mut sender = (Pid(0), Status::NONE);
     let taken = lock::with(&mut outside, me.worker, |locked| {
-        let Some(claimed) = take_next(locked, me, signals) else {
+        let handles = Step(how).handles();
+        let next = if handles {
+            claim(locked, me)
+        } else {
+            take_next(locked, me, signals)
+        };
+        let Some(claimed) = next else {
+            // An error would take back that the thread has taken nothing any more.
+            if handles {
+                return Ok(next.small());
+            }
             return Err(if Step(how).is_late() {
                 Errno::EAGAIN.into()
             } else {
@@ -246,7 +281,7 @@ pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loade
         } else if claimed.signal == Signal::CHLD {
             sender = (process.child_pid().get(), process.child_status().get());
         }
-        Ok(claimed.small())
+        Ok(next.small())
     });
     let (answer, claimed) = Reply::from(taken).words();
     let reply = me.area().reply();
@@ -255,20 +290,4 @@ pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loade
     reply.at(2).put(sender.0.0);
     reply.at(3).put(sender.1.number());
     reply.into()
-}
-/// The thread has taken this signal for its process and leaves before the handler has begun. The next program gets it, if there is
-/// one.
-#[unsafe(no_mangle)]
-pub extern "C" fn give_back(caller: u32, signal: i32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
-        let process = me.process;
-        let signal = Signal::from_word(signal).filter(|_| !process.after().is(Job::None));
-        if let Some(signal) = signal {
-            let waiting = process.shared().get().and(SignalSet::of(signal));
-            locked.set(process.shared(), waiting);
-        }
-        Ok::<_, Refusal>(())
-    })
-    .into()
 }

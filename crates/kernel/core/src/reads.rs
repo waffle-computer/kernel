@@ -208,7 +208,7 @@ fn step_shared(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Halt> {
-    lock::with(outside, me.worker, |locked: Locked| {
+    lock::with_hot(outside, me.worker, |locked: Locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         let last = me.area().position();
@@ -226,7 +226,7 @@ fn step_shared(
         let count = reader.copy(me.area().stage(), bytes)?;
         keep(locked, me, file, step);
         let position = reader.position.get() + count as f64;
-        locked.set(reader.position, position);
+        locked.set_hot(reader.position, position);
         last.put(position);
         // Once for the whole call.
         if count > 0 && !step.is_later() {

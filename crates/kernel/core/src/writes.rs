@@ -14,7 +14,7 @@ use crate::{events, pipes, sockets};
 use abi::layout::{Device, Errno, FileKind, FileType, open_flag, store, told};
 use abi::{Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::edit::{Edit, edit};
+use ground::edit::{Edit, edit_hot};
 use ground::host;
 use ground::ids::{HandleId, InodeId, PageId};
 use ground::lock::Outside;
@@ -80,7 +80,7 @@ fn write_file(
     step: Step,
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
-    let written = edit(outside, me.worker, |edit| {
+    let written = edit_hot(outside, me.worker, |edit| {
         let (handle, inode) = file_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         write_next(edit, handle, inode, from, ms)
@@ -144,7 +144,7 @@ fn write_next(
     let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
     replaced.before(cleared).free(edit);
     let end = start + count as f64;
-    edit.set(handle.position(), end);
+    edit.set_hot(handle.position(), end);
     let size = if end > size { end } else { size };
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
     tell_open(*edit, told::WRITTEN, inode, opened);

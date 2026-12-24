@@ -9,8 +9,8 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
-import { BridgeSection, CORE_FILE } from "../kernel/core/core.ts"
-import { type Allowed, finishModule, withSection } from "./kernel-module.ts"
+import { BRIDGE_SECTION, CORE_FILE } from "../kernel/core/core.ts"
+import { type Allowed, finishModule, withMemoryPlace, withSection } from "./kernel-module.ts"
 
 const TARGET = "wasm32-unknown-unknown"
 const CRATES = "crates/kernel"
@@ -45,14 +45,6 @@ interface Module {
   readonly features: readonly string[]
   readonly allowed: Allowed
 }
-/** They end up in `CORE_FILE`, each in a section of its own. */
-const BRIDGES: readonly {
-  readonly section: BridgeSection
-  readonly features: readonly string[]
-}[] = [
-  { section: BridgeSection.OWN, features: [] },
-  { section: BridgeSection.SHARED, features: ["shared"] },
-]
 const MODULES: readonly Module[] = [
   { name: CORE_FILE, crate: "core", features: [], allowed: KERNEL },
   // Never in a page: a second module on the same tables.
@@ -112,24 +104,20 @@ function buildKernel(root: string, out: string): void {
   }
   for (const { name, crate, features, allowed } of MODULES)
     save("plain", name, finishModule(name, compile(repository, crate, features), allowed))
-  /** Compiles both, and puts them into the core of these builds. */
-  const addBridges = (
+  /** Puts the small module beside programs into the core of these builds. */
+  const addBridge = (
     builds: readonly string[],
-    more: readonly string[],
+    features: readonly string[],
     allowed: Allowed,
   ): void => {
-    const made = BRIDGES.map(({ section, features }) => {
-      const bytes = compile(repository, "bridge", more.concat(features))
-      return { section, bytes: finishModule(section, bytes, allowed) }
-    })
+    const compiled = compile(repository, "bridge", features)
+    const bridge = withMemoryPlace(finishModule(BRIDGE_SECTION, compiled, allowed))
     for (const build of builds) {
       const core = readFileSync(join(out, build, CORE_FILE))
-      const add = (whole: Uint8Array, { section, bytes }: (typeof made)[number]): Uint8Array =>
-        withSection(whole, section, bytes)
-      save(build, CORE_FILE, made.reduce(add, core))
+      save(build, CORE_FILE, withSection(core, BRIDGE_SECTION, bridge))
     }
   }
-  addBridges(["plain"], [], BRIDGE)
+  addBridge(["plain"], [], BRIDGE)
   const tool = join(repository, CRATES, PAUSES)
   // From the root, because the settings beside the crates would make a module of it.
   execFileSync(
@@ -157,7 +145,7 @@ function buildKernel(root: string, out: string): void {
     pause(core, build, "kernel", options)
     pause(checks, build, "checks", options)
   }
-  addBridges(Object.keys(PAUSED), ["checked"], COUNTING)
+  addBridge(Object.keys(PAUSED), ["checked"], COUNTING)
 }
 
 if (import.meta.main) {

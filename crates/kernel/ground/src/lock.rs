@@ -2,7 +2,7 @@
 //!
 //! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
-use crate::abi::stored::Stored;
+use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Refusal, Stop};
 use crate::host;
 use crate::ids::{InotifyId, Slot, WorkerId};
@@ -62,8 +62,26 @@ impl Ending for Stop {
 ///
 /// `Refusal::Busy` when it takes long to get the lock, when an earlier call of this Worker was cut off, or when it was told to
 /// stop. JavaScript waits, repairs or leaves then.
+///
+/// What this and the functions of [`Locked`] do is one call each, because most calls of the kernel are rare, and all of it in
+/// each of them is half of the module. A call that programs make all the time has it inside, with the functions whose names end
+/// with `_hot`.
 #[inline(always)]
 pub fn with<T, E: Ending>(
+    outside: &mut Outside,
+    worker: WorkerId,
+    work: impl FnOnce(Locked<'_>) -> Result<T, E>,
+) -> Result<T, E> {
+    let Some(held) = Held::take_rarely(outside, worker) else {
+        return Err(Refusal::Busy.into());
+    };
+    let result = work(held.changes());
+    held.end_rarely(matches!(result, Err(ending) if ending.takes_back()));
+    result
+}
+/// [`with`] with all of it in the caller, for a call that is hot.
+#[inline(always)]
+pub fn with_hot<T, E: Ending>(
     outside: &mut Outside,
     worker: WorkerId,
     work: impl FnOnce(Locked<'_>) -> Result<T, E>,
@@ -129,6 +147,24 @@ impl Held {
         }
     }
     #[inline(always)]
+    pub(crate) fn take_rarely(_: &mut Outside, worker: WorkerId) -> Option<Held> {
+        if take_rarely(worker) {
+            Some(Held { worker })
+        } else {
+            None
+        }
+    }
+    /// Gives the lock back, with the changes or without them.
+    #[inline(always)]
+    pub(crate) fn end_rarely(self, takes_back: bool) {
+        end_rarely(ManuallyDrop::new(self).worker, takes_back);
+    }
+    /// The same for a change of files.
+    #[inline(always)]
+    pub(crate) fn end_edit(self, takes_back: bool) {
+        end_edit(ManuallyDrop::new(self).worker, takes_back);
+    }
+    #[inline(always)]
     pub(crate) fn quiet(&self) -> Quiet<'_> {
         Quiet(PhantomData)
     }
@@ -172,6 +208,23 @@ impl Held {
         }
     }
 }
+#[inline(never)]
+fn take_rarely(worker: WorkerId) -> bool {
+    take(worker)
+}
+#[inline(never)]
+fn end_rarely(worker: WorkerId, takes_back: bool) {
+    let held = Held { worker };
+    if takes_back {
+        held.give_up();
+    } else {
+        held.finish();
+    }
+}
+#[inline(never)]
+fn end_edit(worker: WorkerId, takes_back: bool) {
+    crate::edit::end(Held { worker }, takes_back);
+}
 // SAFETY: it takes nothing and gives nothing. No page offers it, so a module that has it is not even made.
 #[link(wasm_import_module = "refused")]
 unsafe extern "C" {
@@ -208,13 +261,22 @@ impl<'held> Locked<'held> {
     /// Change a word that others may already rely on.
     #[inline(always)]
     pub fn set<T: Stored>(self, word: &Word<T>, value: T::Written) {
-        let mut notes = Notes::so_far(self.quiet);
-        let word = notes.note(word);
-        notes.mark_alone().put(word, value);
+        set_plain(self, word.plain(), T::bits(value));
     }
     #[inline(always)]
     pub fn add<T: Count>(self, word: &Word<T>, more: i32) {
         self.set(word.raw(), word.raw().get().wrapping_add(more));
+    }
+    /// [`Locked::set`] with all of it in the caller, for a call that is hot.
+    #[inline(always)]
+    pub fn set_hot<T: Stored>(self, word: &Word<T>, value: T::Written) {
+        let mut notes = Notes::so_far(self.quiet);
+        let word = notes.note_hot(word);
+        notes.mark_alone().put(word, value);
+    }
+    #[inline(always)]
+    pub fn add_hot<T: Count>(self, word: &Word<T>, more: i32) {
+        self.set_hot(word.raw(), word.raw().get().wrapping_add(more));
     }
     /// Fill in a word that nobody relies on yet, see [`Unnoted`]. No undo puts it back.
     #[inline(always)]
@@ -290,6 +352,10 @@ impl<'held> Locked<'held> {
         area.wakes_listeners().put(true);
         area.has_wakes().put(true);
     }
+}
+#[inline(never)]
+fn set_plain<T: Bits>(locked: Locked, word: &Word<T>, value: T) {
+    locked.set_hot(word, value);
 }
 /// The bit of a process in its word of a list.
 #[inline(always)]
