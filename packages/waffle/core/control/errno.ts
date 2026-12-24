@@ -56,3 +56,4 @@ export const ERANGE = 68
 export const ESPIPE = 70
 export const ESRCH = 71
 export const ETIMEDOUT = 73
+export const ETXTBSY = 74

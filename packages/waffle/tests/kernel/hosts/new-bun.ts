@@ -7,7 +7,7 @@ import { addDevices } from "../../../../../lab/terminals/devices.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
 import { auditAdded, terminalsOf } from "../../../kernel/core-ts/terminals/install.ts"
-import { Screens } from "../../../kernel/terminals/screen.ts"
+import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import {
