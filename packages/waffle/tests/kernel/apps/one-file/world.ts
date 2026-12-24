@@ -1,5 +1,5 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
-import { afterAll, beforeAll, expect } from "bun:test"
+import { type afterAll, expect } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
@@ -29,13 +29,12 @@ export const HANG_MS = 120_000
 const OTHER_WORKER = 3
 
 let folder = ""
-/** For each file of tests: the program of the system lies on the disk as long as its tests run. */
-export function useSystem(): void {
-  beforeAll(async () => {
-    folder = await mkdtemp(`${SCRATCH}/kernel-one-file-`)
-    await Bun.write(`${folder}/system.wasm`, ending(SYSTEM))
-  })
-  afterAll(() => rm(folder, { recursive: true }))
+/** For each file of tests: the program of the system lies on the disk until `after` its tests. */
+export async function useSystem(after: typeof afterAll): Promise<void> {
+  const made = await mkdtemp(`${SCRATCH}/kernel-one-file-`)
+  after(() => rm(made, { recursive: true }))
+  await Bun.write(`${made}/system.wasm`, ending(SYSTEM))
+  folder = made
 }
 export const boot = (options: Parameters<typeof bootWith>[3] = {}): Promise<SuspendHost> =>
   bootWith(

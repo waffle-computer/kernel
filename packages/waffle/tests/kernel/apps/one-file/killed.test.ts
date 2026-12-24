@@ -1,5 +1,5 @@
 /** A program that is killed in the middle of a start. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { endApp, Errno, NONE, Signal } from "../../core.ts"
 import { clear, put } from "./changes.ts"
 import { LOOKED_AT } from "./programs.ts"
@@ -14,7 +14,7 @@ import {
   world,
 } from "./world.ts"
 
-useSystem()
+await useSystem(afterAll)
 
 const PLACES: readonly (readonly [where: string, options: Options])[] = [
   ["here", {}],

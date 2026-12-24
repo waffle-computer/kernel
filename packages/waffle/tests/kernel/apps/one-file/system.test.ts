@@ -1,12 +1,12 @@
 /** Programs of the system, and copies of them, which nobody has compiled yet. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { endApp, NONE, Signal, signaled } from "../../core.ts"
 import { pageOn } from "../page.ts"
 import { moves, put, RUNNABLE } from "./changes.ts"
 import { ending, LOOKED_AT, OTHER, SYSTEM } from "./programs.ts"
 import { boot, compileChecked, HANG_MS, NOTHING, useSystem, type World, world } from "./world.ts"
 
-useSystem()
+await useSystem(afterAll)
 
 test(
   "a copy of a system program whose first start was killed is compared with that program again",

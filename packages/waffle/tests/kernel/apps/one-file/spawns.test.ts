@@ -1,5 +1,5 @@
 /** `posix_spawn` runs the file that it has opened, whatever others do with names and files meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { CHANGES, FIRST_CHANGE, NONE_CHANGE, SCRIPT_CHANGES } from "./changes.ts"
 import {
   everyStep,
@@ -12,7 +12,7 @@ import {
   useSystem,
 } from "./world.ts"
 
-useSystem()
+await useSystem(afterAll)
 
 const MOVES = rowsOf([SPAWNS_SCRIPT], SCRIPT_CHANGES).concat(rowsOf([SPAWNS_SECOND], [NONE_CHANGE]))
 test.each(MOVES)(

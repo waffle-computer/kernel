@@ -1,5 +1,5 @@
 /** A start runs the file that it has opened, whatever others do with names and files meanwhile. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { CHANGES, SCRIPT_CHANGES } from "./changes.ts"
 import {
   COMMAND,
@@ -12,7 +12,7 @@ import {
   useSystem,
 } from "./world.ts"
 
-useSystem()
+await useSystem(afterAll)
 
 const ROWS = rowsOf([COMMAND, EXECS, SCRIPT, EXECS_SCRIPT], CHANGES).concat(
   rowsOf([SCRIPT, EXECS_SCRIPT], SCRIPT_CHANGES),
