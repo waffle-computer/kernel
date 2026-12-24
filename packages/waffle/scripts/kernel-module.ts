@@ -4,6 +4,7 @@
  * instances would write over each other's. The compiler decides whether there is any and not the source, so each build is
  * looked at. What this does not know, it refuses.
  */
+import { LIMITS_BYTES } from "../kernel/core/load.ts"
 import {
   WasmAtomic,
   WasmImportKind,
@@ -120,6 +121,22 @@ const listOf = <T>(section: Section | undefined, one: (from: Reader) => T): T[] 
   if (!section) return []
   const { body } = section
   return Array.from({ length: body.number() }, () => one(body))
+}
+
+/** Puts in front of a module where it says what kind of memory it imports, in two bytes. A page makes another kind of it there. */
+export function withMemoryPlace(module: Uint8Array): Uint8Array {
+  const { body } = sectionsOf(module).find(({ id }) => id === WasmSection.Import)!
+  for (let left = body.number(); left > 0; left--) {
+    const start = body.at
+    if (importOf(body).kind !== WasmImportKind.Memory) continue
+    const from = new Reader(module, start, body.at)
+    from.name()
+    from.name()
+    from.byte()
+    if (body.at - from.at !== LIMITS_BYTES) break
+    return Buffer.concat([Uint8Array.of(from.at & 0xff, from.at >> 8), module])
+  }
+  throw new Error("the module does not import a memory as it should")
 }
 
 const NAMES = "name"
