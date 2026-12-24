@@ -37,10 +37,11 @@ pages here still describe the release. Install it from npm to use what they show
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
 | Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
-| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes and file modes of a local listener, `network().lookup()`                       |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `generation` of a local listener, `network().lookup()`         |
 | `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           | Ways out of a command to other computers                                                    |
 |                                                                                                                                              | Windows, graphics and sound                                                                 |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
+| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told    |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
@@ -55,8 +56,8 @@ with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript 
 
 ### Files the app has to serve
 
-`createRuntime()` loads these from the root of the site. The option `workers` names another place for the
-Workers of programs and of the disk. No package entry has the Workers yet, and the
+`createRuntime()` loads these from the root of the site. The option `workers` names another place for a
+Worker: `program`, `disk`, `lanes` or `runner`. No package entry has the Workers yet, and the
 Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
 
 | File                                                  | Made from                                                                                              |
@@ -64,11 +65,18 @@ Vite plugin doesn't build them. In a clone of this repository, bundle each sourc
 | `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                              |
 | `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                           |
 | `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                       |
+| `/lane-worker.js`                                     | `packages/waffle/kernel/lane/worker.ts`, only for programs that run JavaScript in their Worker         |
+| `/runner.js`                                          | `packages/waffle/kernel/lane/runner.ts`, one for each such program                                     |
 | `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                              |
 | `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }` |
 
 The site of the test suite `package` in
 [`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.
+
+### Files in `/etc`
+
+`/etc/hosts`, `/etc/resolv.conf` and `/etc/services` are ordinary files that belong to root, with mode `0644`.
+A start adds those that are missing and leaves the others as they are, so a saved volume keeps its own.
 
 ## What the release supports
 
