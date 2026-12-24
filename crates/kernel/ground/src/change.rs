@@ -6,7 +6,7 @@
 //! One of names or inodes uses [`crate::edit::edit`], because their readers take no lock.
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Small};
-use crate::ids::WorkerId;
+use crate::ids::Owner;
 use crate::lock::{Held, Outside, Quiet};
 use crate::undo::{Marked, Noted, Notes};
 use crate::word::{Unnoted, Word};
@@ -21,7 +21,7 @@ pub struct Change<'held> {
 #[inline(always)]
 pub fn commit<P, T: Small>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
     make: impl FnOnce(&mut Change<'_>, P) -> T,
 ) -> Result<T, Refusal> {
@@ -46,7 +46,7 @@ pub fn commit<P, T: Small>(
 #[inline(always)]
 pub fn commit_hot<P, T: Small>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
     make: impl FnOnce(&mut Change<'_>, P) -> T,
 ) -> Result<T, Refusal> {

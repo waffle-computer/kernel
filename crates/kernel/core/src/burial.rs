@@ -12,7 +12,7 @@ use crate::waits::wake_waiters;
 use abi::layout::{FileKind, WorkerState, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
-use ground::ids::{FileId, Slot, WorkerId};
+use ground::ids::{FileId, Owner, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::BlockOwner;
 use ground::tables::global;
@@ -43,7 +43,7 @@ pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
 pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
     let (me, mut outside) = begin(caller);
     // SAFETY: by the contract of this function `gone` has stopped. This is the start of a call, so without the lock.
-    let settled = unsafe { lock::take_over(&mut outside, me.worker, WorkerId::at(gone)) };
+    let settled = unsafe { lock::take_over(&mut outside, me.worker, Owner::at(gone)) };
     settled.unwrap_or(taken_over::NOT_THEIRS)
 }
 /// After `take_over`: the Worker `gone` writes nothing any more, so what it had can be somebody else's. Everybody looks again,
