@@ -1,7 +1,7 @@
 /**
  * One of the long parts of the suite `contract` in a process, with other sizes than there. `LAB_CORE_MODULES` names the modules.
  * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
- * `files` with the same as `together`, and with `rust-loads` `between`, `elsewhere` and `walks [SPREADS [NAME]]`. All others also look at each store of `rust-checked`, see `store-check.ts`.
+ * `files` with the same as `together`, and with `rust-loads` `between`, `elsewhere [SHARE OF]` and `walks [SPREADS [NAME]]`. All others also look at each store of `rust-checked`, see `store-check.ts`.
  */
 import { stopClock } from "../world.ts"
 import { between } from "./between.ts"
@@ -24,7 +24,7 @@ const onLoads = ["between", "elsewhere", "walks"]
 if (!onLoads.includes(kind)) await checkStores(process.env.LAB_CORE)
 const run = {
   between,
-  elsewhere,
+  elsewhere: () => elsewhere(a, b),
   walks: () => walks(a, rest[1]),
   noted,
   stopped: () => stopped(a ?? 0, b ?? 1, rest[2]),
