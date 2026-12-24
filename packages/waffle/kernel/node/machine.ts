@@ -1,5 +1,5 @@
 /** Starts the system for a runtime under Node or Bun. Its Workers are threads, and what a page gets from its server is on the disk here. */
-import { openAsBlob } from "node:fs"
+import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import type { RuntimeOptions } from "../../runtime.ts"
 import { StorageUnavailableError } from "../../vfs/runtime-error.ts"
@@ -58,6 +58,9 @@ function mustBePossible({ workers }: RuntimeOptions, { plan }: Life): void {
     throw new StorageUnavailableError('Only a page can keep files with storage: "opfs"')
 }
 
-/** `fetch` for a file of this computer, whose address Node's own does not take. */
+/**
+ * `fetch` for a file of this computer, whose address Node's own does not take. It reads the whole file at once: Node keeps a file
+ * open that it gives out in pieces as a `Blob`, until its garbage is collected.
+ */
 export const fetchFile = async (href: string): Promise<Response> =>
-  new Response(await openAsBlob(fileURLToPath(href)))
+  new Response(await readFile(fileURLToPath(href)))

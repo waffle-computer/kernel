@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises"
 import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-image.ts"
-import { ENV, type PageCase, Place, textOf } from "../case.ts"
+import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
@@ -34,7 +34,13 @@ const setupFile = isMainThread ? process.argv[2]! : (workerData as Second).setup
 const setup = JSON.parse(await readFile(setupFile, "utf8")) as HostSetup
 const bytesOf = async (id: string): Promise<Uint8Array> =>
   new Uint8Array(await readFile(setup.files[id]!))
-Place.start = startWithPrograms(() => loadImage(setup.rows, bytesOf))
+/** The programs of the system come from this process. A runtime that ends while it starts doesn't wait for them. */
+let loading: Promise<unknown> = Promise.resolve()
+Place.start = startWithPrograms(() => {
+  const image = loadImage(setup.rows, bytesOf)
+  loading = image
+  return image
+})
 outside.all = setup
 // The cases ask as a page does whether somebody has left a rejection alone. Node asks its process.
 if (!("addEventListener" in globalThis))
@@ -66,9 +72,13 @@ let place: Place | undefined
 void [process.stdout, process.stderr]
 /** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
 const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
+/** So long may a timer of the kernel still run that finds nobody any more. It has 1 ms. */
+const MOMENT_MS = 20
 async function leftSince(before: string): Promise<string | undefined> {
-  // What was closed is gone in the next turn. A thread that still ends would need longer.
+  await loading
+  // What was closed is gone in the next turn. A thread that still ends would need longer, and that is wrong.
   await new Promise((resolve) => setImmediate(resolve))
+  if (!resources().includes("MessagePort")) await sleep(MOMENT_MS)
   return resources() === before ? undefined : `left after dispose(): ${resources()}, not ${before}`
 }
 
