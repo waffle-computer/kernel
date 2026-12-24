@@ -23,6 +23,7 @@ test(
       "./testing/page-runner/framework",
       "./testing/page-runner/framework-page",
       "./testing/interrupt",
+      "./testing/filesystem",
     ])
     // The kernel starts only on a page. Bundlers reach these entries through "default".
     const pageEntries = entries.filter(

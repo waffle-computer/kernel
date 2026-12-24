@@ -1,10 +1,12 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { commandCases } from "./commands/cases.ts"
+import { filesCases } from "./files/cases.ts"
 import { streamCases } from "./streams/cases.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
+  files: filesCases,
   streams: streamCases,
 }
 const all: ReadonlyMap<string, PageCase> = new Map(
