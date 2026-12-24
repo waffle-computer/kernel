@@ -1,4 +1,4 @@
-import { checksum, PAGE } from "../../kernel/core.ts"
+import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { isThereFrom } from "./flushes.ts"
@@ -438,6 +438,18 @@ function highestIn(file: DiskFile, id: LogId, segment: number): number {
   for (let at = 0; at < SEGMENT; at += PAGE)
     highest = Math.max(highest, reader.chunkAt(segment, at)?.[Chunk.GROUP] ?? 0)
   return highest
+}
+
+/** Does any group in the file have a higher number? For a file without a root record, so nothing tells how to check a chunk. */
+export function hasGroupAbove(file: DiskFile, number: number): boolean {
+  const words = new Int32Array(SEGMENT / 4)
+  for (let at = 0; at < file.getSize(); at += SEGMENT) {
+    file.read(new Uint8Array(words.buffer), { at })
+    for (let chunk = 0; chunk < words.length; chunk += PAGE_WORDS)
+      if (words[chunk + Chunk.MAGIC] === CHUNK_MAGIC && words[chunk + Chunk.GROUP]! > number)
+        return true
+  }
+  return false
 }
 
 /** The records of a group, or undefined when one of its chunks is missing. */

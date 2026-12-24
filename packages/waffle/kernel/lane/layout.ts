@@ -18,10 +18,11 @@ export enum L {
   Result = 5,
   /** Counts what happened to the process: a child that ended, a signal, or a descriptor that it has asked about. */
   News = 6,
-  /** Two words for each argument. */
+  /** `WORDS_PER_ARGUMENT` for each argument. */
   Args = 8,
   WORDS = 32,
 }
+export const WORDS_PER_ARGUMENT = 2
 /** What `L.Asleep`, `L.Attention` and `Bell.Asleep` say. */
 export enum Flag {
   Down = 0,
@@ -44,6 +45,18 @@ export enum Special {
   /** The program ended without a call for it. The arguments are the signal that ends it or 0, and its exit code. */
   Ended = -2,
 }
+/** What the dispatcher returns, as docs/host-abi.md has it. */
+export enum Handled {
+  RAN = 1,
+  /** The handler was installed with `SA_RESTART`. */
+  RESTARTS = 2,
+  /** The call is not made again, whatever the handler was installed with. */
+  NO_RESTART = 4,
+}
+/** On Linux a call that has run such a handler doesn't wait any more. */
+export const endsWaits = (flags: number): boolean =>
+  (flags & Handled.RAN) !== 0 &&
+  (flags & (Handled.RESTARTS | Handled.NO_RESTART)) !== (Handled.RESTARTS as number)
 /** What the answering Worker sleeps on. All lanes and all Workers with the tables ring it. */
 export enum Bell {
   Rings = 0,
@@ -53,6 +66,11 @@ export enum Bell {
 /** The first bytes of a window are not used, so that no pointer into it is null. */
 export const WINDOW_START = 8
 export const WINDOW_BYTES = 128 * 1024
+/**
+ * So many bytes of a message at a time, and of other data of which a call may give less than it was asked for. A whole
+ * datagram is smaller, and an address and some descriptors fit into the window beside it.
+ */
+export const PIECE_BYTES = 64 * 1024
 
 export interface LaneBuffers {
   /** `L.WORDS` words. */

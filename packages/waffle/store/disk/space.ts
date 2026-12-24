@@ -9,6 +9,10 @@ export const ROOT_BLOCKS = 2
 export const BIT_WORDS = SEGMENT_BLOCKS / 32
 /** A segment with this many free blocks is filled up before an empty one is started. */
 const WORTH_FILLING = 64
+/** 4 GiB, as long as the browser has not said how much it gives this site. */
+const MOST_UNKNOWN = 4096
+/** So that the number of a block, or of a page, still fits into a word. */
+const MOST_SEGMENTS = Math.floor(0x7fffffff / SEGMENT_BLOCKS)
 /** Runs shorter than this are only taken when the file cannot grow, or when no more is wanted. */
 const SHORT_RUN = 8
 /** The next save finds this many empty segments beside those for its contents: what it begins, and one for the log. */
@@ -71,6 +75,8 @@ export class Space {
   empty = 0
   /** Segments that hold logs. */
   logs = 0
+  /** Segments that the file could have, as the browser said last, or as its answers to a larger file show. */
+  most = MOST_UNKNOWN
   private mustFit = false
   /** The file could not grow when it was last asked to. */
   private isAtLimit = false
@@ -115,6 +121,11 @@ export class Space {
     }
     this.empty += segments - this.segments
     this.segments = segments
+    this.most = Math.max(this.most, segments)
+  }
+  /** The browser gives this site so many bytes more. */
+  learnMost(bytesLeft: number): void {
+    this.most = Math.min(this.segments + Math.floor(bytesLeft / SEGMENT), MOST_SEGMENTS)
   }
 
   /** After a mount: the file may be shorter than what was in use when the map was written, or than the log says. */
@@ -143,6 +154,7 @@ export class Space {
       this.isAtLimit = false
     } catch (error) {
       this.isAtLimit = true
+      if (isFull(error)) this.most = this.segments
       throw notWritten(error)
     }
   }
@@ -153,7 +165,12 @@ export class Space {
     return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
   }
 
-  private get reserve(): number {
+  /** Blocks that nothing uses, also those that the file does not have yet. */
+  get unused(): number {
+    return (this.most - this.logs) * SEGMENT_BLOCKS - this.contents
+  }
+
+  get reserve(): number {
     return Math.max(RESERVE, FOR_LOG - this.logs)
   }
   /** The log could soon need an empty segment that is not there. */

@@ -1,7 +1,8 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged, Trouble, VolumeError } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
-import { isRecordThereFrom, isThereFrom } from "./flushes.ts"
+import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"
+import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
@@ -119,7 +120,12 @@ export function readRoots(file: DiskFile): readonly Int32Array[] {
   // Our file has whole segments only. Without any record, those of the first commits are missing, although others came.
   const hasLostBoth =
     slots.every(({ state }) => state === Slot.BLANK) && file.getSize() % SEGMENT === 0
-  if (isNew || hasLostBoth) return []
+  if (isNew || hasLostBoth) {
+    // The first flush brings a record, and each group begins only after one more flush. A power cut undoes no more than the last
+    // few of them, so with a later group in the file, a record was there for good. What took it away is not known.
+    if (hasGroupAbove(file, APART)) throw new Damaged("both root records are gone")
+    return []
+  }
   if (has(Slot.TORN)) throw new Damaged("both root records")
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
 }

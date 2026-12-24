@@ -1,22 +1,15 @@
 import { Head, StoreErrno as Errno } from "../../kernel/core.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 
-/** Wait this long before a disk that had no room is asked again, then twice as long, up to the most. */
-const RETRY_MS = 1000
-const RETRY_MOST_MS = 30_000
-
-/** What programs hear of how saving goes, and when a disk that has refused something is asked again. */
+/** What programs hear of how saving goes. */
 export class Answers {
-  /** When to ask the disk again. */
-  retryAt = 0
-  private retryMs = RETRY_MS
   /** Why the last save did not succeed, or 0. */
   private errno: number = NO_ERROR
   /** The browser may only have ended the file. Until it was asked, no program is told that a write was refused. */
   private isUntold = false
   constructor(private readonly w: Int32Array) {}
 
-  /** The disk did not take a commit, or has no room for more. It is asked again at `retryAt`. */
+  /** The disk did not take a commit, or has no room for more. */
   get isRefusing(): boolean {
     return this.w[Head.FULL] !== 0 && this.w[Head.FAILED] === 0
   }
@@ -46,14 +39,6 @@ export class Answers {
     const canAsk = errno === Errno.NOSPC && canHelp
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - (canAsk ? 1 : 0)
     Atomics.store(w, Head.FULL, errno)
-  }
-  planRetry(): void {
-    if (!this.isRefusing) {
-      this.retryMs = RETRY_MS
-      return
-    }
-    this.retryAt = performance.now() + this.retryMs
-    this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS)
   }
 
   /**

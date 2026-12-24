@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
-import { GOES_ON, type GuestImport, makeImports } from "../abi/imports.ts"
+import { GOES_ON, type GuestImport, isQuietMask, makeImports } from "../abi/imports.ts"
 import { MOST_AT_ONCE } from "../abi/results.ts"
 import {
   type BlockingImport,
@@ -104,6 +104,8 @@ export function makeGuestImports(
     return at
   }
   function write(fd: number, iovs: number, count: number, out: number): number {
+    // All of it is written, and only the disk has not said so.
+    if (seat.proc.ticket !== 0) return endWrite(out, 0)
     if (count >>> 0 > MOST_PIECES) return EINVAL
     // Nothing is written when the program could not learn how much it was.
     if (!guest.holds(out >>> 0, 4)) return EFAULT
@@ -160,11 +162,14 @@ export function makeGuestImports(
       if (turn !== 0) return turn
     }
   }
-  /** Say how much was written, or `errno` if nothing was. */
+  /** Say how much was written, or `errno` if nothing was. With `O_SYNC` also why it could not be saved, as on Linux. */
   function endWrite(out: number, errno: number): number {
     const total = seat.progress
+    const saved = calls.saveWritten(seat.proc, total)
+    if (saved === BLOCK) return BLOCK
     seat.progress = 0
     seat.proc.writeEnds()
+    if (saved < 0) return code(saved)
     if (errno !== 0 && total === 0) return errno
     guest.view.setUint32(out >>> 0, total, true)
     return 0
@@ -254,10 +259,15 @@ export function makeGuestImports(
     // These use no files.
     ...threadImports(seat, guest, calls, given),
     "wasi_snapshot_preview1.fd_write": () =>
-      placement.blocking(
-        seat,
-        waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => endWrite(out, EINTR)),
-      ),
+      placement.blocking(seat, {
+        arity: 4,
+        call: write,
+        // As on Linux, no signal ends a write that returns only when it is on the disk.
+        get restart() {
+          return seat.proc.saves ? Restart.NOINTR : Restart.SYS
+        },
+        interrupted: (_fd, _iovs, _count, out) => endWrite(out, EINTR),
+      }),
     "wasi_snapshot_preview1.fd_sync": () =>
       placement.blocking(
         seat,
@@ -301,6 +311,7 @@ export function makeGuestImports(
       placement.blocking(seat, {
         ...waits(3, five.mask, Restart.NOINTR, never),
         quick: five.quickMask,
+        isQuiet: isQuietMask,
       }),
   }
   let more: ReturnType<typeof moreImports> | undefined

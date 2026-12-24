@@ -19,6 +19,7 @@ import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { fileState, setFileState } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
+import type { SpareRoom } from "./spare-room.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -30,6 +31,8 @@ const ASK_EVERY_MS = 1000
 const LOOK_MS = 5
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often whether programs have changed something. */
 const LOOK_FOR_CHANGES_MS = 250
+/** A browser that has not said by then how much room there is does not say it at all. */
+const ROOM_MS = 5000
 /**
  * The sign of a clear can come before the files are gone, and Firefox does not go on with the clear while this Worker sleeps
  * with the file open. So after a sign, ask again after this long, then after twice as long, until the pause would be over the most.
@@ -49,6 +52,10 @@ export interface OpenFile extends DiskFile {
   readonly isLost: boolean
   isCurrent(): Promise<boolean>
   reopen(): Promise<boolean>
+  /** How much more the site may store, or `undefined` when nobody knows. */
+  bytesLeft?(): Promise<number | undefined>
+  /** Given back before the page learns that it can go. */
+  readonly spare?: SpareRoom | undefined
 }
 export interface DiskJob {
   readonly w: Int32Array
@@ -84,6 +91,7 @@ export async function runDisk(job: DiskJob): Promise<never> {
   const { w, at, owner } = job
   const loop = new DiskLoop(job)
   try {
+    loop.askRoom()
     for (;;) await loop.turn()
   } catch (error) {
     if (error instanceof MountOver) setFileState(w, error.state)
@@ -102,6 +110,8 @@ class DiskLoop {
   private askAgainAt = Infinity
   private pause = ASK_AGAIN_MS
   private losses = 0
+  /** When the last commit was made that a program waited for. */
+  private syncedAt = 0
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
   private refusal: number | undefined
   private hadFailed = false
@@ -146,6 +156,21 @@ class DiskLoop {
       throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
   }
 
+  /** Until there is an answer about the room, this Worker sleeps in a way that lets it hear one. Nobody waits for it. */
+  private asking: Promise<void> | undefined
+  askRoom(): void {
+    const { disk, file } = this.job
+    const answer = file.bytesLeft?.().then((bytes) => {
+      if (bytes !== undefined) disk.learnRoom(bytes)
+      return file.spare?.take()
+    })
+    if (!answer) return
+    const asking = Promise.race([answer, after(ROOM_MS)]).then(() => {
+      if (this.asking === asking) this.asking = undefined
+    })
+    this.asking = asking
+  }
+
   private get isGivenUp(): boolean {
     return Atomics.load(this.job.w, Head.DISK_HOLD) === DiskHold.LET_GO
   }
@@ -160,20 +185,31 @@ class DiskLoop {
     if (disk.isTight && !(await this.growFirst())) return
     const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
-    // needed or too many changed pages should.
-    Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
+    // needed or too many changed pages should. But on a full disk the next change can give room.
+    const isGathering = unsaved && !disk.retries.waitsForNews
+    Atomics.store(w, Head.DISK_IDLE, isGathering ? DiskState.GATHERING : DiskState.IDLE)
     disk.serveLoads()
     if (Atomics.load(w, Head.LOSS) === LossState.SEEN) disk.forgetLoss()
     const left = timeLeft(w, unsaved, this.calm)
     if (left > 0 && this.isCrowded()) return disk.putDown()
-    if (left > 0) {
-      if (!disk.step())
-        this.rest(wake, Math.min(left, Math.max(0, this.askAgainAt - performance.now())))
-      return
-    }
+    if (left > 0) return this.idle(wake, left)
     await this.commit()
     // One step for the tree on disk goes with every commit, or programs that sync without a pause would let the log grow.
     disk.step()
+  }
+
+  /** Nothing has to be saved for `leftMs`. Do something that nobody waits for, or sleep. */
+  private async idle(wake: number, leftMs: number): Promise<void> {
+    const { disk } = this.job
+    if (disk.step()) return
+    const now = performance.now()
+    // Whoever has just synced may do so again, and would wait for this too.
+    const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
+    if (calmMs <= 0) return disk.freeSome()
+    const limitMs = Math.min(leftMs, calmMs, Math.max(0, this.askAgainAt - now))
+    if (!this.asking) return this.rest(wake, limitMs)
+    this.tellUnsaved()
+    await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
   }
 
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
@@ -229,6 +265,7 @@ class DiskLoop {
     if (!isAsked || now > trustedUntil || !disk.canSaveNow)
       return this.rest(wake, Math.max(0, end - now))
     disk.save(true, true)
+    this.syncedAt = performance.now()
     this.tellUnsaved()
     // What did not work is tried again once the browser has answered.
     if (file.isLost || disk.isRefused) return
@@ -266,7 +303,9 @@ class DiskLoop {
       isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
     // If saving throws, that is the error that counts.
     asking?.catch(() => undefined)
-    disk.save(want !== Atomics.load(w, Head.SYNC_DONE), isLast)
+    const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
+    disk.save(isSync, isLast)
+    if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
     if (asking) await this.unlessGivenUp(asking)
@@ -301,6 +340,7 @@ class DiskLoop {
     const { w, disk, file, giveLockBack } = this.job
     await this.commit(true)
     if (file.isLost) return
+    file.spare?.giveBack()
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     file.close()
@@ -339,13 +379,10 @@ class DiskLoop {
     await isBack
   }
   /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
-  private async wokenOrLate(wake: number): Promise<false> {
+  private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
     const { w } = this.job
-    const late = new Promise((resolve) => setTimeout(resolve, LOOK_FOR_CHANGES_MS))
-    await Promise.race([
-      Atomics.waitAsync(w, Head.DISK_WAKE, wake, LOOK_FOR_CHANGES_MS).value,
-      late,
-    ])
+    const limitMs = Math.min(mostMs, LOOK_FOR_CHANGES_MS)
+    await Promise.race([Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value, after(limitMs)])
     return false
   }
 
@@ -360,6 +397,7 @@ class DiskLoop {
       )
     // The browser has just answered, and a save may come right after this.
     if (disk.isTight) disk.growAhead()
+    this.askRoom()
     // Here, because the file may have ended while it was taken back, and then the next turn opens it.
     setFileState(w, FileState.OPEN)
   }
@@ -390,16 +428,20 @@ class Calm {
 
   left(dirty: boolean): number {
     if (this.w[Head.FAILED] !== 0) return Infinity
+    const { retries, isRefusing, isRefused } = this.disk
     const now = performance.now()
-    const retry = this.disk.isRefusing ? this.disk.retryAt - now : Infinity
-    if (!dirty) this.first = 0
-    // What the disk did not take waits for the next try, and everything after it too.
-    if (!dirty || this.disk.isRefused) return retry
+    const retry = isRefusing ? retries.at - now : Infinity
+    // What the disk did not take waits for the next try, and everything after it too, unless that can give a full disk room.
+    if (!dirty || (isRefused && !retries.hasNews)) {
+      this.first = 0
+      return retry
+    }
     const changes = Atomics.load(this.w, Head.CHANGES)
     if (this.first === 0 || changes !== this.changes) this.since = now
     if (this.first === 0) this.first = now
     this.changes = changes
-    return Math.min(retry, this.since + QUIET_MS - now, this.first + LATEST_MS - now)
+    const calmAt = Math.min(this.since + QUIET_MS, this.first + LATEST_MS)
+    return Math.min(retry, Math.max(calmAt, retries.restUntil) - now)
   }
 }
 
