@@ -138,10 +138,14 @@ async function clearedDuring(
   const fresh = await openPage(t)
   const opening = fresh.call("start", volume)
   // The old one may have the lock. Otherwise the new tab is ready first, and has a file already when the old one goes on.
-  const isFirst = (await soon(opening)) !== undefined
+  const isBefore = (await soon(opening)) !== undefined
+  if (!isBefore) await old.call("go")
+  // A slow new tab can still be the first one. Then the old one waits in line until it ends.
+  const isFirst =
+    isBefore || (await Promise.race([opening.then(() => true), starting.then(() => false)]))
   const next = isFirst ? await startedOrCleared(t, fresh, volume, opening) : fresh
   if (isFirst) await next.call("write", FILE, NEW)
-  await old.call("go")
+  if (isBefore) await old.call("go")
   // It may wait for the lock now.
   const early = await soon(starting)
   const lost = isFirst ? await next.call("stop") : null

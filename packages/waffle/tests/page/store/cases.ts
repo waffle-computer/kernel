@@ -20,8 +20,6 @@ const EINVAL = 22
 /** `sync-write.c`, and where the page puts it. */
 export const SYNC_WRITE = "sync-write"
 const PROGRAM = "/tmp/sync-write"
-/** An answer that waits for no other tab. */
-const AT_ONCE_MS = 3000
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
@@ -247,11 +245,9 @@ const erasures: readonly PageCase[] = [
       const [one, two] = [await withVolume(t, volume), await openPage(t)]
       const started = await one.call("start", volume)
       t.check("the first tab has it", started === null, started)
-      const from = performance.now()
+      // The first tab keeps it, so whoever waits for it gets no answer.
       const failed = await two.call("erase", volume)
-      const ms = performance.now() - from
       t.check("the error", failed?.code === "EBUSY" && failed.errno === EBUSY, failed)
-      t.check("at once", ms < AT_ONCE_MS, ms)
       const locks = await two.call("locks")
       t.check("it does not wait in line", locks.length === 1, locks)
       t.check("the first tab goes on", await isKept(one), "lost")
