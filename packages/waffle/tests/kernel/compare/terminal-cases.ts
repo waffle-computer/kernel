@@ -153,6 +153,13 @@ function ledByChild(p: Program, leaves: (p: Program, task: Child) => void): void
 
 const OPENING: Cases = {
   "make a terminal": { call: (p) => openMaster(p) },
+  "make a terminal, and name no place for its descriptor": {
+    call: (p) => openMaster(p, 0, OUTSIDE),
+  },
+  "open the other side, and name no place for its descriptor": {
+    prepare: (p) => openMaster(p),
+    call: (p) => openPeer(p, MASTER, 0, OUTSIDE),
+  },
   "make a terminal, and all is taken": {
     prepare: (p) => {
       for (let made = 0; made < 40; made++) if (openMaster(p) !== 0) return

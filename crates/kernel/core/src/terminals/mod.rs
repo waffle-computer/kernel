@@ -21,11 +21,11 @@ pub use open::{close_slave, open_named};
 pub use sessions::{hang_up as close_master, leader_ends};
 pub use slave::{can_print, end_call, is_hung_up, thread_left, wait_to_print};
 
-use crate::calls::Caller;
+use crate::calls::{Caller, begin};
 use crate::ends::can_others_end;
 use crate::held::{Step, opened};
 use abi::layout::FileKind;
-use abi::{Refusal, Stop};
+use abi::{Refusal, Reply, Stop};
 use ground::host;
 use ground::ids::FileId;
 use ground::lock::{self, Locked, Outside};
@@ -55,9 +55,14 @@ fn can_signal(locked: Locked, file: FileId, is_more: bool) -> Result<(), Refusal
     Ok(())
 }
 
-/// Up to `bytes` onto the stage.
+/// Up to `bytes` onto the stage. A function of its own, so that the `read` of other files stays small.
+#[inline(never)]
+pub fn read(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
+    let (me, mut outside) = begin(caller);
+    read_side(&mut outside, me, fd, bytes, step).into()
+}
 #[inline(always)]
-pub fn read(
+fn read_side(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
@@ -84,15 +89,10 @@ pub fn read(
     })
 }
 /// What is on the stage, or as much as there is room for. `bytes` is all that the call still has.
-#[inline(always)]
-pub fn write(
-    outside: &mut Outside,
-    me: Caller,
-    fd: i32,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
-    lock::with(outside, me.worker, |locked| {
+#[inline(never)]
+pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let side = side_of(file)?;
         if !file.row().flags().get().may_write() {
@@ -104,4 +104,5 @@ pub fn write(
             Side::Master => master::write(locked, me, file, bytes),
         }
     })
+    .into()
 }

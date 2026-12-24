@@ -35,7 +35,8 @@ pub fn is_stopped(terminal: &Terminal) -> bool {
 }
 #[inline(always)]
 pub fn is_muted(terminal: &Terminal) -> bool {
-    matches!(terminal.line().flow().get(), Flow::Muted | Flow::HeldMuted)
+    let flow = terminal.line().flow();
+    flow.is(Flow::Muted) || flow.is(Flow::HeldMuted)
 }
 /// How much room there is. Whoever looks at the output makes more at any moment.
 #[inline(always)]

@@ -44,10 +44,14 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
             asked,
             arg,
         };
-        if is_master {
-            control.master()
+        let answer = if is_master {
+            control.master()?
         } else {
-            control.slave()
+            control.slave()?
+        };
+        match answer {
+            Some(bytes) => Ok(bytes),
+            None => control.either(),
         }
     })
     .into()
@@ -68,9 +72,9 @@ impl Control<'_> {
         self.me.area().stage()
     }
     #[inline(always)]
-    fn tells(self, value: u32) -> Result<u32, Stop> {
+    fn tells(self, value: u32) -> Result<Option<u32>, Stop> {
         self.stage().put_word(0, value);
-        Ok(size_of::<u32>() as u32)
+        Ok(Some(size_of::<u32>() as u32))
     }
     /// What the program has put onto the stage.
     #[inline(always)]
@@ -81,19 +85,20 @@ impl Control<'_> {
         Ok(self.stage())
     }
 
+    /// Nothing for what both sides serve.
     #[inline(always)]
-    fn master(self) -> Result<u32, Stop> {
+    fn master(self) -> Result<Option<u32>, Stop> {
         match self.asked {
             request::TIOCGPTN => self.tells(self.terminal.index()),
             request::TIOCSPTLCK => {
                 let is_locked = self.told()?.word(0) != 0;
                 self.locked.set(self.row.is_locked(), is_locked);
-                Ok(0)
+                Ok(Some(0))
             }
             request::TIOCGPTLCK => self.tells(self.row.is_locked().get() as u32),
             request::TIOCGPTPEER => {
                 let fd = open_other_side(self.locked, self.me, self.file, self.arg)?;
-                Ok(fd.small())
+                Ok(Some(fd.small()))
             }
             request::TIOCGPGRP => self.tells(self.row.foreground().get().0 as u32),
             request::TIOCGSID if self.row.session().is(NOBODY) => Err(Errno::ENOTTY.into()),
@@ -101,14 +106,15 @@ impl Control<'_> {
             request::FIONREAD => self.tells(visible(self.row)),
             // It would be about what is typed, and that never stops here.
             request::TCXONC => match FlowCall::from_number(self.arg) {
-                Some(_) => Ok(0),
+                Some(_) => Ok(Some(0)),
                 None => Err(Errno::EINVAL.into()),
             },
-            _ => self.either(),
+            _ => Ok(None),
         }
     }
+    /// The same for the other side.
     #[inline(always)]
-    fn slave(self) -> Result<u32, Stop> {
+    fn slave(self) -> Result<Option<u32>, Stop> {
         if self.row.master().is(Master::Nobody) {
             let is_foreground = self.asked == request::TIOCSPGRP;
             let errno = if is_foreground {
@@ -134,18 +140,18 @@ impl Control<'_> {
                 may_set_foreground(locked, self.me, self.file)?;
                 let group = Pid(self.told()?.word(0) as i32);
                 set_foreground(locked, process, self.row, group)?;
-                Ok(0)
+                Ok(Some(0))
             }
             request::TIOCSCTTY => {
                 sessions::take(locked, process, self.terminal)?;
-                Ok(0)
+                Ok(Some(0))
             }
             request::TIOCNOTTY => {
                 sessions::give_up(locked, process, self.terminal);
-                Ok(0)
+                Ok(Some(0))
             }
             request::FIONREAD => self.tells(line::readable(self.row.line())),
-            _ => self.either(),
+            _ => Ok(None),
         }
     }
     /// A `write` that has begun goes on with the settings that it began with, so whoever waits for output waits for the end of that.

@@ -16,7 +16,7 @@ use abi::{Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{InodeId, PageId};
+use ground::ids::{FileId, InodeId, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
@@ -27,28 +27,35 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`: of many arms the compiler takes each for a rare one, and leaves the change of a file out of this function.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return write_stored(&mut outside, me, file, fd, bytes, step).into();
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::write(caller, fd, bytes, step);
+    }
+    pipes::write(&mut outside, me, fd, bytes.min(STAGE_BYTES), step).into()
 }
 #[inline(always)]
-fn write_from_stage(
+fn write_stored(
     outside: &mut Outside,
     me: Caller,
+    file: FileId,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let kind = row.kind().get();
-    if let Some(FileKind::Tty | FileKind::Master) = kind {
-        return terminals::write(outside, me, fd, bytes, step);
-    }
-    if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
-        return pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step);
-    }
+    let row = file.row();
     if step.is_later() || bytes > STAGE_BYTES {
         return Err(Refusal::NotHere.into());
     }
-    if kind == Some(FileKind::Device) {
+    if row.kind().is(FileKind::Device) {
         return Ok(write_device(row, bytes)?);
     }
     write_file(outside, me, fd, bytes, step)

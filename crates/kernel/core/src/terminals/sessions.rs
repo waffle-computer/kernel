@@ -224,12 +224,15 @@ pub fn set_foreground(
 /// The session of a group. As on Linux, a process that leads none may stand for one.
 #[inline(always)]
 fn session_of(quiet: Quiet, group: Pid) -> Option<Pid> {
-    let found = rows_in_use(quiet).find(|slot| {
+    // Not a `find`, whose large closure would need a stack in memory.
+    for slot in rows_in_use(quiet) {
         let row = slot.row();
-        let is_process = row.home().is(*slot) && !row.state().is(ProcessState::Free);
-        is_process && (row.group().is(group) || row.pid().is(group))
-    });
-    found.map(|slot| slot.row().session().get())
+        let is_process = row.home().is(slot) && !row.state().is(ProcessState::Free);
+        if is_process && (row.group().is(group) || row.pid().is(group)) {
+            return Some(row.session().get());
+        }
+    }
+    None
 }
 /// `TIOCSCTTY`.
 #[inline(always)]

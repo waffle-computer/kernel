@@ -159,7 +159,8 @@ fn restart(line: Edit) {
 /// A program has stopped the output with `tcflow`. No key starts it again, only that program.
 #[inline(always)]
 fn is_held(terminal: &Terminal) -> bool {
-    matches!(terminal.line().flow().get(), Flow::Held | Flow::HeldMuted)
+    let flow = terminal.line().flow();
+    flow.is(Flow::Held) || flow.is(Flow::HeldMuted)
 }
 /// To wait for room in stopped output would keep the key that starts it again from being read. So its echo is left out.
 #[inline(always)]
@@ -586,7 +587,7 @@ fn is_added_raw(line: Edit, byte: u8, typed: u8) -> bool {
 // Settings
 
 /// New settings, as the words of `struct termios`.
-#[inline(always)]
+#[inline(never)]
 pub fn set(locked: Locked, terminal: &'static Terminal, from: &Bytes) {
     let (settings, line) = (terminal.settings(), terminal.line());
     let was_line_mode = is_line_mode(settings);
@@ -616,7 +617,7 @@ pub fn set(locked: Locked, terminal: &'static Terminal, from: &Bytes) {
     editing.end(shown_end(terminal));
 }
 /// Stops or starts the output for a program, or sends the key for that to the other side.
-#[inline(always)]
+#[inline(never)]
 pub fn change_flow(locked: Locked, terminal: &'static Terminal, call: FlowCall) {
     let editing = Editing::begin(locked, terminal);
     let edit = editing.line();
@@ -656,7 +657,7 @@ fn send_key(line: Edit, which: i32) {
 }
 /// Throws away what nobody has read, or what nobody has seen. Keys that were typed before have their effect first, because one of
 /// them may be a Ctrl-C. Those that no rule has seen by then stay.
-#[inline(always)]
+#[inline(never)]
 pub fn flush(locked: Locked, terminal: &'static Terminal, what: Flush) {
     if what != Flush::Output {
         is_through(locked, terminal);

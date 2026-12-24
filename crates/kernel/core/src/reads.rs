@@ -28,26 +28,34 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    let step = Step(how);
+    let file = match opened(me, fd, step) {
+        Ok(file) => file,
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+    };
+    // Not a `match`, for the same reason as in `write`.
+    let kind = file.row().kind().get();
+    if kind == Some(FileKind::Regular) || kind == Some(FileKind::Device) {
+        return read_stored(&mut outside, me, file, fd, bytes, step).into();
+    }
+    if kind == Some(FileKind::Timer) {
+        return timers::read(&mut outside, me, fd, bytes, step).into();
+    }
+    if kind == Some(FileKind::Tty) || kind == Some(FileKind::Master) {
+        return terminals::read(caller, fd, bytes, step);
+    }
+    pipes::read(&mut outside, me, fd, bytes, step).into()
 }
 #[inline(always)]
-fn read_to_stage(
+fn read_stored(
     outside: &mut Outside,
     me: Caller,
+    file: FileId,
     fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let file = opened(me, fd, step)?;
     let row = file.row();
-    match row.kind().get() {
-        Some(FileKind::Regular | FileKind::Device) => {}
-        Some(FileKind::Timer) => return timers::read(outside, me, fd, bytes, step),
-        Some(FileKind::Tty | FileKind::Master) => {
-            return terminals::read(outside, me, fd, bytes, step);
-        }
-        _ => return pipes::read(outside, me, fd, bytes, step),
-    }
     // Whoever watches files wants to hear of reads.
     let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
     if !is_usual {
