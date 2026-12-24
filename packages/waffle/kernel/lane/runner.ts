@@ -63,6 +63,8 @@ function takeAway(owner: object, names: readonly string[]): void {
 interface Ready {
   readonly adapter: Adapter
   readonly imports: WebAssembly.Imports
+  /** The kernel's own, also when the program gets another one from its adapter. */
+  readonly exit: (status: number) => never
 }
 /** What the program needs before its first instruction. Nothing when it can't run or is gone, and the kernel's end knows that. */
 async function prepare(
@@ -73,11 +75,12 @@ async function prepare(
   try {
     const adapter = (await makerAt(url))(guest, caller)
     const wanted = WebAssembly.Module.imports(module) as readonly GuestImport[]
-    const imports = caller.imports(wanted.concat(ALWAYS), argv, environ)
-    const all = joined(imports, adapter.imports)
+    const own = caller.imports(wanted.concat(ALWAYS), argv, environ)
+    const exit = own.wasi_snapshot_preview1!.proc_exit as Ready["exit"]
+    const imports = joined(own, adapter.imports)
     closeRealm()
     caller.begins()
-    return { adapter, imports: all }
+    return { adapter, imports, exit }
   } catch (error) {
     if (error !== LEAVE) leave(() => caller.refuse(String(error)))
     return undefined
@@ -86,7 +89,7 @@ async function prepare(
 async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<void> {
   const ready = await prepare(caller, guest, start)
   if (!ready) return
-  const { adapter, imports } = ready
+  const { adapter, imports, exit } = ready
   const { name, module, outside } = start
   try {
     const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
@@ -106,7 +109,7 @@ async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<vo
     caller.dispatch = adapter.dispatch ?? __waffle_signal_dispatch
     adapter.start?.(instance.exports)
     _start()
-    caller.end(0, (await adapter.after?.(instance)) ?? 0)
+    exit((await adapter.after?.(instance)) ?? 0)
   } catch (error) {
     if (error === LEAVE) return
     report(`${name}: ${String(error)}`)

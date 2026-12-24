@@ -9,6 +9,7 @@ const TOOL = "/usr/bin/tool"
 /** Whatever starts with the adapter of `marking` ends with this status, and `tool` ends with 0 by itself. */
 const MARK = 42
 const MARKING = `export default () => ({ imports: {}, after: async () => ${MARK} })`
+const OWN_EXIT = `export default () => ({ imports: { wasi_snapshot_preview1: { proc_exit() {} } }, after: async () => ${MARK} })`
 /** As a program that nothing can run. */
 const REFUSED = "start-failed 8"
 /** As one that isn't there. */
@@ -164,6 +165,14 @@ const swapCases: readonly PageCase[] = [
   },
 ]
 const endCases: readonly PageCase[] = [
+  {
+    name: "a program ends although its adapter has an exit of its own that does nothing",
+    right: `exited ${MARK}`,
+    async got(place) {
+      mark(place, TOOL, moduleOf(OWN_EXIT))
+      return endOf(place, TOOL)
+    },
+  },
   {
     name: "a program that runs goes on when it and its adapter are taken back",
     right: ["late words\n", 0, MISSING],

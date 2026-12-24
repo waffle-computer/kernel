@@ -3,11 +3,10 @@
  * Workers that they run in. A page loads this file with the first of them.
  */
 import type { NumberedAdapter, PageAdapter } from "../lane/adapters.ts"
-import { LANES } from "../lane/number.ts"
 import type { RefusedStart, RunnerInit, RunnerNews, ToLaneWorker } from "../lane/messages.ts"
 import { Runners } from "../lane/runners.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
-import type { BellOf, Kernel } from "../core.ts"
+import { type BellOf, type Kernel, LANES } from "../core.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 
