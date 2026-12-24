@@ -266,7 +266,7 @@
           "tests/kernel/runner/{part,fork-copies}.ts",
           "tests/kernel/hosts/{core,new}-page.ts",
           // The core's tests that somebody starts by hand: with other sizes than in the suites, and in V8.
-          "tests/kernel/core/{borders-node,hard-tests}.ts",
+          "tests/kernel/core/{borders-node,hard-tests,listed,readers,thrown,two-builds}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
