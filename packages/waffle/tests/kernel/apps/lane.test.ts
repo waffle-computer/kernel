@@ -17,9 +17,11 @@ import { bootWith } from "../check.ts"
 import {
   appCount,
   Errno,
+  Files,
   exited,
   Job,
   type Kernel,
+  type KernelLayout,
   NONE,
   P,
   ROOT_INO,
@@ -27,11 +29,16 @@ import {
 } from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
+import { ending, OTHER } from "./one-file/programs.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
 import { pageOn } from "./page.ts"
 
 const HANG_MS = 20_000
 const CANNOT_START = 126
+/** How the played program ends. */
+const SEVEN = 7
+/** Somebody else who has the same files. */
+const OTHER_WORKER = 3
 /** Long enough for a start that should not happen to happen. */
 const SETTLE_MS = 40
 const LANE = "/usr/bin/lane"
@@ -55,10 +62,13 @@ await Bun.write(`${folder}/lane.wasm`, NOTHING)
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
+/** A program without an adapter, which ends with `OTHER`. */
+const PLAIN = "/usr/bin/plain"
 const ADAPTER: NumberedAdapter = { number: 1, url: "/adapter.js" }
 
 /** What the page does when it is asked for a Worker. */
 interface Plan {
+  readonly Files?: typeof Files
   /** Those that it has told of by then. */
   readonly adapters?: readonly NumberedAdapter[]
   readonly isSlow?: boolean
@@ -80,7 +90,7 @@ const NEVER: Plan = { wanted: () => {} }
 
 /** `early` is a program that this Worker is given before it exists, and `between` is done meanwhile. */
 async function open(
-  { adapters = [ADAPTER], isSlow, wanted }: Plan,
+  { adapters = [ADAPTER], isSlow, wanted, Files: OwnFiles }: Plan,
   early?: string,
   between?: (host: SuspendHost) => void,
 ) {
@@ -99,8 +109,10 @@ async function open(
     lanes: ["lane"],
     image,
     diagnostic: () => {},
+    Files: OwnFiles,
   })
   host.files.putNow("/goes-on", GOES_ON, 0o755)
+  host.files.putNow(PLAIN, ending(OTHER), 0o755)
   const broken = Promise.withResolvers<never>()
   const up = Promise.withResolvers<void>()
   const refused: RefusedStart[] = []
@@ -157,12 +169,12 @@ test(
       wanted: played((caller, given) => {
         seen.push(given)
         caller.begins()
-        caller.end(0, 7)
+        caller.end(0, SEVEN)
       }),
     })
     host.files.symlink(LANE, ROOT_INO, "/link")
     const pid = start("/link")
-    expect(await ended()).toEqual([pid, exited(7)])
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
     expect(seen.map(({ name, adapter }) => [name, adapter])).toEqual([["/link", ADAPTER.url]])
     expect(refused).toEqual([])
   },
@@ -233,6 +245,46 @@ test(
     send({ adapter: ADAPTER })
     expect(await ended()).toEqual([pid, exited(0)])
     expect(seen).toEqual([ADAPTER.url])
+  },
+  HANG_MS,
+)
+/** Before the first start opens its file, which it has only looked at by its name, the two programs change places. */
+class SwappingFiles extends Files {
+  private isSwapped = false
+  override open(...given: Parameters<Files["open"]>): number {
+    if (!this.isSwapped && [LANE, PLAIN].includes(given[1])) this.swap()
+    return super.open(...given)
+  }
+  private swap(): void {
+    this.isSwapped = true
+    const { memory, at } = this
+    const other = new Files(memory, at as KernelLayout, OTHER_WORKER)
+    const moves = [
+      [LANE, "/aside"],
+      [PLAIN, LANE],
+      ["/aside", PLAIN],
+    ] as const
+    for (const [from, to] of moves) expect(other.rename(ROOT_INO, from, ROOT_INO, to)).toBe(0)
+  }
+}
+test.each([
+  ["gets one", PLAIN, SEVEN, [PLAIN]],
+  ["loses it", LANE, OTHER, []],
+])(
+  "a name that %s between the look at it and the start stands for what is opened",
+  async (_, path, status, adapted) => {
+    const seen: string[] = []
+    const { start, ended } = await open({
+      Files: SwappingFiles,
+      wanted: played((caller, { name }) => {
+        seen.push(name)
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+    })
+    const pid = start(path)
+    expect(await ended()).toEqual([pid, exited(status)])
+    expect(seen).toEqual(adapted)
   },
   HANG_MS,
 )
