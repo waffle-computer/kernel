@@ -80,15 +80,19 @@ const I32_LT_S = 0x48
 export const NO_THREAD = 1
 const spawnOrExit = (argument: number): number[] =>
   spawn(argument).concat(constant(0), [I32_LT_S, Op.IF, VOID], exit(constant(NO_THREAD)), Op.END)
-/** Three threads are given 1, 2 and 3. The status is the sum of those, and ten for every start function that has run. */
-export const joins = threaded({
-  first: add(SUM, constant(10)),
-  main: Array.from({ length: THREADS }, (_, i) => spawnOrExit(i + 1))
-    .flat()
-    .concat(waitUntil(DONE, THREADS, 0), exit(read(SUM))),
-  thread: add(SUM, given).concat(isDone),
-})
-export const JOINED = 1 + 2 + 3 + 10 * (1 + THREADS)
+/** The threads are given 1, 2 and so on. The status is the sum of those, and ten for every start function that has run. */
+export const joining = (threads: number): Uint8Array<ArrayBuffer> =>
+  threaded({
+    first: add(SUM, constant(10)),
+    main: Array.from({ length: threads }, (_, i) => spawnOrExit(i + 1))
+      .flat()
+      .concat(waitUntil(DONE, threads, 0), exit(read(SUM))),
+    thread: add(SUM, given).concat(isDone),
+  })
+export const joinedBy = (threads: number): number =>
+  (threads * (threads + 1)) / 2 + 10 * (1 + threads)
+export const joins = joining(THREADS)
+export const JOINED = joinedBy(THREADS)
 /** Ends while its second thread computes. */
 export const leaves = (
   status: number,

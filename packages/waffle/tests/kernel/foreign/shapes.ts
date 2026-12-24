@@ -25,7 +25,7 @@ import {
   type Shape,
   wide,
 } from "../worker/module.ts"
-import { JOINED, joins, threaded } from "../worker/threaded.ts"
+import { JOINED, joinedBy, joining, joins, threaded } from "../worker/threaded.ts"
 import { type Attempt, Ends, FOLDER, PLAYGROUND, together } from "./attempt.ts"
 import { ALL_CALLS, fileOf } from "./calls.ts"
 import {
@@ -350,10 +350,13 @@ const SINGLE: readonly Attempt[] = [
   },
   {
     name: `${MANY} programs with threads at once, and one after those`,
-    programs: { joins },
-    // Some may be refused, since there are only so many shared memories. The last one has all of them for itself.
-    script: `${many(MANY, `${FOLDER}/joins 2>/dev/null &`)} wait; ${JOINS}`,
-    ends: [`${JOINED}`],
+    /*
+     * With one thread each there is a place for all of them in the table of processes. When that is full, the shell can't fork
+     * and gives up. Shared memories there are fewer, so some may be refused. The last one has all of them for itself.
+     */
+    programs: { a: joining(1) },
+    script: `${many(MANY, `${FOLDER}/a 2>/dev/null &`)} wait; ${FOLDER}/a; echo $?`,
+    ends: [`${joinedBy(1)}`],
   },
 ]
 export const SHAPES: readonly Attempt[] = SINGLE.concat(
