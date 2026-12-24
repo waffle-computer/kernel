@@ -29,7 +29,7 @@ const NEEDS_DISK: readonly string[] = [
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
 ]
-/** The cases bring these themselves. */
+/** The cases bring these themselves, as somebody has compiled them. */
 const APART = ["plain", "forker"]
 /** Helpers that no app gets. */
 const TEST_CODE = /^(tests|testing|\.\.\/\.\.\/lab)\//
@@ -170,13 +170,15 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   guests: async () =>
-    guestsApart(...APART).concat(
-      kernelGuests("clock"),
-      ["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) =>
-        guestOf(join(API, file)),
+    guestsApart(...APART)
+      .map((guest) => ({ ...guest, isUnprepared: true }))
+      .concat(
+        kernelGuests("clock"),
+        ["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) =>
+          guestOf(join(API, file)),
+        ),
+        (await olderPrograms()).map(({ guest }) => guest),
       ),
-      (await olderPrograms()).map(({ guest }) => guest),
-    ),
   build,
   run: hostCalls,
 }

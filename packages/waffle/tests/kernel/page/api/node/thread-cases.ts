@@ -22,9 +22,12 @@ interface Scene {
   /** Settled when it has heard so many things. */
   hears(count: number): Promise<void>
 }
+/** The address of a module with this code. Bun would take what follows a dot for the ending of a file's name. */
+const moduleOf = (code: string): string =>
+  `data:text/javascript,${encodeURIComponent(code).replaceAll(".", "%2E")}`
 /** `code` is the module of the Worker. It may use only what a browser's Worker has. */
 const threadOf = (code: string, { ask }: LockTable): HostWorker =>
-  new HostWorker(`data:text/javascript,${encodeURIComponent(code)}`, ask)
+  new HostWorker(moduleOf(code), ask)
 function sceneOf(code: string): Scene {
   const table = new LockTable()
   const worker = threadOf(code, table)

@@ -73,3 +73,10 @@ const isMore = (now: Counts, before: Counts): boolean =>
 export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
 export const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
+/** Whether something comes within this time. No timer is left behind. */
+export function comes(what: Promise<unknown>, withinMs: number): Promise<boolean> {
+  const answer = Promise.withResolvers<boolean>()
+  const timer = setTimeout(answer.resolve, withinMs, false)
+  void what.then(() => answer.resolve(true))
+  return answer.promise.finally(() => clearTimeout(timer))
+}

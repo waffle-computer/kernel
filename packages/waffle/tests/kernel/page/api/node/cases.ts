@@ -55,8 +55,8 @@ async function growth(): Promise<number> {
   const file = new Uint8Array(FILE_BYTES).fill(1)
   for (let i = 0; i < RUNTIMES; i++) {
     const { runtime } = new Place()
-    await runtime.filesystem.writeFile("/tmp/file", file)
-    await runtime.run(DASH, ["-c", "cat /tmp/file | wc -c"], { env: ENV })
+    await runtime.filesystem.writeFile("/work/file", file)
+    await runtime.run(DASH, ["-c", "cat /work/file | wc -c"], { env: ENV })
     await runtime.dispose()
     used.push(process.memoryUsage.rss() / MIB)
   }
@@ -86,12 +86,12 @@ export async function second(): Promise<unknown> {
 export const hostCases: readonly PageCase[] = [
   {
     name: "a program comes from a file of this computer",
-    right: ["ran\n", 0],
+    right: ["plain ran\n", 0],
     async got(place) {
       const wasm = pathToFileURL(outside.plain!)
       const { runtime } = place
       await installPrograms(runtime, [{ name: "tool", programs: [{ path: TOOL, wasm }] }])
-      return runs(place, TOOL, "ran")
+      return runs(place, TOOL)
     },
   },
   {
@@ -111,12 +111,12 @@ export const hostCases: readonly PageCase[] = [
   },
   {
     name: "a large program is prepared in a thread of its own",
-    right: ["ran\n", 0],
+    right: ["plain ran\n", 0],
     async got(place) {
       const source = async (): Promise<Uint8Array> => enlarged(await readFile(outside.plain!))
       const { runtime } = place
       await installPrograms(runtime, [{ name: "tool", programs: [{ path: TOOL, source }] }])
-      return runs(place, TOOL, "ran")
+      return runs(place, TOOL)
     },
   },
   {

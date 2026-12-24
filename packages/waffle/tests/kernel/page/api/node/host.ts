@@ -37,6 +37,14 @@ const bytesOf = async (id: string): Promise<Uint8Array> =>
   new Uint8Array(await readFile(setup.files[id]!))
 Place.start = startWithPrograms(() => loadImage(setup.rows, bytesOf))
 Object.assign(outside, setup.files)
+// The cases ask as a page does whether somebody has left a rejection alone. Node asks its process.
+if (!("addEventListener" in globalThis))
+  Object.assign(globalThis, {
+    addEventListener: (_: string, listener: () => void) =>
+      process.on("unhandledRejection", listener),
+    removeEventListener: (_: string, listener: () => void) =>
+      process.off("unhandledRejection", listener),
+  })
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
@@ -56,6 +64,8 @@ const LOOKS = 100
 const LOOK_MS = 10
 let place: Place | undefined
 
+// Node opens these when a thread starts, or when somebody first asks for them. They are nothing of a runtime.
+void [process.stdout, process.stderr]
 /** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
 const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
 async function leftSince(before: string): Promise<string | undefined> {
