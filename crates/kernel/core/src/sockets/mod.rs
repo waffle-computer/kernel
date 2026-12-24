@@ -70,9 +70,13 @@ fn with_socket<T>(
 ) -> Result<T, Refusal> {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let (_, socket) = socket_of(me, fd, AT_ONCE)?;
-        work(locked, me, socket)
+        work(locked, me, behind(caller, fd).unpack()?)
     })
+}
+/// Not inlined, because many calls have it.
+#[inline(never)]
+fn behind(caller: u32, fd: i32) -> Packed<Result<SocketId, Refusal>> {
+    Packed::new(socket_of(Caller::of(caller), fd, AT_ONCE).map(|(_, socket)| socket))
 }
 /// An error of the connection is told once. That stays so, although the call fails with it.
 #[inline(always)]
@@ -85,6 +89,28 @@ pub fn told(me: Locked, socket: &Socket, error: Errno) -> Errno {
 /// ends a call with a limit.
 #[inline(always)]
 pub fn wait(
+    me: Locked,
+    caller: Caller,
+    file: FileId,
+    step: Step,
+    list: &WaitList,
+    limit: &Word<u32>,
+) -> Stop {
+    wait_for(me, caller.number(), file, step, list, limit).unpack()
+}
+#[inline(never)]
+fn wait_for(
+    me: Locked,
+    caller: u32,
+    file: FileId,
+    step: Step,
+    list: &WaitList,
+    limit: &Word<u32>,
+) -> Packed<Stop> {
+    Packed::new(wait_now(me, Caller::of(caller), file, step, list, limit))
+}
+#[inline(always)]
+fn wait_now(
     me: Locked,
     caller: Caller,
     file: FileId,
