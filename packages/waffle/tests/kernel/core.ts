@@ -40,6 +40,7 @@ export {
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
   ONE_TURN,
+  PAGE_WAITS,
   PageField,
   type Sizes as StoreSizes,
   fileAt,
