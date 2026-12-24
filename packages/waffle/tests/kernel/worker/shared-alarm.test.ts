@@ -148,17 +148,31 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
   }
 })
 
-test("one that still waits for a Worker doesn't get it while another one runs", () => {
-  const all = scene()
-  const { first, second, third, page } = all
-  for (const { kernel } of [second, third]) kernel.setIdle(false)
+/** A new thread, which one Worker takes or which waits for one. */
+function spawn({ first, second, page }: Scene, state: ProcState): number {
+  second.kernel.setIdle(state === ProcState.Running)
   expect(first.kernel.spawnThread(first.slot, PROGRAM, 0)).toBeGreaterThan(0)
+  const slot = first.kernel.nextThread(first.slot)
+  expect(page.proc(slot, P.State)).toBe(state)
+  return slot
+}
+test("one that still waits for a Worker doesn't get it while another one runs", () => {
+  const { Ready, Running } = ProcState
   // The newest thread comes first in the list.
-  const newest = first.kernel.nextThread(first.slot)
-  expect(page.proc(newest, P.State)).toBe(ProcState.Ready)
-  set(first, LONG_MS)
-  first.kernel.end(first.slot, THREAD_OVER)
-  expect(keepers(all)).toHaveLength(1)
+  for (const states of [
+    [Ready, Running],
+    [Running, Ready],
+  ]) {
+    const all = scene()
+    const { first, second, third, page, slot } = all
+    third.kernel.setIdle(false)
+    const threads = states.map((state) => spawn(all, state))
+    for (const thread of [second, third]) thread.kernel.end(thread.slot, THREAD_OVER)
+    expect(threads.map((thread) => page.proc(thread, P.State))).toEqual(states)
+    set(first, LONG_MS)
+    first.kernel.end(first.slot, THREAD_OVER)
+    expect(page.proc(slot, P.AlarmBy) - 1).toBe(threads[states.indexOf(Running)]!)
+  }
 })
 
 test("it goes on with the next program, whoever has set it, calls exec and leaves last", () => {
