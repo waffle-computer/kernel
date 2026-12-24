@@ -493,7 +493,15 @@ jobs:
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - "packages/waffle/tooling/test-stall/**"
-              - "tools/program-release.ts"
+              # Both switch on the checks of the kernel's lock.
+              - "{bunfig.toml,packages/waffle/bunfig.toml}"
+              - "packages/waffle/package.json"
+              # What the tests' runner and the tools for its programs are made of.
+              - "packages/waffle/browser/net/**"
+              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
+              - "packages/waffle/testing/**"
+              - "packages/waffle/tests/programs/case.ts"
+              - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
         env:
