@@ -10,9 +10,12 @@ import {
   Job,
   type MaskChange,
   NONE,
+  PAGE,
+  PAGE_WORDS,
   PageField,
   PageState,
   STAT_BYTES,
+  STEP_LOOKS,
   type Task,
   Volumes,
 } from "../core.ts"
@@ -64,6 +67,12 @@ export function open(p: Program, path: string, how: How = {}): Answer {
   return p.call("path_open_mode", dir, follow, path, flags, rights, 0, fdflags, mode)
 }
 export const CREATE = { flags: Open.CREAT, rights: READ_WRITE } as const
+/** A new file with a few bytes in many places. One step of a cut looks at fewer places than there are, also when one page stays. */
+export function fillFarApart(p: Program, path: string): void {
+  open(p, path, CREATE)
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS + 1; i++) p.writeAt(0, i * PAGE_WORDS * PAGE, 1)
+  close(p, 0)
+}
 export const stat = (p: Program, path: string, follow: number = FOLLOW): Answer =>
   p.call("path_filestat_ext", CWD, follow, path, STAT_BYTES)
 export const unlink = (p: Program, path: string): Answer => p.call("path_unlink_file", CWD, path)

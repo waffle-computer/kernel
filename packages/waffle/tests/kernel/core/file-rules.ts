@@ -485,6 +485,25 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
+  "a long read of a file that somebody cuts leaves the position to whoever has moved it"(f) {
+    const [STEP, THEIRS] = [AREA.STAGE_BYTES, 7]
+    const { h, reader, child, fd } = longFile()
+    const page = new ColdFile(h, "/open/long", 2)
+    reader.onPark = () => {
+      page.answer()
+      const { calls } = h.world
+      const cut = calls.letGo(child.by!, calls.truncate(child.by!, fd, STEP))
+      f.equal("the child cuts the file", cut, 0)
+      f.equal("and moves the position", child.seekTo(fd, THEIRS), 0)
+    }
+    reader.list([BUFFER, 3 * STEP])
+    f.equal("read", reader.read(fd), 0)
+    f.equal("its count", reader.moved, STEP)
+    child.list([BUFFER, 3 * STEP])
+    f.equal("the next read", child.read(fd), 0)
+    f.equal("begins where the child wanted", child.moved, STEP - THEIRS)
+    f.isWhole(h)
+  },
   // `access` said yes to everything but running a file.
   "access asks the mode of a file, as an open does"(f) {
     const h = new Hand(false)

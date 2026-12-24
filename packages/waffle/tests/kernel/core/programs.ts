@@ -299,8 +299,8 @@ export const setTimes = (h: Hand, path: string): number =>
   made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES)
 export const setTimesOpen = (h: Hand, fd: number): number =>
   made(h, WASI, "fd_filestat_set_times", fd, ...TIMES)
-export const seek = (h: Hand, fd: number, offset: number): number =>
-  made(h, WASI, "fd_seek", fd, BigInt(offset), Whence.SET, OUT)
+export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
+  made(h, WASI, "fd_seek", fd, BigInt(offset), whence, OUT)
 export const resize = (h: Hand, fd: number, size: number): number =>
   made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
 export const truncate = (h: Hand, path: string, size: number): number =>

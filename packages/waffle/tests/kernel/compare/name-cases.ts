@@ -7,6 +7,7 @@ import {
   close,
   CREATE,
   CWD,
+  fillFarApart,
   freezePages,
   GROUP,
   MEMORY,
@@ -33,6 +34,7 @@ const rename = (p: Program, from: string, to: string): Answer =>
 const winding = (directory: string, name: string): string => `${directory}${"./".repeat(70)}${name}`
 const [LONGEST, TOO_LONG] = ["n".repeat(255), "n".repeat(256)] as const
 const LONGEST_PATH = 4095
+const FAR = 0xffff_fff0
 
 /** The caller has a directory open that nobody names any more. */
 function workInRemoved(p: Program): void {
@@ -109,6 +111,9 @@ export const NAME_CASES: Cases = {
   "make a link with a text that is too long": {
     notInRust: true,
     call: (p) => symlink(p, "t".repeat(LONGEST_PATH + 1), "/open/link"),
+  },
+  "make a link with a text outside the memory": {
+    call: (p) => p.call("path_symlink", { at: FAR, length: 100 }, CWD, "/open/link"),
   },
   "make a link without a text": { call: (p) => symlink(p, "", "/open/link") },
   "make a link where a file is": { call: (p) => symlink(p, "b", "/open/a") },
@@ -252,6 +257,10 @@ export const NAME_CASES: Cases = {
       close(p, 0)
     },
     call: (p) => unlink(p, "/open/a"),
+  },
+  "remove a file in several steps": {
+    prepare: (p) => fillFarApart(p, "/open/file"),
+    call: (p) => unlink(p, "/open/file"),
   },
   "remove a file in memory": { prepare: fileInMemory, call: (p) => unlink(p, `${MEMORY}/file`) },
   "remove a directory as if it were a file": { call: (p) => unlink(p, "/open/d") },

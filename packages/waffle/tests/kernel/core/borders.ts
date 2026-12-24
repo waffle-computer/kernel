@@ -8,7 +8,13 @@ import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { InodeField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  InodeField,
+  LoadState,
+  PAGE,
+  PAGE_WORDS,
+  STEP_LOOKS,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import {
   Epoll,
@@ -241,6 +247,24 @@ function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
   f.isWhole(h)
 }
 
+/** Another thread gives the descriptor 0 the file behind 1 when the call has made its first step. */
+function swappedAfterOneStep(
+  f: Findings,
+  h: Hand,
+  call: () => number | undefined,
+): number | undefined {
+  const { files } = h.world
+  let locks = 0
+  const swap = (): void => {
+    files.meanwhile = ++locks < 2 ? swap : undefined
+    if (locks === 2) h.other.dup(h.task, 1, 0, true, false)
+  }
+  files.meanwhile = swap
+  const answer = call()
+  files.meanwhile = undefined
+  f.equal("the descriptor changed", locks, 2)
+  return answer
+}
 const cases: Readonly<Record<string, Case>> = {
   "a length of 2 GiB and more"(f) {
     const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
@@ -818,29 +842,52 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
   "another thread puts a file in the place of the one that a read of several steps is at"(f) {
-    const h = new Hand(false)
-    const { files } = h.world
-    const program = new Program(h)
     const size = 20_000
-    program.list([BUFFER, size])
-    for (const [fd, byte] of [OWN, FOREIGN].entries()) {
-      f.equal("open", h.open(`/open/${byte}`, { flags: Open.CREAT, write: true }), fd)
-      program.fill(byte, size)
-      f.equal("write", program.write(fd), 0)
-      f.equal("seek", program.seekTo(fd, 0), 0)
+    const reads = [
+      (program: Program) => program.read(0),
+      (program: Program) => program.readAt(0, 0),
+    ]
+    for (const read of reads) {
+      const h = new Hand(false)
+      const program = new Program(h)
+      program.list([BUFFER, size])
+      for (const [fd, byte] of [OWN, FOREIGN].entries()) {
+        f.equal("open", h.open(`/open/${byte}`, { flags: Open.CREAT, write: true }), fd)
+        program.fill(byte, size)
+        f.equal("write", program.write(fd), 0)
+        f.equal("seek", program.seekTo(fd, 0), 0)
+      }
+      thread(h, h.task, true)
+      f.equal(
+        "read",
+        swappedAfterOneStep(f, h, () => read(program)),
+        0,
+      )
+      const came = program.bytes.subarray(BUFFER, BUFFER + program.moved!)
+      f.equal("bytes of the first file", count(came, OWN), size)
+      f.isWhole(h)
     }
+  },
+  "another thread puts a file in the place of the one that is cut in several steps"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    for (const [fd, path] of ["/open/own", "/open/foreign"].entries()) {
+      f.equal("open", h.open(path, { flags: Open.CREAT, write: true }), fd)
+      program.list([BUFFER, 1])
+      for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
+        program.seekTo(fd, at * PAGE)
+        f.equal("write", program.write(fd), 0)
+      }
+    }
+    const size = h.look("/open/foreign").size
     thread(h, h.task, true)
-    let locks = 0
-    const swap = (): void => {
-      files.meanwhile = ++locks < 2 ? swap : undefined
-      if (locks === 2) h.other.dup(h.task, 1, 0, true, false)
-    }
-    files.meanwhile = swap
-    f.equal("read", program.read(0), 0)
-    files.meanwhile = undefined
-    f.equal("the descriptor changed", locks, 2)
-    const came = program.bytes.subarray(BUFFER, BUFFER + program.moved!)
-    f.equal("bytes of the first file", count(came, OWN), size)
+    f.equal(
+      "cut",
+      swappedAfterOneStep(f, h, () => program.resize(0, 1)),
+      0,
+    )
+    f.equal("the size of the first file", h.look("/open/own").size, 1)
+    f.equal("the size of the other one", h.look("/open/foreign").size, size)
     f.isWhole(h)
   },
   "stat sees what somebody else has changed in a file"(f) {
@@ -1152,6 +1199,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "a handler runs while a part of a write is out",
   "a list of pieces goes into a file as one change",
   "a write wakes every epoll for everything that it watches",
+  "a child reads on in the same open file while a long read waits for the disk",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
@@ -1163,6 +1211,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
   "another thread puts a file in the place of the one that a read of several steps is at",
+  "another thread puts a file in the place of the one that is cut in several steps",
   "somebody changes a file for as long as stat looks without the lock",
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
@@ -1176,6 +1225,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a call that had to wait for the lock has its turn before that counts",
   "another thread changes the descriptor between two steps",
   "another thread puts a file in the place of the one that a read of several steps is at",
+  "another thread puts a file in the place of the one that is cut in several steps",
 ])
 
 stopClock()

@@ -9,7 +9,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { F, Head, P, Task } from "../core.ts"
 import { copyOf, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
-import { bytesOf, read, write } from "./programs.ts"
+import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
@@ -182,9 +182,57 @@ function readWhileWritten(bad: string[]): string {
   return `read while somebody writes: ${seen.length} times`
 }
 
+/** All that is told of a file was true at one moment. */
+function lookWhileChanged(bad: string[]): string {
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.chmod(PATH, 0o666)
+  // The cut changes the size and the time.
+  setTimes(h, PATH)
+  h.open(PATH)
+  const look = (): string => {
+    const errno = fstat(h, OWN)
+    return errno === 0 ? toldOf(h) : `errno ${errno}`
+  }
+  const old = look()
+  const change = (other: Hand): void => {
+    if (truncate(other, PATH, SHORT) !== 0) throw new Error("it stays as long")
+  }
+  const live = tablesOf(h.world)
+  const before = copyOf(live)
+  change(h)
+  const changed = look()
+  restore(live, before)
+  return atEachStep("fstat while somebody cuts the file", h, OWN, change, (step) => {
+    const told = look()
+    if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
+  })
+}
+/** Two processes move one position, and no move is lost. */
+function seekTogether(bad: string[]): string {
+  const [MINE, THEIR] = [5, 7] as const
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.open(PATH)
+  const slot = h.world.kernel.fork(h.task.slot)
+  const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
+  let moves = 0
+  const move = (other: Hand): void => {
+    moves += THEIR
+    other.world.calls.seek(child, OWN, THEIR, Whence.CUR)
+  }
+  return atEachStep("seek while another process does", h, OWN, move, (step) => {
+    const errno = seek(h, OWN, MINE, Whence.CUR)
+    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    if (errno !== 0 || at !== MINE + moves)
+      bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
+    moves = 0
+  })
+}
+
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileWritten(bad))
+  said.push(readWhileWritten(bad), lookWhileChanged(bad), seekTogether(bad))
   return { text: said.join("\n"), bad }
 }

@@ -2,9 +2,11 @@
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import {
   Change,
+  FileType,
   FOLLOW,
   Head,
   InodeField,
+  ON_DISK,
   PAGE,
   ROOT_INO,
   STAT_BYTES,
@@ -17,6 +19,7 @@ import {
   CREATE,
   CWD,
   dup2,
+  fillFarApart,
   freezePages,
   GROUP,
   MEMORY,
@@ -42,6 +45,9 @@ const INO = 8
 const [MUCH, LITTLE] = [30_000, 300] as const
 
 const fstat = (p: Program, fd: number): Answer => p.call("fd_filestat_ext", fd, STAT_BYTES)
+/** A pipe has another number in Rust, see `file-rules.ts`. */
+const forgetNumber = (p: Program): void =>
+  void p.bytes.fill(0, p.out + INO, p.out + INO + BigInt64Array.BYTES_PER_ELEMENT)
 const chmod = (p: Program, path: string, mode: number, flags: number = FOLLOW): Answer =>
   p.call("path_filestat_set_mode", CWD, path, flags, mode)
 const fchmod = (p: Program, fd: number, mode: number): Answer =>
@@ -74,10 +80,19 @@ function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   open(p, "/open/file", { ...CREATE, ...how })
   p.write(0, bytes)
 }
+/** Of an entry in a list, without its name. */
+const ENTRY = 24
+/** An empty directory gets directories whose names have so many bytes, each of them another one. */
+const nameOf = (bytes: number): string =>
+  `/open/e/${"abcdefghijklmnopqrstuvwxyz0123456789".repeat(2).slice(0, bytes)}`
+function nameLengths(p: Program, lengths: readonly number[]): void {
+  for (const bytes of lengths) p.call("path_create_directory", CWD, nameOf(bytes))
+  open(p, "/open/e", { flags: Open.DIRECTORY })
+}
 /** With so many names that they don't come in one piece. */
 function fullDirectory(p: Program): void {
-  for (let i = 0; i < 60; i++) {
-    const name = i % 3 === 0 ? `${LONG}${LONG}${i}` : `name-${i}`
+  for (let i = 0; i < 120; i++) {
+    const name = i % 3 === 0 ? `${LONG}${LONG}${LONG}${i}` : `name-${i}`
     p.call("path_create_directory", CWD, `/open/e/${name}`)
   }
   open(p, "/open/e", { flags: Open.DIRECTORY })
@@ -130,6 +145,18 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => fstat(p, 0),
   },
+  // What the call before has told must not shine through.
+  "look at an open pipe after a file": {
+    prepare: (p) => {
+      open(p, "/home/u/file")
+      pipe(p)
+    },
+    call: (p) => {
+      const errnos = [fstat(p, 0), fstat(p, 1)]
+      forgetNumber(p)
+      return errnos
+    },
+  },
   "look at an open directory": { prepare: (p) => open(p, "/home/u"), call: (p) => fstat(p, 0) },
   "look at an open device": { prepare: (p) => open(p, "/dev/null"), call: (p) => fstat(p, 0) },
   "look at an open link": {
@@ -148,10 +175,9 @@ export const ATTRIBUTE_CASES: Cases = {
       pipe(p)
       p.write(1, 700)
     },
-    // Its number is another one in Rust, see `file-rules.ts`.
     call: (p) => {
       const errno = fstat(p, 0)
-      p.bytes.fill(0, p.out + INO, p.out + INO + BigInt64Array.BYTES_PER_ELEMENT)
+      forgetNumber(p)
       return errno
     },
   },
@@ -404,6 +430,17 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => resize(p, 3 * PAGE + 1),
   },
+  "cut a file in several steps": {
+    prepare: (p) => {
+      fillFarApart(p, "/open/file")
+      open(p, "/open/file", { rights: READ_WRITE })
+    },
+    call: (p) => resize(p, 1),
+  },
+  "cut a file by its name in several steps": {
+    prepare: (p) => fillFarApart(p, "/open/file"),
+    call: (p) => truncate(p, "/open/file", 1),
+  },
   "make a file too long": { prepare: (p) => file(p, 10), call: (p) => resize(p, 2 ** 52) },
   "give a file less than nothing": { prepare: (p) => file(p, 10), call: (p) => resize(p, -1) },
   "cut a file that is open to be read": {
@@ -447,6 +484,37 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => [list(p, 4096, 4), list(p, 4096, 5)],
   },
+  "list a directory where the last name that came goes, and the one behind it": {
+    prepare: (p) => {
+      nameLengths(p, [1, 2, 3, 4])
+      // The first two. The row of the open file remembers the second.
+      list(p, ENTRY + 1 + ENTRY + 2 + 1, 2)
+      for (const bytes of [2, 3]) p.call("path_remove_directory", CWD, nameOf(bytes))
+    },
+    call: (p) => list(p, 4096, 4),
+  },
+  // A row has room for 28 bytes. Longer ones are in pieces.
+  "list names of every length": {
+    prepare: (p) => nameLengths(p, [1, 7, 8, 15, 16, 17, 23, 24, 25, 27, 28, 29, 56, 57]),
+    call: (p) => list(p, 4096),
+  },
+  "list a directory with a FIFO": {
+    prepare: (p) => {
+      p.world.files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0)
+      open(p, "/open")
+    },
+    call: (p) => list(p, 4096),
+  },
+  // The table of files on the disk has them then, which their numbers say. No program sees that.
+  "list files that are saved": {
+    prepare: (p) => {
+      open(p, "/home/u")
+      const { files } = p.world
+      const row = files.at.inode + files.find(ROOT_INO, "/home/u/file", true) * InodeField.WORDS
+      files.w[row + InodeField.FILE]! |= ON_DISK
+    },
+    call: (p) => list(p, 4096),
+  },
   "list a directory with no room": {
     prepare: (p) => open(p, "/home/u"),
     call: (p) => [list(p, 0), list(p, 10), list(p, 24), list(p, 25)],
@@ -476,6 +544,9 @@ export const ATTRIBUTE_CASES: Cases = {
 
   // ---- readlink ----
   "read a link": { call: (p) => readlink(p.as(OWNER), "/up") },
+  "read a link that is not there into a place outside the memory": {
+    call: (p) => p.call("path_readlink", CWD, "/open/none", { at: FAR, length: LITTLE }),
+  },
   "read a long link": {
     prepare: (p) => p.call("path_symlink", `${LONG}${LONG}x`, CWD, "/open/link"),
     call: (p) => readlink(p, "/open/link"),
