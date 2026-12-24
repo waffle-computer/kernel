@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   check,
   checkDisk,
+  FileType,
   Head,
   layoutOf,
   LossState,
@@ -794,4 +795,40 @@ test("a segment that the lost log had chosen, but not used, does not mix the new
   const { disk } = volume(left)
   expect(disk.loss?.later.groups.length).toBe(3)
   expect(disk.log.segments.some((segment) => disk.loss!.later.segments.has(segment))).toBe(false)
+})
+
+/** What is in every file of a directory and those below it, without the errors. */
+function contentsBelow(store: SharedStore, path: string): number[] {
+  const names: string[] = []
+  const h = store.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+  expect(h).toBeGreaterThan(0)
+  store.readdir(h, 0, (name, _ino, type) => {
+    names.push(type === FileType.DIR ? `${path}${name}/` : `${path}${name}`)
+    return true
+  })
+  store.close(h)
+  return names
+    .filter((name) => !name.endsWith("./"))
+    .flatMap((name) => (name.endsWith("/") ? contentsBelow(store, name) : look(store, name)))
+}
+
+test("the rescue shows every commit behind a gap, also those of a tab that went on before it and left no root record", () => {
+  const first = new Recorder()
+  const { store, disk } = volume(first)
+  save(store, "/f1", 1)
+  disk.checkpointAt = 1
+  while (disk.step());
+  disk.checkpointAt = Infinity
+  const missing = first.steps.length - 1
+  for (let i = 2; i <= 6; i++) save(store, `/f${i}`, i)
+  // The log of the second commit is missing. The next tab goes on as after the first one, when the directory had fewer names.
+  // The root record leads right behind that, so its log begins in the segment that the chunks of the old one lead to.
+  const file = new Recorder(first.after((step, write) => step !== missing || !isLog(write)))
+  const next = volume(file)
+  expect([next.disk.volume.hasGap, look(next.store, "/f3")]).toEqual([true, -Errno.NOENT])
+  for (let i = 1; i <= 3; i++) save(next.store, `/g${i}`, 10 + i)
+  const later = laterIn(file.after((_, write) => !isRoot(write)))!
+  const found = contentsBelow(later, "/").toSorted((a, b) => a - b)
+  expect(found).toEqual([3, 4, 5, 6, 11, 12, 13])
+  expect(check(later)).toEqual([])
 })

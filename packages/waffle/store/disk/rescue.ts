@@ -331,6 +331,11 @@ function mend(index: Index, missing: Missing): void {
     missing.namesWithoutFile++
     tree.remove(directory, Item.NAME, cookie)
   }
+  // Behind two gaps the inode can be from an older state than some of the names, and a new one may not take their place.
+  for (const { directory, cookie } of names) {
+    const inode = inodes.get(directory)!
+    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)
+  }
   const homeless = Array.from(inodes.keys()).filter((file) => file !== ROOT_INO && !named.has(file))
   missing.filesWithoutName = homeless.length
   if (homeless.length > 0) {
