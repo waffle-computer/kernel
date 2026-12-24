@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1165222011;
+pub const VERSION: i32 = 1003523059;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -890,6 +890,22 @@ crate::numbered! { SocketType
     Stream = 1,
     Dgram = 2,
 }
+crate::numbered! { Domain
+    Inet4 = 1,
+    Inet6 = 2,
+    Unix = 3,
+}
+pub mod socket_mark {
+    pub const REUSEADDR: i32 = 1;
+    pub const KEEPALIVE: i32 = 2;
+    pub const NODELAY: i32 = 4;
+    pub const V6ONLY: i32 = 8;
+    pub const BROADCAST: i32 = 16;
+    pub const RESET: i32 = 32;
+    pub const ANY: i32 = 256;
+    pub const FRESH: i32 = 512;
+    pub const GATEWAY: i32 = 1024;
+}
 pub mod shut {
     pub const READ: i32 = 1;
     pub const WRITE: i32 = 2;
@@ -1110,6 +1126,56 @@ pub mod signal_mode {
     pub const ABORT: i32 = 9;
     pub const MASK: i32 = 255;
 }
+pub mod socket_flag {
+    pub const BASE: i32 = 255;
+    pub const CLOEXEC: i32 = 8192;
+    pub const NONBLOCK: i32 = 16384;
+}
+pub mod message {
+    pub const PEEK: i32 = 1;
+    pub const WAITALL: i32 = 2;
+    pub const CTRUNC: i32 = 8;
+    pub const TRUNC: i32 = 32;
+    pub const DONTWAIT: i32 = 64;
+    pub const NOSIGNAL: i32 = 16384;
+    pub const CLOEXEC: i32 = 1073741824;
+}
+crate::numbered! { Protocol
+    Any = 0,
+    Tcp = 6,
+    Udp = 17,
+}
+crate::numbered! { OptionLevel
+    Socket = 1,
+    Tcp = 6,
+    Ipv6 = 41,
+}
+crate::numbered! { SocketOption
+    Reuseaddr = 2,
+    Type = 3,
+    Error = 4,
+    Broadcast = 6,
+    Sndbuf = 7,
+    Rcvbuf = 8,
+    Keepalive = 9,
+    Linger = 13,
+    Peercred = 17,
+    Rcvtimeo = 20,
+    Sndtimeo = 21,
+    Acceptconn = 30,
+    Protocol = 38,
+    Domain = 39,
+}
+pub mod socket_wire {
+    pub const INET4_BYTES: i32 = 7;
+    pub const INET6_BYTES: i32 = 23;
+    pub const IPV6_V6ONLY: i32 = 26;
+    pub const LINGER_BYTES: i32 = 8;
+    pub const LONGEST_ADDRESS: i32 = 4097;
+    pub const RING_BYTES: i32 = 65536;
+    pub const TCP_NODELAY: i32 = 1;
+    pub const TIME_BYTES: i32 = 16;
+}
 pub mod wire {
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
@@ -1155,11 +1221,12 @@ pub mod area {
     pub const STAGE_BYTES: u32 = 8192;
     pub const WAKES: u32 = 90624;
     pub const WAKES_SYSTEM: u32 = 90752;
-    pub const ANY_WAKES: u32 = 90756;
-    pub const POSITION: u32 = 90760;
-    pub const TEXT_END: u32 = 90768;
-    pub const LOOK_AT: u32 = 90776;
-    pub const LIMIT: u32 = 90784;
+    pub const WAKES_LISTENERS: u32 = 90756;
+    pub const ANY_WAKES: u32 = 90760;
+    pub const POSITION: u32 = 90768;
+    pub const TEXT_END: u32 = 90776;
+    pub const LOOK_AT: u32 = 90784;
+    pub const LIMIT: u32 = 90792;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;

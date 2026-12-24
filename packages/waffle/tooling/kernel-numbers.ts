@@ -52,7 +52,9 @@ import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
 import {
+  Domain,
   NetErrno,
+  Option as SocketMark,
   Shut,
   SocketState,
   SocketType,
@@ -60,6 +62,7 @@ import {
 import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
+import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
 
 /** The type that the constants have in Rust. */
@@ -227,6 +230,8 @@ const features: readonly Numbers[] = [
   fields("watching", rows.Watching),
   states("SocketState", SocketState),
   states("SocketType", SocketType),
+  states("Domain", Domain),
+  values("socket_mark", SocketMark),
   values("shut", Shut),
   states("LockKind", LockKind),
   states("LockMode", LockMode),
@@ -250,6 +255,12 @@ const program: readonly Numbers[] = [
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
   values("signal_mode", wire.SignalMode),
+  values("socket_flag", socketWire.TypeFlag),
+  values("message", socketWire.Message),
+  states("Protocol", socketWire.Protocol),
+  states("OptionLevel", socketWire.OptionLevel),
+  states("SocketOption", socketWire.SocketOption),
+  values("socket_wire", constantsOf(socketWire)),
   values("wire", {
     ...withoutErrnos(constantsOf(wire)),
     FOLLOW,
