@@ -56,6 +56,7 @@ import {
   type World,
 } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
+import { Dice } from "./dice.ts"
 import { epollsOf } from "./watching.ts"
 
 const WORKERS = [1, 2] as const
@@ -98,21 +99,6 @@ const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
-
-export class Dice {
-  constructor(private state: number) {}
-  below(n: number): number {
-    this.state = (Math.imul(this.state, 0x6c078965) + 0x3039) | 0
-    const mixed = Math.imul(this.state ^ (this.state >>> 16), 0x45d9f3b)
-    return ((mixed ^ (mixed >>> 15)) >>> 0) % n
-  }
-  of<T>(list: readonly T[]): T {
-    return list[this.below(list.length)]!
-  }
-  rarely(n: number): boolean {
-    return this.below(n) === 0
-  }
-}
 
 /** Chromium has room for about a hundred memories at once, so those of programs that have ended are used again. */
 const memories: WebAssembly.Memory[] = []

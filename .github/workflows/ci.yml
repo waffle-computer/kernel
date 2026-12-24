@@ -1628,6 +1628,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/borders.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
+          bun packages/waffle/tests/kernel/core/proc-linux.ts
           bun packages/waffle/tests/kernel/core/page-names.ts
           bun packages/waffle/tests/kernel/core/times.ts
       # Each test leaves in a folder which lines of the core it came to.
@@ -1643,6 +1644,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/second-module.ts
           bun packages/waffle/tests/kernel/core/proc-files.ts
           bun packages/waffle/tests/kernel/core/proc-names.ts
+          bun packages/waffle/tests/kernel/core/proc-linux.ts
           bun packages/waffle/tests/kernel/core/page-names.ts
           bun packages/waffle/tests/kernel/core/volumes.ts
           bun packages/waffle/tests/kernel/core/readers.ts

@@ -26,7 +26,7 @@ import {
 } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { Program } from "./program.ts"
-import { Dice } from "./proc-scene.ts"
+import { Dice } from "./dice.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 
@@ -166,7 +166,7 @@ for (let seed = 1; seed <= SEEDS; seed++) {
 await saveReached()
 const bad = wrong.concat(Array.from(strayStores))
 const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
-  .sort()
+  .toSorted()
   .join(", ")
 const took = Math.round(performance.now() - begun)
 console.log(

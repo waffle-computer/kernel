@@ -8,6 +8,7 @@ import {
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { DupFlag, FOLLOW, Head, Job, NONE, STAT_BYTES } from "../core.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
