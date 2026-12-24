@@ -25,6 +25,7 @@ export {
 } from "./core-ts/combined/kernel/child-status.ts"
 export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
+  Disposition,
   type BellOf,
   Condemned,
   type JobRequest,

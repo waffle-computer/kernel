@@ -42,7 +42,10 @@ export enum Reply {
 export enum Special {
   /** The handlers ran. The argument is what the dispatcher returned. */
   Handled = -1,
-  /** The program ended without a call for it. The arguments are the signal that ends it or 0, and its exit code. */
+  /**
+   * The program ended without a call for it. The arguments are the signal that ends it or 0, its exit code, and where in the
+   * window the text is that goes to its stderr, with its length.
+   */
   Ended = -2,
 }
 /** What the dispatcher returns, as docs/host-abi.md has it. */

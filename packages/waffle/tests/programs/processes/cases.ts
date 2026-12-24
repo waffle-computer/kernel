@@ -254,8 +254,10 @@ const SHARED =
 const NO_WASM = "it runs no WebAssembly"
 /** `docs/host-abi.md`: a trap ends a program with status 1 and one message. On Linux it is a signal without one. */
 const NO_MESSAGE = "a signal ends it, and nobody writes a message"
-/** `docs/host-abi.md` has it on the program's own stderr. */
-const QUIET = "only the page's console gets the message"
+/** What a pipe holds. */
+const PIPE_BYTES = 65536
+/** Longer than any case may take. */
+const LONG_S = 60
 const NO_EXCEPTIONS = "it has none, and the jump of the program is undefined there"
 const UNREACHABLE = "grep -ci unreachable"
 
@@ -296,7 +298,19 @@ const failures: readonly Case[] = [
     name: "a trap writes one message to the program's stderr, wherever that goes",
     script: `crash 2>err; ${UNREACHABLE} err; crash 2>>err; ${UNREACHABLE} err; crash 2>&1 >/dev/null | ${UNREACHABLE}; true`,
     out: lines("before", 1, "before", 2, 1),
-    fails: { linux: NO_MESSAGE, new: QUIET },
+    fails: { linux: NO_MESSAGE },
+  },
+  {
+    name: "a trap ends the program with status 1 also when nobody can read its message",
+    script: `crash 2>&-; echo status $?; mkfifo line; (exec 3<line; read go <line) & exec 4>line; echo go >&4; wait $!; crash 2>&4; echo status $?`,
+    out: lines("before", "status 1", "before", "status 1"),
+    fails: { linux: NO_MESSAGE },
+  },
+  {
+    name: "nobody has to wait for long for a program whose message nobody reads",
+    script: `mkfifo line; sleep ${LONG_S} <line & exec 4>line; head -c ${PIPE_BYTES} /dev/zero >&4; crash 2>&4; echo status $?; kill $!`,
+    out: lines("before", "status 1"),
+    fails: { linux: NO_MESSAGE },
   },
   {
     name: "an exception that nobody catches ends the program with status 1",
@@ -308,7 +322,7 @@ const failures: readonly Case[] = [
     name: "an exception that nobody catches writes a message",
     script: "crash-jump 2>err; test -s err; echo $?",
     out: lines("before", 0),
-    fails: { linux: NO_EXCEPTIONS, new: QUIET },
+    fails: { linux: NO_EXCEPTIONS },
   },
   {
     name: "a message about a trap is on the terminal, and not when stderr is elsewhere",
@@ -321,7 +335,7 @@ const failures: readonly Case[] = [
       const count = await terminal.command(`${UNREACHABLE} err`)
       if (!count.includes("2")) throw new Error(`not two messages in the file: ${count}`)
     },
-    fails: { linux: NO_MESSAGE, new: QUIET },
+    fails: { linux: NO_MESSAGE },
   },
   {
     name: "a trap of any thread ends the program with status 1",
@@ -333,7 +347,7 @@ const failures: readonly Case[] = [
     name: "two threads that trap at once write one message",
     script: `for each in one both; do crash-threads $each 2>err; ${UNREACHABLE} err; done`,
     out: lines("before", 1, "before", 1),
-    fails: { linux: NO_MESSAGE, new: QUIET },
+    fails: { linux: NO_MESSAGE },
   },
   {
     name: "a stack that ends in a second thread ends the program by SIGSEGV",

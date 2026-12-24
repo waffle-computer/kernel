@@ -20,6 +20,7 @@ import {
 import { Host, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
+import { lastWordsOf } from "./last-words.ts"
 import type { ProgramFile } from "./program-file.ts"
 import {
   arenaOf,
@@ -610,6 +611,25 @@ export class SuspendHost extends Host {
       this.lend(image)
       return image
     }
+    const text = this.lastWords(proc, error)
+    if (text === "") return this.depart(image, error)
+    void this.breakDown(image, error, text)
+    return undefined
+  }
+  /** Nothing when it ends for another reason than what it threw. */
+  private lastWords(p: Task, error: unknown): string {
+    if (error === undefined || error === LEAVE) return ""
+    if (p.over !== undefined || p.next || p.moved || this.calls.gone(p)) return ""
+    return lastWordsOf(error)
+  }
+  private async breakDown(image: Image, error: unknown, text: string): Promise<void> {
+    const p = image.place.seat.proc
+    // The whole process ends with this thread. The others do nothing until then, and a second one that breaks says nothing.
+    if (this.kernel.hasThreads(p.slot)) await this.holdStill(p)
+    await this.writeLast(p, text)
+    this.go(this.depart(image, error))
+  }
+  private depart(image: Image, error: unknown): Image | undefined {
     this.outcome(image, error)
     const { p, lender } = this.vacate(image)
     if (lender) this.resumed()
@@ -667,12 +687,15 @@ export class SuspendHost extends Host {
     image.spoiled = true
     this.go(this.left(image, LEAVE))
   }
+  private async holdStill(p: Task): Promise<void> {
+    const holding = this.holdOthers(p)
+    while (!holding.next().done) await this.pause(p)
+  }
   /** One of several threads forks. The others stand still while their memory is copied. */
   private async forkApart(image: Image): Promise<void> {
     const p = image.place.seat.proc
     const arena = arenaOf(image)
-    const holding = this.holdOthers(p)
-    while (!holding.next().done) await this.pause(p)
+    await this.holdStill(p)
     p.forkResult = -EAGAIN
     const child = this.calls.gone(p) ? undefined : this.copyApart(image, p)
     this.kernel.releaseThreads(p.slot)

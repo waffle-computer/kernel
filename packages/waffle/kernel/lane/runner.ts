@@ -5,6 +5,7 @@ import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
+import { isOverflow, lastWordsOf } from "../worker/last-words.ts"
 import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
@@ -97,8 +98,7 @@ async function run(
   } catch (error) {
     if (error === LEAVE) return
     report(`${name}: ${String(error)}`)
-    const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
-    leave(() => caller.end(overflow ? SIGSEGV : 0, FAULT))
+    leave(() => caller.end(isOverflow(error) ? SIGSEGV : 0, FAULT, lastWordsOf(error)))
   }
 }
 /** 0 when there is no room. */

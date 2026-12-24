@@ -21,6 +21,7 @@ import {
   RustCore,
   type Files,
   Condemned,
+  Disposition,
   Errno,
   type JobRequest,
   type Kernel,
@@ -78,6 +79,7 @@ import {
   whole,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
+import { isOverflow, PATIENCE_MS, STDERR } from "./last-words.ts"
 import { keyOf, ProgramFile } from "./program-file.ts"
 import { SCRIPT_LINE, Starting } from "./starting.ts"
 import { MemoryBudget } from "./memory-budget.ts"
@@ -184,6 +186,8 @@ export abstract class Host implements Lifecycle {
   }
 
   abstract tick(p: Task): number
+  /** Until something wakes `p`, or its deadline is over. */
+  abstract wait(p: Task): Promise<void>
   /** Run `image` until it ends, forks, execs or waits, and whatever comes after it. */
   protected abstract enter(image: Image): void
   /** Whether another program than `p` computes here and wants to go on. */
@@ -655,8 +659,30 @@ export abstract class Host implements Lifecycle {
   private fault(p: Task, error: unknown): number {
     if (error === LEAVE) return signaled(Signal.KILL)
     this.options.diagnostic?.(`process ${p.pid}: ${String(error)}\n`)
-    const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
-    return overflow ? signaled(Signal.SEGV) : exited(FAULT_STATUS)
+    return isOverflow(error) ? signaled(Signal.SEGV) : exited(FAULT_STATUS)
+  }
+  /**
+   * Writes for a program that broke down, before anybody hears that it is over. A signal can still end it before that, and
+   * then this stops.
+   */
+  protected async writeLast(p: Task, text: string): Promise<void> {
+    const { calls, kernel } = this
+    if (calls.gone(p)) return
+    // Nobody may read there any more, or the terminal may be another job's. Neither changes how the program ends.
+    for (const signal of [Signal.PIPE, Signal.TTOU])
+      kernel.dispose(p.home, signal, Disposition.Ignore, false)
+    let until = performance.now() + PATIENCE_MS
+    for (let rest = new TextEncoder().encode(text); rest.length > 0 && !calls.gone(p);) {
+      const count = calls.write(p, STDERR, rest)
+      if (count > 0) {
+        rest = rest.subarray(count)
+        until = performance.now() + PATIENCE_MS
+        continue
+      }
+      if (count !== BLOCK || performance.now() >= until) return
+      p.deadline = until
+      await this.wait(p)
+    }
   }
   /** The process is over and its instance is free. Now its parent may learn it, and start the next one. */
   protected finish(p: Task): void {

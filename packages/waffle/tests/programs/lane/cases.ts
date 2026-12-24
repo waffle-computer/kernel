@@ -18,5 +18,12 @@ const cases: readonly Case[] = [
     script: "mkdir deep; first make deep/fifo; first read deep/fifo; rm -r deep",
     out: OPENED,
   },
+  {
+    // `docs/host-abi.md` has the message. On Linux a signal ends it, and nobody writes one.
+    name: "a trap ends the program with status 1 and one message on its stderr",
+    script: "breaks 2>err; echo status $?; grep -ci unreachable err; rm err",
+    out: lines("before", "status 1", 1),
+    fails: { linux: "a signal ends it, and nobody writes a message" },
+  },
 ]
 export default cases

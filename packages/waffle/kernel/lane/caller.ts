@@ -68,6 +68,8 @@ const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
 const MASK_BYTES = 8
 const LENGTH_BYTES = 4
+/** A program can throw a text of any length. */
+const MOST_LAST_BYTES = 4096
 /** Stands in the window for a pointer that leads out of the program's memory. The kernel finds the same wrong with it, and says so when it would without a lane. */
 const NOWHERE = -1
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
@@ -178,10 +180,13 @@ export class Caller implements LaneCalls, Cut {
     this.isCut = isCut || endsWaits(flags)
     return flags
   }
-  /** The program returned or threw. The answer is that it is gone, which this throws. */
-  end(signal: number, code: number): never {
-    this.put(0, signal)
-    this.put(1, code)
+  /** The program returned or threw. `text` goes to its stderr. The answer is that it is gone, which this throws. */
+  end(signal: number, code: number, text = ""): never {
+    this.begin()
+    const bytes = new TextEncoder().encode(text).subarray(0, MOST_LAST_BYTES)
+    const at = this.room(bytes.length)
+    this.window.set(bytes, at)
+    for (const [i, value] of [signal, code, at, bytes.length].entries()) this.put(i, value)
     this.ask(Special.Ended)
     throw LEAVE
   }

@@ -2821,35 +2821,19 @@ The unread suffix stays in the pipe.
 
 ## Runtime-authored error diagnostics
 
-When a failure after entry wins the process outcome, that Worker writes the diagnostic
-to fd 2 before releasing descriptors and acknowledging completion. A competing failure,
-an earlier exit or a signal that already won leaves no diagnostic to drain. A signal
-that arrives during delivery cannot replace the selected outcome.
+When a trap, or an exception that nobody catches, ends a program, the kernel writes one message to
+the program's own fd 2 before anybody hears of the end: the engine's text for a trap, and
+`Uncaught WebAssembly.Exception` for an exception. It goes wherever the program's stderr goes: a
+file, a pipe or the terminal. The program ends with status 1. A stack that runs out ends it with
+`SIGSEGV` and without a message, as on Linux.
 
-The Worker binds stderr before formatting the error. Each attempt requires the same
-binding and write permission. Closing, replacing or narrowing fd 2 stops the drain,
-even if the new descriptor refers to the same file. A terminal must still be a live
-slave held by the image. Its normal output processing and job control apply. A denied
-write cannot suspend the exiting job or signal another process. The guest and shell
-remain responsible for terminal modes.
+An earlier exit or signal leaves nothing to say. When several threads break down, the first one
+speaks, and the others stand still until the process is over. A signal that comes while the
+message is being written ends the program as a signal does.
 
-A short write advances by the accepted source bytes. An immediate refusal with
-`EAGAIN` yields to the event loop. A regular file gets one staged write per attempt
-at its shared offset or, for append, the end selected under the file lock. Contention
-can refuse an attempt before it starts. The Worker never retries bytes that might
-already have reached the file, even if notification or synchronization failed.
-
-Only positive progress renews the five-second deadline. It covers lookup, delivery
-and dependent cleanup. The host receives any unwritten count or, after an uncertain
-write, the confirmed prefix, unconfirmed span and remaining unsubmitted count.
-Independent cleanup continues. An unconfirmed release requires the broker to fence
-the Worker before reclaiming its resources. Ordinary guest writes and exits retain
-their existing behavior.
-
-Adapters can use `drainDiagnostic` and `DIAGNOSTIC_STALL_TIMEOUT_MS` from
-`@waffle-os/runtime/adapter/worker` and `@waffle-os/runtime/adapter/node` without
-loading browser globals. Standalone streams use immediate `tryWrite` and standalone
-files use `tryWrite` or `tryAppend`.
+A pipe with a reader that takes nothing for five seconds gets no more, and the program ends. When
+fd 2 is closed, nobody can read there, or the descriptor doesn't wait and has no room, the message
+is lost. That never changes the exit status: `SIGPIPE` and `SIGTTOU` are ignored for it.
 
 ## Mixed notification waits
 

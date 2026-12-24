@@ -435,7 +435,19 @@ export class LaneHost extends Host {
     const signal = runner.words[L.Args]!
     if (this.options.traceLanes)
       console.log(`${runner.task?.pid} ends, signal ${signal}, status ${runner.words[L.Args + 2]!}`)
-    runner.task!.over ??= signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
+    const over = signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
+    const text = this.lastWords(runner)
+    if (text === "") return this.endWith(runner, over)
+    void this.writeLast(runner.task!, text).then(() => this.endWith(runner, over))
+  }
+  /** What `Caller.end` has put into the window. */
+  private lastWords({ words, lane }: Runner): string {
+    const [at, bytes] = [words[L.Args + 4]!, words[L.Args + 6]!]
+    return new TextDecoder().decode(new Uint8Array(lane.window).slice(at, at + bytes))
+  }
+  private endWith(runner: Runner, over: number): void {
+    // A signal that ended it meanwhile counts.
+    if (!this.calls.gone(runner.task!)) runner.task!.over = over
     this.leave(runner, LEAVE)
   }
   /** The process is over, or goes on with another program. */
@@ -457,7 +469,7 @@ export class LaneHost extends Host {
   private runnerOf(p: Task): Runner | undefined {
     return this.runners.find(({ task }) => task === p)
   }
-  private wait(p: Task): Promise<void> {
+  wait(p: Task): Promise<void> {
     p.seen = this.kernel.parkedAt
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
