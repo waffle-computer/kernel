@@ -191,12 +191,12 @@ const ENDS: Cases = {
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },
   "close a file while somebody has a lock": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => [somebodyLocks(p), open(p, "/open/a")],
     call: (p) => close(p, 0),
   },
   "copy a file onto another while somebody has a lock": {
-    notInRust: true,
+    isInPieces: true,
     prepare: (p) => [somebodyLocks(p), open(p, "/open/a"), open(p, "/etc")],
     call: (p) => dup2(p, 0, 1),
   },

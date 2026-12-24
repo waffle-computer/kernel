@@ -1517,7 +1517,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the other end is the same pipe", other.flock(1, shared), LockErrno.AGAIN)
     f.equal("another pipe", other.pipe(), 0)
     f.equal("it has locks of its own", other.flock(4, alone), 0)
-    f.equal("close it", other.close(4) + other.close(5), 0)
+    for (const fd of [4, 5]) f.equal(`close ${fd}`, other.close(fd), 0)
 
     f.equal("bytes, where one can't write", program.lock(0, Command.SET, WRITE), Errno.BADF)
     f.equal("bytes", program.lock(1, Command.SET, WRITE), 0)

@@ -5,6 +5,7 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   RIGHT_READ,
   RIGHT_WRITE,
+  type Signal,
   type SignalMode,
   WaitId,
   WaitOption,
