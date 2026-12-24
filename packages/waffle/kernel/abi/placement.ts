@@ -280,6 +280,15 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (calls.gone(p)) throw LEAVE
   }
   /**
+   * Waits, and answers whether the call looks again then. As on Linux, it does so before any handler runs, and gets what it was
+   * woken for. But a stop has ended it, and once the program goes on, the handlers that are due come first.
+   */
+  async function looksAgain(p: P): Promise<boolean> {
+    const wasStopped = calls.isStopped?.(p) === true
+    await rest(p)
+    return !wasStopped || !calls.deliverable(p)
+  }
+  /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can say that it
    * ran one and leave the signal where it is, so it is asked after each whether its turn is over.
    */
@@ -338,12 +347,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (!calls.deliverable(seat.proc)) await rest(seat.proc)
-        else if (!repeats(spec.restart, await handlers(seat))) {
+        const wasWoken = !calls.deliverable(seat.proc) && (await looksAgain(seat.proc))
+        if (!wasWoken && !repeats(spec.restart, await handlers(seat))) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
         result = spec.call(a, b, c, d, e)
       }
       if (result === GONE) throw LEAVE
@@ -381,11 +389,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (!calls.deliverable(proc)) {
-      await rest(proc)
-      // As above, it looks again first.
-      return BLOCK
-    }
+    if (!calls.deliverable(proc) && (await looksAgain(proc))) return BLOCK
     return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   return { rest, finish, whole, again }
@@ -519,10 +523,12 @@ export function jspiPlacement<P>(
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
-  /** Wait, and leave when the process has ended meanwhile. */
-  function sleep(p: P): void {
+  /** As above. */
+  function looksAgain(p: P): boolean {
+    const wasStopped = calls.isStopped?.(p) === true
     park(p)
     if (calls.gone(p)) throw LEAVE
+    return !wasStopped || !calls.deliverable(p)
   }
   /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
   function rest(p: P): void {
@@ -584,8 +590,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (!calls.deliverable(seat.proc)) sleep(seat.proc)
-        else if (!repeats(spec.restart, handlers(seat))) {
+        const wasWoken = !calls.deliverable(seat.proc) && looksAgain(seat.proc)
+        if (!wasWoken && !repeats(spec.restart, handlers(seat))) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
@@ -605,10 +611,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (!calls.deliverable(proc)) {
-      sleep(proc)
-      return BLOCK
-    }
+    if (!calls.deliverable(proc) && looksAgain(proc)) return BLOCK
     return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)

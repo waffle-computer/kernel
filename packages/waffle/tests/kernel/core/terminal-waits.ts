@@ -70,10 +70,11 @@ function handles(
   act = (): void => {},
 ): () => number {
   const { kernel } = h.world
-  kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
+  const { slot } = program.by ?? h.task
+  kernel.dispose(slot, signal, Disposition.Handle, false)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (kernel.claimSignal(h.task.slot) !== signal) return 0
+    if (kernel.claimSignal(slot) !== signal) return 0
     handled++
     act()
     return answer
@@ -520,6 +521,31 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("read", program.readText(slave), "for the job\n")
     f.isWhole(h)
     isInRust(f, h)
+  },
+  "a handler for SIGCONT runs before a read that was stopped looks again"(f) {
+    for (const restarts of [false, true]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const shell = new Program(h)
+      kernel.setsid(h.task.slot)
+      const [master, slave] = shell.terminal()
+      const job = childOf(h, h.task, WORKER)
+      kernel.setpgid(h.task.slot, job.slot, job.pid)
+      const program = new Program(h)
+      program.by = job
+      f.equal("type", shell.writeText(master, "for the job\r"), 0)
+      const handled = handles(h, program, Signal.CONT, restarts ? RAN_AND_RESTARTS : RAN)
+      onWaits(program, () => {
+        f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
+        f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
+        kernel.kill(job.pid, Signal.CONT)
+      })
+      if (!restarts) f.equal("read", program.readText(slave), `errno ${Errno.INTR}`)
+      f.equal("the next read", program.readText(slave), "for the job\n")
+      f.equal("handlers that ran", handled(), 1)
+      f.isWhole(h)
+      isInRust(f, h)
+    }
   },
   "the leader of a session closes the last master of its own terminal and ends"(f) {
     const h = new Hand(false)

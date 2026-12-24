@@ -5,7 +5,9 @@ import {
   Jspi,
   jspiPlacement,
   newSeat,
+  type Placement,
   Restart,
+  type Seat,
 } from "../../../kernel/abi/placement.ts"
 
 interface Proc {
@@ -167,6 +169,30 @@ test("a call that was woken gets its result, and the handler of a signal that ca
   proc.wake!()
   expect(await result).toBe(112)
   expect(signal.handled).toBe(1)
+})
+
+test("a call that was stopped lets a handler run before it looks again, and ends for it", async () => {
+  const CUT = -27
+  const interrupted = (): number => CUT
+  const results = [Restart.NOINTR, Restart.NOHAND].flatMap((restart) => {
+    const makes = [
+      (placement: Placement<Proc>, seat: Seat<Proc>) =>
+        placement.blocking(seat, once(100, { restart, interrupted })),
+      (placement: Placement<Proc>, seat: Seat<Proc>) =>
+        placement.plain(seat, once(100).call as never, "ii", { restart, interrupted }),
+    ]
+    return makes.map((make) => {
+      const proc: Proc = { name: "a" }
+      const { signal, seat, calls } = oneSignal(proc)
+      signal.isDue = false
+      const placement = jspiPlacement<Proc>({ ...calls, isStopped: () => true }, waiting, 256)
+      const result = run(make(placement, seat))(1, 2)
+      signal.isDue = true
+      proc.wake!()
+      return result
+    })
+  })
+  expect(await Promise.all(results)).toEqual([112, 112, CUT, CUT])
 })
 
 for (const isSpent of [false, true])

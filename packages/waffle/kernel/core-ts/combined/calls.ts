@@ -213,8 +213,11 @@ export class CombinedCalls implements Calls<Task>, Beside {
   moves(bytes: number): void {
     this.credit -= 1 + bytes / BYTES_PER_CALL
   }
+  isStopped(p: Task): boolean {
+    return this.kernel.proc(p.home, P.Stopped) !== 0
+  }
   spent(p: Task): boolean {
-    if (host.calling || (this.credit > 0 && !this.kernel.proc(p.home, P.Stopped))) return false
+    if (host.calling || (this.credit > 0 && !this.isStopped(p))) return false
     // A call that is over asks once more before it waits, so the answer has to stay the same until then.
     if (this.lifecycle.tick(p) === BLOCK) return true
     this.credit = this.lifecycle.meteredCalls || Infinity
