@@ -12,6 +12,7 @@ const direct: Placement<Task> = {
   plain: (_seat, call) => call,
   blocking: (_seat, { call }) => call as unknown as WebAssembly.ImportValue,
   charge() {},
+  budget: new WebAssembly.Global({ value: "i32", mutable: true }, 0),
   pause: () => {
     throw new Error("nothing here is long")
   },

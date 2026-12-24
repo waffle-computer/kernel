@@ -18,6 +18,7 @@ import { mounted } from "../mounted.ts"
 const DISK = 9
 const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const MIB = 2 ** 20
+const SEGMENT = MIB
 const FILE_PAGES = 64
 /** Only a limit for a test that hangs. */
 const HANG_MS = 10_000
@@ -98,6 +99,72 @@ test("when the browser refuses a larger file, the disk is as large as the file i
   }
   expect(roomOf(store).blocks * PAGE).toBe(file.getSize())
   expect(roomOf(store).blocks).toBe(disk.space.segments * 256)
+})
+
+/** A browser that knows how much more the file can get. */
+class QuotaFile extends MemoryFile implements OpenFile {
+  readonly isLost = false
+  asked = 0
+  isCurrent = async (): Promise<boolean> => true
+  reopen = async (): Promise<boolean> => true
+  bytesLeft(): Promise<number> {
+    // Whoever asks without end never lets this test go on.
+    if (++this.asked > 100) throw new Error("the browser is asked again and again")
+    return Promise.resolve(this.limit - this.getSize())
+  }
+}
+const FINISHED = "the program has finished"
+
+test("once a file has grown after it could not, the browser is asked again how much room there is", async () => {
+  const file = new QuotaFile()
+  file.limit = 1000 * MIB
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, DISK, file)
+  const w = new Int32Array(memory)
+  const store = new SharedStore(memory, at, 1)
+  function* sync(): Generator<void, boolean> {
+    const ticket = store.askSync()
+    while (w[Head.SYNC_DONE] !== ticket) yield
+    return w[Head.SYNC_ERRNO] === 0
+  }
+  function* save(path: string): Generator<void, boolean> {
+    return write(store, path, FILE_PAGES) === FILE_PAGES && (yield* sync())
+  }
+  function* program(): Generator<void> {
+    expect(yield* save("/first")).toBe(true)
+    expect(roomOf(store).blocks * PAGE).toBe(file.limit)
+    file.limit = file.getSize()
+    for (let i = 0; yield* save(`/${i}`); i++);
+    expect(roomOf(store).blocks * PAGE).toBe(file.limit)
+    expect(file.asked).toBe(1)
+    file.limit = 1000 * MIB
+    for (let i = 0; i < 40; i++) store.unlink(ROOT_INO, `/${i}`)
+    expect(yield* sync()).toBe(true)
+    // It grows more than once, and that is one question.
+    const size = file.getSize()
+    for (let i = 0; file.getSize() < size + 3 * SEGMENT; i++)
+      expect(yield* save(`/later ${i}`)).toBe(true)
+    // In whole segments, and the file has grown while the question was on its way.
+    expect(roomOf(store).blocks * PAGE).toBeGreaterThan(900 * MIB)
+    expect(file.asked).toBe(2)
+  }
+  const steps = program()
+  let left = 10_000
+  const loop = runDisk({
+    w,
+    at,
+    owner: DISK,
+    disk,
+    file,
+    sleep: () => {
+      if (left-- === 0) throw new Error("the disk never answered")
+      if (steps.next().done) throw new Error(FINISHED)
+    },
+    takeLock: async () => {},
+    giveLockBack: async () => {},
+  })
+  expect(await loop.catch((error: Error) => error.message)).toBe(FINISHED)
 })
 
 /** A browser that says some time later how much room there is. */

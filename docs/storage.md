@@ -109,9 +109,10 @@ next start begins anew, so the site works as soon as there is room. Nothing is l
 never held anything.
 
 After a power cut, the last few saves can be missing from the disk, also those that `fsync` has
-confirmed: some browsers don't say in which order a disk writes them. For a volume that had no more than
-a few saves in its life, those can be the ones with both records. A start without a record looks at the
-rest of the file:
+confirmed: some browsers don't say in which order a disk writes them. For a volume that was saved no more
+than four times in its life, those can be the ones with both records. What counts is the number of saves,
+not how old the volume is or how often it was opened. A start without a record looks at the rest of the
+file:
 
 | The file has                                           | The start                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -120,8 +121,9 @@ rest of the file:
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 
-So a power cut never leaves a new site that can't start, and a volume that has been in use is never begun
-anew. When only its records are gone, its files are still there for a rescue.
+So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
+is never begun anew. When only its records are gone, the contents of its files are still in there, but a
+rescue needs a whole record too, so there is no call yet that gets them out.
 
 ## Erase a corrupt named root
 
@@ -245,12 +247,23 @@ in memory, and the runtime tries again:
 - A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
   file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
   memory have room for one more name.
-- After a program has deleted or shortened something, the next try comes 40 ms later. When that takes
-  long and does not help, the pause before the next one is nine times as long as the try.
+- Those tables can fill up when programs go on changing names for a long time, after some thousand
+  changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
+  until the disk takes a save.
+- After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
+  was. When that takes long and does not help, the pause before the next one is nine times as long as the
+  try.
 - When programs change nothing, the runtime tries again after a second, then less and less often, up to
   every 30 seconds. So the data is also saved when room comes from elsewhere.
+- What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
+  takes a save.
 - `dispose()` tries once more and then reports what it could not save. That is gone, as it is when the
   tab closes first.
+
+A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
+fails, keep the page open, and tell the person that their last changes are only in this tab until there
+is room. They can delete files of the site or make room on the device. When a later `sync()` returns,
+everything is saved.
 
 A volume keeps a few MiB of its file back, so that a deletion can be saved when nothing else fits. The
 blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
@@ -259,6 +272,10 @@ than are free, the runtime makes those flushes as soon as no program is waiting 
 
 A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
 try again. Every later write and sync on the volume fails until it is mounted again.
+
+In Firefox before 163, a site can't open its files for writing any more once its page was left while the
+whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
+still there, and Firefox 163 opens them again.
 
 ## Park a hidden page
 

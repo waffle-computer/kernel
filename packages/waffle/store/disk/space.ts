@@ -77,6 +77,8 @@ export class Space {
   logs = 0
   /** Segments that the file could have, as the browser said last, or as its answers to a larger file show. */
   most = MOST_UNKNOWN
+  /** The file has grown after it could not, so `most` says too little until the browser is asked again. */
+  isMostOutdated = false
   private mustFit = false
   /** The file could not grow when it was last asked to. */
   private isAtLimit = false
@@ -151,6 +153,7 @@ export class Space {
   private setSize(segments: number): void {
     try {
       this.file.truncate(segments * SEGMENT)
+      this.isMostOutdated ||= this.isAtLimit
       this.isAtLimit = false
     } catch (error) {
       this.isAtLimit = true
