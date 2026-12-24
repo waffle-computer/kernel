@@ -143,7 +143,14 @@ test("a program that calls a function it does not have is refused, although the 
 const budget = (checked: boolean): { readonly kernel: Kernel; readonly budget: MemoryBudget } => {
   const at = kernelLayout({})
   const kernel = new Kernel(newMemory(at), at, 0)
-  return { kernel, budget: new MemoryBudget(kernel, () => 0, LIMITS, checked) }
+  const limited = new MemoryBudget(
+    kernel,
+    () => 0,
+    () => {},
+    LIMITS,
+    checked,
+  )
+  return { kernel, budget: limited }
 }
 const ofPages = (pages: number): Program => {
   const program = new Program("pages", NONE)

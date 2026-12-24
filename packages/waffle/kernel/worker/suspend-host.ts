@@ -467,8 +467,8 @@ export class SuspendHost extends Host {
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     const source = bytes()
-    // A promise comes back only after a turn of the event loop, which takes longer than a small program does. Those from files wait for the tool that checks them.
-    if (program.id !== NONE && source.length <= AT_ONCE_BYTES && !program.work) {
+    // A promise comes back only after a turn of the event loop, which takes longer than a small program does.
+    if (source.length <= AT_ONCE_BYTES && !program.work) {
       this.loadNow(program, source)
       return 0
     }
@@ -482,14 +482,18 @@ export class SuspendHost extends Host {
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
     this.resumed()
-    void this.launchLater(p, program)
+    const bring = (): number => {
+      this.load(program, this.image.bytesOf(program.id))
+      return this.waitFor(p, program)
+    }
+    void this.launchLater(p, program, bring, (errno) => this.startCompiled(p, program, errno))
     return undefined
   }
   protected compileFor(
     p: Task,
     program: Program,
     file: ProgramFile,
-    start: (program: Program) => Image | undefined,
+    start: (errno: number) => Image | undefined,
   ): undefined {
     this.resumed()
     void this.startLater(p, program, file, start)
@@ -498,38 +502,29 @@ export class SuspendHost extends Host {
     p: Task,
     program: Program,
     file: ProgramFile,
-    start: (program: Program) => Image | undefined,
+    start: (errno: number) => Image | undefined,
   ): Promise<void> {
-    let bytes = file.readAll(p.slot)
-    while (bytes === BLOCK && !this.calls.gone(p)) {
-      await this.pause(p)
-      bytes = file.readAll(p.slot)
-    }
-    let lent = typeof bytes === "number" ? undefined : file.lend()
+    await this.launchLater(p, program, () => this.compileFile(p, program, file), start)
     file.forget()
-    const load = (): void => {
-      if (lent) this.loadFile(program, lent)
-      lent = undefined
+  }
+  /**
+   * `start` something in `p` once `program` is compiled, or can't be. `bring` begins that, and answers `BLOCK`, or why there are
+   * no bytes. When there was no memory to compile it, only the first one who hears so ends. The next one finds no failure, and
+   * brings it again.
+   */
+  private async launchLater(
+    p: Task,
+    program: Program,
+    bring: () => number,
+    start: (errno: number) => Image | undefined,
+  ): Promise<void> {
+    let result = BLOCK
+    while (result === BLOCK && !program.toRun.module && !program.failure && !this.calls.gone(p)) {
+      result = program.work ? this.waitFor(p, program) : bring()
+      if (result === BLOCK) await this.pause(p)
     }
-    if (lent) await this.compiledLater(p, program, load)
-    // Another process may have brought the same program meanwhile.
-    lent?.back()
-    this.enterLater(start(program.toRun))
-  }
-  private async launchLater(p: Task, program: Program): Promise<void> {
-    await this.compiledLater(p, program, () => this.load(program, this.image.bytesOf(program.id)))
-    this.enterLater(this.startCompiled(p, program.toRun))
-  }
-  /** Until `program` is compiled, or can't be, or `p` is gone. `load` begins that, if it still has the bytes. */
-  private async compiledLater(p: Task, program: Program, load: () => void): Promise<void> {
-    while (!program.toRun.module && !program.failure && !this.calls.gone(p)) {
-      if (!program.work) load()
-      if (!program.work) return
-      this.waitFor(p, program)
-      await this.pause(p)
-    }
-  }
-  private enterLater(image: Image | undefined): void {
+    // In the same turn, before others who wait look.
+    const image = start(result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
   }

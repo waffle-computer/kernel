@@ -27,6 +27,9 @@ export const MEMORY: MemoryLimits = {
   shared: 1 << 16,
 }
 
+/** How often somebody asks again for memory after everybody has made room. */
+export const ROOM_TRIES = 8
+
 /** Memory that counts although no program has it. */
 export interface Held {
   /** It is not needed any more. Only the first call does something. */
@@ -36,11 +39,13 @@ export interface Held {
 export class MemoryBudget {
   /**
    * `shared` answers how many pages the memories have that threads share. They belong to no Worker, so none counts them.
-   * With `checked` it throws when a Worker has given back more than it had.
+   * `makeRoom` gives up what this Worker and the others only keep. With `checked` it throws when a Worker has given back more
+   * than it had.
    */
   constructor(
     private readonly kernel: Kernel,
     private readonly shared: () => number,
+    private readonly makeRoom: () => void,
     private readonly limits: MemoryLimits = MEMORY,
     private readonly checked = false,
   ) {}
@@ -91,7 +96,7 @@ export class MemoryBudget {
   hold(bytes: number): Held | undefined {
     // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
     let pages = Math.floor(bytes / PAGE)
-    if (pages > 0 && !this.reserve(pages, this.mostFor(pages))) return undefined
+    if (pages > 0 && !this.reserveOrMakeRoom(pages)) return undefined
     return {
       back: () => {
         this.count(-pages)
@@ -150,6 +155,16 @@ export class MemoryBudget {
     const has = (): boolean =>
       this.kernel.memoryHeld() + this.shared() + pages <= this.mostFor(pages)
     return has() || (dropLarge() && has())
+  }
+  /** Like the start of an instance, which gets a `RangeError` and does the same. */
+  private reserveOrMakeRoom(pages: number): boolean {
+    const most = this.mostFor(pages)
+    if (pages > most) return false
+    for (let tries = 0; !this.reserve(pages, most); tries++) {
+      if (tries === ROOM_TRIES) return false
+      this.makeRoom()
+    }
+    return true
   }
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {

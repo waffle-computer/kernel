@@ -41,7 +41,7 @@ test(
       const { host, other, run, isClean } = await world()
       await put(host.files, dir)
       ends.add(await run(dir, "l", () => moves("to-system", "l")(other, dir), step))
-      isClean()
+      await isClean()
     }
     expect(ends).toEqual(new Set([SYSTEM, LOOKED_AT, NONE]))
   },
@@ -79,7 +79,7 @@ test(
       expect(await run(dir, "/usr/bin/system", NOTHING, 0)).toBe(SYSTEM)
       expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(SYSTEM)
       expect(await run(dir, `${dir}/two`, NOTHING, 0)).toBe(OTHER)
-      isClean()
+      await isClean()
     }
     expect(ends).toEqual(new Set([OTHER, SYSTEM, NONE]))
   },
