@@ -2,7 +2,7 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import type { RunnerInit } from "../../../kernel/lane/messages.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/core.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { makeVouched, type Vouched } from "../../../kernel/late/vouched.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
