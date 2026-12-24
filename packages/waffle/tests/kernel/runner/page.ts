@@ -194,7 +194,7 @@ function serve(
     async fetch(request) {
       const { pathname } = new URL(request.url)
       const instead = await respond(request)
-      if (instead) return isolated(instead.body, WASM, { status: instead.status })
+      if (instead) return isolated(instead.body, WASM, instead)
       if (pathname === "/") return isolated(PAGE, "text/html")
       if (pathname === `/${CLEAR}`)
         return isolated("", "text/html", { headers: { "Clear-Site-Data": '"storage"' } })
@@ -210,7 +210,10 @@ const isolated = (
   type: string,
   { status, headers }: ResponseInit = {},
 ): Response =>
-  new Response(body, { status, headers: { ...ISOLATED, ...headers, "content-type": type } })
+  new Response(body, {
+    status,
+    headers: { ...ISOLATED, ...Object.fromEntries(new Headers(headers)), "content-type": type },
+  })
 
 async function findFile(site: string, path: string, plan: Plan) {
   const program = /^\/programs\/([\w.-]+)$/.exec(path)?.[1]

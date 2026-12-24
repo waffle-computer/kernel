@@ -33,7 +33,7 @@ export interface ProgramCopies extends ProgramIdentity {
 /** `wafflify process`, and then the packing. The receipt names the packed bytes. */
 export interface PackedProgramOperation extends WafflifyProcessOperation {
   readonly packed: {
-    /** The prepared program that was packed. Its files of copies carry the same hash. */
+    /** The prepared program that was packed. */
     readonly program: ProgramIdentity
     readonly copies: readonly ProgramCopies[]
     /** Names in `usualForks` that no function of this program has. */
@@ -47,8 +47,8 @@ export interface PackingRuntime {
     program: Uint8Array<ArrayBuffer>,
     copy: CopyMaker,
     options: Pick<ProgramPackOptions, "id" | "insideBytes"> & {
-      /** The SHA-256 of `program`. */
-      readonly build: string
+      /** The SHA-256 of some bytes, as text. */
+      readonly hash: (bytes: Uint8Array) => string
       readonly usual?: readonly number[]
     },
   ) => {
@@ -109,10 +109,9 @@ export function packedPreparation(
         named && usualForks.length > 0
           ? usualIn(bytes, named, operation)
           : { usual: [], unknownForks: [] }
-      const program = programBytesIdentity(bytes)
       const packed = pack(new Uint8Array(bytes), copy, {
         ...options,
-        build: program.sha256,
+        hash: (all) => programBytesIdentity(all).sha256,
         usual,
       })
       const files = (packed.isInside ? [] : packed.copies).map((copies, file) => {
@@ -129,7 +128,7 @@ export function packedPreparation(
           output,
           receipt: { ...operation.receipt, output },
           packed: {
-            program,
+            program: programBytesIdentity(bytes),
             copies: files.map(({ suffix, bytes: copies }) => ({
               suffix,
               ...programBytesIdentity(copies),

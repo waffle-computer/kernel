@@ -4,8 +4,8 @@ import {
   compile,
   fetchCopies,
   forkInside,
-  forkRequest,
   packedOf,
+  type UrlOf,
 } from "./compile.ts"
 import { type Files, type Kernel, NONE, type Task } from "../core.ts"
 import type { HostOptions } from "./options.ts"
@@ -17,8 +17,6 @@ import { imageOf, type PackedProgram } from "./programs.ts"
 /** What `exec` looks at to see that a file is a program. */
 const HEADER = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const HTTP_OK = 200
-/** Where a file of a program is served. */
-export type UrlOf = (file: string) => string
 
 /** One that this Worker waits for. */
 export type WaitingRequest = Pick<
@@ -87,8 +85,7 @@ export class StartHost extends SuspendHost {
       ...options,
       compile: (id, source, checked) =>
         id === NONE ? compileOther(source, checked) : modules.get(id),
-      companion: (_, module, file, signal) =>
-        copiesFor(module, urlOf(forkRequest(module, file)), signal),
+      companion: (_, module, file, signal) => copiesFor(module, file, urlOf, signal),
     })
     Object.assign(this.calls, { image: contents })
     this.modules = modules
@@ -112,11 +109,12 @@ export class StartHost extends SuspendHost {
 /** What a forked process of a program goes on in: a part of its file, or a file of its own. */
 function copiesFor(
   module: WebAssembly.Module,
-  url: string,
+  file: number,
+  urlOf: UrlOf,
   signal: AbortSignal,
 ): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
-  return inside ? WebAssembly.compile(inside) : fetchCopies(url, signal)
+  return inside ? WebAssembly.compile(inside) : fetchCopies(module, file, urlOf, signal)
 }
 /** A program that a user made or brought along. What it needs comes with the first of them. */
 async function compileOther(

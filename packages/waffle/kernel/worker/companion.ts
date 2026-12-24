@@ -1,13 +1,6 @@
 /** Where a Worker gets the second module of a program, which its forked processes go on in. */
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
-import {
-  companionOf,
-  fetchCopies,
-  forkInside,
-  forkRequest,
-  isPacked,
-  type Synthesize,
-} from "./compile.ts"
+import { companionOf, fetchCopies, forkInside, isPacked, type Synthesize } from "./compile.ts"
 
 let synthesizer: Promise<Synthesize> | undefined
 async function loadSynthesizer(): Promise<Synthesize> {
@@ -30,6 +23,6 @@ export async function companion(
 ): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
   if (inside) return WebAssembly.compile(inside)
-  if (isPacked(source)) return fetchCopies(`/programs/${forkRequest(module, file)}`, signal)
+  if (isPacked(source)) return fetchCopies(module, file, (name) => `/programs/${name}`, signal)
   return WebAssembly.compile(companionOf(source, await synthesized()))
 }

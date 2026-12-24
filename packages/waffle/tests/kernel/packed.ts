@@ -23,8 +23,9 @@ export interface PackTestOptions extends Pick<PackOptions, "checked" | "insideBy
 /** Up to this many bytes, so none: all copies are files. */
 export const APART = { insideBytes: 0 } as const
 
-/** A C program that forks from two functions. The program build is told of one. */
+/** A C program that forks from two functions. The program build is told of one. The other build of it has threads. */
 export const TWO_WAYS = "two-ways"
+export const TWO_WAYS_THREADS = "two-ways-threads"
 
 export const buildOf = (source: Bytes): string =>
   new Bun.CryptoHasher("sha256").update(source).digest("hex")
@@ -35,8 +36,8 @@ export async function packed(
   source: Bytes,
   { list, ...options }: PackTestOptions = {},
 ): Promise<PackedProgram> {
-  const build = buildOf(source)
-  if (list && list.build !== build) throw new Error(`the list of ${id} is for another build`)
+  if (list && list.build !== buildOf(source))
+    throw new Error(`the list of ${id} is for another build`)
   copier ??= loadWafflifyCopies()
-  return pack(source, await copier, { ...options, id, build, usual: list?.functions })
+  return pack(source, await copier, { ...options, id, hash: buildOf, usual: list?.functions })
 }

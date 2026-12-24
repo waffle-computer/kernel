@@ -65,7 +65,7 @@ function staged(
     packed.copies.length,
   )
   assert.deepEqual(readdirSync(out).toSorted(), files.toSorted())
-  return packed
+  return { ...packed, output: receipt.output }
 }
 
 test("the list of a recipe decides what is in the first file", () => {
@@ -85,6 +85,15 @@ test("the list of a recipe decides what is in the first file", () => {
   assert.deepEqual(unknownForks, ["nobody_has_this"])
   assert.deepEqual(program, all.program)
   assert.ok(copies[0]!.bytes < all.copies[0]!.bytes)
+})
+
+test("another list gives another program, so a page never takes files of both", () => {
+  const [often, again, seldom] = [["often"], ["often"], ["seldom"]].map((usualForks) =>
+    staged(forking, { ...apart, usualForks }),
+  )
+  assert.deepEqual(again, often)
+  assert.deepEqual(seldom!.program, often!.program)
+  assert.notEqual(seldom!.output.sha256, often!.output.sha256)
 })
 
 test("staging removes the files that an earlier program had more", () => {

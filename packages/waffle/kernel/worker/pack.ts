@@ -22,8 +22,11 @@ export type CopyMaker = (
 export interface PackOptions {
   /** What the file is called without its ending. */
   readonly id: string
-  /** The SHA-256 of `program`. The files of copies say it too, and a page takes only those that say the same. */
-  readonly build: string
+  /**
+   * The SHA-256 of some bytes, as text. The program and its files of copies say the one of all of them together, and a page
+   * takes only files that say the same as the program.
+   */
+  readonly hash: (bytes: Bytes) => string
   /** The functions that are usually on the stack in a fork, by their place in the program's `RewindMap.closures`. */
   readonly usual?: readonly number[] | undefined
   /** Whether the program asks at each step if its turn is over. Only tests want that. */
@@ -46,25 +49,28 @@ const encoder = new TextEncoder()
 
 /** Throws for a program that the kernel cannot run. */
 export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): PackedProgram {
-  const { id, build, usual = [], checked = false, insideBytes = INSIDE_BYTES } = options
+  const { id, hash, usual = [], checked = false, insideBytes = INSIDE_BYTES } = options
   const { bytes, first, again, shared, long } = prepare(program, checked)
   const { pages, from, length } = first
   const fork = forkPartsOf(new WebAssembly.Module(bytes), program)
-  const about = { id, first: { pages, from, length }, again, shared, long, build }
-  if (!fork) return { bytes: withAbout(bytes, { ...about, fork }), copies: [], isInside: false }
+  const about = { id, first: { pages, from, length }, again, shared, long }
+  if (!fork) {
+    const alone = withAbout(bytes, { ...about, fork, build: hash(program) })
+    return { bytes: alone, copies: [], isInside: false }
+  }
   const all = copy(program, [], true)
   const isInside = all.length <= insideBytes
   const isInTwo =
     !isInside &&
     usual.length > 0 &&
     usual.length < forkable(program).filter(({ isCopied }) => isCopied).length
-  const modules = isInTwo ? [false, true].map((others) => copy(program, usual, others)) : [all]
-  const copies = modules.map((module) =>
-    withSection(withNames(prepareCompanion(module)), BUILD_SECTION, encoder.encode(build)),
-  )
+  const made = isInTwo ? [false, true].map((others) => copy(program, usual, others)) : [all]
+  const modules = made.map((module) => withNames(prepareCompanion(module)))
+  const build = hash(joined([program].concat(modules)))
+  const copies = modules.map((module) => withSection(module, BUILD_SECTION, encoder.encode(build)))
   const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : bytes
   const files = { ...fork, files: copies.length }
-  return { bytes: withAbout(whole, { ...about, fork: files }), copies, isInside }
+  return { bytes: withAbout(whole, { ...about, fork: files, build }), copies, isInside }
 }
 /** A function that can be on the stack when the program forks. */
 export interface Forkable {
