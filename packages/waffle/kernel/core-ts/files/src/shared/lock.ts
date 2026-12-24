@@ -89,7 +89,11 @@ export class SharedLock {
   take(): boolean {
     const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
     if (before !== 0) {
-      if ((before & LOCK_OWNER) === this.mine) return true
+      if ((before & LOCK_OWNER) === this.mine) {
+        // It may have been cut short before it noted its work, or after it noted the end.
+        this.noteWork(this.owner)
+        return true
+      }
       this.win()
     }
     if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()
@@ -192,8 +196,11 @@ export class SharedLock {
     return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen
   }
 
+  /** False while this waits for somebody who takes the lock after it and has a turn then. */
+  countsTurns = true
   /** This one had to wait, and has the lock now. Whoever has stepped aside can go on. */
   private countTurn(): void {
+    if (!this.countsTurns) return
     Atomics.add(this.words, Head.TURNS, ONE_TURN)
     Atomics.notify(this.words, Head.TURNS)
   }
@@ -248,6 +255,20 @@ export class SharedLock {
     this.noteWaiter()
     if (performance.now() - begin < EAGER_MS) return nextTurn()
     return new Promise((resolve) => setTimeout(resolve))
+  }
+  /** For a page that has found the lock taken: does `work` again until that answers something. Meanwhile a long write steps aside for it. */
+  async again<T>(work: () => T | undefined): Promise<T> {
+    const begin = performance.now()
+    try {
+      for (;;) {
+        await this.nextLook(begin)
+        const result = work()
+        if (result !== undefined) return result
+      }
+    } finally {
+      // Also when `work` throws, or a writer steps aside for a page that doesn't come.
+      this.endLooking()
+    }
   }
   /** After `nextLook` the page has had the lock, or it doesn't want it any more. */
   endLooking(): void {
@@ -310,9 +331,9 @@ export class SharedLock {
       sleep(this.words, Head.TURNS, turns, left)
     }
   }
-  /** Since the last `drop` somebody who waited has had the lock, and no page waits. */
+  /** Since the last `drop` somebody who waited has had the lock, and no page waits. Another writer that takes back a page's mark is no turn. */
   private isOver(turns: number): boolean {
-    return turns !== this.turns && (turns & PAGE_WAITS) === 0
+    return ((turns ^ this.turns) & ~PAGE_WAITS) !== 0 && (turns & PAGE_WAITS) === 0
   }
   wakeAll(): void {
     Atomics.notify(this.words, Head.LOCK)

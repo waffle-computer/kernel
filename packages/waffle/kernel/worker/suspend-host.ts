@@ -392,6 +392,7 @@ export class SuspendHost extends Host {
     queueMicrotask(() => this.tellStill(p))
   }
   private woken(slot: number): void {
+    this.calls.atOnce.get(slot)?.()
     const p = this.waiting.get(slot)
     if (p) this.wake(p)
   }

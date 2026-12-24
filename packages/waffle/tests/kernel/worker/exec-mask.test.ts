@@ -1,19 +1,21 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
 import { expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { Files, type Kernel, MaskChange, Signal, makeFast } from "../core.ts"
+import { Files, MaskChange, Signal, makeFast } from "../core.ts"
 import {
   FIRST,
+  LAST,
   ORDERS,
   SECOND,
   TERM,
-  THIRD,
   type Thread,
   USR1,
   USR2,
+  WORKERS,
   Who,
   bits,
   ended,
+  endedAt,
   exec,
   leave,
   mask,
@@ -132,27 +134,6 @@ for (const how of [MaskChange.Block, MaskChange.Unblock]) {
   })
 }
 
-class Ended extends Error {}
-/** A Worker is ended at one step of what it does. False when it was through before. */
-function endedAt({ words }: Kernel, worker: Kernel, step: number, act: () => void): boolean {
-  let left = step
-  let then: Int32Array | undefined
-  worker.chaos = () => {
-    if (--left !== 0) return
-    then = words.slice()
-    throw new Ended()
-  }
-  try {
-    act()
-  } catch (error) {
-    if (!(error instanceof Ended)) throw error
-  }
-  worker.chaos = undefined
-  // It would tidy up after an error. One that is ended doesn't.
-  if (then) words.set(then)
-  return then !== undefined
-}
-const WORKERS = { [Who.First]: FIRST, [Who.Second]: SECOND, [Who.Third]: THIRD } as const
 /** All threads leave in `order`, and the Worker of `gone` is ended at a step of that. */
 async function endedLeaving(order: readonly Who[], gone: Who, step: number, signal: number) {
   const all = masked()
@@ -169,12 +150,6 @@ async function endedLeaving(order: readonly Who[], gone: Who, step: number, sign
   }
   return { isInside, seen: outcome(all) }
 }
-/** Each is the last one once. Whoever is last ends the process, or lets it go on with its next program. */
-const LAST = [
-  [Who.Second, Who.Third, Who.First],
-  [Who.First, Who.Third, Who.Second],
-  [Who.First, Who.Second, Who.Third],
-] as const
 for (const { signal, expected } of [
   { signal: USR2, expected: runs(bits(USR2), bits(USR2)) },
   { signal: TERM, expected: ended(TERM) },

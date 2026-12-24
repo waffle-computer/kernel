@@ -54,7 +54,7 @@ const NOT_MADE = -0x10003
  */
 const LOOKS = 3
 /** So many calls before a placement that does not count them has to count anew. */
-const ENDLESS = 0x7fffffff
+export const ENDLESS = 0x7fffffff
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -66,6 +66,30 @@ export function clearSeat<P>(seat: Seat<P>): void {
 function endCall<P>(seat: Seat<P>): void {
   clearSeat(seat)
   for (const note of seat.notes) note.forget()
+}
+/**
+ * An exception ends a call too, such as the one of a full stack. A program can catch it and go on, and its next call must not
+ * find what this one had noted. Nothing catches `LEAVE`.
+ */
+function endThrown<P>(seat: Seat<P>, error: unknown): never {
+  if (error !== LEAVE) endCall(seat)
+  throw error
+}
+/** Makes the first try of a call. */
+function begin<P>(
+  seat: Seat<P>,
+  call: SystemCall,
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+): number {
+  try {
+    return call(a, b, c, d, e)
+  } catch (error) {
+    return endThrown(seat, error)
+  }
 }
 /** A call that seldom waits ends in its wait. */
 function endSeldom<P>(seat: Seat<P>, { interrupted }: SeldomWaits): number {
@@ -133,6 +157,8 @@ export interface Placement<P> {
   ): WebAssembly.ImportValue
   /** Count what an import has just done as so many calls. */
   charge(units: number): void
+  /** How many calls the programs of this Worker may still make before the next look at the clock. For calls that need no JavaScript. */
+  readonly budget: WebAssembly.Global
   /** A Wasm function for a program that is in the middle of a long instruction. It gets the bytes that were moved since the last time. */
   pause(seat: Seat<P>): WebAssembly.ImportValue
 }
@@ -305,32 +331,36 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     d: number,
     e: number,
   ): Promise<number> {
-    let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
-    while (result === BLOCK) {
-      // The signal that ended it may have come before the call could note that it waits.
-      if (calls.gone(seat.proc)) throw LEAVE
-      if (isCut(calls, seat, spec)) {
-        result = spec.interrupted(a, b, c, d, e)
-        break
+    try {
+      let result = first === NOT_MADE ? await afterHandlers(seat, spec, a, b, c, d, e) : first
+      while (result === BLOCK) {
+        // The signal that ended it may have come before the call could note that it waits.
+        if (calls.gone(seat.proc)) throw LEAVE
+        if (isCut(calls, seat, spec)) {
+          result = spec.interrupted(a, b, c, d, e)
+          break
+        }
+        if (!calls.deliverable(seat.proc)) await wait(seat.proc)
+        if (calls.gone(seat.proc)) throw LEAVE
+        if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
+          result = spec.interrupted(a, b, c, d, e)
+        else result = spec.call(a, b, c, d, e)
       }
-      if (!calls.deliverable(seat.proc)) await wait(seat.proc)
-      if (calls.gone(seat.proc)) throw LEAVE
-      if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
-        result = spec.interrupted(a, b, c, d, e)
-      else result = spec.call(a, b, c, d, e)
+      if (result === GONE) throw LEAVE
+      endCall(seat)
+      // One that is stopped runs its handlers when it goes on.
+      if (calls.spent(seat.proc)) await rest(seat.proc)
+      let ran = 0
+      // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
+      while (isDue(calls, seat, spec, a)) {
+        const flags = await handlers(seat)
+        if (flags === 0) break
+        ran = join(ran, flags)
+      }
+      return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
+    } catch (error) {
+      return endThrown(seat, error)
     }
-    if (result === GONE) throw LEAVE
-    endCall(seat)
-    // One that is stopped runs its handlers when it goes on.
-    if (calls.spent(seat.proc)) await rest(seat.proc)
-    let ran = 0
-    // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
-    while (isDue(calls, seat, spec, a)) {
-      const flags = await handlers(seat)
-      if (flags === 0) break
-      ran = join(ran, flags)
-    }
-    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   function whole(
     seat: Seat<P>,
@@ -342,7 +372,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     e: number,
   ): number | Promise<number> {
     if (spec.holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
-    const result = spec.call(a, b, c, d, e)
+    const result = begin(seat, spec.call, a, b, c, d, e)
     if (result === GONE) throw LEAVE
     if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
     return finish(seat, spec, result, a, b, c, d, e)
@@ -440,6 +470,7 @@ export function jspiPlacement<P>(
     plain: (seat, call, signature, waits) =>
       isMetered || waits ? metered(seat, call, signature, waits) : narrow(signature, call),
     charge: isMetered ? charge : () => {},
+    budget,
     pause: (seat) =>
       metered(
         seat,
@@ -466,7 +497,7 @@ export function jspiPlacement<P>(
           first = NOT_MADE
           return SLOW
         }
-        const result = call(a, b, c, d, e)
+        const result = begin(seat, call, a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc))
           return result
@@ -538,25 +569,29 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     d: number,
     e: number,
   ): number {
-    let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
-    while (result === BLOCK) {
-      // As above.
-      if (calls.gone(seat.proc)) throw LEAVE
-      if (isCut(calls, seat, spec)) {
-        result = spec.interrupted(a, b, c, d, e)
-        break
+    try {
+      let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
+      while (result === BLOCK) {
+        // As above.
+        if (calls.gone(seat.proc)) throw LEAVE
+        if (isCut(calls, seat, spec)) {
+          result = spec.interrupted(a, b, c, d, e)
+          break
+        }
+        if (!calls.deliverable(seat.proc)) park(seat.proc)
+        if (calls.gone(seat.proc)) throw LEAVE
+        if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
+          result = spec.interrupted(a, b, c, d, e)
+        else result = spec.call(a, b, c, d, e)
       }
-      if (!calls.deliverable(seat.proc)) park(seat.proc)
-      if (calls.gone(seat.proc)) throw LEAVE
-      if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
-        result = spec.interrupted(a, b, c, d, e)
-      else result = spec.call(a, b, c, d, e)
+      if (result === GONE) throw LEAVE
+      endCall(seat)
+      rest(seat.proc)
+      const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
+      return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
+    } catch (error) {
+      return endThrown(seat, error)
     }
-    if (result === GONE) throw LEAVE
-    endCall(seat)
-    rest(seat.proc)
-    const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
-    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   /** As with JSPI: `BLOCK` to make the call again, or its result. */
   function again(seat: Seat<P>, waits: SeldomWaits): number {
@@ -580,6 +615,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       return meter(signature, call, () => 0, rest, budget)
     },
     charge() {},
+    budget,
     pause: (seat) =>
       wrapped("i", (() => {
         const turn = calls.tick(seat.proc)
@@ -593,7 +629,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
         if (holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
-        const result = call(a, b, c, d, e)
+        const result = begin(seat, call, a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK) rest(seat.proc)
         if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
