@@ -22,7 +22,7 @@ pub use sessions::{hang_up as close_master, leader_ends, leads};
 pub use slave::{can_print, end_call, is_hung_up, wait_to_print};
 
 use crate::calls::{Caller, begin};
-use crate::ends::can_others_end;
+use crate::ends::can_all_end;
 use crate::held::{Step, opened};
 use abi::layout::FileKind;
 use abi::{Refusal, Reply, Stop};
@@ -49,7 +49,7 @@ fn side_of(file: FileId) -> Result<Side, Refusal> {
 #[inline(always)]
 fn can_signal(locked: Locked, file: FileId, is_more: bool) -> Result<(), Refusal> {
     let sends = is_more || line::waiting(file.row().terminal().get().row()) > 0;
-    if sends && !can_others_end(locked.quiet()) {
+    if sends && !can_all_end(locked.quiet()) {
         return Err(Refusal::NotHere);
     }
     Ok(())

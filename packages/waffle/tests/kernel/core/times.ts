@@ -3,7 +3,7 @@
  * answers, and the clock stands still but for the waits. `LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/times.ts`.
  */
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
-import { bridgeAlone } from "./files.ts"
+import { bridgesAlone } from "./files.ts"
 
 const ORIGIN = 1_700_000_000_000
 const FD = 3
@@ -62,7 +62,7 @@ const cases: Readonly<Record<string, readonly Try[]>> = {
   ],
 }
 
-const module = await bridgeAlone()
+const { bridge: module } = await bridgesAlone()
 type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 /** Makes one `read` with these answers. What is wrong. */

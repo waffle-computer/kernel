@@ -186,7 +186,7 @@ fn grow(me: Locked, pipe: PipeId) {
     if !row.block().is(None) || !has_spare_block(me) {
         return;
     }
-    let Some(block) = allocate(me, pipe.into(), BlockId::count() - kept_rows::BLOCKS as u32) else {
+    let Some(block) = allocate(me, pipe.into(), 1, false) else {
         return;
     };
     // Its bytes keep their places in the stream, which may go around the end of the small ring.
@@ -211,22 +211,34 @@ fn grow(me: Locked, pipe: PipeId) {
 fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
 }
-/// One of the first `count` blocks.
-pub fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
-    let first = free_block(me.quiet(), count);
-    let block = first.or_else(|| {
+/// So many blocks behind each other. Answers the first of them. The last blocks of all are for the page.
+pub fn allocate(me: Locked, owner: BlockOwner, count: u32, is_for_page: bool) -> Option<BlockId> {
+    let first = free_run(me.quiet(), count, is_for_page);
+    let found = first.or_else(|| {
         if take_back(me) {
-            free_block(me.quiet(), count)
+            free_run(me.quiet(), count, is_for_page)
         } else {
             None
         }
     })?;
-    me.set(block.owner(), Some(owner));
-    me.add(global::blocks(), 1);
-    Some(block)
+    for more in 0..count {
+        me.set(BlockId::at(found.index() + more).owner(), Some(owner));
+    }
+    me.add(global::blocks(), count as i32);
+    Some(found)
 }
-fn free_block(_: Quiet, count: u32) -> Option<BlockId> {
-    BlockId::first(count).find(|block| block.owner().is(None))
+fn free_run(_: Quiet, count: u32, is_for_page: bool) -> Option<BlockId> {
+    let kept = if is_for_page {
+        0
+    } else {
+        kept_rows::BLOCKS as u32
+    };
+    let mut run = 0;
+    let last = BlockId::first(BlockId::count() - kept).find(|block| {
+        run = if block.owner().is(None) { run + 1 } else { 0 };
+        run == count
+    })?;
+    Some(BlockId::at(last.index() + 1 - count))
 }
 pub fn free(me: Locked, block: BlockId) {
     me.set(block.owner(), None);

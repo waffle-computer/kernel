@@ -9,7 +9,7 @@ use crate::waits::wake_waiters;
 use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
 use abi::{Answer, Numbered, Refusal};
 use ground::free::Fresh;
-use ground::ids::{BlockId, Fd, FileId, TerminalId};
+use ground::ids::{Fd, FileId, TerminalId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::files::{File, FileFlags};
 use ground::tables::global;
@@ -148,8 +148,7 @@ fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
         .find_map(|terminal| Fresh::of(locked.quiet(), terminal))
         .ok_or(Errno::ENOSPC)?;
     let terminal = new.id();
-    let blocks = BlockId::count() - kept_rows::BLOCKS as u32;
-    let block = allocate(locked, terminal.into(), blocks).ok_or(Errno::ENOSPC)?;
+    let block = allocate(locked, terminal.into(), 1, false).ok_or(Errno::ENOSPC)?;
     new.clear(locked.quiet());
     for (index, word) in terminal.row().settings().words().iter().enumerate() {
         locked.set(word, Settings::at_first(index as u32));

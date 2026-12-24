@@ -1,24 +1,33 @@
-//! `sigprocmask`.
+//! What a thread and its process do with signals: `sigprocmask`, `sigaction` and `raise`.
 use crate::program::Span;
-use crate::turns::{Call, Done, caller, mask_turns, missed, returns, returns_quietly, taken};
+use crate::turns::{
+    Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
+    turns,
+};
+use crate::{Here, once_free, or_negative};
 use abi::Numbered;
-use abi::layout::{MaskChange, wire};
+use abi::layout::{MaskChange, kernel::MAX_SIGNAL, signal, signal_mode, wire};
 
 mod kernel {
-    use abi::Reply;
-    // SAFETY: the kernel's module offers a function with this type. It takes numbers.
+    use abi::{Answer, Reply};
+    // SAFETY: the kernel's module offers functions with these types. They take numbers.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn mask(caller: u32, change: i32, bits: u32) -> Reply;
+        pub safe fn dispose(caller: u32, signal: i32, mode: i32) -> Answer;
+        pub safe fn disposition(caller: u32, signal: i32) -> Answer;
+        pub safe fn thread_kill(caller: u32, thread: i32, signal: i32) -> Answer;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
-    // SAFETY: the program was made for this type. The host looks at every address.
+    // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]
     unsafe extern "C" {
         #[link_name = "runtime_proc.signal_mask"]
         pub safe fn signal_mask(how: i32, set: u32, old: u32) -> i32;
+        #[link_name = "runtime_proc.signal"]
+        pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
 }
 
@@ -26,6 +35,15 @@ mod slow {
 /// mask starts at bit 0 with signal 1.
 const CANCEL_BIT: u32 = wire::LIBC_CANCEL as u32 - 1;
 const MASK_BYTES: u32 = wire::MASK_BYTES as u32;
+/// The number that the tables have for a signal of the program. Nothing for one that they don't have.
+#[inline(always)]
+pub fn in_tables(number: i32) -> Option<i32> {
+    match number {
+        1..=MAX_SIGNAL => Some(number),
+        wire::LIBC_CANCEL => Some(signal::CANCEL),
+        _ => None,
+    }
+}
 #[inline(always)]
 fn from_program(set: u64) -> u32 {
     (set as u32) << 1 | (set >> CANCEL_BIT) as u32 & 1
@@ -72,4 +90,28 @@ fn change(how: i32, set: u32, old: u32) -> Option<()> {
         out.put_long::<0>(for_program(before));
     }
     Some(())
+}
+
+/// One call for all that a program does with signals besides its mask. Those of real time are for the import that was there
+/// before, and so is what is about no signal in particular: when a program may not be disturbed, and `abort`.
+#[unsafe(export_name = "runtime_proc.signal")]
+pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
+    match handle(signal, mode) {
+        Some(done) => finish(Call::Signal, 0, or_negative(done)),
+        None => elsewhere(Call::Signal, 0, 0, || slow::signal(signal, mode)),
+    }
+}
+#[inline(always)]
+fn handle(signal: i32, mode: i32) -> Here<u32> {
+    const CALLER: i32 = 0;
+    turns(0)?;
+    let signal = in_tables(signal)?;
+    match mode & signal_mode::MASK {
+        signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => {
+            once_free(|| kernel::dispose(caller(), signal, mode))
+        }
+        signal_mode::RAISE => once_free(|| kernel::thread_kill(caller(), CALLER, signal)),
+        signal_mode::QUERY => once_free(|| kernel::disposition(caller(), signal)),
+        _ => None,
+    }
 }

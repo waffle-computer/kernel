@@ -3,7 +3,7 @@ use super::line::{has_input, is_through};
 use super::screen::{is_stopped, room, shown_end, visible};
 use super::sessions::{Size, hang_up, resize};
 use crate::calls::begin;
-use crate::ends::can_others_end;
+use crate::ends::can_all_end;
 use crate::waits::wake_waiters;
 use abi::layout::Master;
 use abi::{Answer, Refusal};
@@ -55,7 +55,7 @@ pub fn show_page(locked: Locked, terminal: TerminalId) {
 pub extern "C" fn look_after(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_others_end(locked.quiet()) {
+        if !can_all_end(locked.quiet()) {
             return Err(Refusal::NotHere);
         }
         let noted = noted(locked);

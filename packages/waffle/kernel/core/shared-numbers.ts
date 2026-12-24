@@ -43,3 +43,23 @@ export const Step = {
 } as const
 /** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
 export const NEEDS_MORE = 1 << 30
+
+/** To whom a job goes, when it is not a certain Worker, which has its number there. */
+export const JobFor = {
+  /** Whoever can take it first. */
+  ANYBODY: -1,
+  /** Somebody who has nothing to do. Without one it is not given away. */
+  IDLE: -2,
+} as const
+
+/** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
+export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
+
+/** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
+export const WaitHow = {
+  /** It does not wait when there is nothing to tell. */
+  RETURNS: 1,
+  /** The child stays as it is, to be told of again. */
+  KEEPS: 2,
+  EVENTS_SHIFT: 8,
+} as const

@@ -4,7 +4,7 @@ use super::screen::{
     as_caret, ascii, can_echo, echo, emit, has, has_echoed, has_shown_erased, is_continuation,
     is_muted, is_stopped, output_length, room, send, shown_end, typed, typed_byte,
 };
-use crate::signals::signal_group;
+use crate::groups::signal_group;
 use abi::layout::{
     Flow, FlowCall, Flush, control_character as key, input_flag, local_flag, pty, ring,
 };

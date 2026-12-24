@@ -9,9 +9,23 @@
  *
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
+import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, NEEDS_MORE, Step } from "../kernel/core/shared-numbers.ts"
-import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import {
+  Answer,
+  Caller,
+  Claimed,
+  JobFor,
+  NEEDS_MORE,
+  Step,
+  WaitHow,
+} from "../kernel/core/shared-numbers.ts"
+import {
+  EVERYBODY,
+  LIBC_CANCEL,
+  SPACE_CHILD_STOP,
+  SPACE_CHILD_WAIT,
+} from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -71,7 +85,12 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, PTY_MAJOR, TtyCall, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import {
+  Master,
+  PTY_MAJOR,
+  TtyCall,
+  Y as TerminalMore,
+} from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
@@ -195,12 +214,13 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
+  unsigned("reboot_command", RebootCommand),
   states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), INIT_PID, LANES, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, LANES, MODULE_TAG }),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
@@ -301,7 +321,11 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
-  values("signal_mode", wire.SignalMode),
+  values("signal_mode", {
+    ...wire.SignalMode,
+    NO_CHILD_STOP: SPACE_CHILD_STOP,
+    NO_CHILD_WAIT: SPACE_CHILD_WAIT,
+  }),
   states("Subscription", subscriptions()),
   values("poll", {
     SUBSCRIPTION_BYTES: Sub.BYTES,
@@ -325,6 +349,9 @@ const core: readonly Numbers[] = [
   unsigned("caller", Caller),
   unsigned("step", Step),
   unsigned("moved", { NEEDS_MORE }),
+  values("job_for", JobFor),
+  unsigned("claimed", Claimed),
+  values("wait_how", WaitHow),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

@@ -3,8 +3,9 @@
 use super::line;
 use super::open::free_if_unused;
 use crate::calls::Caller;
+use crate::groups::{Group, is_orphaned, signal_group};
 use crate::held::hold;
-use crate::signals::{Group, is_orphaned, rows_in_use, send, signal_group};
+use crate::signals::{rows_in_use, send};
 use crate::waits::{wait_alone, wake_waiters};
 use abi::Stop;
 use abi::layout::{Errno, Master, ProcessState};

@@ -40,20 +40,37 @@ function rowFor(kernel: Kernel, slot: number): number {
  * status, see `startErrnoOf`.
  */
 export function startFor(kernel: Kernel, page: number, request: Uint8Array): number {
-  return kernel.update(() => start(kernel, page, request))
+  return startInRust(kernel, page, request) ?? kernel.update(() => start(kernel, page, request))
 }
 /** Sends a signal to all processes of an app, or none to see whether there are any. */
 export function endApp(kernel: Kernel, app: number, signal: number): number {
-  return kernel.update(() => signalApp(kernel, app, signal))
+  return kernel.core?.endApp(app, signal) ?? kernel.update(() => signalApp(kernel, app, signal))
 }
 /** How many processes of an app have not ended. Who started it is woken when the last one does. */
 export function appCount(kernel: Kernel, app: number): number {
-  return kernel.update(() => {
+  return kernel.core?.appCount(app) ?? kernel.update(() => {
     const at = find(kernel, app)
     return at === NONE ? 0 : kernel.words[at + App.Left]!
   })
 }
 
+/** The request is in blocks of the page's process first, and from there they go to the program. */
+function startInRust(kernel: Kernel, page: number, request: Uint8Array): number | undefined {
+  const { core } = kernel
+  if (!core || request.length <= START_BYTES) return undefined
+  const head = new Int32Array(request.slice(0, START_BYTES).buffer)
+  const [uid, gid, terminal, input, output, errors] = head as unknown as [number, number, number, number, number, number]
+  // The terminals are here still.
+  if (terminal !== NONE) return undefined
+  const bytes = request.length - START_BYTES
+  const block = core.reserve(page, bytes)
+  if (block === NONE) return -Errno.NOMEM
+  kernel.data(block, bytes).set(request.subarray(START_BYTES))
+  const pid = core.startFor(page, block, bytes, { uid, gid, terminal, descriptors: [input, output, errors] })
+  if (pid === undefined || pid < 0) core.releaseBlocks(block, bytes)
+  else if (kernel.proc(kernel.find(pid), P.State) === ProcState.Ready) kernel.demandWorker()
+  return pid
+}
 function start(kernel: Kernel, page: number, request: Uint8Array): number {
   if (request.length <= START_BYTES) return -Errno.INVAL
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
@@ -170,7 +187,8 @@ export function isBeginning(kernel: Kernel, slot: number): boolean {
 }
 /** The program of `slot` runs from now on. */
 export function hasBegun(kernel: Kernel, slot: number): void {
-  if (isBeginning(kernel, slot)) kernel.update(() => kernel.set(rowFor(kernel, slot) + App.Begins, 0))
+  if (!isBeginning(kernel, slot)) return
+  if (!kernel.core?.hasBegun(slot)) kernel.update(() => kernel.set(rowFor(kernel, slot) + App.Begins, 0))
 }
 
 /** Every count worked out again from the processes. */

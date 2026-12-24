@@ -1,16 +1,16 @@
 //! Free rows. Nobody looks at what is in one, but for the word that says that it is free. So whoever takes one writes down only
 //! that word: an undo makes the row free again, and what was filled in doesn't matter then.
-use crate::abi::layout::{FileKind, ProcessState};
+use crate::abi::layout::{FileKind, MemoryState, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::ids::{
-    EntryId, EpollId, EventId, FileId, HandleId, InodeId, PageId, PipeId, SignalFileId, Slot,
-    TerminalId, TimerId, WatchId,
+    EntryId, EpollId, EventId, FileId, HandleId, InodeId, MemoryId, PageId, PipeId, SignalFileId,
+    Slot, TerminalId, TimerId, WatchId,
 };
 use crate::lock::{Locked, Quiet};
 use crate::tables::events::{Epoll, Event, SignalFile, Timer};
 use crate::tables::files::{File, Pipe};
-use crate::tables::processes::Process;
+use crate::tables::processes::{Memory, Process};
 use crate::tables::store::{Entry, Handle, Inode, PageRow, head};
 use crate::tables::terminals::Terminal;
 use crate::undo::{Marked, Noted, Notes};
@@ -41,6 +41,7 @@ tables! {
     FileId: File;
     PipeId: Pipe;
     TerminalId: Terminal;
+    MemoryId: Memory;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
@@ -82,6 +83,13 @@ macro_rules! used {
     )+};
 }
 used! { PipeId TerminalId EventId TimerId SignalFileId EpollId }
+impl HasState for MemoryId {
+    /// Nobody has made a memory with this number yet.
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().state().is(MemoryState::None)
+    }
+}
 
 /// A row that was free when this change began.
 #[derive(Clone, Copy)]
@@ -105,6 +113,13 @@ impl<Id: Table> Fresh<Id> {
         of: impl FnOnce(&'static Id::Row) -> &'static Word<T>,
     ) -> Unread<T> {
         Unread(of(self.0.row()))
+    }
+}
+impl Fresh<MemoryId> {
+    /// Makes everything zero but what says that it is free.
+    #[inline(always)]
+    pub fn clear(self, _: Quiet) {
+        self.0.row().all_but_state().clear();
     }
 }
 impl Fresh<Slot> {

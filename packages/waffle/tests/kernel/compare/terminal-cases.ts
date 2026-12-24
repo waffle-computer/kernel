@@ -146,7 +146,7 @@ function waitsForNext(p: Program, task: Child): void {
   as(p, task, () => {
     const second = thread(p)
     const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-    kernel.replace(second, job)
+    kernel.replace(second, job, { path: "/bin/next", args: new Uint8Array(3), name: "next" })
     kernel.setProc(task.slot, P.Worker, CONDEMNED)
     kernel.condemn(CONDEMNED)
     kernel.end(second, 0)

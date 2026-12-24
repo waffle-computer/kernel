@@ -7,9 +7,9 @@ import { buildOf, Core, coreNamed, FILES } from "./builds.ts"
 /** A file by its path below the build. */
 export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =>
   Bun.file(`${CORE_MODULES}/${path}`).bytes()
-/** The part beside a program, for tests that play the kernel themselves. */
-export const bridgeAlone = async (): Promise<WebAssembly.Module> =>
-  (await compileCore(buildOf(Core.RUST, coreFile))).bridge
+/** The parts beside programs, for tests that play the kernel or the host themselves. */
+export const bridgesAlone = (): ReturnType<typeof compileCore> =>
+  compileCore(buildOf(Core.RUST, coreFile))
 /** All builds, so that a page can choose one. `from` is a folder that `scripts/build-kernel.ts` has made. */
 export async function copyCore(out: string, from = CORE_MODULES): Promise<void> {
   await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(join(from, path)))))

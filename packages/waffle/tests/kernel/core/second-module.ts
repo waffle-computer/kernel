@@ -8,11 +8,13 @@ import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
 import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
+import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Errno } from "../../../kernel/core-ts/files/src/store.ts"
 import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
 import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
-import { checkStores, saveReached, strayStores } from "./store-check.ts"
+import { checkStores, forgetsReaders, readSites, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore, memories } from "./version.ts"
 
 interface Checks {
@@ -20,9 +22,20 @@ interface Checks {
   take_over(worker: number, gone: number): number
   /** Changes `G.Demand`, and stops with the lock. */
   stop_half_way(worker: number, value: number): number
+  /** Gives the uppermost directory the rights `first` and then `second`, in two steps of one change. The second ends as `Ending` says. */
+  two_steps(worker: number, first: number, second: number, how: Ending): number
+  /** The first step alone, ended with the wrong savepoint, and then the change is refused. */
+  step_while_open(worker: number, first: number): number
   processes(caller: number): bigint
   /** A text with parts of these lengths. How long it is then. */
   endless_text(worker: number, first: number, second: number): number
+}
+/** The numbers of `ending` in the module. */
+enum Ending {
+  WHOLE = 0,
+  REFUSED = 1,
+  /** The Worker ends with the lock. */
+  GONE = 2,
 }
 const ANSWER_SHIFT = 32n
 /** The lock is somebody else's by now. */
@@ -41,6 +54,7 @@ function instanceOf(
   { kernel: { memory }, at }: World,
   code: WebAssembly.Module,
   before = nothing,
+  look = (_site: number, _address: number): void => {},
 ): Checks {
   const tables = memories.get(memory)!
   const { exports } = new WebAssembly.Instance(code, {
@@ -54,7 +68,13 @@ function instanceOf(
       notes: nothing,
       spend: nothing,
     },
-    sim: { ...transparent(tables, before) },
+    sim: {
+      ...transparent(tables, before),
+      pause: (site: number, address: number) => {
+        look(site, address)
+        before()
+      },
+    },
   })
   return exports as unknown as Checks
 }
@@ -213,6 +233,57 @@ for (const times of met) equal("they were in time", times, 2)
   checksOf(h.world).stop_half_way(WORKER, CHANGED)
   equal("a change of one that was told to stop", demandOf(h), before)
   equal("the lock that it has won once more", words[lock], 0)
+}
+/** What a change of files leaves that ends in its second step: the first one, and nobody who waits. */
+{
+  const [FIRST, SECOND] = [0o755, 0o711]
+  const ends = [
+    [Ending.WHOLE, SECOND],
+    [Ending.REFUSED, FIRST],
+    [Ending.GONE, FIRST],
+  ] as const
+  for (const [how, mode] of ends) {
+    const h = new Hand(false)
+    const { words, at } = h.world
+    const say = (what: string): string => `two steps, ${Ending[how]}: ${what}`
+    const head = (word: Head): number => words[at.base + word]!
+    const [names, moved, changes] = [head(Head.NAMES), head(Head.MOVED), head(Head.CHANGES)]
+    words[at.base + Head.DISK_IDLE] = DiskState.IDLE
+    let hasTrapped = false
+    try {
+      const answer = checksOf(h.world).two_steps(WORKER, FIRST, SECOND, how)
+      equal(say("the answer"), answer, how === Ending.WHOLE ? Answer.DONE : -Errno.XDEV)
+    } catch (error) {
+      hasTrapped = error instanceof WebAssembly.RuntimeError
+    }
+    equal(say("it stopped"), hasTrapped, how === Ending.GONE)
+    if (hasTrapped)
+      equal(say("it left something"), checksOf(h.world).take_over(TAKER, WORKER) > 0, true)
+    equal(say("the lock is with"), head(Head.LOCK), 0)
+    // Two for the first step, and two more for the second, however it ended.
+    equal(say("the names"), head(Head.NAMES), names + 4)
+    equal(say("the names that moved"), head(Head.MOVED), moved + 4)
+    equal(say("changes for the disk"), head(Head.CHANGES) - changes, how === Ending.WHOLE ? 2 : 1)
+    equal(say("the disk Worker"), head(Head.DISK_IDLE), DiskState.AWAKE)
+    equal(say("the rights"), h.look("/").mode, mode)
+    equal(say("the tables"), broken(h.world).join(), "")
+  }
+}
+/** The savepoint for changes that nobody reads meanwhile, in one of files: `store-check.ts` has to find it, because no other test would. */
+{
+  const h = new Hand(false)
+  const { kernel, words, at } = h.world
+  const sites = await readSites("checks")
+  const list = addressesOf(memories.get(kernel.memory)!, at).undo! >> 2
+  let found = 0
+  const { two_steps, step_while_open } = instanceOf(h.world, paused, nothing, (index, address) => {
+    const isCount = address >> 2 === at.base + Head.UNDO
+    if (isCount && forgetsReaders(words, at, list, sites[index]!)) found++
+  })
+  two_steps(WORKER, 0o755, 0o711, Ending.WHOLE)
+  equal("steps that let the readers in", found, 0)
+  step_while_open(WORKER, 0o755)
+  equal("a step that forgets its readers", found, 1)
 }
 /** All processes as lines, from one moment. */
 {

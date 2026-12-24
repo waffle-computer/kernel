@@ -7,11 +7,24 @@
  * the first version tells. Every case runs as it is, with a shared memory, with a disk, and with a stop at each step.
  */
 import type { Case } from "./case.ts"
+import { DESCRIPTOR_CASES } from "./descriptor-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
+import { JOB_CASES } from "./job-cases.ts"
 import { NAME_CASES } from "./name-cases.ts"
 import { PROCESS_CASES } from "./process-cases.ts"
+import { SIGNAL_CASES } from "./signal-cases.ts"
+import { SYSTEM_CASES } from "./system-cases.ts"
 import { TERMINAL_CASES } from "./terminal-cases.ts"
 
 export const CASES: ReadonlyMap<string, Case> = new Map(
-  [FILE_CASES, NAME_CASES, PROCESS_CASES, TERMINAL_CASES].flatMap((cases) => Object.entries(cases)),
+  [
+    DESCRIPTOR_CASES,
+    FILE_CASES,
+    JOB_CASES,
+    NAME_CASES,
+    PROCESS_CASES,
+    SIGNAL_CASES,
+    SYSTEM_CASES,
+    TERMINAL_CASES,
+  ].flatMap((cases) => Object.entries(cases)),
 )

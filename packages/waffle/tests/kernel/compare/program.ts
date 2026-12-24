@@ -37,9 +37,13 @@ const ALIGNED = 8
 const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
-const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
-/** With this import a program can have threads. Then its calls keep their open files until they are over. */
-const SPAWNS = { module: "wasi", name: "thread-spawn" } as const
+const PROC = "runtime_proc"
+const SPACES = ["wasi_snapshot_preview1", "runtime_fs", PROC] as const
+const WAIT = "__waffle_wait32"
+const LAST_CALL = "thread_exit"
+/** With this import a program can have threads, and its calls keep the files that they use. */
+const THREADS = { module: "wasi", name: "thread-spawn" }
+const FOR_EVER = -1n
 const encoder = new TextEncoder()
 
 class MustWait extends Error {}
@@ -105,9 +109,10 @@ export class Program {
     this.out = 0
     const args = parts.flatMap((part, i) => this.passed(part, given[i]))
     this.next = START
-    const place = this.placeOf(module, name)
-    place.seat.proc = this.task
-    place.beside?.enter(this.task.slot)
+    return this.make(module, name, args)
+  }
+  private make(module: string, name: string, args: readonly (number | bigint)[]): Answer {
+    const place = this.enter(module, name)
     const call = place.imports[module]![name] as unknown as (
       ...args: readonly (number | bigint)[]
     ) => number
@@ -119,6 +124,25 @@ export class Program {
       if (error instanceof MustWait) return Ended.WAITS
       throw error
     }
+  }
+  private enter(module: string, name: string): Place {
+    const place = this.placeOf(module, name)
+    place.seat.proc = this.task
+    place.beside?.enter(this.task.slot)
+    return place
+  }
+  /** The last call of a thread. No lane has it. */
+  leave(): Answer {
+    return this.make(PROC, LAST_CALL, [])
+  }
+  /** Waits while the word at `address` is 0, for so many nanoseconds or for ever. Only programs with threads do that, so no lane has it. */
+  waitAt(address: number, timeout = FOR_EVER): Answer {
+    return this.make(PROC, WAIT, [address, 0, timeout, 0])
+  }
+  /** Wakes up to `count` threads that wait there. */
+  wakeAt(address: number, count: number): number {
+    const { beside, wake } = this.enter(PROC, WAIT)
+    return (beside?.wake ?? wake)(address, count, 0)
   }
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)
@@ -204,7 +228,7 @@ export class Program {
       throw new MustWait()
     })
     const place = makePlace(
-      { wanted: [{ module, name }, SPAWNS] },
+      { wanted: [{ module, name }, THREADS] },
       calls,
       placement,
       kernel.core as RustCore | undefined,

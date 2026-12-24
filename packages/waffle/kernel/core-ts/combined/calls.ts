@@ -31,7 +31,7 @@ import type { Task } from "./task.ts"
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
 /** What `kill` calls all processes but the caller and number 1. */
-const EVERYBODY = -1
+export const EVERYBODY = -1
 const SLASH = 47
 /** Following a path of this many bytes takes as long as a short call. */
 const PATH_PER_CALL = 128
@@ -42,8 +42,8 @@ const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
 const LAST_LIMIT = 15
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
-const SPACE_CHILD_STOP = 0x100
-const SPACE_CHILD_WAIT = 0x200
+export const SPACE_CHILD_STOP = 0x100
+export const SPACE_CHILD_WAIT = 0x200
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
 const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 
@@ -1066,6 +1066,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
   suspendSignals(p: Task, set: bigint | undefined): number {
     const result = this.kernel.suspend(p.slot, set === undefined ? undefined : toBits(set))
     return this.gone(p) ? GONE : result
+  }
+  wouldHoldBack(p: Task, mask?: bigint): boolean {
+    return !host.calling && this.kernel.wouldHoldBack(p.slot, mask === undefined ? undefined : toBits(mask))
   }
   maskDuring(p: Task, set: bigint): void {
     this.kernel.suspend(p.slot, toBits(set))

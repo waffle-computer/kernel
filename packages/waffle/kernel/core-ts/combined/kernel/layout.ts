@@ -222,10 +222,14 @@ export enum P {
   TtyUntil = 74,
   /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall` in `terminals/kernel/tty.ts`. */
   TtyCall = 76,
+  /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
+  Closing = 77,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,
 }
+/** What a process may not give to new files, until it says otherwise. */
+export const FIRST_UMASK = 0o22
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
 /** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */
