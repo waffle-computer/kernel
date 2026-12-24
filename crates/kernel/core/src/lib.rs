@@ -10,8 +10,10 @@
 mod calls;
 mod create;
 mod ends;
+mod fifos;
 mod files;
 mod held;
+mod locks;
 mod path;
 mod pipes;
 mod processes;

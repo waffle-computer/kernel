@@ -82,6 +82,10 @@ rows_of! {
     WatchId below feature::MAX_WATCHES;
     /// A `timerfd`.
     TimerId below feature::MAX_TIMERS;
+    /// A FIFO that somebody has open.
+    FifoId below feature::MAX_FIFOS;
+    /// A lock on a file.
+    LockId below feature::MAX_LOCKS;
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.

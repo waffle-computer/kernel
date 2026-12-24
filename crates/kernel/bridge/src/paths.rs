@@ -1,4 +1,5 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
+use crate::fifos;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
@@ -147,7 +148,7 @@ impl Wanted {
             path.send();
             registers::open(self.directory, self.flags, how, self.mode, path)
         })?;
-        Some(opened.map(|fd| out.put_word::<0>(fd)))
+        Some(fifos::whole(opened).map(|fd| out.put_word::<0>(fd)))
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

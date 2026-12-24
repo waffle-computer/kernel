@@ -2,12 +2,14 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
+import { EINTR, Open, WaitOption } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -40,7 +42,8 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { pipe, read, wait, waits, write } from "./programs.ts"
+import { auditAdded, Command, FIFO, Flock, makeFifo } from "./added.ts"
+import { flock, handles, lock, open, pipe, read, Rights, wait, waits, write } from "./programs.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -89,6 +92,24 @@ function takeBlocks(h: Hand): () => void {
   const first = kernel.reserve(child(h).slot, bytes)
   if (first === NONE) throw new Error("the blocks are not free")
   return () => kernel.releaseBlocks(first, bytes)
+}
+
+const LOCKED = "/open/a"
+/** The caller and another process each have the same file open, as the first descriptor. */
+function opened(h: Hand): Task {
+  const other = child(h)
+  open(h, LOCKED, Rights.BOTH)
+  going(h, () => open(h, LOCKED, Rights.BOTH), other)
+  return other
+}
+/** Another process waits for all bytes of that file. */
+function waitsForAll(h: Hand, other: Task): void {
+  going(h, () => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.WRITE, [0, 0])), other)
+}
+/** A signal waits for the caller, and the call that it makes next ends with that. */
+function interrupted(h: Hand): void {
+  h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  h.world.kernel.kill(h.task.pid, Signal.INT)
 }
 
 /** The thread that a case has made. */
@@ -244,6 +265,164 @@ const single: Readonly<Record<string, Stop>> = {
       new Timing(h)
       waits(() => read(h, 0, TIMER_BYTES))
     },
+  },
+  "open a FIFO that nobody has, and wait": {
+    prepare: (h) => makeFifo(h.world),
+    call: (h) => waits(() => open(h, FIFO, Rights.READ)),
+    several: true,
+  },
+  "open the other end of a FIFO": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      going(h, () => waits(() => open(h, FIFO, Rights.READ)), child(h))
+    },
+    call: (h) => open(h, FIFO, Rights.WRITE),
+    several: true,
+    wakes: true,
+  },
+  "open both ends of a FIFO": {
+    prepare: (h) => makeFifo(h.world),
+    call: (h) => open(h, FIFO, Rights.BOTH),
+  },
+  "a handler ends an open of a FIFO that waits": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      interrupted(h)
+    },
+    call: (h) => {
+      handles(h, Signal.INT)
+      const fd = open(h, FIFO, Rights.READ)
+      if (fd !== -EINTR) throw new Error(`the open ended with ${fd}`)
+    },
+    several: true,
+  },
+  "close the last of a FIFO": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      open(h, FIFO, Rights.BOTH)
+      write(h, 0, 5000)
+    },
+    call: (h) => h.world.five.close(0),
+  },
+  "close the end of a FIFO that somebody reads": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      const reader = child(h)
+      going(h, () => waits(() => open(h, FIFO, Rights.READ)), reader)
+      open(h, FIFO, Rights.WRITE)
+      going(h, () => waits(() => read(h, 0, 100)), reader)
+    },
+    call: (h) => h.world.five.close(0),
+    wakes: true,
+  },
+  "write into a FIFO": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      open(h, FIFO, Rights.BOTH)
+    },
+    call: (h) => write(h, 0, 100),
+  },
+  "read from a FIFO": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      open(h, FIFO, Rights.BOTH)
+      write(h, 0, 3000)
+    },
+    call: (h) => read(h, 0, 100),
+  },
+  flock: { prepare: opened, call: (h) => flock(h, 0, Flock.EXCLUSIVE) },
+  "flock that waits": {
+    prepare: (h) => going(h, () => flock(h, 0, Flock.EXCLUSIVE), opened(h)),
+    call: (h) => waits(() => flock(h, 0, Flock.SHARED)),
+  },
+  "flock that lets others in": {
+    prepare: (h) => {
+      const other = opened(h)
+      flock(h, 0, Flock.EXCLUSIVE)
+      going(h, () => waits(() => flock(h, 0, Flock.SHARED)), other)
+    },
+    call: (h) => flock(h, 0, Flock.SHARED),
+    wakes: true,
+  },
+  "flock that gives up the old lock and gets no other": {
+    prepare: (h) => {
+      going(h, () => flock(h, 0, Flock.SHARED), opened(h))
+      flock(h, 0, Flock.SHARED)
+    },
+    call: (h) => flock(h, 0, Flock.EXCLUSIVE | Flock.NONBLOCK),
+  },
+  "lock some bytes": {
+    prepare: opened,
+    call: (h) => lock(h, 0, Command.SET, LockMode.WRITE, [10, 20]),
+  },
+  "unlock the middle of some bytes": {
+    prepare: (h) => {
+      const other = opened(h)
+      lock(h, 0, Command.SET, LockMode.WRITE, [0, 100])
+      waitsForAll(h, other)
+    },
+    call: (h) => lock(h, 0, Command.SET, LockMode.NONE, [30, 40]),
+    wakes: true,
+  },
+  "lock bytes beside and over others": {
+    prepare: (h) => {
+      const other = opened(h)
+      for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+      lock(h, 0, Command.SET, LockMode.WRITE, [40, 10])
+      waitsForAll(h, other)
+    },
+    call: (h) => lock(h, 0, Command.SET, LockMode.READ, [10, 35]),
+    wakes: true,
+  },
+  "wait for bytes of another process": {
+    prepare: (h) => going(h, () => lock(h, 0, Command.SET, LockMode.WRITE, [5, 1]), opened(h)),
+    call: (h) => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.READ, [0, 0])),
+    several: true,
+  },
+  "a handler ends a wait for bytes": {
+    prepare: (h) => {
+      going(h, () => lock(h, 0, Command.SET, LockMode.WRITE, [5, 1]), opened(h))
+      interrupted(h)
+    },
+    call: (h) => {
+      handles(h, Signal.INT)
+      const errno = lock(h, 0, Command.SET_WAIT, LockMode.READ, [0, 0])
+      if (errno !== EINTR) throw new Error(`the wait ended with ${errno}`)
+    },
+    several: true,
+  },
+  "close a descriptor of a file with locks": {
+    prepare: (h) => {
+      const other = opened(h)
+      for (const command of [Command.SET, Command.SET_FILE])
+        lock(h, 0, command, LockMode.READ, [0, 10])
+      lock(h, 0, Command.SET, LockMode.READ, [20, 10])
+      h.world.five.dup(0, 9, 0)
+      waitsForAll(h, other)
+    },
+    call: (h) => h.world.five.close(9),
+    wakes: true,
+  },
+  "close the last descriptor of a file with locks": {
+    prepare: (h) => {
+      const other = opened(h)
+      flock(h, 0, Flock.EXCLUSIVE)
+      lock(h, 0, Command.SET, LockMode.READ, [0, 10])
+      going(h, () => waits(() => flock(h, 0, Flock.EXCLUSIVE)), other)
+    },
+    call: (h) => h.world.five.close(0),
+    wakes: true,
+  },
+  "dup over the last descriptor of a file with locks": {
+    prepare: (h) => {
+      const other = opened(h)
+      open(h, LOCKED, Rights.READ)
+      flock(h, 0, Flock.EXCLUSIVE)
+      lock(h, 1, Command.SET, LockMode.READ, [0, 10])
+      going(h, () => waits(() => flock(h, 0, Flock.EXCLUSIVE)), other)
+    },
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+    wakes: true,
   },
   "write into a pipe that grows for somebody who waits": {
     prepare: (h) => {
@@ -415,6 +594,48 @@ const ends: Readonly<Record<string, End>> = {
       child(h)
       h.world.five.close(0)
       h.world.five.close(3)
+    },
+  },
+  "exit with FIFOs": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      makeFifo(h.world, "/open/other")
+      const reader = child(h)
+      going(h, () => waits(() => open(h, FIFO, Rights.READ)), reader)
+      open(h, FIFO, Rights.WRITE)
+      going(h, () => waits(() => read(h, 0, 100)), reader)
+      open(h, "/open/other", Rights.BOTH)
+      write(h, 1, 5000)
+    },
+  },
+  "exit while an open of a FIFO waits": {
+    prepare: (h) => {
+      makeFifo(h.world)
+      waits(() => open(h, FIFO, Rights.WRITE))
+    },
+  },
+  "exit with locks": {
+    prepare: (h) => {
+      const other = opened(h)
+      flock(h, 0, Flock.EXCLUSIVE)
+      for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+      open(h, "/open/b", Rights.BOTH)
+      lock(h, 1, Command.SET_FILE, LockMode.WRITE, [0, 0])
+      waitsForAll(h, other)
+    },
+  },
+  "exit with a lock that a child has too": {
+    prepare: (h) => {
+      open(h, LOCKED, Rights.BOTH)
+      flock(h, 0, Flock.EXCLUSIVE)
+      lock(h, 0, Command.SET, LockMode.READ, [0, 10])
+      child(h)
+    },
+  },
+  "exit while it waits for bytes": {
+    prepare: (h) => {
+      going(h, () => lock(h, 0, Command.SET, LockMode.WRITE, [5, 1]), opened(h))
+      waits(() => lock(h, 0, Command.SET_WAIT, LockMode.READ, [0, 0]))
     },
   },
   "exit with children": {
@@ -606,7 +827,7 @@ async function tryEnd(
   for (; bad.length === 0 && run(steps); steps++) {
     const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
-    for (const text of broken(judge)) say(text)
+    for (const text of broken(judge).concat(auditAdded(judge.kernel))) say(text)
     const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
     if (notOld.length === 0) count.old++
     if (notDone.length === 0) count.done++
@@ -640,7 +861,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
     const several = stop.several ?? (!isInRust && KEEPS_FIRST.includes(name))
     for (const durable of [false, true]) {
       const tried = tryAll(name, { ...stop, several }, durable, ({ kernel }) =>
-        epollsOf(kernel).audit(),
+        epollsOf(kernel).audit().concat(auditAdded(kernel)),
       )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,

@@ -238,7 +238,14 @@ fn clear_up(what: u32) {
     if what & left::QUESTION != 0 {
         kernel::file_over(caller());
     }
-    if what & left::FILE != 0 && once_free(|| kernel::let_go(caller())).is_none() {
+    if what & left::FILE != 0 {
+        let_go();
+    }
+}
+/// The thread keeps no open file any more.
+#[inline(never)]
+pub fn let_go() {
+    if once_free(|| kernel::let_go(caller())).is_none() {
         host::let_go();
     }
 }

@@ -1,26 +1,31 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: full tables, terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
+//! changed: full tables, terminals, files whose bytes are elsewhere, and files that somebody watches or has locked.
 use crate::calls::{Caller, is_stored};
 use crate::create::{Maker, NewFile};
+use crate::ends::{can_drop, drop_file};
+use crate::fifos::Attaching;
+use crate::locks;
 use crate::path::*;
 use crate::stat::Question;
-use abi::Refusal;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
 };
+use abi::{HALF_OPEN, Refusal, Small};
+use ground::Cut;
 use ground::bytes::Bytes;
 use ground::change::{self, Change};
 use ground::free::{Free, Fresh};
 use ground::host;
-use ground::ids::{Fd, FileId, HandleId, InodeId};
-use ground::lock::{Outside, Quiet};
+use ground::ids::{Fd, FileId, HandleId, InodeId, WorkerId};
+use ground::lock::{self, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
-use ground::tables::processes::{Gid, Uid};
+use ground::tables::processes::{Gid, Process, Uid};
 use ground::tables::store::{Handle, Inode, head};
 use ground::undo::{Marked, Notes};
+use ground::word::{OrZero, Word};
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
@@ -88,13 +93,24 @@ impl Wanted {
 // Opening
 
 /// The new descriptor.
+pub struct Opened {
+    fd: Fd,
+    /// It is on a FIFO. The program may hear of it once `finish_open` has said so.
+    is_half: bool,
+}
+impl Small for Opened {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.fd.index() | if self.is_half { HALF_OPEN } else { 0 }
+    }
+}
 #[inline(always)]
 pub fn open(
     outside: &mut Outside,
     me: Caller,
     question: Question,
     wanted: Wanted,
-) -> Result<Fd, Refusal> {
+) -> Result<Opened, Refusal> {
     let wanted = wanted.sane();
     let ms = if wanted.has(flag::CREAT) {
         host::now(outside)
@@ -120,6 +136,8 @@ struct Opening {
     file: Fresh<FileId>,
     handle: Free<HandleId>,
     target: Target,
+    flags: FileFlags,
+    fifo: Option<Attaching>,
 }
 #[derive(Clone, Copy)]
 enum Target {
@@ -145,15 +163,27 @@ impl Opening {
         } else {
             Target::There(find(quiet, question)?)
         };
+        let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
         // Whoever makes a file has it open as asked, whatever its mode says.
-        if let Target::There(inode) = target {
-            may_open(question.who, inode.row(), wanted)?;
-        }
+        let fifo = match target {
+            Target::There(inode) => {
+                may_open(question.who, inode.row(), wanted)?;
+                let is_fifo = inode.row().mode().get().is(FileType::Fifo);
+                if is_fifo && !wanted.has(flag::PATH) {
+                    Some(Attaching::plan(quiet, me, inode, flags)?)
+                } else {
+                    None
+                }
+            }
+            Target::New(_) => None,
+        };
         Ok(Opening {
             fd,
             file,
             handle,
             target,
+            flags,
+            fifo,
         })
     }
     #[inline(always)]
@@ -164,13 +194,15 @@ impl Opening {
         question: Question,
         wanted: Wanted,
         ms: f64,
-    ) -> Fd {
+    ) -> Opened {
         const PERMISSIONS: u32 = 0o777;
         let Opening {
             fd,
             file,
             handle,
             target,
+            flags,
+            fifo,
         } = self;
         let inode = match target {
             Target::There(inode) => inode,
@@ -210,13 +242,20 @@ impl Opening {
         marked.put(opened, Some(inode));
         marked.put(opens, opens.get() + 1);
 
-        let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
         marked.fill(file.field(File::refs), 1);
         marked.fill(file.field(File::flags), flags);
         marked.fill(file.field(File::handle), Some(handle.id));
         marked.fill(file.field(File::aux), aux);
         marked.fill(file.field(File::mark), 0);
-        marked.put(file_kind, kind_of(kind));
+        let is_half = fifo.is_some();
+        marked.put(
+            file_kind,
+            if is_half {
+                FileKind::Fifo
+            } else {
+                kind_of(kind)
+            },
+        );
         marked.put(
             descriptor,
             Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
@@ -225,7 +264,10 @@ impl Opening {
             marked.put(high, fd.index() + 1);
         }
         marked.fill(global::file_hint(), to.next());
-        fd
+        if let Some(fifo) = fifo {
+            fifo.make(change.notes(), file, handle.id);
+        }
+        Opened { fd, is_half }
     }
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.
@@ -255,7 +297,8 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
         Some(FileType::File) => {
             row.aux().is(0) && !(wanted.has(flag::TRUNC) && row.size().get() > 0.0)
         }
-        Some(FileType::Link | FileType::Fifo | FileType::Unknown) | None => false,
+        Some(FileType::Fifo) => true,
+        Some(FileType::Link | FileType::Unknown) | None => false,
     };
     if is_plain {
         Ok(())
@@ -276,7 +319,7 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
     match kind {
         Some(FileType::Dir) => FileKind::Directory,
         Some(FileType::Char) => FileKind::Device,
-        // `may_open` lets no other through, but for `O_PATH`, which needs only the name.
+        // `may_open` lets no other through, but for `O_PATH`, which needs only the name. A FIFO is more than that, see `Attaching`.
         Some(FileType::File | FileType::Link | FileType::Fifo | FileType::Unknown) | None => {
             FileKind::Regular
         }
@@ -477,7 +520,7 @@ pub fn dup(
     exact: bool,
     closes_with_exec: bool,
 ) -> Result<Fd, Refusal> {
-    change::commit(
+    let copied = change::commit(
         outside,
         me.worker,
         |quiet| {
@@ -511,13 +554,30 @@ pub fn dup(
             }
             place
         },
+    );
+    let (Some(from), Some(to)) = (Fd::from_program(fd), Fd::from_program(target)) else {
+        return copied;
+    };
+    let closes_one = exact && from != to && to.index() < fd_limit(me);
+    if !closes_one || !matches!(copied, Err(Refusal::NotHere)) {
+        return copied;
+    }
+    let place = me.place(to);
+    replace(
+        outside,
+        me.worker,
+        me.process,
+        place,
+        Some(from),
+        closes_with_exec,
     )
+    .map(|()| to)
 }
 
 #[inline(always)]
 pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> {
     let place = me.place(Fd::from_program(fd).ok_or(Errno::EBADF)?);
-    change::commit(
+    let closed = change::commit(
         outside,
         me.worker,
         |quiet| Dropped::of(quiet, place.get().ok_or(Errno::EBADF)?.file()),
@@ -525,7 +585,42 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> 
             let place = change.note(place);
             dropped.go(change.notes()).put(place, None);
         },
-    )
+    );
+    match closed {
+        Err(Refusal::NotHere) => replace(outside, me.worker, me.process, place, None, false),
+        _ => closed,
+    }
+}
+/// A descriptor closes, or becomes a copy of another one, and what it stood for wakes others or gives up locks with that.
+#[inline(never)]
+fn replace(
+    outside: &mut Outside,
+    worker: WorkerId,
+    process: &'static Process,
+    place: &'static Word<OrZero<Descriptor>>,
+    copied: Option<Fd>,
+    closes_with_exec: bool,
+) -> Result<(), Refusal> {
+    lock::with(outside, worker, |locked| {
+        let old = place.get().ok_or(Refusal::NotHere)?.file();
+        if !can_drop(locked.quiet(), Some(old)) {
+            return Err(Refusal::NotHere);
+        }
+        let new = match copied {
+            None => None,
+            Some(from) => {
+                let from = process.fds().at(from.index()).get();
+                let file = from.ok_or(Refusal::NotHere)?.file();
+                // Both may be the same file.
+                locked.add(file.row().refs(), 1);
+                Some(Descriptor::new(file, closes_with_exec))
+            }
+        };
+        locked.set(place, new);
+        locks::descriptor_closed(locked, process.pid().get(), old);
+        drop_file(locked, old);
+        Ok(())
+    })
 }
 /// One reference less to an open file.
 #[derive(Clone, Copy)]
@@ -535,14 +630,19 @@ pub struct Dropped {
     last: Option<(HandleId, InodeId)>,
 }
 impl Dropped {
-    /// `NotHere` for what TypeScript has to do: the last one of a pipe or a terminal may have to wake others, a lock on the file
+    /// `NotHere` for what takes more than this: the last one of a pipe or a terminal may have to wake others, a lock on the file
     /// may let others in, an unlinked file has pages to free, and one without a name in memory goes back to the disk Worker.
     #[inline(always)]
-    pub fn of(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
+    pub fn of(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         // Any descriptor that closes gives up all locks that its process has on the file.
-        if global::locks().get() {
+        if !global::locks().is(0) {
             return Err(Refusal::NotHere);
         }
+        Dropped::without_locks(quiet, file)
+    }
+    /// The same when whoever asks looks after the locks.
+    #[inline(always)]
+    pub fn without_locks(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
         if row.refs().get() > 1 {
             return Ok(Dropped { file, last: None });

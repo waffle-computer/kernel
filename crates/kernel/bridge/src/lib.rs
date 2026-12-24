@@ -13,7 +13,9 @@
 
 mod children;
 mod descriptors;
+mod fifos;
 mod host;
+mod locks;
 mod paths;
 mod program;
 mod registers;

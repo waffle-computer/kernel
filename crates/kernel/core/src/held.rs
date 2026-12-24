@@ -3,6 +3,7 @@
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_file};
+use crate::locks;
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
@@ -74,10 +75,17 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let Some(kept) = me.thread.uses().get() else {
+    let kept = me.thread.uses().get();
+    if kept.is_none() && me.slot.lock_wait().pid().is(None) {
         return Answer::DONE;
-    };
+    }
     lock::with(&mut outside, me.worker, |locked| {
+        locks::stop_waiting(locked, me.slot);
+        // This stays, whoever has to do the rest.
+        locked.savepoint();
+        let Some(kept) = kept else {
+            return Ok(());
+        };
         if !can_drop(locked.quiet(), Some(kept)) {
             return Err(Refusal::NotHere);
         }

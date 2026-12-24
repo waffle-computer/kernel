@@ -110,6 +110,8 @@ pub enum Behind {
     Store,
     /// One end of a pipe.
     Pipe(End),
+    /// A name in the store, and a pipe.
+    Fifo,
     /// A terminal, which stays when nobody has it open.
     Terminal,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
@@ -132,6 +134,7 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Fifo => Behind::Fifo,
             FileKind::Free
             | FileKind::Tty
             | FileKind::Master
@@ -140,7 +143,6 @@ impl Behind {
             | FileKind::Timer
             | FileKind::Signal
             | FileKind::Epoll
-            | FileKind::Fifo
             | FileKind::Inotify => Behind::Elsewhere,
         }
     }

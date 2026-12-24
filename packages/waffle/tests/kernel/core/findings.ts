@@ -2,6 +2,7 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Head, Job, P, Task } from "../core.ts"
 import { broken } from "../world.ts"
+import { auditAdded } from "./added.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 /** What a case found. */
@@ -16,7 +17,8 @@ export class Findings {
   /** Nobody has the lock, and the tables agree with each other. */
   isWhole(h: Hand): void {
     this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
-    this.equal("the tables", broken(h.world).slice(0, 3).join("; "), "")
+    const wrong = broken(h.world).concat(auditAdded(h.world.kernel))
+    this.equal("the tables", wrong.slice(0, 3).join("; "), "")
   }
 }
 export type Case = (f: Findings) => void | Promise<void>

@@ -14,9 +14,14 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  open: ["open a file", "make a file", "empty a file"],
-  close: ["close one of two", "close the last"],
-  dup: ["dup"],
+  open: ["open a file", "make a file", "empty a file", "open both ends of a FIFO"],
+  close: [
+    "close one of two",
+    "close the last",
+    "close the last of a FIFO",
+    "close the last descriptor of a file with locks",
+  ],
+  dup: ["dup", "dup over the last descriptor of a file with locks"],
   mask: ["block a signal"],
   stat: ["stat"],
   stat_into: ["stat"],
@@ -38,7 +43,21 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
   ],
-  let_go: ["read of several steps in a thread", "write of several steps in a thread"],
+  lock: [
+    "flock",
+    "flock that waits",
+    "flock that gives up the old lock and gets no other",
+    "unlock the middle of some bytes",
+    "lock bytes beside and over others",
+    "wait for bytes of another process",
+  ],
+  finish_open: ["open a FIFO that nobody has, and wait", "open the other end of a FIFO"],
+  give_up_open: ["a handler ends an open of a FIFO that waits"],
+  let_go: [
+    "read of several steps in a thread",
+    "write of several steps in a thread",
+    "a handler ends a wait for bytes",
+  ],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
   end: ["exit", "exit of the last that has a pipe", "end of a thread"],
@@ -62,6 +81,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 const NOT_REACHED: Readonly<Record<string, string>> = {
   "signals::stop":
     "what stops a process between two programs waits for the second. Only `kill` sends that, and it is still in TypeScript",
+  "held::let_go":
+    "`lock-calls.ts` puts a note on the program's seat that takes the word for a lock's wait away first",
 }
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {

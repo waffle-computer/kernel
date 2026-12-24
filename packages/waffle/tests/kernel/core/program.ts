@@ -18,6 +18,9 @@ const WANTED = [
   [WASI, "fd_seek"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
+  [FS, "path_open_mode"],
+  [FS, "fd_flock"],
+  [FS, "fd_lock"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
   [PROC, "pipe2"],
@@ -35,6 +38,8 @@ const SEEK_OUT = 264
 const TIME = 272
 const TIME_LEFT = 288
 const MASK = 304
+const LOCK = 320
+const LOCK_BYTES = 24
 const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
@@ -118,11 +123,45 @@ export class Program {
   close(fd: number): number | undefined {
     return this.call(WASI, "fd_close", fd)
   }
-  dup(fd: number, target: number): number | undefined {
-    return this.call(PROC, "fd_dup", fd, target, 0)
+  dup(fd: number, target: number, flags = 0): number | undefined {
+    return this.call(PROC, "fd_dup", fd, target, flags)
+  }
+  private path(path: string): number {
+    return new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT)).written
+  }
+  /** The descriptor that an `open` gives is in `opened` then. */
+  open(path: string, rights: number, fdFlags = 0): number | undefined {
+    const how = [0, BigInt(rights), 0n, fdFlags, 0] as const
+    return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, PATH, this.path(path), ...how, OUT)
+  }
+  /** `undefined` when the last `open` did not say. */
+  get opened(): number | undefined {
+    return this.moved
+  }
+  flock(fd: number, operation: number): number | undefined {
+    return this.call(FS, "fd_flock", fd, operation)
+  }
+  /** A lock on some bytes. With the length 0 it has no end. What `GET` finds is in `found` then. */
+  lock(
+    fd: number,
+    command: number,
+    mode: number,
+    start: number | bigint = 0,
+    length: number | bigint = 0,
+    whence: number = Whence.SET,
+    out: number = LOCK,
+  ): number | undefined {
+    this.bytes.fill(0xff, LOCK, LOCK + LOCK_BYTES)
+    return this.call(FS, "fd_lock", fd, command, mode, whence, BigInt(start), BigInt(length), out)
+  }
+  /** The mode, and then the process, the first byte and how many. Nobody writes the rest when there is no such lock. */
+  get found(): string {
+    const [mode, pid] = [this.view.getInt32(LOCK, true), this.view.getInt32(LOCK + 4, true)]
+    const [start, length] = [8, 16].map((at) => this.view.getBigInt64(LOCK + at, true))
+    return [mode, pid, start, length].join(" ")
   }
   stat(path: string): number | undefined {
-    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))
+    const written = this.path(path)
     this.view.setBigInt64(STAT_SIZE, -1n, true)
     return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
   }

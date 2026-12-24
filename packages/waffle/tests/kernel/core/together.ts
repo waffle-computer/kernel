@@ -50,16 +50,17 @@ import {
   USERS,
   type World,
 } from "../world.ts"
+import { auditAdded, makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { epollsOf } from "./watching.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
 const CACHE_PAGES = 512
-const PAGE = 65536
+export const PAGE = 65536
 /** More than a pipe holds. */
-const GUEST_PAGES = 4
-const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
+export const GUEST_PAGES = 4
+export const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -74,10 +75,12 @@ const IMPORTS = {
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
+  flock: ["runtime_fs", "fd_flock", "ii"],
+  lock: ["runtime_fs", "fd_lock", "iiiiIIi"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
-type Name = keyof typeof IMPORTS
+export type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
 const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
@@ -86,7 +89,7 @@ const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
 
-class Dice {
+export class Dice {
   constructor(private state: number) {}
   below(n: number): number {
     this.state = (Math.imul(this.state, 0x6c078965) + 0x3039) | 0
@@ -129,7 +132,7 @@ interface Runner {
 }
 
 /** One system. */
-class Side {
+export class Side {
   readonly workers: readonly World[]
   readonly runners = new Map<number, Runner>()
   /** Programs that wait, and what lets them go on. */
@@ -147,6 +150,7 @@ class Side {
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
     furnish(first.files)
+    makeFifo(first)
     this.tables = tablesOf(first)
     for (const user of USERS) this.add(newTask(first.calls, user), first)
     first.kernel.beFirst(0)
@@ -409,12 +413,12 @@ class Side {
 /** What a kernel answers at once. A program gets its own answer later. */
 type Answer = number | void
 type Act = (side: Side) => Answer | Promise<Answer>
-interface Step {
+export interface Step {
   readonly text: string
   readonly run: Act
 }
 /** A step that a kernel makes for the process, and not its program. */
-type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
+export type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
 const SIGNALS = [
   1,
   2,
@@ -461,7 +465,7 @@ function putPieces(
  * What the programs of a seed do. The two cores differ on purpose in a few places, and there Rust does what Linux does. No seed
  * may come to one, and the seeds together have the rest. `borders.ts` has cases for what is left out here.
  */
-interface Habits {
+export interface Habits {
   /** With threads the TypeScript core makes a call of each piece of a list, and Rust one of the whole list. */
   readonly hasThreads: boolean
   /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
@@ -469,7 +473,16 @@ interface Habits {
   /** Epolls watch the pipes. With them more is for TypeScript, such as the end of a process that has one. */
   readonly watches: boolean
 }
-const habitsOf = (seed: number): Habits => ({
+/** Chooses what the process `slot` does next. */
+export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
+/** What the random programs are about. */
+export interface Subject {
+  readonly habitsOf: (seed: number) => Habits
+  readonly choose: Choose
+  /** Some calls change a row in TypeScript before they fail, and leave words in it that nobody looks at. */
+  readonly failsLate?: boolean
+}
+export const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
   watches: seed % 3 === 0,
@@ -533,7 +546,7 @@ function watchStep(dice: Dice, fd: number, through: Through): Step {
   }
 }
 /** `slot` calls. */
-function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
+export function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
   const { task } = runner
   const others = Array.from(side.runners.values()).filter(
@@ -728,6 +741,7 @@ function compareSteps(
   sides: readonly [Side, Side],
   before: readonly (readonly number[])[],
   tables: boolean,
+  failsLate: boolean,
 ): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
@@ -754,10 +768,10 @@ function compareSteps(
   }
   if (!tables) return wrong
   return wrong.concat(
-    differences(one.comparable(), two.comparable()),
+    differences(one.comparable(), two.comparable(), failsLate),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
-        .concat(epollsOf(first!.kernel).audit())
+        .concat(epollsOf(first!.kernel).audit(), auditAdded(first!.kernel))
         .map((text) => `${name}: ${text}`),
     ),
   )
@@ -770,6 +784,7 @@ interface Result {
   readonly inRust: string
 }
 async function run(
+  { habitsOf, choose: stepOf, failsLate = false }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -831,7 +846,8 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
-    const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
+    const tables = i >= from && (i % every === 0 || i === steps - 1)
+    const wrong = compareSteps(sides, before, tables, failsLate)
     if (wrong.length > 0)
       return result(
         i,
@@ -843,6 +859,7 @@ async function run(
   return result(steps, [])
 }
 
+const PROCESSES_AND_PIPES: Subject = { habitsOf, choose: stepOf }
 /** So many seeds from `first` on. `choose` puts the Rust core in the place of the one in TypeScript. */
 export async function together(
   first: number,
@@ -850,14 +867,16 @@ export async function together(
   steps: number,
   choose: () => Promise<void>,
   tells = false,
+  subject = PROCESSES_AND_PIPES,
 ): Promise<PartResult> {
   const kinds: Record<string, number> = {}
   const bad: string[] = []
   let inRust = ""
   for (let seed = first; seed < first + count; seed++) {
-    let tried = await run(seed, steps, COMPARE_EVERY, 0, choose, tells)
+    let tried = await run(subject, seed, steps, COMPARE_EVERY, 0, choose, tells)
     if (tried.bad.length > 0) {
-      const again = await run(seed, tried.steps + 1, 1, tried.steps - COMPARE_EVERY, choose, tells)
+      const from = tried.steps - COMPARE_EVERY
+      const again = await run(subject, seed, tried.steps + 1, 1, from, choose, tells)
       if (again.bad.length > 0) tried = again
       bad.push(...tried.bad)
     }

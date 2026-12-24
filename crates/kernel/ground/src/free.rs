@@ -4,8 +4,9 @@ use crate::abi::layout::{FileKind, ProcessState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::change::Change;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot, WatchId};
+use crate::ids::{EntryId, FifoId, FileId, HandleId, InodeId, PipeId, Slot, WatchId};
 use crate::lock::Quiet;
+use crate::tables::fifos::Fifo;
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
 use crate::tables::store::{Entry, Handle, Inode, head};
@@ -36,6 +37,7 @@ tables! {
     Slot: Process;
     FileId: File;
     PipeId: Pipe;
+    FifoId: Fifo;
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
@@ -57,6 +59,12 @@ impl HasState for PipeId {
     #[inline(always)]
     fn is_free(self) -> bool {
         !self.row().is_used().get()
+    }
+}
+impl HasState for FifoId {
+    #[inline(always)]
+    fn is_free(self) -> bool {
+        self.row().inode().is(None)
     }
 }
 
