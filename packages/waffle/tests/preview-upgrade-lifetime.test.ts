@@ -112,7 +112,7 @@ for (const trigger of ["accepted", "head-response"]) {
         { type: "socket", authorization: f.host.authorization, ...request },
         wire,
       )
-      expect(messages).toEqual(["accepted", "head-response", "duplex-response", "end"])
+      expect(messages).toEqual(["accepted", "head-response", "duplex-response", "pull", "end"])
       expect(f.state).toEqual({ connects: 1, closes: 1, writes: 2 })
     } finally {
       f.host.close()
