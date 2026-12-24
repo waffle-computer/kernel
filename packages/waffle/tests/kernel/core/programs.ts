@@ -26,6 +26,10 @@ const WANTED = [
   [WASI, "path_unlink_file"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "kill"],
+  [PROC, "kill_group"],
+  [PROC, "setpgid"],
+  [PROC, "setsid"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
 ] as const
@@ -102,6 +106,13 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+export const kill = (h: Hand, pid: number, signal: number): number =>
+  made(h, PROC, "kill", pid, signal)
+export const killGroup = (h: Hand, group: number, signal: number): number =>
+  made(h, PROC, "kill_group", group, signal)
+export const setpgid = (h: Hand, pid: number, group: number): number =>
+  made(h, PROC, "setpgid", pid, group)
+export const setsid = (h: Hand): number => made(h, PROC, "setsid")
 // ---- Names ----
 
 /** Puts a text into the memory of the program, and answers what a call says of it. */

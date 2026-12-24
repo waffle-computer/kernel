@@ -11,7 +11,7 @@
  */
 import { AREA, KEPT } from "../kernel/core/area.ts"
 import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
-import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import { EVERYBODY, LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -178,7 +178,7 @@ const processes: readonly Numbers[] = [
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), INIT_PID, LANES, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), EVERYBODY, INIT_PID, LANES, MODULE_TAG }),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),

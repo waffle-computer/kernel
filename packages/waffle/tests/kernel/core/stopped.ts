@@ -52,12 +52,16 @@ import {
 import {
   fill,
   joinApp,
+  kill,
+  killGroup,
   link,
   mkdir,
   pipe,
   read,
   rename,
   rmdir,
+  setpgid,
+  setsid,
   symlink,
   unlink,
   wait,
@@ -137,8 +141,13 @@ const FIRST_MAPPED = 7 * 4096
 /** The first one behind a page of such pages. */
 const SECOND_MAPPED = (7 + 1024) * 4096
 
-/** The thread that a case has made. */
-const LAST = { at: NONE }
+/** The thread or the process that a case has made. */
+const LAST: { at: number; pid: number } = { at: NONE, pid: 0 }
+function aChild(h: Hand): void {
+  const { slot, pid } = child(h)
+  LAST.at = slot
+  LAST.pid = pid
+}
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
   fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
@@ -561,6 +570,57 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
+  kill: { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.INT), wakes: true },
+  "kill with SIGCHLD": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.dispose(LAST.at, Signal.CHLD, Disposition.Handle, false)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.CHLD),
+    wakes: true,
+  },
+  "kill that stops": { prepare: aChild, call: (h) => kill(h, LAST.pid, Signal.STOP), wakes: true },
+  "kill that lets a program go on": {
+    prepare: (h) => {
+      aChild(h)
+      h.world.kernel.kill(LAST.pid, Signal.STOP)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.CONT),
+    wakes: true,
+  },
+  "kill that stops a program before the next one": {
+    prepare: (h) => {
+      const one = child(h)
+      LAST.pid = one.pid
+      goesOn(h, one)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.STOP),
+    wakes: true,
+  },
+  "kill of a program whose next one can't begin any more": {
+    prepare: (h) => {
+      const one = child(h)
+      LAST.pid = one.pid
+      goesOn(h, one)
+    },
+    call: (h) => kill(h, LAST.pid, Signal.INT),
+    wakes: true,
+  },
+  "kill a group": {
+    prepare: (h) => {
+      const one = child(h)
+      for (const { pid } of [one, child(h), child(h)]) setpgid(h, pid, one.pid)
+      LAST.pid = one.pid
+    },
+    call: (h) => killGroup(h, LAST.pid, Signal.INT),
+    several: true,
+    wakes: true,
+  },
+  setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
+  setsid: {
+    prepare: aChild,
+    call: (h) => going(h, () => setsid(h), new Task(LAST.at, LAST.pid)),
+  },
 }
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */

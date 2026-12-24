@@ -31,7 +31,7 @@ import type { Task } from "./task.ts"
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
 /** What `kill` calls all processes but the caller and number 1. */
-const EVERYBODY = -1
+export const EVERYBODY = -1
 const SLASH = 47
 /** Following a path of this many bytes takes as long as a short call. */
 const PATH_PER_CALL = 128

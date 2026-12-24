@@ -1,10 +1,10 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
 use crate::calls::{Behind, Caller, begin};
 use crate::files::{Dropped, is_leaving, is_watched};
+use crate::groups::leave_groups;
 use crate::pipes::close_end;
 use crate::signals::{
-    comes_first, leave_groups, release, rows_in_use, send, stands_still, status_of, threads_of,
-    wake_threads,
+    comes_first, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
 };
 use crate::waits::wait_alone;
 use abi::layout::{
@@ -41,18 +41,26 @@ pub extern "C" fn end(caller: u32, status: i32) -> Answer {
 /// a terminal's session, a write to a terminal that was cut off, and open files of kinds that JavaScript looks after.
 #[inline(always)]
 fn can_leave(quiet: Quiet, me: Caller) -> bool {
-    let is_plain = me.process.after().is(Job::None)
-        && me.process.held_by().is(None)
-        && me.thread.held_by().is(None);
-    let leads = me.process.session().get() == me.process.pid().get()
-        && !me.process.terminal().is(Controls::Nothing);
-    if !is_plain || leads || global::locks().get() || is_watched() || is_anybody_writing() {
-        return false;
-    }
-    can_drop(quiet, me.thread.uses().get())
+    let is_plain = me.process.after().is(Job::None) && me.thread.held_by().is(None);
+    is_plain
+        && can_anybody_end()
+        && can_drop(quiet, me.thread.uses().get())
         && can_drop(quiet, me.thread.uses_too().get())
-        && can_close_all(quiet, me.process)
+        && can_end(quiet, me.process)
         && can_others_end(quiet, me)
+}
+/// Whether these processes can be sent a signal here. Most only hear of it, but see `can_all_end`.
+#[inline(always)]
+pub fn can_signal(quiet: Quiet, mut homes: impl Iterator<Item = Slot>) -> bool {
+    !homes.any(|home| home.row().first_left().get()) || can_anybody_end() && can_all_end(quiet)
+}
+fn can_anybody_end() -> bool {
+    !global::locks().get() && !is_watched() && !is_anybody_writing()
+}
+fn can_end(quiet: Quiet, process: &Process) -> bool {
+    let leads =
+        process.session().get() == process.pid().get() && !process.terminal().is(Controls::Nothing);
+    process.held_by().is(None) && !leads && can_close_all(quiet, process)
 }
 /// A terminal goes on with others when its writer stops or leaves.
 #[inline(always)]
@@ -68,20 +76,20 @@ fn can_close_all(quiet: Quiet, process: &Process) -> bool {
             .all(|descriptor| can_drop(quiet, descriptor.map(Descriptor::file)))
 }
 /// The end of a process sends SIGHUP to stopped groups that nobody looks after any more, and the end of number 1 sends SIGKILL
-/// to everybody. Most only hear of it. But one whose first thread has left, and whose others have not begun, ends right here.
+/// to everybody.
 #[inline(always)]
 fn can_others_end(quiet: Quiet, me: Caller) -> bool {
-    if global::stopped().is(0) && !global::first().is(Some(me.thread.home().get())) {
-        return true;
-    }
-    for slot in rows_in_use(quiet) {
+    let sends = !global::stopped().is(0) || global::first().is(Some(me.thread.home().get()));
+    !sends || can_all_end(quiet)
+}
+/// A process whose first thread has left, and whose others have not begun, ends right where somebody sends it a deadly signal.
+/// And that end can send others one.
+fn can_all_end(quiet: Quiet) -> bool {
+    rows_in_use(quiet).all(|slot| {
         let row = slot.row();
         let may_end_here = !row.state().is(ProcessState::Free) && row.first_left().get();
-        if may_end_here && !can_close_all(quiet, row) {
-            return false;
-        }
-    }
-    true
+        !may_end_here || can_end(quiet, row)
+    })
 }
 /// Whether an open file can close here, whoever else has it. There is nothing against closing none.
 #[inline(always)]

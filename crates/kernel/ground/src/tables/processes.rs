@@ -1,6 +1,7 @@
 //! Processes and threads, and the Workers that run them. Each thread has a row. That of the first is the row of its process, and
 //! has what all of them share.
 use super::files::Descriptor;
+use crate::abi::Small;
 use crate::abi::layout::{
     ChildNews, Futex, Job, MemoryState, ProcessState, child_status, command, kernel, memory, proc,
     signal, worker,
@@ -71,6 +72,8 @@ row! {
         /// How the process ends once all threads have left.
         exit: Word<OneMore<Status>> = EXIT;
         first_left: Word<bool> = FIRST_LEFT;
+        /// It runs a program of its own since it began as a copy of its parent.
+        executed: Word<bool> = EXECUTED;
         active: Word<bool> = ACTIVE;
         /// Somebody waits until no thread runs.
         still: Word<bool> = STILL;
@@ -132,6 +135,12 @@ impl Process {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Pid(pub i32);
+impl Small for Pid {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0 as u32
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Uid(pub i32);
@@ -332,6 +341,8 @@ impl Status {
     pub const THREAD_OVER: Status = Status(kernel::THREAD_OVER);
     pub const NONE: Status = Status(0);
     pub const CONTINUED: Status = Status(child_status::CONTINUED);
+    /// Nothing became of a child: somebody has sent SIGCHLD.
+    pub const SENT: Status = Status(child_status::SENT);
     #[inline(always)]
     pub const fn from_number(number: i32) -> Status {
         Status(number)

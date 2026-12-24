@@ -13,7 +13,9 @@
 
 mod children;
 mod descriptors;
+mod groups;
 mod host;
+mod kill;
 mod names;
 mod paths;
 mod program;

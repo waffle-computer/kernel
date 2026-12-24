@@ -78,6 +78,14 @@ const IMPORTS = {
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
+  kill: [PROC, "kill", "ii"],
+  killGroup: [PROC, "kill_group", "ii"],
+  pid: [PROC, "getpid", ""],
+  parent: [PROC, "parent_process_id", ""],
+  group: [PROC, "getpgid", "i"],
+  session: [PROC, "getsid", "i"],
+  setpgid: [PROC, "setpgid", "ii"],
+  setsid: [PROC, "setsid", ""],
   stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
@@ -93,7 +101,18 @@ const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
+  "close",
+  "open",
+  "pipe",
+  "dup",
+  "pid",
+  "parent",
+  "group",
+  "session",
+  "setpgid",
+  "setsid",
+])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -477,6 +496,8 @@ export interface Step {
 }
 /** A step that a kernel makes for the process, and not its program. */
 type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
+/** No process ever has this number. */
+const NOBODY = 31_999
 const SIGNALS = [
   1,
   2,
@@ -636,6 +657,20 @@ function signalStep(dice: Dice, side: Side, through: Through): Step {
     kernel.dispose(slot, signal, how, noWait, noStop),
   )
 }
+/** Who a program and the others are, and which groups and sessions they make. */
+function groupStep(
+  dice: Dice,
+  side: Side,
+  { slot }: Task,
+  call: (name: Name, ...args: number[]) => Step,
+): Step {
+  const pids = Array.from(side.runners.values(), ({ task }) => task.pid)
+  const one = dice.of([0, NOBODY].concat(pids))
+  if (dice.rarely(3)) return call(dice.of(["group", "session"]), one)
+  if (dice.rarely(4)) return call(dice.of(["pid", "parent"]))
+  if (dice.rarely(4) && slot !== 0) return call("setsid")
+  return call("setpgid", one, dice.of([0, 0, -1, dice.of(pids)]))
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -757,25 +792,12 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       if (others.length === 0) return call("close", fd)
       const signal = dice.of(SIGNALS)
       const target = pidOf(dice.of(others))
-      if (dice.rarely(3))
-        return through(`kill group ${target} ${signal}`, ({ calls }, task) =>
-          calls.killGroup(task, target, signal),
-        )
-      return through(`kill ${target} ${signal}`, ({ calls }, task) =>
-        calls.kill(task, target, signal),
-      )
+      return call(dice.rarely(3) ? "killGroup" : "kill", target, signal)
     }
     case 22:
       return signalStep(dice, side, through)
-    case 23: {
-      const target = dice.of(Array.from(side.runners.keys()))
-      const group = dice.of([0, task.pid, pidOf(dice.of(Array.from(side.runners.values())))])
-      if (dice.rarely(4) && slot !== 0)
-        return through("setsid", ({ kernel }, { slot }) => kernel.setsid(slot))
-      return through(`setpgid ${target} ${group}`, ({ kernel }, { slot }) =>
-        kernel.setpgid(slot, target, group),
-      )
-    }
+    case 23:
+      return groupStep(dice, side, task, call)
     case 24: {
       if (dice.rarely(3))
         return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }

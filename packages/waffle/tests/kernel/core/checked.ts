@@ -25,6 +25,15 @@ export const CALLS = [
   "path_rename",
   "path_symlink",
   "path_unlink_file",
+  "kill",
+  "kill_group",
+  "probe_process",
+  "getpid",
+  "parent_process_id",
+  "getpgid",
+  "getsid",
+  "setpgid",
+  "setsid",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

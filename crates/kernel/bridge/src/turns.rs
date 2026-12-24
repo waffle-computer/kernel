@@ -154,6 +154,15 @@ pub enum Call {
     Rename = 16,
     Symlink = 17,
     Unlink = 18,
+    Kill = 19,
+    KillGroup = 20,
+    Probe = 21,
+    Pid = 22,
+    Parent = 23,
+    Group = 24,
+    Session = 25,
+    SetGroup = 26,
+    NewSession = 27,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.
