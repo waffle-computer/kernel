@@ -107,6 +107,8 @@ class DiskLoop {
   private askAgainAt = Infinity
   private pause = ASK_AGAIN_MS
   private losses = 0
+  /** When the last commit was made that a program waited for. */
+  private syncedAt = 0
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
   private refusal: number | undefined
   private hadFailed = false
@@ -180,23 +182,31 @@ class DiskLoop {
     if (disk.isTight && !(await this.growFirst())) return
     const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
-    // needed or too many changed pages should.
-    Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
+    // needed or too many changed pages should. But on a full disk the next change can give room.
+    const isGathering = unsaved && !disk.retries.waitsForNews
+    Atomics.store(w, Head.DISK_IDLE, isGathering ? DiskState.GATHERING : DiskState.IDLE)
     disk.serveLoads()
     if (Atomics.load(w, Head.LOSS) === LossState.SEEN) disk.forgetLoss()
     const left = timeLeft(w, unsaved, this.calm)
     if (left > 0 && this.isCrowded()) return disk.putDown()
-    if (left > 0) {
-      if (disk.step()) return
-      const limitMs = Math.min(left, Math.max(0, this.askAgainAt - performance.now()))
-      if (!this.asking) return this.rest(wake, limitMs)
-      this.tellUnsaved()
-      await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
-      return
-    }
+    if (left > 0) return this.idle(wake, left)
     await this.commit()
     // One step for the tree on disk goes with every commit, or programs that sync without a pause would let the log grow.
     disk.step()
+  }
+
+  /** Nothing has to be saved for `leftMs`. Do something that nobody waits for, or sleep. */
+  private async idle(wake: number, leftMs: number): Promise<void> {
+    const { disk } = this.job
+    if (disk.step()) return
+    const now = performance.now()
+    // Whoever has just synced may do so again, and would wait for this too.
+    const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
+    if (calmMs <= 0) return disk.freeSome()
+    const limitMs = Math.min(leftMs, calmMs, Math.max(0, this.askAgainAt - now))
+    if (!this.asking) return this.rest(wake, limitMs)
+    this.tellUnsaved()
+    await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
   }
 
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
@@ -252,7 +262,9 @@ class DiskLoop {
       isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
     // If saving throws, that is the error that counts.
     asking?.catch(() => undefined)
-    disk.save(want !== Atomics.load(w, Head.SYNC_DONE), isLast)
+    const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
+    disk.save(isSync, isLast)
+    if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
     if (asking) await this.unlessGivenUp(asking)
@@ -374,16 +386,20 @@ class Calm {
 
   left(dirty: boolean): number {
     if (this.w[Head.FAILED] !== 0) return Infinity
+    const { retries, isRefusing } = this.disk
     const now = performance.now()
-    const retry = this.disk.isRefusing ? this.disk.retryAt - now : Infinity
-    if (!dirty) this.first = 0
-    // What the disk did not take waits for the next try, and everything after it too.
-    if (!dirty || this.w[Head.SYNC_ERRNO] !== 0) return retry
+    const retry = isRefusing ? retries.at - now : Infinity
+    // What the disk did not take waits for the next try, and everything after it too, unless that can give a full disk room.
+    if (!dirty || (this.w[Head.SYNC_ERRNO] !== NO_ERROR && !retries.hasNews)) {
+      this.first = 0
+      return retry
+    }
     const changes = Atomics.load(this.w, Head.CHANGES)
     if (this.first === 0 || changes !== this.changes) this.since = now
     if (this.first === 0) this.first = now
     this.changes = changes
-    return Math.min(retry, this.since + QUIET_MS - now, this.first + LATEST_MS - now)
+    const calmAt = Math.min(this.since + QUIET_MS, this.first + LATEST_MS)
+    return Math.min(retry, Math.max(calmAt, retries.restUntil) - now)
   }
 }
 
