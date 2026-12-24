@@ -1,37 +1,17 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
 import { expect, test } from "bun:test"
-import { bootWith } from "../check.ts"
-import { ENV, run } from "../../../kernel/worker/driver.ts"
+import { bootReleased, bootWith } from "../check.ts"
+import { ENV, run, sh } from "../../../kernel/worker/driver.ts"
 import { SCRATCH } from "../places.ts"
-import { I32 } from "../../../kernel/worker/wasm-code.ts"
-import { build, call, constant, DROP } from "./module.ts"
+import { testReleased } from "../program-tests.ts"
+import { NAP_MS, putNap, sleeper } from "./nap.ts"
 
 const LONGEST = 2 ** 31 - 1
 const YEARS = 300_000_000n
-const MONOTONIC = 1
-const TIME = 16
-const sleepForYears = build({
-  imports: [
-    {
-      module: "runtime_proc",
-      name: "clock_nanosleep",
-      params: [I32, I32, I32, I32],
-      results: [I32],
-    },
-  ],
-  functions: [
-    {
-      code: constant(MONOTONIC).concat(constant(0), constant(TIME), constant(0), call(0), DROP),
-      export: "_start",
-    },
-  ],
-  pages: 1,
-  data: [{ at: TIME, bytes: new Uint8Array(new BigInt64Array([YEARS, 0n]).buffer) }],
-})
 
 test("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
   const file = `${SCRATCH}/long-wait-${process.pid}.wasm`
-  await Bun.write(file, sleepForYears)
+  await Bun.write(file, sleeper(YEARS))
   const host = await bootWith(
     [{ id: "long-wait", path: "/bin/long-wait", aliases: [] }],
     () => file,
@@ -55,4 +35,24 @@ test("a sleep of years asks for no timer that JavaScript cannot keep", async () 
   expect(waits.filter((ms) => ms > LONGEST)).toEqual([])
   // Shorter ones are not the sleep: a Worker that checks programs ends after some idle seconds, for example.
   expect(waits.filter((ms) => ms === LONGEST)).toHaveLength(1)
+})
+testReleased("a sleep asks for no part of a millisecond, which a timer drops", async () => {
+  const host = await bootReleased()
+  await putNap(host)
+  await sh(host, "nap")
+  const real = globalThis.setTimeout
+  const waits: number[] = []
+  globalThis.setTimeout = ((call: () => void, ms = 0) => {
+    waits.push(ms)
+    return real(call, ms)
+  }) as typeof setTimeout
+  try {
+    const { status } = await sh(host, "nap && nap")
+    expect(status).toBe(0)
+  } finally {
+    globalThis.setTimeout = real
+  }
+  const naps = waits.filter((ms) => Math.abs(ms - NAP_MS) < 1)
+  expect(naps).toHaveLength(2)
+  expect(naps.filter((ms) => !Number.isInteger(ms))).toEqual([])
 })

@@ -622,6 +622,30 @@ test("provisioning action pins the same archive, executable and version as the h
   assert.match(action, /trap .* EXIT/)
 })
 
+test("a program built with vector instructions keeps them and says that it uses them", () => {
+  fixture((source, destination) => {
+    const bitsOfLowByte = [0x20, 0, 0xfd, 0x11, 0xfd, 0x62, 0xfd, 0x1b, 0, 0x0b]
+    const bytes = new Uint8Array(
+      [0, 97, 115, 109, 1, 0, 0, 0].concat(
+        signatures(signature([0x7f], [0x7f])),
+        section(3, [1, 0]),
+        section(5, [1, 1, 1].concat(integer(4096))),
+        section(7, [1].concat(text("count"), [0, 0])),
+        section(10, [1, bitsOfLowByte.length + 1, 0].concat(bitsOfLowByte)),
+        custom("target_features", [1, 0x2b].concat(text("simd128"))),
+      ),
+    )
+    writeFileSync(source, bytes)
+    optimizeProgram({ source, destination, verify: () => {} })
+    const module = new WebAssembly.Module(readFileSync(destination))
+    const [features] = WebAssembly.Module.customSections(module, "target_features")
+    assert.ok(new TextDecoder().decode(features).includes("simd128"))
+    const { count } = new WebAssembly.Instance(module).exports
+    assert.ok(typeof count === "function")
+    assert.equal(count(0x7f), 7)
+  })
+})
+
 for (const [feature, prefix, expected] of [
   ["threads", 0x2b, /Unsupported program target feature/],
   ["future-unknown-feature", 0x2b, /Unsupported program target feature/],
