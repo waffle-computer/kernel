@@ -19,7 +19,8 @@ import {
 
 /** Not a shell, which would read the file as a script. */
 const ASKS = "env /work/a 2>&1; echo $?"
-const REFUSED = "env: '/work/a': Exec format error\n126\n"
+/** ENOEXEC is 45 for those that have no words for it. */
+const REFUSED = /(Exec format error|errno 45)\n126\n$/
 const PAGES_PER_MIB = 16
 
 /** Runs `/work/a` and so on beside a neighbour that must not notice. Answers what `script` printed, or undefined when it had to be killed. */
@@ -59,7 +60,7 @@ testReleased(
   },
 )
 testReleased("a program cannot have a function that the kernel calls by itself", async () => {
-  expect((await beside({ a: takesName }, ASKS)).out).toBe(REFUSED)
+  expect((await beside({ a: takesName }, ASKS)).out).toMatch(REFUSED)
 })
 testReleased("a program with threads cannot fork", async () => {
   const forks = build({
@@ -67,7 +68,7 @@ testReleased("a program with threads cannot fork", async () => {
     imports: [{ module: "runtime_proc", name: "fork_reserve", params: [], results: [0x7f] }],
     functions: [{ code: [], export: "_start" }],
   })
-  expect((await beside({ a: forks }, ASKS)).out).toBe(REFUSED)
+  expect((await beside({ a: forks }, ASKS)).out).toMatch(REFUSED)
 })
 testReleased(
   "one program with threads after the other in one process, and one without",

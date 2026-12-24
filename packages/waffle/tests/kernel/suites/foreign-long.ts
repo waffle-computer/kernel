@@ -7,12 +7,10 @@ import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
 
 const SHARES = 3
-const PARTS = new Map(
+/** What each part does, by its name. */
+const PARTS: ReadonlyMap<string, { readonly way: Way; readonly share: number }> = new Map(
   Object.values(Way).flatMap((way) =>
-    Array.from(
-      { length: SHARES },
-      (_, at) => [`${way} ${at + 1}`, { way, share: at + 1 }] as const,
-    ),
+    Array.from({ length: SHARES }, (_, at) => [`${way} ${at + 1}`, { way, share: at + 1 }]),
   ),
 )
 
