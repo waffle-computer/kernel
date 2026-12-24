@@ -12,7 +12,7 @@ use crate::tables::files::mask_words;
 use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::store::head;
-use crate::undo::{Notes, settle, undo};
+use crate::undo::{Notes, settle, undo, undo_with_readers};
 use crate::word::{Count, Named, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -143,7 +143,7 @@ impl Held {
     /// The same for a change that readers wait for. Their sequence words move on.
     #[inline(always)]
     pub(crate) fn give_up_with_readers(self) {
-        settle();
+        undo_with_readers();
         self.release();
     }
     #[inline(always)]

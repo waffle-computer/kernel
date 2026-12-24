@@ -39,7 +39,7 @@ const WITHOUT_LOCK: Reasons = {
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
   "undo::undo": "puts back what the list says",
-  "undo::settle": "the same for somebody who is gone",
+  "undo::undo_with_readers": "the same",
   "edit::let_readers_in": "sequence words, once the change is done",
   "edit::wake_disk": "the word on which the disk Worker sleeps, once the change is done",
   "edit::count_change": "one change too many for the disk does no harm",
