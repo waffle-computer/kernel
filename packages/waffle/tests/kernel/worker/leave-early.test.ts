@@ -4,6 +4,8 @@ import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import type { SystemImage } from "../../../kernel/late/system-image.ts"
 import { bootReleased, releasedPrograms } from "../check.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
@@ -11,13 +13,33 @@ import { testReleased } from "../program-tests.ts"
 type Instead = (signal: AbortSignal) => Promise<Compiled>
 
 interface Given {
+  /** Before the script begins. */
+  readonly prepare?: (host: SuspendHost) => void
   readonly instead?: Instead
   /** One more Worker may come once the kernel traces such a call. */
   readonly roomFrom?: string
 }
 
+/** The next copy of a whole program of the image finds no memory. */
+function failCopyOnce(image: SystemImage, name: string): void {
+  const number = image.entries.findIndex((entry) => entry.name === name)
+  const bytesOf = image.bytesOf.bind(image)
+  let hasFailed = false
+  image.bytesOf = (index) => {
+    const bytes = bytesOf(index)
+    if (index !== number) return bytes
+    const slice = bytes.slice.bind(bytes)
+    bytes.slice = (from, end) => {
+      if (hasFailed || from !== undefined) return slice(from, end)
+      hasFailed = true
+      throw new RangeError("Out of memory")
+    }
+    return bytes
+  }
+}
+
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { instead, roomFrom }: Given = {}) {
+async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const trace = (line: string): void => {
@@ -32,6 +54,7 @@ async function run(script: string, { instead, roomFrom }: Given = {}) {
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
   })
+  prepare?.(host)
   const { out, status } = await sh(host, script)
   expect(host.kernel.audit()).toEqual([])
   return { host, out, status }
@@ -57,6 +80,12 @@ testReleased("the process can be killed while its program is compiled", async ()
   const { out } = await run("cat & kill $!; wait $!; echo $?", { instead })
   expect(out).toBe("143\n")
   expect(isGivenUp).toBe(true)
+})
+testReleased("it ends when there is no memory for the copy that is compiled", async () => {
+  const { out } = await run("echo a >x; cat x & wait $!; echo $?; cat x; echo $?", {
+    prepare: ({ image }) => failCopyOnce(image, "cat"),
+  })
+  expect(out).toBe("137\na\n0\n")
 })
 testReleased("it goes to another Worker only once its program is compiled", async () => {
   // The first job computes here, and the page can start another Worker just before the second one becomes `cat`.

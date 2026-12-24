@@ -386,6 +386,7 @@ export class SuspendHost extends Host {
     queueMicrotask(() => this.tellStill(p))
   }
   private woken(slot: number): void {
+    this.calls.atOnce.get(slot)?.()
     const p = this.waiting.get(slot)
     if (p) this.wake(p)
   }
@@ -454,7 +455,8 @@ export class SuspendHost extends Host {
       await this.pause(p)
       missing = this.bring(p, file)
     }
-    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
+    const isMissing = (): boolean => !(program.same ?? program).module && !program.failure
+    while (missing === 0 && isMissing() && !this.calls.gone(p)) {
       this.load(program, file.bytes)
       this.waitFor(p, program)
       await this.pause(p)

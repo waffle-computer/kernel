@@ -306,45 +306,33 @@ toolingTest(
         )
       }
 
-      const child = Bun.spawn(
-        ["bash", join(isolatedWaffle, "scripts/build-wasi-libc.sh"), crossOutput],
-        {
+      const install = async (waffle: string, output: string, scratch: NodeJS.ProcessEnv) => {
+        const child = Bun.spawn(["bash", join(waffle, "scripts/build-wasi-libc.sh"), output], {
           cwd: isolatedWaffle,
           env: {
             ...process.env,
             WASI_SDK_PATH: join(f.root, "sdk"),
-            WASI_LIBC_SCRATCH_ROOT: crossScratch,
             WAFFLE_WASI_LIBC_ARCHIVE: archivePath,
+            ...scratch,
           },
           stdout: "ignore",
           stderr: "pipe",
-        },
-      )
-      const stderr = await new Response(child.stderr).text()
-      expect(await child.exited, stderr).toBe(0)
-      expect(hasSysrootOutputs(crossOutput)).toBe(true)
+        })
+        const stderr = await new Response(child.stderr).text()
+        expect(await child.exited, stderr).toBe(0)
+        expect(hasSysrootOutputs(output)).toBe(true)
+      }
+      await install(isolatedWaffle, crossOutput, { WASI_LIBC_SCRATCH_ROOT: crossScratch })
       expect(readdirSync(crossScratch)).toEqual([])
 
       // Unset WASI_LIBC_SCRATCH_ROOT uses portable fallback cleanly.
-      const defaultOut = join(f.root, "default-scratch-sysroot")
-      const defaultChild = Bun.spawn(
-        ["bash", join(isolatedWaffle, "scripts/build-wasi-libc.sh"), defaultOut],
-        {
-          cwd: isolatedWaffle,
-          env: {
-            ...process.env,
-            WASI_SDK_PATH: join(f.root, "sdk"),
-            WASI_LIBC_SCRATCH_ROOT: undefined,
-            TMPDIR: crossScratch,
-            WAFFLE_WASI_LIBC_ARCHIVE: archivePath,
-          },
-          stdout: "ignore",
-          stderr: "pipe",
-        },
-      )
-      const defaultStderr = await new Response(defaultChild.stderr).text()
-      expect(await defaultChild.exited, defaultStderr).toBe(0)
-      expect(hasSysrootOutputs(defaultOut)).toBe(true)
+      const fallback = { WASI_LIBC_SCRATCH_ROOT: undefined, TMPDIR: crossScratch }
+      await install(isolatedWaffle, join(f.root, "default-scratch-sysroot"), fallback)
+
+      // Package managers link a dependency into node_modules.
+      const linkedWaffle = join(f.root, "linked-waffle")
+      symlinkSync(isolatedWaffle, linkedWaffle)
+      await install(linkedWaffle, join(f.root, "linked-sysroot"), fallback)
     } finally {
       rmSync(crossScratch, { recursive: true, force: true })
       f.cleanup()

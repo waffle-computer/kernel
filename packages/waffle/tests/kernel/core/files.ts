@@ -1,0 +1,20 @@
+/** The built modules on this machine, which `LAB_CORE_MODULES` names. Those for other tables don't start, see `RustCore`. */
+import { join } from "node:path"
+import { CORE_MODULES } from "../places.ts"
+import { Core, coreNamed, FILES } from "./builds.ts"
+
+/** A file by its path below the build. */
+export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =>
+  Bun.file(`${CORE_MODULES}/${path}`).bytes()
+/** All builds, so that a page can choose one. `from` is a folder that `scripts/build-kernel.ts` has made. */
+export async function copyCore(out: string, from = CORE_MODULES): Promise<void> {
+  await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(join(from, path)))))
+}
+/** The folder for pages that get the core in Rust, which `LAB_CORE=rust` asks for. A page can't have the other builds. */
+export function modulesForPages(): string | undefined {
+  const core = coreNamed(process.env.LAB_CORE)
+  if (core === Core.TYPESCRIPT) return undefined
+  if (core !== Core.RUST) throw new Error(`No page can have the core ${core}`)
+  if (!CORE_MODULES) throw new Error("LAB_CORE_MODULES has to name the folder with the built core")
+  return CORE_MODULES
+}
