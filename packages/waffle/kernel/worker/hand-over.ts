@@ -1,5 +1,4 @@
 /** What a process takes with it to another Worker, as bytes in the data area: its state there, its arguments and its environment. */
-import { ofShared, toShared } from "../../store/clock.ts"
 import type { StringBlock } from "../abi/calls.ts"
 import type { Task } from "../core.ts"
 
@@ -14,19 +13,13 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
   return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
-/** Behind five numbers. A limit has 64 bits, more than fit into a number. */
-const LIMITS_AT = 5 * Float64Array.BYTES_PER_ELEMENT
-/** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
-export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
+/** Behind three numbers. A limit has 64 bits, more than fit into a number. */
+const LIMITS_AT = 3 * Float64Array.BYTES_PER_ELEMENT
+/** What a process has in its Worker beside its memory: how its thread began, its limits, and before them how many bytes that is. */
+export function packState({ entry, limits }: Task): Uint8Array {
   const rows = Array.from(limits, ([which, [soft, hard]]) => [BigInt(which), soft, hard]).flat()
   const bytes = new Uint8Array(LIMITS_AT + rows.length * BigUint64Array.BYTES_PER_ELEMENT)
-  new Float64Array(bytes.buffer).set([
-    bytes.length,
-    toShared(alarm),
-    alarmEvery,
-    entry?.number ?? 0,
-    entry?.argument ?? 0,
-  ])
+  new Float64Array(bytes.buffer).set([bytes.length, entry?.number ?? 0, entry?.argument ?? 0])
   new BigUint64Array(bytes.buffer, LIMITS_AT).set(rows)
   return bytes
 }
@@ -34,15 +27,7 @@ export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Arra
 export function unpackState(data: Uint8Array, p: Task): Uint8Array {
   const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
   const { buffer } = data.slice(0, length)
-  const [, alarm, every, number, argument] = new Float64Array(buffer) as unknown as [
-    number,
-    number,
-    number,
-    number,
-    number,
-  ]
-  p.alarm = ofShared(alarm)
-  p.alarmEvery = every
+  const [, number, argument] = new Float64Array(buffer) as unknown as [number, number, number]
   if (number > 0) p.entry = { number, argument }
   const rows = new BigUint64Array(buffer, LIMITS_AT)
   for (let at = 0; at < rows.length; at += 3)
