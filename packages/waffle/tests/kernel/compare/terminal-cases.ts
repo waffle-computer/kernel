@@ -13,6 +13,7 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
@@ -128,7 +129,7 @@ function ofPage(p: Program): void {
   })
 }
 /** What the page does while somebody else has the lock: it changes a word, or types, and leaves a note. */
-function pageAsks(p: Program, word: Y, value: number): void {
+function pageAsks(p: Program, word: number, value: number): void {
   Atomics.store(p.world.words, TERMINAL_BASE + FIRST * T.WORDS + word, value)
   terminalsOf(p.kernel).note(FIRST)
 }
@@ -348,6 +349,14 @@ const TYPING: Cases = {
     prepare: (p) => {
       terminal(p)
       type(p, "some words")
+    },
+    call: (p) => type(p, "\x12"),
+  },
+  "type the key for the line again when there is no room": {
+    prepare: (p) => {
+      terminal(p)
+      type(p, "some words")
+      print(p, "x".repeat(OUT_RING - "some words".length))
     },
     call: (p) => type(p, "\x12"),
   },
@@ -1264,6 +1273,14 @@ const PAGE: Cases = {
       pageAsks(p, Y.AskedEnd, 1)
     },
     call: (p) => p.writeText(0, "x"),
+  },
+  "look after a terminal whose last writer was lost before it said what can be read": {
+    prepare: (p) => {
+      ofPage(p)
+      p.writeText(0, "lost")
+      pageAsks(p, T.Rules + L.Shown, 0)
+    },
+    call: pipe,
   },
   "throw away what the page has typed just now, with an interrupt in it": {
     prepare: (p) => {
