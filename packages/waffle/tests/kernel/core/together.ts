@@ -122,6 +122,7 @@ const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
 const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
   "close",
+  "flags",
   "open",
   "pipe",
   "dup",
