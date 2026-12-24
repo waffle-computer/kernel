@@ -56,7 +56,7 @@ import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
-import { fill, joinApp, truncate } from "./programs.ts"
+import { bytesOf, fill, joinApp, list, truncate } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -558,6 +558,17 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(last, 0)
     f.equal("how it ends", kernel.proc(process.slot, P.State), ProcState.Zombie)
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
+    f.isWhole(h)
+  },
+  // Only TypeScript knows what is in `/proc`. In the tables the folder is empty.
+  "a folder has the names that are computed for it"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    h.open("/proc")
+    f.equal("the list", list(h, 0), 0)
+    const names = new TextDecoder("latin1").decode(bytesOf(h))
+    for (const name of ["uptime", "self", String(h.task.pid)])
+      f.isTrue(`${name} is missing`, names.includes(name))
     f.isWhole(h)
   },
   "the thread that sees to the alarm leaves"(f) {
