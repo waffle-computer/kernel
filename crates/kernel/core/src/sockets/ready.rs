@@ -1,0 +1,64 @@
+//! What a socket says when `poll` or `epoll` asks, see `ready.rs` of this crate.
+use crate::pipes::{has_bytes, has_room, is_over, wait_for_room};
+use crate::ready::Lists;
+use abi::layout::{Domain, SocketState, SocketType};
+use abi::questions::{Ready, Want};
+use ground::ids::SocketId;
+use ground::lock::Locked;
+use ground::tables::sockets::{Shut, Socket};
+
+/// What it is ready for, of what somebody wants.
+#[inline(never)]
+pub fn readiness(me: Locked, socket: SocketId, want: Want) -> Ready {
+    let row = socket.row();
+    let reads = Ready::READ.only_if(want.reads());
+    let writes = Ready::WRITE.only_if(want.writes());
+    let state = row.state().get();
+    if state == Some(SocketState::Listening) {
+        return reads.only_if(row.first().get().is_some());
+    }
+    let error = Ready::ERROR.only_if(row.error().get().is_some());
+    let has_come = row.incoming().get().is_some_and(has_bytes);
+    if row.kind().is(SocketType::Dgram) {
+        return error.and(writes).and(reads.only_if(has_come));
+    }
+    match state {
+        Some(SocketState::New) => return error.and(writes).and(Ready::HANGUP),
+        Some(SocketState::Connecting) => return Ready::NOTHING,
+        _ => {}
+    }
+    let shut = row.shut().get();
+    let is_mute = shut.has(Shut::WRITE);
+    let has_ended = shut.has(Shut::READ) || row.incoming().get().is_none_or(is_over);
+    let ends = Ready::END.only_if(want.ends());
+    error
+        .and(writes.only_if(want.writes() && takes_more(me, row, is_mute)))
+        .and(reads.only_if(has_ended || has_come))
+        .and(ends.only_if(has_ended))
+        .and(Ready::HANGUP.only_if(has_ended && is_mute))
+}
+/// Unix sockets tell of room only as long as there is some, and others also when a write would fail at once.
+#[inline(always)]
+fn takes_more(me: Locked, row: &Socket, is_mute: bool) -> bool {
+    if is_mute && !row.domain().is(Domain::Unix) {
+        return true;
+    }
+    let there = row
+        .peer()
+        .get()
+        .and_then(|peer| peer.row().incoming().get());
+    there.is_none_or(|pipe| has_room(me, pipe))
+}
+/// The lists that are woken when that may have changed. One without a pipe has a list of its own.
+#[inline(always)]
+pub fn lists_of(me: Locked, socket: SocketId, want: Want) -> Lists {
+    let row = socket.row();
+    let Some(from) = row.incoming().get() else {
+        return [Some(row.wait()), None];
+    };
+    let to = row.outgoing().get().filter(|_| want.writes());
+    [
+        Some(from.row().read_wait()),
+        to.map(|pipe| wait_for_room(me, pipe)),
+    ]
+}

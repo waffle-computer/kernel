@@ -96,7 +96,9 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     match Behind::of(row.kind().get()) {
         Behind::Pipe(_) | Behind::Terminal | Behind::Socket => return true,
         Behind::Store => {}
-        Behind::Elsewhere => return false,
+        Behind::Event | Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Elsewhere => {
+            return false;
+        }
     }
     let Some(handle) = row.handle().get() else {
         return false;
@@ -124,7 +126,12 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Socket => sockets::close(me, row.socket().get()),
         Behind::Terminal => {}
         // The first has gone above, and `can_drop` lets no other come here.
-        Behind::Store | Behind::Elsewhere => ground::trap(),
+        Behind::Store
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Elsewhere => ground::trap(),
     }
 }
 /// A descriptor that may be the last one of something that others wait for. `close` of `files.rs` has every other case, and has

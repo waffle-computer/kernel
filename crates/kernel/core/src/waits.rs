@@ -149,7 +149,7 @@ fn tell_watches(me: Locked, list: &WaitList, first: WatchId) {
 /// A watch may have something to tell, so its `epoll` looks at it, and whoever waits for that goes on. An `epoll` can watch another
 /// one, but not in a circle.
 #[inline(always)]
-fn make_ready(me: Locked, watch: WatchId) {
+pub fn make_ready(me: Locked, watch: WatchId) {
     let row = watch.row();
     let Some(neighbours) = watch.neighbours(me.quiet()) else {
         return;

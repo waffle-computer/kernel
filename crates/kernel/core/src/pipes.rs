@@ -13,7 +13,7 @@ use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::files::{BlockOwner, File, FileFlags, Pipe};
+use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
 
 pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
@@ -36,6 +36,36 @@ fn ring(pipe: PipeId) -> &'static Bytes {
         .map_or(pipe.small_ring(), BlockId::bytes)
 }
 
+// What `poll` asks
+
+#[inline(always)]
+pub fn has_bytes(pipe: PipeId) -> bool {
+    held(pipe.row()) != 0
+}
+/// Nobody writes into it any more.
+#[inline(always)]
+pub fn is_over(pipe: PipeId) -> bool {
+    pipe.row().writers().is(0)
+}
+/// Nobody reads from it any more.
+#[inline(always)]
+pub fn is_broken(pipe: PipeId) -> bool {
+    pipe.row().readers().is(0)
+}
+/// Whether it takes a small write as a whole.
+#[inline(always)]
+pub fn has_room(me: Locked, pipe: PipeId) -> bool {
+    let row = pipe.row();
+    row.bytes().get() - held(row) >= PIPE_BUF || row.block().is(None) && has_spare_block(me)
+}
+/// The list of those who wait until it does. It is woken then, because somebody wants to know.
+#[inline(always)]
+pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
+    let row = pipe.row();
+    ask_for_room(me, row, PIPE_BUF);
+    row.write_wait()
+}
+
 // Reading and writing
 
 /// The pipe behind an open file that is this end of one, open for this. Anything else is not for here.
@@ -49,7 +79,7 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
-fn parts(pipe: PipeId, position: u32, count: u32) -> (&'static Bytes, &'static Bytes) {
+pub fn parts(pipe: PipeId, position: u32, count: u32) -> (&'static Bytes, &'static Bytes) {
     let bytes = pipe.row().bytes().get();
     let from = position & (bytes - 1);
     let first = count.min(bytes - from);
@@ -189,7 +219,7 @@ pub fn ask_for_room(locked: Locked, row: &Pipe, least: u32) {
 
 /// Give a pipe a block in place of its small ring, if it has none and there is one.
 #[inline(never)]
-fn grow(me: Locked, pipe: PipeId) {
+pub fn grow(me: Locked, pipe: PipeId) {
     let row = pipe.row();
     if !row.block().is(None) || !has_spare_block(me) {
         return;

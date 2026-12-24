@@ -2,7 +2,10 @@
 use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, SocketId, TerminalId, TimerId, WatchId};
+use crate::ids::{
+    BlockId, EpollId, EventId, FileId, HandleId, PipeId, SignalFileId, Slot, SocketId, TerminalId,
+    TimerId, WatchId,
+};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -17,10 +20,14 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe, a timer or a socket.
+        /// What it is open on: a handle of the store, a pipe, or whatever else its kind says.
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
+        terminal: Word<TerminalId> = TARGET;
+        event: Word<EventId> = TARGET;
         timer: Word<TimerId> = TARGET;
+        signals: Word<SignalFileId> = TARGET;
+        epoll: Word<EpollId> = TARGET;
         socket: Word<SocketId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
@@ -226,6 +233,8 @@ impl Named for BlockOwner {
 row! {
     Terminal at terminal, terminal::WORDS, aligned 4 {
         is_used: Word<bool> = STATE;
+        /// The pipe with what was typed.
+        input: Word<PipeId> = INPUT;
         /// The group that may read from it.
         foreground: Word<Pid> = FOREGROUND;
         /// Who is in the middle of a write, or 0.

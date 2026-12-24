@@ -2,6 +2,7 @@
 use crate::abi::layout::{
     Domain, Errno, SocketState, SocketType, feature, network, shut, socket, socket_mark,
 };
+use crate::abi::stored::Stored;
 use crate::bytes::Bytes;
 use crate::ids::{PipeId, SocketId};
 use crate::rows::{piece, row, row_at};
@@ -125,6 +126,12 @@ impl Marks {
     pub const FRESH: Marks = Marks(socket_mark::FRESH);
     /// It listens for connections to other computers.
     pub const GATEWAY: Marks = Marks(socket_mark::GATEWAY);
+    // What a program has asked for and can ask about.
+    pub const REUSEADDR: Marks = Marks(socket_mark::REUSEADDR);
+    pub const KEEPALIVE: Marks = Marks(socket_mark::KEEPALIVE);
+    pub const NODELAY: Marks = Marks(socket_mark::NODELAY);
+    pub const V6ONLY: Marks = Marks(socket_mark::V6ONLY);
+    pub const BROADCAST: Marks = Marks(socket_mark::BROADCAST);
     #[inline(always)]
     pub fn has(self, other: Marks) -> bool {
         self.0 & other.0 != 0
@@ -152,8 +159,13 @@ impl Network {
     pub fn listeners() -> &'static Word<i32> {
         Network::word(network::LISTENERS)
     }
+    /// Where the next search for a free port begins, or 0 before the first.
     #[inline(always)]
-    fn word(place: u32) -> &'static Word<i32> {
+    pub fn next_port() -> &'static Word<u32> {
+        Network::word(network::NEXT_PORT)
+    }
+    #[inline(always)]
+    fn word<T: Stored<Bits = i32>>(place: u32) -> &'static Word<T> {
         // SAFETY: every memory has these words there, and `place` is one of them.
         unsafe { row_at(feature::NETWORK_BASE as u32 * WORD + place, 0) }
     }

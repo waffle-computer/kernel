@@ -47,7 +47,7 @@ import {
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
 import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
-import { EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Ctl, EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
 import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
@@ -62,6 +62,7 @@ import {
 import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
+import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
 
@@ -144,6 +145,11 @@ function kindsOfFiles(): Readonly<Record<string, unknown>> {
     .map(([name, value]) => [name.charAt(0) + name.slice(1).toLowerCase(), value])
   return { ...kernel.FileKind, Tty, ...Object.fromEntries(beside) }
 }
+/** What a `poll` can be about, without the sizes of its records. */
+function subscriptions(): Readonly<Record<string, unknown>> {
+  const { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP } = Sub
+  return { CLOCK, FD_READ, FD_WRITE, FD_STATE, FD_RDHUP }
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
@@ -220,8 +226,10 @@ const features: readonly Numbers[] = [
   fields("watch", rows.Watch),
   fields("link", rows.Link),
   values("epoll_bit", EpollBit),
+  states("EpollControl", Ctl),
   fields("socket", rows.Socket),
   fields("network", rows.Network),
+  fields("datagram", rows.Datagram),
   fields("lock", rows.Lock),
   fields("lock_wait", rows.LockWait),
   fields("fifo", rows.Fifo),
@@ -255,6 +263,15 @@ const program: readonly Numbers[] = [
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
   values("signal_mode", wire.SignalMode),
+  states("Subscription", subscriptions()),
+  values("poll", {
+    SUBSCRIPTION_BYTES: Sub.BYTES,
+    EVENT_BYTES: Sub.EVENT_BYTES,
+    REVENTS_MARK,
+    REVENTS_SHIFT,
+    RDHUP_MARK,
+    HANGUP,
+  }),
   values("socket_flag", socketWire.TypeFlag),
   values("message", socketWire.Message),
   states("Protocol", socketWire.Protocol),

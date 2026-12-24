@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1003523059;
+pub const VERSION: i32 = 1579538246;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -792,6 +792,11 @@ pub mod epoll_bit {
     pub const ONESHOT: i32 = 1073741824;
     pub const ET: i32 = -2147483648;
 }
+crate::numbered! { EpollControl
+    Add = 1,
+    Del = 2,
+    Mod = 3,
+}
 pub mod socket {
     pub const STATE: u32 = 0;
     pub const DOMAIN: u32 = 4;
@@ -821,7 +826,15 @@ pub mod socket {
 pub mod network {
     pub const NUMBER: u32 = 0;
     pub const LISTENERS: u32 = 4;
-    pub const WORDS: u32 = 8;
+    pub const NEXT_PORT: u32 = 8;
+    pub const WORDS: u32 = 12;
+}
+pub mod datagram {
+    pub const LENGTH: u32 = 0;
+    pub const DOMAIN: u32 = 4;
+    pub const PORT: u32 = 8;
+    pub const PID: u32 = 12;
+    pub const WORDS: u32 = 16;
 }
 pub mod lock {
     pub const KIND: u32 = 0;
@@ -930,11 +943,14 @@ pub mod feature {
     pub const EPOLL_BASE: i32 = 205040;
     pub const EVENT_BASE: i32 = 191280;
     pub const FIFO_BASE: i32 = 327544;
+    pub const FIRST_FREE_PORT: i32 = 32768;
     pub const INOTIFY_BASE: i32 = 329784;
+    pub const LAST_PORT: i32 = 65535;
     pub const LINKS: i32 = 2;
     pub const LOCK_BASE: i32 = 321136;
     pub const LOCK_LISTS: i32 = 8;
     pub const LOCK_WAIT_BASE: i32 = 325232;
+    pub const LONGEST_DATAGRAM: i32 = 65507;
     pub const MAX_EPOLLS: i32 = 64;
     pub const MAX_EVENTS: i32 = 128;
     pub const MAX_FIFOS: i32 = 32;
@@ -1126,6 +1142,21 @@ pub mod signal_mode {
     pub const ABORT: i32 = 9;
     pub const MASK: i32 = 255;
 }
+crate::numbered! { Subscription
+    Clock = 0,
+    FdRead = 1,
+    FdWrite = 2,
+    FdState = 3,
+    FdRdhup = 4,
+}
+pub mod poll {
+    pub const SUBSCRIPTION_BYTES: i32 = 48;
+    pub const EVENT_BYTES: i32 = 32;
+    pub const REVENTS_MARK: i32 = 32768;
+    pub const REVENTS_SHIFT: i32 = 8;
+    pub const RDHUP_MARK: i32 = 16384;
+    pub const HANGUP: i32 = 1;
+}
 pub mod socket_flag {
     pub const BASE: i32 = 255;
     pub const CLOEXEC: i32 = 8192;
@@ -1215,6 +1246,8 @@ pub mod step {
     pub const MORE: u32 = 4;
     pub const AGAIN: u32 = 8;
     pub const LATE: u32 = 16;
+    pub const PEEK: u32 = 32;
+    pub const ALL: u32 = 64;
 }
 pub mod area {
     pub const STAGE: u32 = 384;

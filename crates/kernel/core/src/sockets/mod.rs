@@ -1,7 +1,9 @@
 //! Sockets between programs of this computer. A connected stream is two pipes, so its bytes go the way that those of a pipe go:
 //! see `streams.rs`. Here is how sockets are made, and how they end.
+mod ready;
 mod streams;
 
+pub use ready::{lists_of, readiness};
 pub use streams::{read, write};
 
 use crate::calls::{Caller, begin};

@@ -40,4 +40,8 @@ export const Step = {
   AGAIN: 8,
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
+  /** The bytes stay where they are, for the next call that reads. */
+  PEEK: 32,
+  /** The call waits until it has everything, also when it has moved some already. */
+  ALL: 64,
 } as const

@@ -9,10 +9,11 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import type { World } from "../world.ts"
+import { type Asked, putQuestions } from "./polling.ts"
 import "./sockets.ts"
 
 const GUEST_PAGES = 2
-const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
+const [IOVS, OUT, QUESTIONS, ANSWERS, BUFFER] = [0, 256, 1024, 2048, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const NET = "runtime_net"
@@ -21,6 +22,7 @@ const WANTED = [
   [WASI, "fd_write"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [WASI, "poll_oneoff"],
   [WASI, "fd_close"],
   [NET, "socketpair"],
   // A program that can have threads keeps the files of its calls.
@@ -80,6 +82,10 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+export function poll(h: Hand, ...asked: readonly Asked[]): number {
+  putQuestions(placeOf(h.world).guest.view, QUESTIONS, asked)
+  return made(h, WASI, "poll_oneoff", QUESTIONS, ANSWERS, asked.length, OUT)
+}
 export const close = (h: Hand, fd: number): number => made(h, WASI, "fd_close", fd)
 /** The two descriptors are the first that are free. With `quick` they close with `exec`, and no call waits for them. */
 export function socketPair(h: Hand, quick = false): number {

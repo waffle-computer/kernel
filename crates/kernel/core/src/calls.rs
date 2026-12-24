@@ -113,6 +113,13 @@ pub enum Behind {
     Pipe(End),
     /// A terminal, which stays when nobody has it open.
     Terminal,
+    /// An `eventfd`.
+    Event,
+    /// A `timerfd`.
+    Timer,
+    /// A `signalfd`.
+    Signals,
+    Epoll,
     Socket,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
@@ -134,14 +141,14 @@ impl Behind {
             FileKind::PipeRead => Behind::Pipe(End::Read),
             FileKind::PipeWrite => Behind::Pipe(End::Write),
             FileKind::Terminal => Behind::Terminal,
+            FileKind::Event => Behind::Event,
+            FileKind::Timer => Behind::Timer,
+            FileKind::Signal => Behind::Signals,
+            FileKind::Epoll => Behind::Epoll,
             FileKind::Socket => Behind::Socket,
             FileKind::Free
             | FileKind::Tty
             | FileKind::Master
-            | FileKind::Event
-            | FileKind::Timer
-            | FileKind::Signal
-            | FileKind::Epoll
             | FileKind::Fifo
             | FileKind::Inotify => Behind::Elsewhere,
         }

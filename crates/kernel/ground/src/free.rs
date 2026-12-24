@@ -4,8 +4,12 @@ use crate::abi::layout::{FileKind, ProcessState, SocketState};
 use crate::abi::stored::Stored;
 use crate::at;
 use crate::change::Change;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PipeId, Slot, SocketId, WatchId};
+use crate::ids::{
+    EntryId, EpollId, EventId, FileId, HandleId, InodeId, PipeId, SignalFileId, Slot, SocketId,
+    TimerId, WatchId,
+};
 use crate::lock::Quiet;
+use crate::tables::events::{Epoll, Event, SignalFile, Timer};
 use crate::tables::files::{File, Pipe};
 use crate::tables::processes::Process;
 use crate::tables::sockets::Socket;
@@ -41,6 +45,10 @@ tables! {
     InodeId: Inode;
     EntryId: Entry;
     HandleId: Handle;
+    EventId: Event;
+    TimerId: Timer;
+    SignalFileId: SignalFile;
+    EpollId: Epoll;
 }
 impl HasState for Slot {
     /// A Worker that was told to stop may still write where its last process was.
@@ -55,12 +63,25 @@ impl HasState for FileId {
         self.row().kind().is(FileKind::Free)
     }
 }
-impl HasState for PipeId {
-    #[inline(always)]
-    fn is_free(self) -> bool {
-        !self.row().is_used().get()
-    }
+/// Tables whose rows say with their first word whether they are used.
+macro_rules! used {
+    ($($Id:ident)+) => {$(
+        impl HasState for $Id {
+            #[inline(always)]
+            fn is_free(self) -> bool {
+                !self.row().is_used().get()
+            }
+        }
+        impl Fresh<$Id> {
+            /// Makes everything zero but what says that it is free.
+            #[inline(always)]
+            pub fn clear(self, _: Quiet) {
+                self.0.row().all_but_used().clear();
+            }
+        }
+    )+};
 }
+used! { PipeId EventId TimerId SignalFileId EpollId }
 impl HasState for SocketId {
     #[inline(always)]
     fn is_free(self) -> bool {
@@ -90,13 +111,6 @@ impl<Id: Table> Fresh<Id> {
         of: impl FnOnce(&'static Id::Row) -> &'static Word<T>,
     ) -> Unread<T> {
         Unread(of(self.0.row()))
-    }
-}
-impl Fresh<PipeId> {
-    /// Makes everything zero but what says that it is free.
-    #[inline(always)]
-    pub fn clear(self, _: Quiet) {
-        self.0.row().all_but_used().clear();
     }
 }
 impl Fresh<SocketId> {
