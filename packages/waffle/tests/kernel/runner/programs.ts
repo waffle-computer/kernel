@@ -40,7 +40,7 @@ export async function buildPrograms(
     const own = listed.map((one): ProgramRow => ({ id: one.name, path: pathOf(one), aliases: [] }))
     const programs = (await theirs.rows()).concat(own)
     const receipts = (await theirs.receipts()).concat(
-      listed.map(({ name }) => built.get(name)!.receipt),
+      all.map(({ name }) => built.get(name)!.receipt),
     )
     const lists = planned.lists(folder, kernel, suite)
     await Bun.write(join(lists, MANIFEST), JSON.stringify({ programs }))

@@ -10,9 +10,15 @@ import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runn
 import type { TestRun } from "../runner/test-run.ts"
 
 const API = join(import.meta.dir, "../page/api")
-/** The page brings this one itself, as it would a program from somewhere else. */
-const TOOL = { ...guestOf(join(API, "catalog/tool.c")), isApart: true, isUnprepared: true }
-const GUESTS = [TOOL, guestOf(join(API, "commands/tree.c"))]
+const tool = guestOf(join(API, "catalog/tool.c"))
+/** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
+const BROUGHT = [
+  { ...tool, isUnprepared: true },
+  { ...tool, name: "prepared" },
+  guestOf(join(API, "catalog/forks.c")),
+  guestOf(join(API, "catalog/threads.c")),
+].map((guest) => ({ ...guest, isApart: true }))
+const GUESTS = BROUGHT.concat(guestOf(join(API, "commands/tree.c")))
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",

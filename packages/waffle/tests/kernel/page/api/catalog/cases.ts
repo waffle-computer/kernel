@@ -4,7 +4,10 @@ import type {
   ProgramInstallation,
   ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
-import type { PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.ts"
+import {
+  type PreparedReceipt,
+  WAFFLIFY_REVISION,
+} from "../../../../../core/wasi/prepared-receipt.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 
@@ -77,45 +80,30 @@ async function withOptions<T>(
   }
 }
 
-// Released programs, which are all prepared
+// Programs that this repository's own tool has prepared for the test
 
-const PROGRAMS_URL = "/programs/"
-const LIST_URL = `${PROGRAMS_URL}manifest.json`
-interface Row {
-  readonly id: string
-  readonly path: string
-}
-const jsonOf = async <T>(url: string): Promise<T> => (await (await fetch(url)).json()) as T
+const RECEIPTS_URL = "/programs/receipts.json"
 const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
   new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex()
 
-/** The same program as in the release, with the receipt of its build, as the quickstart has it. */
-async function released(id: string, more: object = {}): Promise<ProgramPackage> {
-  const url = new URL(`${PROGRAMS_URL}${id}.wasm`, location.href)
-  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
-  const receipts = await jsonOf<readonly PreparedReceipt[]>(`${PROGRAMS_URL}receipts.json`)
-  const sha256 = await digestOf(bytes)
-  const prepared = receipts.find(({ output }) => output.sha256 === sha256)!
-  return { name: id, programs: [{ path: `/usr/bin/${id}`, wasm: url, prepared, ...more }] }
+interface Built {
+  readonly url: URL
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly receipt: PreparedReceipt
 }
-/** A page whose system lacks one program, so that a package can bring it. */
-async function without<T>(
-  id: string,
-  place: Place,
-  work: (own: Place) => Promise<T>,
-  options: RuntimeOptions = {},
-): Promise<T> {
-  const { fetch } = globalThis
-  const played = async (what: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    if (what !== LIST_URL) return fetch(what, init)
-    const { programs } = (await (await fetch(what, init)).json()) as { programs: readonly Row[] }
-    return Response.json({ programs: programs.filter((row) => row.id !== id) })
-  }
-  globalThis.fetch = played as typeof fetch
-  try {
-    return await withOptions(place, options, work)
-  } finally {
-    globalThis.fetch = fetch
+/** One that the system doesn't have, with the receipt of its build. */
+async function builtProgram(name: string): Promise<Built> {
+  const url = new URL(`/${name}.wasm`, location.href)
+  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
+  const receipts = (await (await fetch(RECEIPTS_URL)).json()) as readonly PreparedReceipt[]
+  const sha256 = await digestOf(bytes)
+  return { url, bytes, receipt: receipts.find(({ output }) => output.sha256 === sha256)! }
+}
+async function prepared(name: string, more: object = {}): Promise<ProgramPackage> {
+  const { url, receipt } = await builtProgram(name)
+  return {
+    name,
+    programs: [{ path: `/usr/bin/${name}`, wasm: url, prepared: receipt, ...more }],
   }
 }
 /** Starts as many programs side by side as several Workers have. */
@@ -175,116 +163,107 @@ class Watch {
 /** With the number of `ENOEXEC`, whether the page refuses it or the Worker that should run it. */
 const REFUSED = "start-failed 8"
 /**
- * What this `grep` finds in a file that has the word, or how it ended. Without a shell, because that one reads a program
- * that is refused as a script.
+ * What this program prints, or how it ended. Without a shell, because that one reads a program that is refused as a script.
  */
-async function searchWith({ runtime }: Place, file: string): Promise<string> {
-  const { exit, stdout } = await runtime.run(file, ["alpha", "/tmp/text"])
+async function runIn({ runtime }: Place, file: string): Promise<string> {
+  const { exit, stdout } = await runtime.run(file, ["a"])
   return exit!.code === 0 ? textOf(stdout.bytes) : `${exit!.kind} ${exit!.code}`
+}
+/** Puts these bytes into a file that may be run. Its new contents don't change that. */
+async function writeProgram(own: Place, file: string, bytes: Uint8Array): Promise<void> {
+  await own.runtime.filesystem.writeFile("/tmp/page", bytes)
+  await own.sh(`cp /usr/bin/sed ${file}; cat /tmp/page >${file}`)
 }
 
 const preparedCases: readonly PageCase[] = [
   {
-    name: "a released program runs with its receipt, as in the quickstart",
-    right: [
-      "hello from waffle\n",
-      { kind: "exited", code: 0, status: 0 },
-      " 8 hello from waffle\n",
-    ],
-    got: (place) =>
-      without("grep", place, async (own) => {
-        const { runtime } = own
-        await installPrograms(runtime, [await released("grep")])
-        await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n")
-        const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"])
-        const { out } = await own.sh(inMany("grep waffle /hello.txt"))
-        return [textOf(stdout.bytes), exit, out]
-      }),
+    name: "a prepared program runs with its receipt, also in several Workers at once",
+    right: ["/usr/bin/prepared a\n", " 8 prepared b\n"],
+    async got(place) {
+      await installPrograms(place.runtime, [await prepared("prepared")])
+      return [await runIn(place, "/usr/bin/prepared"), (await place.sh(inMany("prepared b"))).out]
+    },
   },
   {
-    name: "a released shell forks, also in several Workers at once",
-    right: ["3 2\n", "start 1\n", " 8 a b\n"],
-    got: (place) =>
-      without("dash", place, async (own) => {
-        const pkg = await released("dash", { aliases: ["/bin/sh"] })
-        await installPrograms(own.runtime, [pkg])
-        const first = await own.sh("(exit 3); echo $? $(( $(echo 1) + 1 ))")
-        const other = await own.sh('/bin/sh -c "echo start; exit 1" | tr "\n" " "; echo 1')
-        const many = await own.sh(inMany("(echo $(echo a) $(echo b))"))
-        return [first.out, other.out, many.out]
-      }),
+    name: "a prepared program forks, also in several Workers at once",
+    right: ["ab 3\n", " 8 ab 3\n"],
+    async got(place) {
+      await installPrograms(place.runtime, [await prepared("forks")])
+      return [await runIn(place, "/usr/bin/forks"), (await place.sh(inMany("forks"))).out]
+    },
   },
   {
-    name: "a released program with threads searches with them",
-    right: ["40\n"],
-    got: (place) =>
-      without("rg-threads", place, async (own) => {
-        await installPrograms(own.runtime, [await released("rg-threads")])
-        const fill = "mkdir /tmp/t; for i in 1 2 3 4; do seq 100 199 >/tmp/t/$i; done"
-        const { out } = await own.sh(`${fill}; rg-threads --threads 4 '^1.7' /tmp/t | wc -l`)
-        return [out]
-      }),
+    name: "a prepared program has threads",
+    right: ["4000\n"],
+    async got(place) {
+      await installPrograms(place.runtime, [await prepared("threads")])
+      return [await runIn(place, "/usr/bin/threads")]
+    },
   },
   {
     name: "a copy of a program with a receipt runs, and one with a changed byte is a stranger",
-    right: ["alpha\n", REFUSED, REFUSED],
-    got: (place) =>
-      without("grep", place, async (own) => {
-        const { filesystem } = own.runtime
-        await installPrograms(own.runtime, [await released("grep")])
-        await own.sh("echo alpha >/tmp/text; grep a /tmp/text; cp /usr/bin/grep /tmp/copy")
-        const copy = await searchWith(own, "/tmp/copy")
-        const bytes = (await filesystem.readFile("/usr/bin/grep"))!
-        // The last byte belongs to a section that no engine reads.
-        bytes[bytes.length - 1]! ^= 1
-        await filesystem.writeFile("/tmp/page", bytes)
-        // The copy may be run, and its new contents don't change that.
-        await own.sh("cp /usr/bin/grep /tmp/changed; cat /tmp/page >/tmp/changed")
-        const changed = await searchWith(own, "/tmp/changed")
-        await filesystem.writeFile("/usr/bin/grep", bytes)
-        return [copy, changed, await searchWith(own, "/usr/bin/grep")]
-      }),
+    right: ["/tmp/copy a\n", true, REFUSED, REFUSED],
+    async got(place) {
+      const { filesystem } = place.runtime
+      await installPrograms(place.runtime, [await prepared("prepared")])
+      await place.sh("prepared; cp /usr/bin/prepared /tmp/copy")
+      const copy = await runIn(place, "/tmp/copy")
+      const bytes = new Uint8Array((await filesystem.readFile("/usr/bin/prepared"))!)
+      // The last byte belongs to a section that no engine reads.
+      bytes[bytes.length - 1]! ^= 1
+      await writeProgram(place, "/tmp/changed", bytes)
+      const changed = await runIn(place, "/tmp/changed")
+      await filesystem.writeFile("/usr/bin/prepared", bytes)
+      const isProgram = WebAssembly.validate(bytes)
+      return [copy, isProgram, changed, await runIn(place, "/usr/bin/prepared")]
+    },
   },
   {
     name: "a prepared program without its receipt is refused, and a wrong receipt too",
     right: [REFUSED, REFUSED],
-    got: (place) =>
-      without("grep", place, async (own) => {
-        const { prepared: other } = (await released("sed")).programs[0]!
-        const seen: string[] = []
-        for (const prepared of [undefined, other]) {
-          const pkg = await released("grep", { prepared })
-          const installation = await installPrograms(own.runtime, [pkg])
-          await own.sh("echo alpha >/tmp/text")
-          seen.push(await searchWith(own, "/usr/bin/grep"))
-          await installation.dispose()
-        }
-        return seen
-      }),
+    async got(place) {
+      const { receipt: other } = await builtProgram("forks")
+      const seen: string[] = []
+      for (const receipt of [undefined, other]) {
+        const pkg = await prepared("prepared", { prepared: receipt })
+        const installation = await installPrograms(place.runtime, [pkg])
+        seen.push(await runIn(place, "/usr/bin/prepared"))
+        await installation.dispose()
+      }
+      return seen
+    },
   },
   {
-    name: "a prepared program that the page writes runs with its receipt in the page's options, and not without",
-    right: ["alpha\n", "alpha\n", REFUSED],
+    name: "a receipt of another revision is refused, and the message says what to do",
+    right: [true, REFUSED],
     async got(place) {
-      const program = (await released("grep")).programs[0]!
-      const bytes = new Uint8Array(await (await fetch(program.wasm as URL)).arrayBuffer())
+      const { receipt } = await builtProgram("prepared")
+      const old = { ...receipt, revision: WAFFLIFY_REVISION - 1 }
+      await installPrograms(place.runtime, [await prepared("prepared", { prepared: old })])
+      const loading = place.runtime.programs.preload("/usr/bin/prepared")
+      const message = await loading.then(String, (error: Error) => error.message)
+      const wanted =
+        `Program /usr/bin/prepared has a receipt that is no good. Prepared program is from wafflify ` +
+        `revision ${old.revision}; this runtime loads revision ${WAFFLIFY_REVISION}. ` +
+        "Rebuild the program package for this runtime."
+      return [message === wanted || message, await runIn(place, "/usr/bin/prepared")]
+    },
+  },
+  {
+    name: "a prepared program that the page writes runs with a receipt in the page's options, and not without",
+    right: ["/tmp/own a\n", "/tmp/copy a\n", REFUSED],
+    async got(place) {
+      const { bytes, receipt } = await builtProgram("prepared")
       const write = async (own: Place): Promise<string> => {
-        await own.runtime.filesystem.writeFile("/tmp/page", bytes)
-        // This file may be run, and its new contents don't change that.
-        await own.sh("echo alpha >/tmp/text; cp /usr/bin/sed /tmp/own; cat /tmp/page >/tmp/own")
-        return searchWith(own, "/tmp/own")
+        await writeProgram(own, "/tmp/own", bytes)
+        return runIn(own, "/tmp/own")
       }
-      const vouched = await without(
-        "grep",
-        place,
-        async (own) => {
-          const first = await write(own)
-          await own.sh("cp /tmp/own /tmp/copy")
-          return [first, await searchWith(own, "/tmp/copy")]
-        },
-        { preparedReceipts: [program.prepared as PreparedReceipt] },
-      )
-      return vouched.concat(await without("grep", place, write))
+      const vouched = await withOptions(place, { preparedReceipts: [receipt] }, async (own) => {
+        const first = await write(own)
+        await own.sh("cp /tmp/own /tmp/copy")
+        return [first, await runIn(own, "/tmp/copy")]
+      })
+      return vouched.concat(await withOptions(place, {}, write))
     },
   },
 ]

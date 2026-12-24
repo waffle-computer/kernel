@@ -80,10 +80,11 @@ function compare(path: string, { source, size }: Contents, receipt: unknown): vo
   if (output.bytes !== size || output.sha256 !== hexOf(source))
     throw new NotRunnable(path, "is not what its receipt says")
 }
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : "")
 function readReceipt(path: string, receipt: unknown): PreparedReceipt {
   try {
     return readPreparedReceipt(receipt)
   } catch (cause) {
-    throw new NotRunnable(path, "has a receipt that is no good", { cause })
+    throw new NotRunnable(path, `has a receipt that is no good. ${messageOf(cause)}`, { cause })
   }
 }
