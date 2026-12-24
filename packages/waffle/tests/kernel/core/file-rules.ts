@@ -17,10 +17,12 @@ import {
   fchmod,
   fill,
   fstat,
+  identityOf,
   link,
   list,
   mkdir,
   moved,
+  pipe,
   placeless,
   read,
   readlink,
@@ -275,6 +277,22 @@ const cases: Cases = {
     f.equal("where the program is", readlink(h, ""), NOENT)
     f.equal("nothing open", readlink(h, "", NOTHING_OPEN), BADF)
     f.equal("a file by its name", readlink(h, "/open/a"), INVAL)
+    f.isWhole(h)
+  },
+  "both ends of a pipe are the same file, and another pipe is another one"(f) {
+    const h = new Hand(false)
+    // So that the numbers of the pipes are not those of their ends.
+    h.open("/open/a")
+    pipe(h)
+    pipe(h)
+    const files = [1, 2, 3, 4].map((fd) => {
+      f.equal(`fstat of ${fd}`, fstat(h, fd), 0)
+      return identityOf(h)
+    })
+    const [first, last, other, end] = files
+    f.equal("the first pipe", last, first)
+    f.equal("the second", end, other)
+    f.isTrue("they differ", first !== other)
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

@@ -11,7 +11,7 @@ use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{FileId, InodeId};
+use ground::ids::InodeId;
 use ground::lock::{self, Outside};
 use ground::tables::area::{Found, Loaded};
 use ground::tables::files::File;
@@ -51,12 +51,14 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
             }
         }
         Behind::Pipe(_) => {
-            let bytes = held(row.pipe().get().row());
-            tell_nameless(out, file, file_system::PIPES, FileType::Fifo);
+            let pipe = row.pipe().get();
+            let bytes = held(pipe.row());
+            // Both ends are the same file.
+            tell_nameless(out, pipe.index(), file_system::PIPES, FileType::Fifo);
             out.size().put(bytes as i64);
         }
         Behind::Terminal => {
-            tell_nameless(out, file, file_system::TERMINALS, FileType::Char);
+            tell_nameless(out, file.index(), file_system::TERMINALS, FileType::Char);
             let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
             out.device().put(device as u32);
         }
@@ -64,13 +66,13 @@ fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
     }
     Ok(Some(out))
 }
-/// A file that has no name anywhere. Its number is that of its row, and it has no times.
+/// A file that has no name anywhere. Its number is that of the row at `index`, and it has no times.
 #[inline(always)]
-fn tell_nameless(out: &Found, file: FileId, system: i32, kind: FileType) {
+fn tell_nameless(out: &Found, index: u32, system: i32, kind: FileType) {
     const PRIVATE: u32 = 0o600;
     const TYPE: u32 = 16;
     const SYSTEM: u32 = 24;
-    out.file().put(1 + file.index() as i32);
+    out.file().put(1 + index as i32);
     out.mode()
         .put((system as u32) << SYSTEM | (kind as u32) << TYPE | PRIVATE);
     out.uid().put(Uid::ROOT);

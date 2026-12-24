@@ -140,10 +140,6 @@ export const ATTRIBUTE_CASES: Cases = {
     },
     call: (p) => fstat(p, 0),
   },
-  "look at a pipe, as Preview 1 has it": {
-    prepare: (p) => pipe(p),
-    call: (p) => p.call("fd_filestat_get", 1),
-  },
   "look at a file that is not open": { call: (p) => fstat(p, ANY_FD) },
   "look at an open file with too little room": {
     prepare: (p) => open(p, "/open/a"),

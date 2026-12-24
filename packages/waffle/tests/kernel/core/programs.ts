@@ -138,6 +138,13 @@ export function bytesOf(h: Hand): Uint8Array {
   } = placeOf(h.world)
   return new Uint8Array(view.buffer, BUFFER, view.getUint32(OUT, true)).slice()
 }
+/** The number that `fstat` has told, of the file and of the file system. */
+export function identityOf(h: Hand): string {
+  const {
+    guest: { view },
+  } = placeOf(h.world)
+  return [OUT, OUT + 8].map((at) => view.getBigUint64(at, true)).join()
+}
 /** How many bytes the last call has moved. */
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
