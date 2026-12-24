@@ -19,7 +19,7 @@ impl Step {
     }
     /// The call has begun already, so the file that its thread keeps is its own.
     #[inline(always)]
-    fn goes_on(self) -> bool {
+    pub fn goes_on(self) -> bool {
         self.0 & (step::LATER | step::AGAIN) != 0
     }
     #[inline(always)]

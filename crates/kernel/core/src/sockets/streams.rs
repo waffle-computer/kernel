@@ -135,15 +135,17 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
     let is_unix = socket.domain().is(Domain::Unix);
     let to = socket.outgoing().get();
     let is_alone = to.is_some_and(|pipe| pipe.row().readers().is(0));
+    // A local socket says at once that it is broken. Only a call that has waited, or has sent a part, looks for an error first.
     if let Some(error) = socket.error().get()
-        && !is_unix
+        && (!is_unix || step.goes_on())
     {
+        let is_part = step.is_later() && !is_unix;
         // The first bytes of this call had nobody to read them, and the rest goes the same way.
-        if step.is_later() && is_alone && error == Errno::EPIPE {
+        if is_part && is_alone && error == Errno::EPIPE {
             return Ok(bytes);
         }
         // The call ends with what went, and the next one hears of the error.
-        if step.is_later() {
+        if is_part {
             return Err(error.into());
         }
         return Err(told(locked, socket, error).into());

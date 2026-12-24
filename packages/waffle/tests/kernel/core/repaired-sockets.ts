@@ -97,6 +97,24 @@ export const socketCases: Cases = {
     f.equal("what poll says", waiter.program.heard, "1 hup")
     f.isWhole(h)
   }),
+  "a send that waits hears of the reset of a local connection, and the next one that it is broken"(
+    f,
+  ) {
+    const [h, writer, other] = two(f)
+    for (const [bytes, errno] of [
+      [1, NetErrno.CONNRESET],
+      [TOO_MUCH, 0],
+    ] as const) {
+      const [one, there] = ends(writer, Domain.UNIX)
+      if (errno !== 0) fill(writer, one)
+      onWakes(writer, () => f.equal("close", other.program.close(there), 0))
+      f.equal(`send of ${bytes}`, writer.send(one, ONE, bytes, Message.NOSIGNAL), errno)
+      const next = writer.send(one, ONE, 1, Message.NOSIGNAL)
+      f.equal(`the next one after ${bytes}`, next, Errno.PIPE)
+      f.equal(`the error after ${bytes}`, writer.option(one, SocketOption.ERROR), 0)
+    }
+    f.isWhole(h)
+  },
   "a datagram that nobody takes ends a receive and a poll of another thread"(f) {
     const [h, waiter, other] = two(f)
     const fd = waiter.socket(Domain.INET4, SocketType.DGRAM)
