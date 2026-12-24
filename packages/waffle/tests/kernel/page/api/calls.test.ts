@@ -16,7 +16,6 @@ const later: Record<string, () => unknown> = {
   media: () => runtime.media(),
   network: () => runtime.network(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
-  "filesystem.root": () => filesystem.root("/"),
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
