@@ -41,6 +41,8 @@ export type OpenOptions = {
   readonly opener?: Page
   readonly checkpointAt?: number
   readonly keepsWhenHidden?: boolean
+  /** Where its Workers come from. */
+  readonly sources?: { readonly disk: string }
 }
 
 type Asked = [name: string, op: string, args: unknown[]]

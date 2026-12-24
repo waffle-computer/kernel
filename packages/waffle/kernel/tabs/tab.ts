@@ -3,7 +3,9 @@
  * tab has a disk Worker that waits in line for the same lock, and shows what the leader shows. So there is one question,
  * "have I got the file?", and the browser answers it. Messages between tabs only carry the view.
  */
+import { createModuleWorker } from "../../browser/worker/source.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
+import { sourcesOf } from "../page/sources.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"
@@ -62,10 +64,10 @@ export interface TabBrowser<S extends TabSystem> extends DiskStarter {
   boot(options: SystemOptions): Promise<S>
   readonly notes: NoteStore
 }
-const browserOfPage = (): TabBrowser<System> => ({
+const browserOfPage = ({ sources }: TabOptions): TabBrowser<System> => ({
   openRecords: (onLost) => Records.open(onLost),
   root: () => navigator.storage.getDirectory(),
-  startDisk: () => new Worker("/disk-worker.js", { type: "module" }),
+  startDisk: () => createModuleWorker(sourcesOf(sources).disk),
   whenGone: (life) => whenReleased(navigator.locks, lifeLock(life)),
   boot: (options) => System.boot(options),
   notes: sessionStorage,
@@ -158,7 +160,7 @@ export class Tab<S extends TabSystem = System> {
     this.view = new View(volume, this.id)
   }
   static open(volume: string, options: TabOptions): Promise<Tab> {
-    return Tab.openIn(browserOfPage(), volume, options)
+    return Tab.openIn(browserOfPage(options), volume, options)
   }
   static async openIn<S extends TabSystem>(
     browser: TabBrowser<S>,

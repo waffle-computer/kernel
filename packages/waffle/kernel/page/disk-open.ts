@@ -12,15 +12,13 @@ import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 import { FileState } from "../core.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
-import { DiskRefusal, detailOf } from "./disk-trouble.ts"
+import { DiskRefusal, detailOf, explained, restartNeeded } from "./disk-trouble.ts"
 
 /** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
 const RETURN_MS = 1000
 const HANDOFF_LOOK_MS = 20
 /** What browsers say of a file that another handle has open. WebKit has only the second one for that. */
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
-/** The browser knows the site's folder, but not what is in it. */
-const RESTART = "InvalidStateError"
 /** So long a browser may need when its process for storage is starting again. */
 const RESTART_MS = 1000
 const nameOf = (error: unknown): string => String((error as Partial<Error> | undefined)?.name)
@@ -194,7 +192,7 @@ export async function openOwn(
   tellStage(Stage.LockAcquired)
   const opening = VolumeFile.open(name, root, storage)
   const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
-    throw isRestart(error) ? restartNeeded(error, name) : error
+    throw explained(error, name)
   })
   storage.started()
   return { file, giveBack }
@@ -211,12 +209,3 @@ async function rootOf(storage: HandoffStorage): Promise<Directory> {
     })
   }
 }
-const isRestart = (error: unknown): boolean =>
-  !(error instanceof DiskRefusal) && nameOf(error) === RESTART
-const restartNeeded = (error: unknown, name: string): DiskRefusal =>
-  new DiskRefusal({
-    code: Code.StorageRestartRequired,
-    message:
-      "The browser has lost track of the site's files. Restart the browser if this happens again",
-    detail: detailOf(error, name),
-  })

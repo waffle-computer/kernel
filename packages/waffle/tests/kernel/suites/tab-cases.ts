@@ -296,6 +296,18 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await fresh.page.close()
     await page.close()
   },
+  async "a disk Worker from the app's own address"(t, volume) {
+    const disk = "/disk-worker.js?mine"
+    const tab = await t.open(volume, { sources: { disk } })
+    const urls = tab.page.workers().map((worker) => worker.url())
+    const { out } = await t.sh(tab, "echo kept >kept; sync; cat kept")
+    t.check(
+      "a tab takes its disk Worker from where the app says",
+      urls.some((url) => url.endsWith(disk)) && out === "kept\n",
+      { urls, out },
+    )
+    await tab.page.close()
+  },
   /** Cleared under a leading and a following tab. A new one opens at once. */
   async "site data cleared"(t, volume) {
     const [first, second] = [await t.open(volume), await t.open(volume)]

@@ -27,3 +27,19 @@ export const detailOf = (error: unknown, file: string): NonNullable<DiskTrouble[
   const { name, message } = error as Error
   return { name: String(name), message: String(message ?? error), file }
 }
+
+/** The browser knows the site's folder, but not what is in it. */
+const RESTART = "InvalidStateError"
+export const restartNeeded = (error: unknown, file: string): DiskRefusal =>
+  new DiskRefusal({
+    code: Code.StorageRestartRequired,
+    message:
+      "The browser has lost track of the site's files. Restart the browser if this happens again",
+    detail: detailOf(error, file),
+  })
+/** Why a file did not open, for a person who can do something about it. */
+export function explained(error: unknown, file: string): unknown {
+  return (error as Partial<Error> | undefined)?.name === RESTART
+    ? restartNeeded(error, file)
+    : error
+}
