@@ -285,6 +285,37 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "settings that wait for output let a long write end first"(f) {
+    const h = new Hand(false)
+    const [one, two, looker] = [new Program(h), new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    const other = (two.by = secondThread(h))
+    const lines = "\n".repeat(OUT_RING)
+    const next = raw(1, 0)
+    onWaits(one, () => {
+      two.onPark = () => {
+        throw new Asleep("it waits")
+      }
+      two.writeText(master, "in\r")
+      f.equal("TCSETSF has to wait", two.ioctl(slave, Ioctl.TCSETSF, next), undefined)
+      looker.readText(master, 20_000)
+      f.equal("and has to once there is room", two.ioctl(slave, Ioctl.TCSETSF, next), undefined)
+      looker.onPark = () => {
+        throw new Asleep("it waits")
+      }
+      while (looker.readText(master, 20_000) !== "waits");
+    })
+    f.equal("write", one.writeText(slave, lines), 0)
+    f.equal("then the new settings come", two.ioctl(slave, Ioctl.TCSETSF, next), 0)
+    two.onPark = () => {
+      throw new Asleep("it waits")
+    }
+    f.equal("the input is gone", two.readText(slave), "waits")
+    f.equal("what the first one leaves", left(h, h.task), NOTHING_LEFT)
+    f.equal("what the other one leaves", left(h, other), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
   "a handler ends a long write, and others may print"(f) {
     const h = new Hand(false)
     const [one, two] = [new Program(h), new Program(h)]

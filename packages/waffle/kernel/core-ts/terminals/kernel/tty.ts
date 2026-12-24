@@ -10,7 +10,7 @@ import {
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
-import { Cc, defaultTermios, Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "./termios.ts"
+import { Cc, defaultTermios, FlowCall, Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "./termios.ts"
 
 /**
  * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
@@ -555,6 +555,9 @@ export class Terminals implements FileType {
       case Ioctl.FIONREAD:
         view.setInt32(arg, this.line(terminal).visible, true)
         return 0
+      // It would be about what is typed, and that never stops here.
+      case Ioctl.TCXONC:
+        return arg >= FlowCall.STOP && arg <= FlowCall.SEND_START ? 0 : -Errno.INVAL
     }
     return this.settings(slot, terminal, request, arg, view)
   }
@@ -644,7 +647,7 @@ export class Terminals implements FileType {
       case Ioctl.TCSETS:
       case Ioctl.TCSETSW:
       case Ioctl.TCSETSF:
-        return this.setTermios(terminal, request, Int32Array.from({ length: TermiosWord.WORDS }, (_, i) => view.getInt32(arg + i * 4, true)))
+        return this.setTermios(slot, terminal, request, Int32Array.from({ length: TermiosWord.WORDS }, (_, i) => view.getInt32(arg + i * 4, true)))
       case Ioctl.TCFLSH:
         if (arg < Flush.INPUT || arg > Flush.BOTH) return -Errno.INVAL
         this.flush(terminal, arg)
@@ -654,11 +657,31 @@ export class Terminals implements FileType {
         // Output counts as sent once it is in the ring, as for every pseudo-terminal on Linux.
         return 0
       case Ioctl.TCXONC:
-        return arg >= 0 && arg <= 3 ? 0 : -Errno.INVAL
+        return this.changeFlow(slot, terminal, arg)
     }
     return -Errno.NOTTY
   }
-  private setTermios(terminal: number, request: number, next: Int32Array): number {
+  /** A `write` that has begun goes on with the settings that it began with, so whoever waits for output waits for the end of that. */
+  private afterWriter(slot: number, terminal: number): number {
+    const isFree = this.get(terminal, Y.Writer) === 0 || this.isWriting(slot, terminal)
+    return isFree ? 0 : this.kernel.waitOn(slot, rowOf(terminal) + Y.RoomWait)
+  }
+  /** `tcflow`. */
+  private changeFlow(slot: number, terminal: number, call: number): number {
+    if (call < FlowCall.STOP || call > FlowCall.SEND_START) return -Errno.INVAL
+    const sends = call === FlowCall.SEND_STOP || call === FlowCall.SEND_START
+    const held = sends ? this.afterWriter(slot, terminal) : 0
+    if (held !== 0) return held
+    const line = this.line(terminal)
+    if (call === FlowCall.STOP) line.hold()
+    else if (call === FlowCall.START) line.letGo()
+    else line.send(call === FlowCall.SEND_STOP ? Cc.STOP : Cc.START)
+    this.goOn(terminal)
+    return 0
+  }
+  private setTermios(slot: number, terminal: number, request: number, next: Int32Array): number {
+    const held = request === Ioctl.TCSETS ? 0 : this.afterWriter(slot, terminal)
+    if (held !== 0) return held
     if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.INPUT)
     this.line(terminal).setTermios(next)
     this.goOn(terminal)

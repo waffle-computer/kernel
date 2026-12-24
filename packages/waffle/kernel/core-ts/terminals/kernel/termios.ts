@@ -93,6 +93,13 @@ export enum Flush {
   OUTPUT = 1,
   BOTH = 2,
 }
+/** What `tcflow` does: it stops and starts the output here, or sends the key for that to the other side. */
+export enum FlowCall {
+  STOP = 0,
+  START = 1,
+  SEND_STOP = 2,
+  SEND_START = 3,
+}
 
 const DEFAULT_KEYS: readonly (readonly [Cc, number])[] = [
   [Cc.INTR, 0x03], [Cc.QUIT, 0x1c], [Cc.ERASE, 0x7f], [Cc.KILL, 0x15], [Cc.EOF, 0x04], [Cc.MIN, 1], [Cc.START, 0x11],

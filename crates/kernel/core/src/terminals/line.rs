@@ -2,10 +2,12 @@
 //! has the lock can apply them, for any terminal.
 use super::screen::{
     as_caret, ascii, can_echo, echo, emit, has, has_echoed, has_shown_erased, is_continuation,
-    is_muted, is_stopped, output_length, room, shown_end, typed, typed_byte,
+    is_muted, is_stopped, output_length, room, send, shown_end, typed, typed_byte,
 };
 use crate::signals::signal_group;
-use abi::layout::{Flow, Flush, control_character as key, input_flag, local_flag, pty, ring};
+use abi::layout::{
+    Flow, FlowCall, Flush, control_character as key, input_flag, local_flag, pty, ring,
+};
 use ascii::{BEL, BS, CARET, CR, LF};
 use ground::bytes::Bytes;
 use ground::lock::Locked;
@@ -149,10 +151,15 @@ fn back_to_mark(line: Edit) {
     line.put(Line::origin, origin);
 }
 fn restart(line: Edit) {
-    if is_stopped(&line) {
+    if is_stopped(&line) && !is_held(&line) {
         line.put(Line::flow, Flow::Running);
         mark(line);
     }
+}
+/// A program has stopped the output with `tcflow`. No key starts it again, only that program.
+#[inline(always)]
+fn is_held(terminal: &Terminal) -> bool {
+    matches!(terminal.line().flow().get(), Flow::Held | Flow::HeldMuted)
 }
 /// To wait for room in stopped output would keep the key that starts it again from being read. So its echo is left out.
 #[inline(always)]
@@ -160,7 +167,12 @@ fn has_muted(line: Edit) -> bool {
     if !is_stopped(&line) {
         return false;
     }
-    line.put(Line::flow, Flow::Muted);
+    let muted = if is_held(&line) {
+        Flow::HeldMuted
+    } else {
+        Flow::Muted
+    };
+    line.put(Line::flow, muted);
     true
 }
 
@@ -256,10 +268,13 @@ fn take_signal_key(editing: &mut Editing, byte: u8, signal: Signal) -> Taken {
     } else {
         (state.out_head().get(), state.column().get())
     };
-    if echoes && !can_echo(&line, head, byte, is_caret, column) {
+    let fits = can_echo(&line, head, byte, is_caret, column);
+    if echoes && !fits {
         // Shows the rest as it is, so that somebody reads it and makes room.
         restart(line);
-        return Taken::Not;
+        if !has_muted(line) {
+            return Taken::Not;
+        }
     }
     if flushes {
         drop_input(line);
@@ -269,7 +284,7 @@ fn take_signal_key(editing: &mut Editing, byte: u8, signal: Signal) -> Taken {
     }
     let line = editing.line();
     restart(line);
-    if echoes {
+    if echoes && fits {
         echo(line, byte, is_caret);
     }
     Taken::Signals(signal)
@@ -584,7 +599,7 @@ pub fn set(locked: Locked, terminal: &'static Terminal, from: &Bytes) {
     let editing = Editing::begin(locked, terminal);
     let edit = editing.line();
     if !has(settings.input().get(), input_flag::IXON) {
-        edit.put(Line::flow, Flow::Running);
+        restart(edit);
     }
     let is_line_mode = is_line_mode(settings);
     if was_line_mode && !is_line_mode {
@@ -599,6 +614,45 @@ pub fn set(locked: Locked, terminal: &'static Terminal, from: &Bytes) {
         finish_line(edit);
     }
     editing.end(shown_end(terminal));
+}
+/// Stops or starts the output for a program, or sends the key for that to the other side.
+#[inline(always)]
+pub fn change_flow(locked: Locked, terminal: &'static Terminal, call: FlowCall) {
+    let editing = Editing::begin(locked, terminal);
+    let edit = editing.line();
+    match call {
+        FlowCall::Stop if is_held(terminal) => {}
+        FlowCall::Stop => {
+            // What is there by now can still be read.
+            if !is_stopped(terminal) {
+                mark(edit);
+                edit.put(Line::stop_at, terminal.line().out_head().get());
+            }
+            let held = if is_muted(terminal) {
+                Flow::HeldMuted
+            } else {
+                Flow::Held
+            };
+            edit.put(Line::flow, held);
+        }
+        FlowCall::Start => {
+            if is_held(terminal) {
+                edit.put(Line::flow, Flow::Running);
+                mark(edit);
+            }
+        }
+        FlowCall::SendStop => send_key(edit, key::STOP),
+        FlowCall::SendStart => send_key(edit, key::START),
+    }
+    editing.end(shown_end(terminal));
+}
+/// Without room the key is lost, as on Linux.
+#[inline(always)]
+fn send_key(line: Edit, which: i32) {
+    let byte = line.settings().key(which);
+    if byte != DISABLED && room(&line) > 0 {
+        send(line, byte);
+    }
 }
 /// Throws away what nobody has read, or what nobody has seen. Keys that were typed before have their effect first, because one of
 /// them may be a Ctrl-C. Those that no rule has seen by then stay.

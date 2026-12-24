@@ -4,6 +4,7 @@ import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/lay
 import {
   Cc,
   CC_BYTE,
+  FlowCall,
   Flush,
   Iflag,
   Ioctl,
@@ -70,6 +71,13 @@ function settings(
 }
 const set = (p: Program, changes: Changes, request = Ioctl.TCSETS): Answer =>
   ioctl(p, SLAVE, request, settings(p, changes))
+const flow = (p: Program, call: FlowCall): Answer => ioctl(p, SLAVE, Ioctl.TCXONC, number(call))
+/** Somebody else has begun a `write` that is longer than there is room for. */
+function printsMuch(p: Program): void {
+  strange(p)
+  type(p, "input\r")
+  as(p, child(p), () => p.write(SLAVE, 40_000))
+}
 const raw = (p: Program, least = 1, tenths = 0): Answer =>
   set(p, {
     input: Iflag.ICRNL,
@@ -822,6 +830,104 @@ const SETTING: Cases = {
   "ask for a flow that there is not": {
     prepare: terminal,
     call: (p) => ioctl(p, SLAVE, Ioctl.TCXONC, number(4)),
+  },
+  "ask the master for a flow": {
+    prepare: terminal,
+    call: (p) => ioctl(p, MASTER, Ioctl.TCXONC, number(FlowCall.STOP)),
+  },
+  "stop the output by a call": {
+    prepare: (p) => {
+      terminal(p)
+      type(p, "echo")
+    },
+    call: (p) => flow(p, FlowCall.STOP),
+  },
+  "stop the output by a call after a key has": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { input: Iflag.IXON })
+      type(p, "a\x13bc")
+    },
+    call: (p) => flow(p, FlowCall.STOP),
+  },
+  "type the start key when a call has stopped the output": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { input: Iflag.IXON })
+      flow(p, FlowCall.STOP)
+      type(p, "a")
+    },
+    call: (p) => type(p, "\x11b"),
+  },
+  "type an interrupt when a call has stopped the output and it is full": {
+    prepare: (p) => {
+      strange(p)
+      p.write(SLAVE, 32_767)
+      flow(p, FlowCall.STOP)
+    },
+    call: (p) => type(p, "ab\x03c"),
+  },
+  "set without a stop key when a call has stopped the output": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { input: Iflag.IXON })
+      flow(p, FlowCall.STOP)
+    },
+    call: (p) => set(p, { input: Iflag.IXON }),
+  },
+  "start the output that a call has stopped, for somebody who waits": {
+    prepare: (p) => {
+      strange(p)
+      flow(p, FlowCall.STOP)
+      type(p, "echo")
+      as(p, child(p), () => p.write(SLAVE, 100))
+    },
+    call: (p) => flow(p, FlowCall.START),
+  },
+  "start the output that a key has stopped, which changes nothing": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { input: Iflag.IXON })
+      type(p, "\x13a")
+    },
+    call: (p) => flow(p, FlowCall.START),
+  },
+  "send the stop key to the other side": {
+    prepare: (p) => {
+      strange(p)
+      as(p, child(p), () => p.read(MASTER, 10))
+    },
+    call: (p) => flow(p, FlowCall.SEND_STOP),
+  },
+  "send a start key that there is not": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { keys: { [Cc.START]: 0 } })
+    },
+    call: (p) => flow(p, FlowCall.SEND_START),
+  },
+  "send the start key when it is full": {
+    prepare: (p) => {
+      strange(p)
+      p.write(SLAVE, 32_768)
+    },
+    call: (p) => flow(p, FlowCall.SEND_START),
+  },
+  "send the start key while somebody else prints": {
+    prepare: printsMuch,
+    call: (p) => flow(p, FlowCall.SEND_START),
+  },
+  "set at once while somebody else prints": {
+    prepare: printsMuch,
+    call: (p) => set(p, { output: Oflag.OPOST }),
+  },
+  "set once the output is written, while somebody else prints": {
+    prepare: printsMuch,
+    call: (p) => set(p, { output: Oflag.OPOST }, Ioctl.TCSETSW),
+  },
+  "set on the master once the output is written, while somebody else prints": {
+    prepare: printsMuch,
+    call: (p) => ioctl(p, MASTER, Ioctl.TCSETSF, settings(p, { output: Oflag.OPOST })),
   },
   "ask what a terminal does not know": {
     prepare: terminal,

@@ -9,7 +9,8 @@ use super::sessions::{
 };
 use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
-use abi::layout::{Errno, FileKind, Flush, Master, ioctl as request, termios};
+use crate::waits::wait_in;
+use abi::layout::{Errno, FileKind, FlowCall, Flush, Master, ioctl as request, termios};
 use abi::{Numbered, Refusal, Reply, Small, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{FileId, TerminalId};
@@ -98,6 +99,11 @@ impl Control<'_> {
             request::TIOCGSID if self.row.session().is(NOBODY) => Err(Errno::ENOTTY.into()),
             request::TIOCGSID => self.tells(self.row.session().get().0 as u32),
             request::FIONREAD => self.tells(visible(self.row)),
+            // It would be about what is typed, and that never stops here.
+            request::TCXONC => match FlowCall::from_number(self.arg) {
+                Some(_) => Ok(0),
+                None => Err(Errno::EINVAL.into()),
+            },
             _ => self.either(),
         }
     }
@@ -142,6 +148,17 @@ impl Control<'_> {
             _ => self.either(),
         }
     }
+    /// A `write` that has begun goes on with the settings that it began with, so whoever waits for output waits for the end of that.
+    /// Not to wait is only for reading and writing.
+    #[inline(always)]
+    fn after_writer(self) -> Result<(), Stop> {
+        let writer = self.row.writer();
+        if writer.is(None) || writer.is(Some(self.me.slot)) {
+            return Ok(());
+        }
+        let seen = wait_in(self.locked, self.me, self.file, self.row.room_wait());
+        Err(Stop::NotYet(seen))
+    }
     /// What both sides serve.
     #[inline(always)]
     fn either(self) -> Result<u32, Stop> {
@@ -175,6 +192,9 @@ impl Control<'_> {
         match self.asked {
             request::TCSETS | request::TCSETSW | request::TCSETSF => {
                 let told = self.told()?;
+                if self.asked != request::TCSETS {
+                    self.after_writer()?;
+                }
                 if self.asked == request::TCSETSF {
                     line::flush(locked, row, Flush::Input);
                 }
@@ -188,8 +208,14 @@ impl Control<'_> {
             }
             // Output counts as sent once it is in the ring, as for every pseudo-terminal on Linux.
             request::TCSBRK => {}
-            request::TCXONC if (0..=3).contains(&self.arg) => {}
-            request::TCXONC => return Err(Errno::EINVAL.into()),
+            request::TCXONC => {
+                let call = FlowCall::from_number(self.arg).ok_or(Errno::EINVAL)?;
+                if let FlowCall::SendStop | FlowCall::SendStart = call {
+                    self.after_writer()?;
+                }
+                line::change_flow(locked, row, call);
+                go_on(locked, self.terminal);
+            }
             _ => return Err(Errno::ENOTTY.into()),
         }
         Ok(0)

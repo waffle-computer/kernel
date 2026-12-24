@@ -46,6 +46,9 @@ export enum Flow {
   STOPPED = 1,
   /** Stopped, and there was no room to keep the echo. */
   MUTED = 2,
+  /** The same two, but a program has stopped it with `tcflow`. No key starts it again, only that program. */
+  HELD = 3,
+  HELD_MUTED = 4,
 }
 /** Sizes of the rings, each a power of two. */
 export interface RingSizes {
@@ -265,9 +268,38 @@ export class Line {
     this.save()
   }
   private restart(): void {
-    if (!this.isStopped) return
+    if (!this.isStopped || this.isHeld) return
     this.s[L.Flow] = Flow.RUNNING
     this.mark()
+  }
+  private get isHeld(): boolean {
+    const flow = this.s[L.Flow]
+    return flow === Flow.HELD || flow === Flow.HELD_MUTED
+  }
+  /** A program stops the output. What is there by now can still be read. */
+  hold(): void {
+    const { s } = this
+    if (this.isHeld) return
+    if (!this.isStopped) {
+      this.mark()
+      s[L.StopAt] = s[L.OutHead]!
+    }
+    s[L.Flow] = this.isMuted ? Flow.HELD_MUTED : Flow.HELD
+    this.save()
+  }
+  /** Starts output that a program has stopped, and no other. */
+  letGo(): void {
+    if (!this.isHeld) return
+    this.s[L.Flow] = Flow.RUNNING
+    this.mark()
+    this.save()
+  }
+  /** One of the keys goes to the other side as it is. Without room it is lost, as on Linux. */
+  send(which: Cc): void {
+    const byte = this.key(which)
+    if (byte === DISABLED || this.room < 1) return
+    this.push(byte)
+    this.save()
   }
 
   /** One typed byte. Answers the signal it means, or undefined when it has to wait. */
@@ -319,27 +351,29 @@ export class Line {
     const echo = (this.lflag & Lflag.ECHO) !== 0
     const head = flushes ? s[L.MarkAt]! : s[L.OutHead]!
     const room = this.size.out - ((head - this.tail) | 0)
-    if (echo && this.echoLength(byte, caret, flushes ? s[L.MarkColumn]! : s[L.Column]!) > room) {
+    const fits = this.echoLength(byte, caret, flushes ? s[L.MarkColumn]! : s[L.Column]!) <= room
+    if (echo && !fits) {
       // Show the rest unharmed, so that somebody reads it and makes room.
       this.restart()
-      return false
+      if (!this.mute()) return false
     }
     if (flushes) {
       this.dropInput()
       this.backToMark()
     }
     this.restart()
-    if (echo) this.echo(byte, caret)
+    if (echo && fits) this.echo(byte, caret)
     return true
   }
   /** To wait for room in stopped output would keep the key that starts it again from being read. */
   private mute(): boolean {
     if (!this.isStopped) return false
-    this.s[L.Flow] = Flow.MUTED
+    this.s[L.Flow] = this.isHeld ? Flow.HELD_MUTED : Flow.MUTED
     return true
   }
   private get isMuted(): boolean {
-    return this.s[L.Flow] === Flow.MUTED
+    const flow = this.s[L.Flow]
+    return flow === Flow.MUTED || flow === Flow.HELD_MUTED
   }
 
   // Line mode
@@ -710,7 +744,7 @@ export class Line {
     this.iflag = next[TermiosWord.IFLAG]!
     this.oflag = next[TermiosWord.OFLAG]!
     this.lflag = next[TermiosWord.LFLAG]!
-    if (!(this.iflag & Iflag.IXON)) s[L.Flow] = Flow.RUNNING
+    if (!(this.iflag & Iflag.IXON)) this.restart()
     if (wasLineMode && !this.isLineMode) {
       s[L.Literal] = 0
       s[L.LineTail] = s[L.LineHead]!

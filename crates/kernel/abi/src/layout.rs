@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1353289729;
+pub const VERSION: i32 = -63596423;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -772,10 +772,18 @@ crate::numbered! { Flush
     Output = 1,
     Both = 2,
 }
+crate::numbered! { FlowCall
+    Stop = 0,
+    Start = 1,
+    SendStop = 2,
+    SendStart = 3,
+}
 crate::numbered! { Flow
     Running = 0,
     Stopped = 1,
     Muted = 2,
+    Held = 3,
+    HeldMuted = 4,
 }
 pub mod ring {
     pub const RAW: u32 = 8192;

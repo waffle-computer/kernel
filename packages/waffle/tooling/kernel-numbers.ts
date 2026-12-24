@@ -62,6 +62,7 @@ import {
   CC_BYTE,
   defaultTermios,
   DISABLED,
+  FlowCall,
   Flush,
   Iflag,
   Ioctl,
@@ -250,6 +251,7 @@ const features: readonly Numbers[] = [
   // The words of the settings that a terminal begins with.
   values("new_termios", Object.fromEntries(newTermios)),
   states("Flush", Flush),
+  states("FlowCall", FlowCall),
   states("Flow", Flow),
   unsigned("ring", RINGS),
   values("pty_flag", PtyFlag),

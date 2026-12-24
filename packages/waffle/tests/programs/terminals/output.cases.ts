@@ -1,8 +1,6 @@
 /** Writing to a terminal: room, the stop key, and calls that wait until output is written. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
-const DRAINS = "TCSADRAIN and TCSAFLUSH don't wait for a write that has begun"
-
 const cases: readonly Case[] = [
   {
     name: "an interrupted write returns exactly what came out",
@@ -93,7 +91,6 @@ const cases: readonly Case[] = [
       "another number: EINVAL",
       "status 0",
     ),
-    fails: { new: "tcflow does nothing" },
   },
   {
     name: "draining doesn't wait for whoever should read",
@@ -115,7 +112,6 @@ const cases: readonly Case[] = [
       "the writer all, each line with the old ones: 1, then it says ok, still the old ones: 0, input nothing",
       "status 0",
     ),
-    fails: { new: DRAINS },
   },
   {
     name: "TCSANOW doesn't wait for a write that has begun",
@@ -135,7 +131,6 @@ const cases: readonly Case[] = [
       "it says nothing, after signal 9 ok",
       "status 0",
     ),
-    fails: { new: DRAINS },
   },
   {
     name: "TCSADRAIN and TCSAFLUSH by the master wait for a write that has begun",
@@ -147,7 +142,6 @@ const cases: readonly Case[] = [
       "the writer all, each line with the old ones: 1, then it says ok, still the old ones: 0, input nothing",
       "status 0",
     ),
-    fails: { new: DRAINS },
   },
   {
     name: "two processes that wait with TCSADRAIN both go on",

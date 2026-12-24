@@ -35,7 +35,7 @@ pub fn is_stopped(terminal: &Terminal) -> bool {
 }
 #[inline(always)]
 pub fn is_muted(terminal: &Terminal) -> bool {
-    terminal.line().flow().is(Flow::Muted)
+    matches!(terminal.line().flow().get(), Flow::Muted | Flow::HeldMuted)
 }
 /// How much room there is. Whoever looks at the output makes more at any moment.
 #[inline(always)]
@@ -198,6 +198,13 @@ pub fn echo_length(settings: &Settings, byte: u8, is_caret: bool, column: u32) -
 pub fn can_echo(terminal: &Terminal, head: u32, byte: u8, is_caret: bool, column: u32) -> bool {
     let used = head.wrapping_sub(terminal.ends().out_tail().load());
     echo_length(terminal.settings(), byte, is_caret, column) <= ring::OUT.wrapping_sub(used)
+}
+/// Puts a byte behind the output as it is. The cursor stays where it is for the program.
+#[inline(always)]
+pub fn send(line: Edit, byte: u8) {
+    let mut cursor = Cursor::of(line.line());
+    cursor.push(line.output(), byte);
+    cursor.keep(line);
 }
 /// Shows a typed byte, as it is or as `^` and a letter. The caller has looked for room.
 #[inline(always)]
