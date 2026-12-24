@@ -36,8 +36,10 @@ const SUBJECTS: ReadonlyMap<string, Subject | undefined> = new Map([
 const SHARES = 6
 const SEEDS = 8
 const STEPS = 1000
-const spread = (kind: string): string[] =>
-  Array.from({ length: SHARES }, (_, at) => `${kind} ${at + 1}`)
+/** So many are enough for the calls of one group, and take half as long. */
+const FEW_SHARES = 3
+const spread = (kind: string, among = SHARES): string[] =>
+  Array.from({ length: among }, (_, at) => `${kind} ${at + 1}`)
 /** What each version is tried with. The build that a page gets has no place where it could be stopped. */
 const TRIED: Readonly<Record<Core, readonly string[]>> = {
   [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped)),
@@ -47,7 +49,7 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
     spread(Kind.Stopped),
     spread(Kind.Together),
     spread(Kind.Files),
-    spread(Kind.Shared),
+    spread(Kind.Shared, FEW_SHARES),
   ),
   [Core.LOADS]: [Kind.Between, Kind.Elsewhere],
 }

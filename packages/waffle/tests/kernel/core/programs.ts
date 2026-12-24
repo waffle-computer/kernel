@@ -5,7 +5,6 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   RIGHT_READ,
   RIGHT_WRITE,
-  type Signal,
   type SignalMode,
   WaitId,
   WaitOption,
@@ -16,7 +15,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import type { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FOLLOW, P, type Task } from "../core.ts"
+import { FOLLOW, P, type Signal, type Task } from "../core.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Command } from "./added.ts"
 
