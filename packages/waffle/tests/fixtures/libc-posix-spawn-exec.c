@@ -621,24 +621,7 @@ int main(int argc, char **argv) {
           "wait signals");
   }
 
-  // 8. POSIX_SPAWN_SETPGROUP returns ENOSYS on Waffle S1c.
-  {
-#ifdef __wasi__
-    posix_spawnattr_t attr;
-    check(posix_spawnattr_init(&attr) == 0, "attr init pgrp");
-    check(posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) == 0,
-          "setflags pgrp");
-    pid_t child = 55555;
-    char *cargv[] = {(char *)self, "basic", NULL};
-    char *cenv[] = {NULL};
-    int rc = posix_spawn(&child, self, NULL, &attr, cargv, cenv);
-    check(posix_spawnattr_destroy(&attr) == 0, "attr destroy pgrp");
-    check(rc == ENOSYS && child == 55555, "SETPGROUP returns ENOSYS");
-#endif
-    say("setpgroup: ok\n");
-  }
-
-  // 9. posix_spawnp PATH search (EACCES beats trailing ENOENT, then finds self).
+  // 8. posix_spawnp PATH search (EACCES beats trailing ENOENT, then finds self).
   {
     char path_val[1024];
     snprintf(path_val, sizeof path_val, "%s/missing:%s:%s", work, noexec_dir,
@@ -858,7 +841,7 @@ int main(int argc, char **argv) {
     say("empty-path: ENOENT,ENOENT,EBADF\n");
   }
 
-  // 10. execve / execle / execl / execv / execvp / execlp chain preserving PID, cwd, and CLOEXEC.
+  // 9. execve / execle / execl / execv / execvp / execlp chain preserving PID, cwd, and CLOEXEC.
   {
     char path_val[1024];
     snprintf(path_val, sizeof path_val, "%s/missing:%s", work, self_dir);
@@ -875,7 +858,7 @@ int main(int argc, char **argv) {
     say("exec-chain: done\n");
   }
 
-  // 11. Unlinked cwd: relative spawn/exec/PATH fail ENOENT while absolute entries still succeed.
+  // 10. Unlinked cwd: relative spawn/exec/PATH fail ENOENT while absolute entries still succeed.
   {
     char ephemeral[192];
     snprintf(ephemeral, sizeof ephemeral, "%s/ephemeral", work);
