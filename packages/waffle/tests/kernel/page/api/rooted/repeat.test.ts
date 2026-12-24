@@ -1,0 +1,203 @@
+/** A request that is made again is done once and answered the same way. One that differs is refused. */
+import { afterEach, expect, test } from "bun:test"
+import {
+  Durability,
+  type EntryVersion,
+  type Publication,
+  type RootedFilesystem,
+} from "../../../../../kernel/page/types/rooted.ts"
+import { Errno } from "../../../../../vfs/errno.ts"
+import { MemoryFile } from "../../../../store/memory-file.ts"
+import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
+import {
+  bytesOf,
+  durable,
+  endAll,
+  names,
+  read,
+  stageOf,
+  start,
+  visible,
+  waiting,
+} from "./product.ts"
+
+afterEach(endAll)
+
+const BODY = "the same bytes"
+/** More than is hashed and written in one go. */
+const LARGE = "0123456789abcdef".repeat(20_000)
+const operation = "once"
+
+type Ask = (root: RootedFilesystem, durability: Durability) => Promise<Publication>
+const ASKS: Readonly<Record<string, Ask>> = {
+  bytes: (root, durability) => root.replaceFile("a", bytesOf(BODY), { operation, durability }),
+  "many bytes": (root, durability) =>
+    root.replaceFile("a", bytesOf(LARGE), { operation, durability }),
+  "a stage": async (root, durability) =>
+    root.replaceFile("a", await stageOf(root, BODY), { operation, durability }),
+  "a link": (root, durability) => root.replaceSymlink("a", "b", { operation, durability }),
+}
+async function begin(file?: MemoryFile): Promise<{ all: FileRuntime; root: RootedFilesystem }> {
+  const all = await start({ disk: Disk.CALM, ...(file && { file }) })
+  const root = await all.filesystem.root("/")
+  await root.replaceFile("b", bytesOf(BODY), visible("earlier"))
+  await root.sync()
+  return { all, root }
+}
+
+for (const [what, ask] of Object.entries(ASKS))
+  for (const again of Object.values(Durability))
+    for (const isSaved of [true, false])
+      test(`${what}, again and ${again}, when it was ${isSaved ? "saved" : "not saved"}`, async () => {
+        const file = new MemoryFile()
+        const { all, root } = await begin(file)
+        const first = await ask(root, Durability.VISIBLE)
+        if (isSaved) await root.sync()
+        const second = await ask(root, again)
+        expect(second).toMatchObject({ ...first, durability: again })
+        expect(waiting(all)).toEqual([])
+        if (again === Durability.VISIBLE && !isSaved) return
+        // The next page knows too, whatever happens to this one.
+        const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
+        const outcome = await (await next.filesystem.root("/")).reconcile(operation)
+        expect(outcome).toMatchObject({ status: "committed", receipt: { version: first.version } })
+      })
+
+test("an operation is for one request only", async () => {
+  const { all, root } = await begin()
+  const same = visible(operation)
+  const first = await root.replaceFile("a", bytesOf(BODY), same)
+  const ifVersion = first.version
+  const others: readonly (() => Promise<unknown>)[] = [
+    () => root.replaceFile("a", bytesOf("other bytes"), same),
+    () => root.replaceFile("other", bytesOf(BODY), same),
+    () => root.replaceFile("a", bytesOf(BODY), { ...same, mode: 0o600 }),
+    () => root.replaceFile("a", bytesOf(BODY), { ...same, ifSize: 14n }),
+    () => root.replaceFile("a", bytesOf(BODY), { ...same, ifVersion }),
+    () => root.replaceFile("a", bytesOf(BODY), { ...same, exclusive: true }),
+    () => root.replaceFile("a", bytesOf(BODY), { ...same, ifSingleLink: true }),
+    () => root.replaceFile("a", bytesOf(BODY), { ...same, followFinalSymlink: true }),
+    () => root.replaceFile("a", bytesOf(BODY), { ...durable(operation), mode: 0o600 }),
+    () => root.replaceSymlink("a", "b", same),
+  ]
+  for (const other of others) expect(await errnoOf(other())).toBe(Errno.EINVAL)
+  const stage = await stageOf(root, "other bytes")
+  expect(await errnoOf(root.replaceFile("a", stage, same))).toBe(Errno.EINVAL)
+  // It can still be used for something else.
+  await root.replaceFile("other", stage, visible("another"))
+  expect(await read(root, "other")).toBe("other bytes")
+  expect(await read(root, "a")).toBe(BODY)
+  // A folder with the same names is another place.
+  await root.mkdir("sub")
+  const sub = await all.filesystem.root("/sub")
+  expect(await errnoOf(sub.replaceFile("a", bytesOf(BODY), same))).toBe(Errno.EINVAL)
+  expect(await names(sub, ".")).toEqual([])
+  expect((await root.replaceFile("a", bytesOf(BODY), same)).version).toEqual(first.version)
+  expect(waiting(all)).toEqual([])
+})
+test("bytes and a stage with the same contents are the same request", async () => {
+  const { all, root } = await begin()
+  for (const text of ["", BODY, LARGE]) {
+    const options = visible(`with ${text.length}`)
+    const first = await root.replaceFile("a", bytesOf(text), options)
+    const stage = await root.stageFile()
+    for (const part of [text.slice(0, 5), text.slice(5, 300_000), text.slice(300_000)])
+      await stage.write(bytesOf(part))
+    await stage.finish()
+    expect(await root.replaceFile("a", stage, options)).toEqual(first)
+    // It is used up by that.
+    expect(await errnoOf(root.replaceFile("c", stage, visible("c")))).toBe(Errno.EINVAL)
+  }
+  expect(waiting(all)).toEqual([])
+})
+test("a condition need not hold any more when the request comes again", async () => {
+  const { root } = await begin()
+  const { version } = await root.stat("b")
+  const requests = [
+    ["b", { ifVersion: version }],
+    ["b", { ifSize: 4n }],
+    ["new", { exclusive: true }],
+  ] as const
+  for (const [i, [path, condition]] of requests.entries()) {
+    const ask = () =>
+      root.replaceFile(path, bytesOf("next"), { ...condition, ...visible(`condition ${i}`) })
+    const first = await ask()
+    await root.replaceFile(path, bytesOf("last"), visible(`last ${i}`))
+    expect(await ask()).toEqual(first)
+    expect(await read(root, path)).toBe("last")
+  }
+})
+test("two requests at once with one operation are one", async () => {
+  const { all, root } = await begin()
+  const ask = (text: string) => root.replaceFile("a", bytesOf(text), visible(operation))
+  const [one, two, other] = await Promise.all([ask(BODY), ask(BODY), errnoOf(ask("other"))])
+  expect(two).toEqual(one)
+  expect(other).toBe(Errno.EINVAL)
+  expect(waiting(all)).toEqual([])
+})
+
+test("on a full disk nothing changes, and there is nothing that a repeat could answer with", async () => {
+  const file = new MemoryFile()
+  const { all, root } = await begin(file)
+  file.isDiskFull = true
+  const ask = (text: string) => root.replaceFile("a", bytesOf(text), durable(operation))
+  expect(await errnoOf(ask(BODY))).toBe(Errno.ENOSPC)
+  file.isDiskFull = false
+  expect(await errnoOf(root.stat("a"))).toBe(Errno.ENOENT)
+  expect(waiting(all)).toEqual([])
+  // Another request, as nothing is known of the first one.
+  await ask("other bytes")
+  expect(await read(root, "a")).toBe("other bytes")
+})
+test("a durable repeat that finds no room can be tried again with its stage", async () => {
+  const file = new MemoryFile()
+  const { all, root } = await begin(file)
+  const first = await root.replaceFile("a", await stageOf(root, BODY), visible(operation))
+  file.isDiskFull = true
+  const stage = await stageOf(root, BODY)
+  const again = () => root.replaceFile("a", stage, durable(operation))
+  expect(await errnoOf(again())).toBe(Errno.ENOSPC)
+  file.isDiskFull = false
+  expect((await again()).version).toEqual(first.version)
+  expect(waiting(all)).toEqual([])
+  const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
+  expect(await read(await next.filesystem.root("/"), "a")).toBe(BODY)
+})
+test("a stage can be tried again when its request was refused", async () => {
+  const { all, root } = await begin()
+  const stage = await stageOf(root, BODY)
+  const old: EntryVersion = { ...(await root.stat("b")).version, content: "0" }
+  const replace = (options: { readonly ifVersion?: EntryVersion }): Promise<unknown> =>
+    root.replaceFile("b", stage, { ...visible(operation), ...options })
+  expect(await errnoOf(replace({ ifVersion: old }))).toBe(Errno.ESTALE)
+  expect(await root.reconcile(operation)).toEqual({ status: "not-committed" })
+  await replace({})
+  expect((await root.reconcile(operation)).status).toBe("committed")
+  expect(waiting(all)).toEqual([])
+})
+
+/** One more than are remembered. */
+const MANY = 257
+test("only the last operations are remembered, and older ones are not called undone", async () => {
+  const { all, root } = await begin()
+  for (let i = 0; i < MANY; i++) await root.replaceFile("a", bytesOf(`${i}`), visible(`${i}`))
+  expect(await root.reconcile("earlier")).toEqual({ status: "unknown", reason: "expired" })
+  expect(await root.reconcile("never")).toEqual({ status: "unknown", reason: "expired" })
+  expect((await root.reconcile("1")).status).toBe("committed")
+  expect((await root.reconcile(`${MANY - 1}`)).status).toBe("committed")
+  expect(waiting(all)).toEqual([])
+})
+test("volumes in memory remember nothing for later", async () => {
+  const { filesystem } = await start()
+  const root = await filesystem.root("/")
+  expect(root.volume).toBe("0")
+  const first = await root.replaceFile("a", bytesOf(BODY), visible(operation))
+  expect(await root.replaceFile("a", bytesOf(BODY), visible(operation))).toEqual(first)
+  const unknown = { status: "unknown", reason: "unavailable" } as const
+  expect(await root.reconcile(operation)).toEqual(unknown)
+  expect(await filesystem.reconcile("0", operation)).toEqual(unknown)
+  expect(await filesystem.reconcile("no volume", operation)).toEqual(unknown)
+  const kept = root.replaceFile("b", bytesOf(BODY), durable("durable"))
+  expect(await errnoOf(kept)).toBe(Errno.ENOTSUP)
+  expect(await errnoOf(root.stat("b"))).toBe(Errno.ENOENT)
+})

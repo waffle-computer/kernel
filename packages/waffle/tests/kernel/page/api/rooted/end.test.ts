@@ -1,0 +1,123 @@
+/** What is left of folders and open files when they are closed, moved, or when the runtime ends. */
+import { afterEach, expect, test } from "bun:test"
+import { Errno } from "../../../../../vfs/errno.ts"
+import { newStat, OpenFlag, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import { Disk, errnoOf, fileRuntime } from "../files/file-runtime.ts"
+import { bytesOf, endAll, names, read, stageOf, start, visible, waiting, write } from "./product.ts"
+
+afterEach(endAll)
+
+test("a folder is good as long as it has its name, or for as long as it exists", async () => {
+  const { filesystem } = await start()
+  const top = await filesystem.root("/")
+  await top.mkdir("a/b", { recursive: true })
+  const byName = await filesystem.root("/a/b")
+  const itself = await filesystem.root("/a/b", { binding: "inode" })
+  await write(byName, "file", "x")
+  await top.rename("a", "moved")
+  expect(await errnoOf(byName.stat("file"))).toBe(Errno.ESTALE)
+  expect(await read(itself, "file")).toBe("x")
+  await itself.symlink("/file", "link")
+  expect(await read(itself, "link")).toBe("x")
+  // It does not come back to life with its name.
+  await top.rename("moved", "a")
+  expect(await errnoOf(byName.stat("file"))).toBe(Errno.ESTALE)
+  expect(await errnoOf(byName.mkdir("new"))).toBe(Errno.ESTALE)
+  await top.unlink("a", { recursive: true })
+  expect(await errnoOf(itself.stat("file"))).toBe(Errno.ENOENT)
+  expect(await errnoOf(itself.mkdir("new"))).toBe(Errno.ENOENT)
+  expect(await errnoOf(itself.replaceFile("new", bytesOf("x"), visible("1")))).toBe(Errno.ENOENT)
+  await top.mkdir("a/b", { recursive: true })
+  expect(await errnoOf(byName.stat("."))).toBe(Errno.ESTALE)
+})
+test("a closed folder takes no calls, and its pages end", async () => {
+  const { filesystem, open } = await start()
+  const before = open()
+  const root = await filesystem.root("/")
+  for (let i = 0; i < 5; i++) await write(root, `file ${i}`, "x")
+  const pages = root.readdir(".", { pageEntries: 2 })[Symbol.asyncIterator]()
+  expect((await pages.next()).value).toHaveLength(2)
+  await root.close()
+  await root.close()
+  expect(await errnoOf(pages.next())).toBe(Errno.ESTALE)
+  const calls = [root.stat("file 1"), root.sync(), root.stageFile(), names(root, ".")]
+  expect(await Promise.all(calls.map(errnoOf))).toEqual(calls.map(() => Errno.ESTALE))
+  expect(open()).toBe(before)
+})
+test("whoever stops listing in the middle leaves nothing open", async () => {
+  const { filesystem, open } = await start()
+  await filesystem.mkdirp("/own")
+  const root = await filesystem.root("/own")
+  for (let i = 0; i < 5; i++) await write(root, `file ${i}`, "x")
+  const before = open()
+  for await (const page of root.readdir(".", { pageEntries: 1 })) {
+    expect(page).toHaveLength(1)
+    break
+  }
+  expect(open()).toBe(before)
+  for (const pageEntries of [0, -1, Number.NaN])
+    expect(() => root.readdir(".", { pageEntries })).toThrow()
+  // New names don't move the ones that are still to come.
+  const seen: string[] = []
+  for await (const page of root.readdir(".", { pageEntries: 1 })) {
+    seen.push(...page.map(({ name }) => new TextDecoder().decode(name)))
+    if (seen.length === 1) await root.unlink(seen[0]!)
+  }
+  expect(seen.toSorted()).toEqual(["file 0", "file 1", "file 2", "file 3", "file 4"])
+})
+for (const disk of [Disk.NONE, Disk.CALM])
+  test(`the end of the runtime closes everything, with files ${disk === Disk.NONE ? "in memory" : "on a disk"}`, async () => {
+    const all = await fileRuntime({ disk })
+    const { filesystem, runtime, open } = all
+    const root = await filesystem.root("/")
+    await write(root, "a", "x")
+    const file = await root.open("a", { access: "read" })
+    const twin = await file.duplicate()
+    const revision = await root.openRevision("a")
+    const stage = await stageOf(root, "never wanted")
+    const pages = root.readdir(".")[Symbol.asyncIterator]()
+    await pages.next()
+    const running = root.replaceFile("b", bytesOf("in time"), visible("1"))
+    // Whoever cleans up when the programs are over can still use the folder.
+    runtime.onDispose(() => root.replaceFile("last", bytesOf("in a hook"), visible("2")))
+    await Promise.all([runtime.dispose(), running])
+    expect(open()).toBe(0)
+    expect(waiting(all)).toEqual([])
+    const late = [
+      root.stat("a"),
+      root.sync(),
+      file.read(new Uint8Array(1)),
+      twin.stat(),
+      revision.read(new Uint8Array(1), 0n),
+      stage.write(bytesOf("x")),
+      pages.next(),
+    ]
+    expect(await Promise.all(late.map(errnoOf))).toEqual(late.map(() => Errno.EBADF))
+    await Promise.all([root.close(), file.close(), twin.close(), revision.close(), stage.abort()])
+    await expect(filesystem.root("/")).rejects.toThrow("Runtime is disposed")
+    await expect(filesystem.reconcile("0", "1")).rejects.toThrow("Runtime is disposed")
+    const { files } = all
+    files.actFor(0, 0)
+    expect(files.stat(ROOT_INO, "/last", false, newStat())).toBe(0)
+  })
+test("a stage waits where only root sees it, and is gone when nobody wants it", async () => {
+  const all = await start()
+  const root = await all.filesystem.root("/")
+  const stage = await stageOf(root, "x")
+  expect(waiting(all)).toHaveLength(1)
+  const flags = OpenFlag.DIRECTORY | OpenFlag.READ
+  all.others.actFor(USER, USER)
+  const seen = all.others.open(ROOT_INO, "/.waffle-replace", flags, 0)
+  expect(seen).toBe(-StoreErrno.ACCES)
+  await stage.abort()
+  await stage.abort()
+  expect(waiting(all)).toEqual([])
+  expect(await errnoOf(stage.write(bytesOf("x")))).toBe(Errno.EINVAL)
+  expect(await errnoOf(root.replaceFile("a", stage, visible("1")))).toBe(Errno.EINVAL)
+})
+test("a runtime that nobody asked for a folder ends without one", async () => {
+  const { runtime, filesystem } = await fileRuntime()
+  await filesystem.ready()
+  await runtime.dispose()
+  await expect(filesystem.root("/")).rejects.toThrow("Runtime is disposed")
+})

@@ -115,17 +115,19 @@ export function publishingOf(parts: PublishingParts, folder: Folder): Publishing
     options: PublishOptions<D> | CompletePublishOptions<D>,
   ): Promise<Publication<D>> =>
     session.call(async () => {
-      const order = fileOrder(path, options)
-      const mode = "mode" in options ? options.mode : undefined
+      // Each option is read once, so what was checked is also what counts.
+      const own: CompletePublishOptions<D> = { ...options }
+      const { durability, mode } = own
+      const order = fileOrder(path, own)
       if (content instanceof Uint8Array) {
         mustBeOwn(content)
         const bytes = new Contents(parts, new Uint8Array(content), stageMode(mode))
-        return replace(order, options.durability, bytes)
+        return replace(order, durability, bytes)
       }
       const stage = stages.get(content)
       if (!stage) throw wrong("Neither bytes nor a stage of this runtime")
       if (mode !== undefined) throw wrong("A stage has a mode already")
-      return stage.during(() => replace(order, options.durability, stage))
+      return stage.during(() => replace(order, durability, stage))
     })
   return {
     stageFile: ({ mode } = {}) =>
@@ -139,8 +141,8 @@ export function publishingOf(parts: PublishingParts, folder: Folder): Publishing
     replaceFile,
     replaceSymlink: (path, target, options) =>
       session.call(async () => {
-        const order = linkOrder(path, options)
-        return replace(order, options.durability, new LinkTo(pathOf(target)))
+        const own = { ...options }
+        return replace(linkOrder(path, own), own.durability, new LinkTo(pathOf(target)))
       }),
   }
 }

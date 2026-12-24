@@ -2,7 +2,7 @@
  * A folder that paths cannot leave, and what the page does with the names in it. Each call looks at its path and makes its
  * one change in one hold of the lock, see `walk.ts`, so whatever others do to the tree happens before or after both.
  *
- * The page is root there, but behind a link only the programs' user, as in `files/rights.ts`. Unlike a file that the page
+ * The page is root there, but behind a link that can be a program's only the programs' user. Unlike a file that the page
  * writes with a plain call, what it makes here belongs to root: whoever keeps a system in a folder does not want programs to
  * change it.
  */
