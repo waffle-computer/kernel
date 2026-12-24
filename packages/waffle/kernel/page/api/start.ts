@@ -29,8 +29,6 @@ export { runtimeAvailability } from "./life/page-owner.ts"
 
 /** Workers for windows and sound, which those groups will start. */
 const WORKER_OPTIONS = ["display", "media", "audioWorklet"] as const
-/** The states of the files belong to the calls about files. */
-const FILE_OPTIONS = ["onStateChange"] as const
 /** Two options on that list are read here, see `live`. */
 const READ_OPTIONS: ReadonlySet<string> = new Set(["onStartupStage", "sharedMemory"])
 const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => !READ_OPTIONS.has(name))
@@ -75,7 +73,6 @@ function runtimeOf(
   refuse(options, CATALOG_OPTIONS)
   refuse(options, MOUNT_OPTIONS)
   refuse(options, UNREAD_OPTIONS)
-  refuse(options.filesystem ?? {}, FILE_OPTIONS)
   refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)

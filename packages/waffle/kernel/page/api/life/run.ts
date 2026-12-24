@@ -49,7 +49,7 @@ export function live(
   const life: Life = {
     plan,
     ownership: new Ownership(),
-    tellStage: stagesOf(options, ending.signal),
+    ...stagesOf(options, ending.signal),
     memory,
     ending: ending.signal,
     signal: waited.signal,

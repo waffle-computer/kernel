@@ -78,9 +78,9 @@ export function releasedImports<P>(
     return 1
   }
   function access(ptr: number, len: number, cwd: number, cwdLen: number): number {
-    if (!guest.holds(ptr >>> 0, len >>> 0) || !guest.holds(cwd >>> 0, cwdLen >>> 0)) return -EFAULT
     const path = guest.path(ptr, len)
     const dir = guest.path(cwd, cwdLen)
+    if (path === undefined || dir === undefined) return -EFAULT
     if (path === "") return -EINVAL
     const stat = new Stat()
     const errno = calls.stat(

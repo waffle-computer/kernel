@@ -53,4 +53,6 @@ export class LastCalls {
     }
   }
 }
-const canceled = (): VfsErrnoError => new VfsErrnoError(Errno.ECANCELED, "Runtime is disposed")
+/** What a call about a file ends with when the runtime does. */
+export const canceled = (): VfsErrnoError =>
+  new VfsErrnoError(Errno.ECANCELED, "Runtime is disposed")
