@@ -26,6 +26,7 @@ const GUESTS = BROUGHT.concat(
     "network/serves.c",
     "rooted/rival.c",
     "streams/yes.c",
+    "terminals/glass.c",
     "../../guests/terminals/names.c",
   ].map((file) => guestOf(join(API, file))),
 )

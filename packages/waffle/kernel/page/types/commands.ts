@@ -26,8 +26,10 @@ export interface CommandOptions {
    * Present the standard descriptors Waffle provides as a terminal. Pass a `RuntimeTerminal`
    * from `runtime.openTerminal()` to attach a real interactive PTY (child starts as a new
    * session leader with that terminal as its controlling terminal and foreground process group).
-   * Pass `true` to mark captured stdio as `isatty` without interactive input. By default stdio
-   * uses pipes (`isatty` is false).
+   * If that terminal closes before the program has started, the command rejects.
+   * Pass `true` to mark captured stdio as `isatty` without interactive input: every read of it
+   * says that the input is over. A `stdin` given with it stays a pipe. By default stdio uses
+   * pipes (`isatty` is false).
    */
   readonly terminal?: boolean | RuntimeTerminal
   /**

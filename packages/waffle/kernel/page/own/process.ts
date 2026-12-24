@@ -32,6 +32,7 @@ import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"
 import type { Notices } from "./notices.ts"
+import type { PageTerminals } from "./terminals.ts"
 
 /** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
@@ -107,6 +108,7 @@ export class PageProcess {
   /** Something has changed since the last look for programs that are over. */
   private mustCollect = false
   private isStopped = false
+  private loading: Promise<PageTerminals> | undefined
 
   private constructor(
     private readonly kernel: Kernel,
@@ -179,12 +181,18 @@ export class PageProcess {
   // Programs
 
   /** Nothing when `signal` was aborted before, or when the runtime ends. What the program itself lacks is in its status, see `exitOf`. */
-  async start(plan: StartPlan, signal: AbortSignal): Promise<Program | undefined> {
+  async start(
+    plan: StartPlan,
+    signal: AbortSignal,
+    /** Throws when what the program would get is gone. Asked in the same step that starts it. */
+    mustGoOn = (): void => {},
+  ): Promise<Program | undefined> {
     const { kernel, slot, programs, ending } = this
     const request = packStart({ ...plan, uid: USER, gid: USER })
     const child = new Child()
     const pid = await this.change(() => {
       if (signal.aborted || ending.aborted) return 0
+      mustGoOn()
       // A program gets the gateway of the process that starts it. The page makes no connections itself.
       kernel.set(rowOf(slot) + P.Gateway, plan.gateway ?? 0)
       // The start is an update of its own, which would begin by undoing this.
@@ -291,6 +299,21 @@ export class PageProcess {
   private pipeOf(fd: number): number {
     const file = this.kernel.file(this.slot, fd)
     return file < 0 ? NONE : this.kernel.fileWord(file, F.Target)
+  }
+
+  // Terminals
+
+  /** What makes and holds them. A page that has none never loads it. */
+  terminals(): Promise<PageTerminals> {
+    this.loading ??= this.loadTerminals()
+    // Whoever comes after a failure tries again.
+    this.loading.catch(() => (this.loading = undefined))
+    return this.loading
+  }
+  private async loadTerminals(): Promise<PageTerminals> {
+    const { kernel, slot, notices } = this
+    const { PageTerminals } = await import("./terminals.ts")
+    return new PageTerminals({ kernel, slot, notices, change: (work) => this.change(work) })
   }
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.

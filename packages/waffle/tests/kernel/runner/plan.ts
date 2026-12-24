@@ -17,6 +17,8 @@ export interface Plan {
   readonly folder: string
   readonly rows: string
   readonly log: string
+  /** What the browser's own processes write, which tells why one of them has ended itself. */
+  readonly browserLog: string
 }
 export const planned = {
   site: (folder: string, site: string): string => `${folder}/sites/${site}`,
