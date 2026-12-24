@@ -24,6 +24,8 @@ const FIRST_LINES = [
   { about: "with nothing but blanks behind it", line: `#!${SHOW} \t \n`, optional: [] },
   { about: "with blanks before it", line: `#! \t${SHOW} \t one\n`, optional: ["one"] },
   { about: "without an end of the line", line: `#!${SHOW} one`, optional: ["one"] },
+  // As in files from Windows. Only the newline ends the line.
+  { about: "with a carriage return at its end", line: `#!${SHOW} one\r\n`, optional: ["one\r"] },
 ] as const
 const firstLines = FIRST_LINES.map(({ about, line, optional }): Case => ({
   name: `a script names its interpreter ${about}`,
@@ -93,6 +95,18 @@ const scripts: readonly Case[] = firstLines.concat([
       // Behind the end of the file Linux finds zero bytes.
       ...twice(shown(SHOW, "", "./open")),
     ),
+  },
+  {
+    name: "a carriage return behind the path of an interpreter belongs to the path",
+    files: { script: `#!${SHOW}\r\n` },
+    script: "try ./script",
+    out: lines(...refused("ENOENT")),
+  },
+  {
+    name: "a script with carriage returns starts env, which finds no such shell",
+    files: { script: "#!/usr/bin/env dash\r\necho ran\n" },
+    script: "nodes mode 755 script; ./script 2>/dev/null; echo $?",
+    out: lines("127"),
   },
   {
     name: "a first line without a path names the current folder, which can't run",
