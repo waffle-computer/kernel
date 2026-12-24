@@ -226,8 +226,8 @@ const NEW_FILES = 3
  * the flushes that they wait for by itself. New files go there afterwards, and the power is cut.
  */
 export async function idleFlushes(): Promise<void> {
-  const full: Start = { file: new Recorder(), told: new Told() }
-  const made = fill(full.file as Recorder, full.told, IDLE_MIB, IDLE_PAGES)
+  const full = { file: new Recorder(), told: new Told() }
+  const made = fill(full.file, full.told, IDLE_MIB, IDLE_PAGES)
   const { file: medium, told } = goOnFrom(full)
   let nearlyFullAt = 0
   await live(new RefusingFile(medium), SIZES, function* ({ store, disk }) {
