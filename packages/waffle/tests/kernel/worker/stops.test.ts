@@ -4,17 +4,13 @@ import { bootReleased, bootWith } from "../check.ts"
 import {
   CONTINUED,
   Job,
-  type JobRequest,
   Kernel,
   P,
-  PAGE_OWNER,
-  SharedStore,
   Signal,
+  THREAD_OVER,
   Task,
   WaitEvent,
   WaitFor,
-  kernelLayout,
-  newMemory,
   signaled,
   stoppedBy,
 } from "../core.ts"
@@ -22,6 +18,7 @@ import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
+import { SECOND, scene, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
 const PROGRAM = 3
@@ -31,94 +28,64 @@ const MOST_LOOKS = 5
 const ANY_NEWS = WaitEvent.Ended | WaitEvent.Stopped | WaitEvent.Continued
 const STOPPED = stoppedBy(Signal.STOP)
 
-/** A process with two threads, each in a Worker of its own. One thread plays all Workers, so everything has one order. */
-function scene() {
-  const at = kernelLayout({ pages: 256, processes: 64 })
-  const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  page.mutex.mayPark = false
-  const begin = (worker: number, kind: Job): Kernel => {
-    const kernel = new Kernel(memory, at, worker)
-    kernel.begin()
-    kernel.addModule(PROGRAM, kind)
-    return kernel
-  }
-  const starter = begin(1, Job.Exec)
-  const parent = starter.createHost(1)
-  const slot = starter.fork(parent)
-  const first = begin(2, Job.Exec)
-  starter.giveJob(slot, 2, {
-    kind: Job.Exec,
-    module: PROGRAM,
-    block: 0,
-    value: 0,
-    bytes: 0,
-    arena: 0,
-    from: 0,
-  } satisfies JobRequest)
-  expect(first.nextJob()).toBe(slot)
-  first.finishJob(slot)
-  const shared = first.addMemory(slot, SOME_PAGES)
-  const second = begin(3, Job.Thread)
-  second.learnMemory(shared)
-  expect(first.spawnThread(slot, PROGRAM, 0)).toBeGreaterThan(0)
-  const thread = second.nextJob()
-  second.finishJob(thread)
+/** One thread plays all Workers, so everything has one order. No thread runs yet. */
+function stopScene() {
+  const { page, starter, parent, slot, pid, first, second, third } = scene()
   const out = new Int32Array(2)
   const news = (): number => {
     starter.wait(parent, WaitFor.Any, 0, false, out, false, ANY_NEWS)
     return out[1]!
   }
   const signal = (number: number): void => {
-    expect(starter.kill(page.proc(slot, P.Pid), number)).toBe(0)
+    expect(starter.kill(pid, number)).toBe(0)
   }
-  const pauses = (kernel: Kernel, at: number): void => {
-    kernel.setRunning(at, false)
-    kernel.stoodStill(slot)
+  const runs = (thread: Thread): void => thread.kernel.setRunning(thread.slot, true)
+  const pauses = (thread: Thread): void => {
+    thread.kernel.setRunning(thread.slot, false)
+    thread.kernel.stoodStill(slot)
   }
-  return { page, first, second, slot, thread, news, signal, pauses }
+  return { page, first, second, third, news, signal, runs, pauses }
 }
 
 test("a program of which no thread runs has stopped at once", () => {
-  const { news, signal } = scene()
+  const { news, signal } = stopScene()
   signal(Signal.STOP)
   expect([news(), news()]).toEqual([STOPPED, 0])
 })
 test("the last thread that runs says that the program has stopped", () => {
-  const { first, second, slot, thread, news, signal, pauses } = scene()
-  first.setRunning(slot, true)
-  second.setRunning(thread, true)
+  const { first, second, news, signal, runs, pauses } = stopScene()
+  runs(first)
+  runs(second)
   signal(Signal.STOP)
   expect(news()).toBe(0)
-  pauses(first, slot)
+  pauses(first)
   expect(news()).toBe(0)
-  pauses(second, thread)
+  pauses(second)
   expect([news(), news()]).toEqual([STOPPED, 0])
 })
 test("a thread that ends is no longer waited for", () => {
-  const { second, thread, news, signal } = scene()
-  second.setRunning(thread, true)
+  const { second, news, signal, runs } = stopScene()
+  runs(second)
   signal(Signal.STOP)
   expect(news()).toBe(0)
-  second.end(thread, -1)
+  second.kernel.end(second.slot, THREAD_OVER)
   expect(news()).toBe(STOPPED)
 })
 test("a program that goes on before all of it has stopped has only gone on", () => {
-  const { first, slot, news, signal, pauses } = scene()
-  first.setRunning(slot, true)
+  const { first, news, signal, runs, pauses } = stopScene()
+  runs(first)
   signal(Signal.STOP)
   signal(Signal.CONT)
-  pauses(first, slot)
+  pauses(first)
   expect([news(), news()]).toEqual([CONTINUED, 0])
 })
 test("a program that loses the Worker of a running thread has ended, and not stopped", () => {
-  const { page, first, second, slot, thread, news, signal } = scene()
-  second.setRunning(thread, true)
+  const { page, first, second, third, news, signal, runs } = stopScene()
+  runs(second)
   signal(Signal.STOP)
-  page.condemn(3)
+  page.condemn(SECOND)
   expect(news()).toBe(0)
-  first.end(slot, signaled(Signal.KILL))
+  for (const { kernel, slot } of [first, third]) kernel.end(slot, signaled(Signal.KILL))
   expect(news()).toBe(signaled(Signal.KILL))
 })
 
