@@ -2248,7 +2248,8 @@ export class Kernel {
       if (words[row + M.State] !== MemoryState.None) continue
       words.fill(0, row + 1, row + M.WORDS)
       words[row + M.Maximum] = maximum
-      this.mark(row + M.Known, this.worker, true)
+      // The page has no bit: it runs no program, and its number would be that of the first Worker in `Lost`.
+      if (this.worker < MAX_WORKERS) this.mark(row + M.Known, this.worker, true)
       this.set(row + M.State, slot === NONE ? MemoryState.Free : MemoryState.Used)
       if (slot !== NONE) this.set(rowOf(slot) + P.Memory, memory + 1)
       return memory

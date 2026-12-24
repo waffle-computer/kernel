@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1812174822;
+pub const VERSION: i32 = 573922692;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1039,6 +1039,7 @@ crate::numbered! { Errno
     ESPIPE = 70,
     ESRCH = 71,
     ETIMEDOUT = 73,
+    ETXTBSY = 74,
     EXDEV = 75,
 }
 pub mod open {

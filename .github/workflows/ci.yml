@@ -505,6 +505,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
@@ -1124,10 +1125,10 @@ jobs:
           name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-parallel-protocol.log
           retention-days: 7
-      # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.
+      # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
-        run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+        run: sudo -n dmesg --ctime | grep -i -E 'traps:|segfault|general protection|out of memory|killed process' | tail -n 40 || true
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1378,10 +1379,10 @@ jobs:
           name: browser-protocol-webkit-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-webkit-protocol.log
           retention-days: 7
-      # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.
+      # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
-        run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+        run: sudo -n dmesg --ctime | grep -i -E 'traps:|segfault|general protection|out of memory|killed process' | tail -n 40 || true
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
