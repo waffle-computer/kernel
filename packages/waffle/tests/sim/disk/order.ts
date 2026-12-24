@@ -115,7 +115,7 @@ class LooseVolume {
     medium.cutLoosely(fates, pick)
     tally.cuts++
     this.cut = `life ${life}: ${fates.map(describeSurvivors).join("; ")}`
-    const look = this.look()
+    const look = this.look(states.all[least]!)
     const match = look && this.matchOf(look, least)
     if (!match || !this.isHonest(look, match) || !this.keepsLater(look, match)) return false
     states.goOnFrom(match)
@@ -147,15 +147,17 @@ class LooseVolume {
 
   // ---- What a mount shows ----
 
-  private look(): Look | undefined {
+  /** `certain`: the last saved state that no power cut can take. */
+  private look(certain: State): Look | undefined {
     const { world, program, medium, options, states } = this
+    const hadFiles = certain.lines.length > 0
     let volume: Volume
     let found: readonly FoundEntry[]
     try {
       volume = program.mount(this.copy)
       found = volume.survey()
     } catch (error) {
-      if (hasOnlyTornRoot(program, medium, options, String(error), ROOT_PLACES)) {
+      if (!hadFiles && hasOnlyTornRoot(program, medium, options, String(error), ROOT_PLACES)) {
         world.sometimes(Known.FIRST_FLUSHES_LOST)
         return undefined
       }

@@ -1,7 +1,8 @@
 import type { AuditOptions } from "./audit.ts"
-import { type Medium, ROOT_BYTES } from "./medium.ts"
+import type { Medium } from "./medium.ts"
 import { plainFile } from "./plain-file.ts"
 import type { VolumeProgram } from "./tab.ts"
+import { ROOT_BYTES } from "./whole-roots.ts"
 
 const BLOCK = 4096
 /** All that a mount can say of a volume without a whole root record. */

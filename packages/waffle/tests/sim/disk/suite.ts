@@ -110,7 +110,7 @@ const tornSuiteWith = (name: string, looseMost: number): Suite<DiskInput> => ({
   sometimes: Object.values(TornWitness),
   mutants: tornMutants,
 })
-export const tornSuites: readonly Suite<DiskInput>[] = [
+export const tornSuites = [
   tornSuiteWith("disk-torn", 0),
   tornSuiteWith("disk-torn-order", TORN_LOOSE_MOST),
-]
+] as const

@@ -1,5 +1,5 @@
 import { Engine, FaultKind, IoCall, type Fault, type IoPoint } from "./device.ts"
-import { AfterFailure, ROOT_BYTES, Survival, type Survivors } from "./medium.ts"
+import { AfterFailure, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
 import { ALWAYS_ON, BLOCK, FILLED, ONE_LOG, type DiskInput } from "./scenario.ts"
 import { fc } from "../engine.ts"

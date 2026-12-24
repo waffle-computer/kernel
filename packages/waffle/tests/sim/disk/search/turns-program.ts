@@ -11,7 +11,6 @@ import {
 } from "../../../kernel/core.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
-import { readRoots } from "../../../../store/disk/root.ts"
 import { Known } from "../known.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"
 import { mounted, type Mounted } from "./mounted.ts"
@@ -55,7 +54,7 @@ interface Tab extends Mounted {
 const fails = (check: string, cause: string, detail = ""): never => {
   throw new Wrong({ check, cause, detail })
 }
-/** The new volume cannot be opened, and nothing was saved in it. That is known, and nothing can come after it. */
+/** The new volume cannot be opened, and the disk had kept neither a file nor a root record. That is known, and nothing can come after it. */
 class NewVolumeLost extends Error {}
 
 function valueOf(store: SharedStore, path: string): number {
@@ -85,11 +84,6 @@ class Turns {
   private hasSaved = false
   /** What tabs that are gone had written and never saved. It may be there. */
   private readonly loose = new Map<string, number[]>()
-  /**
-   * Whoever finds a new volume writes its first two records, also without being asked: the second one comes with the commit
-   * that makes the empty root directory. So a volume is new until both places have had a whole record.
-   */
-  private isNew = true
   /** Tabs that only looked and have written a root record all the same. */
   private readonly lookers: number[] = []
   constructor(
@@ -108,7 +102,7 @@ class Turns {
     for (const step of steps) if (!tab.file.isLost) this.act(tab, step)
     this.file.disarm()
     if (!tab.file.isLost) this.leave(tab, leaves)
-    if (!tab.hasAsked && !this.isNew) this.referee.sometimes(TurnWitness.ONLY_LOOKED)
+    if (!tab.hasAsked && !this.file.isNew) this.referee.sometimes(TurnWitness.ONLY_LOOKED)
     this.referee.checked(TurnCheck.LOOKS)
     if (this.lookers.length > 0)
       fails(
@@ -116,23 +110,12 @@ class Turns {
         "a tab that only looked has written a root record",
         `tab ${this.lookers[0]}`,
       )
-    this.isNew &&= !this.hasBothRoots()
     this.look(this.mount(this.file.crashed()))
     if (isCut) this.cutPower()
   }
   private noteRoot(number: number): void {
-    if (this.tabs[number]?.hasAsked === false && !this.isNew) this.lookers.push(number)
+    if (this.tabs[number]?.hasAsked === false && !this.file.isNew) this.lookers.push(number)
     for (const tab of this.tabs) if (tab && tab.number !== number) tab.isTouched = true
-  }
-
-  /** A volume that does not open says so when it is opened. */
-  private hasBothRoots(): boolean {
-    try {
-      return readRoots(this.file.medium).length === 2
-    } catch (error) {
-      if (error instanceof VolumeError) return false
-      throw error
-    }
   }
 
   // ---- What the tabs do ----
@@ -143,7 +126,8 @@ class Turns {
       return mounted(file, SIZES)
     } catch (error) {
       if (error instanceof HandleLost || !(error instanceof VolumeError)) throw error
-      if (error.trouble === Trouble.FOREIGN && !this.hasSaved) throw new NewVolumeLost()
+      const hadNothing = !this.hasSaved && !this.file.mustHaveRoot(file)
+      if (error.trouble === Trouble.FOREIGN && hadNothing) throw new NewVolumeLost()
       return fails(TurnCheck.OPENS, "a volume does not open", error.message)
     }
   }
@@ -313,8 +297,7 @@ class Turns {
   }
   private cutPower(): void {
     this.referee.note("the power is cut")
-    this.file.medium = this.file.crashed()
-    this.isNew = !this.hasBothRoots()
+    this.file.cutPower()
     for (const tab of this.tabs) if (tab) this.forget(tab)
     this.tabs.fill(undefined)
   }

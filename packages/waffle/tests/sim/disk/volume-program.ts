@@ -175,6 +175,8 @@ export class Volume {
   private readonly disk: SharedDisk
   private readonly w: Int32Array
   private readonly file: OpenFile
+  /** Only a rescue can miss something. This one says that it has every part of the tree and of the log. */
+  readonly saysAllIsThere: boolean = true
 
   constructor({ file, pages, checkpointAt, clock, isRescue, isLater }: MountOptions) {
     this.file = file
@@ -188,10 +190,11 @@ export class Volume {
     }
     const memory = new SharedArrayBuffer(at.bytes)
     if (isLater) this.disk = rescueLater(memory, at, DISK, file)!.disk
-    else
-      this.disk = isRescue
-        ? rescueVolume(memory, at, DISK, file).disk
-        : openVolume(memory, at, DISK, file)
+    else if (isRescue) {
+      const { disk, missing } = rescueVolume(memory, at, DISK, file)
+      this.disk = disk
+      this.saysAllIsThere = missing.nodes === 0 && !missing.isLogCut
+    } else this.disk = openVolume(memory, at, DISK, file)
     this.store = new Files(memory, at, WRITER)
     this.w = this.store.w
     this.disk.checkpointAt = checkpointAt

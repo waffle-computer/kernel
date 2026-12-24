@@ -126,12 +126,16 @@ class LateHistory {
     this.referee.note("open")
     this.compare(this.valuesOf(this.at))
   }
+  /** This commit and all after it. Before the first one the volume was empty. */
+  private since(first: number): readonly Commit[] {
+    if (first >= 0) return this.commits.slice(first)
+    const files = new Map(this.files.names.map((name) => [name, GONE]))
+    return [{ flushes: 0, files, isLoose: false }].concat(this.commits)
+  }
   /** Without a power cut the files are those of the last save. */
   private compare(found: Values): void {
     const sure = this.commits.findLastIndex(({ isLoose }) => !isLoose)
-    const last = this.commits.slice(Math.max(0, sure))
-    const nothing = new Map(this.files.names.map((name) => [name, GONE]))
-    if (sure < 0) last.push({ flushes: 0, files: nothing, isLoose: false })
+    const last = this.since(sure)
     const isThere = ({ files }: Commit): boolean =>
       this.files.names.every((name) => isSame(found.get(name)!, files.get(name)!))
     this.referee.checked(LateCheck.STAYS)
@@ -284,9 +288,7 @@ class LateHistory {
     const first = this.commits.findLastIndex(
       (commit) => !commit.isLoose && commit.flushes <= flushes - APART,
     )
-    // Before that nothing has to be there.
-    if (first < 0) return
-    const last = this.commits.slice(first).concat(onItsWay)
+    const last = this.since(first).concat(onItsWay)
     this.medium.afterCut(this.referee, (file, cut) => this.judge(file, cut, last))
   }
   /** `last`: what may be there, with the oldest commit that has to be there at the front. */

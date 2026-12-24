@@ -1,9 +1,10 @@
+import { ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
+
 /** What a disk writes whole or not at all. */
 export const SECTOR = 512
 /** The operating system keeps, writes and forgets whole pages of a file. */
 const PAGE_SECTORS = 8
-/** A volume keeps its root records at the front of its first two pages. */
-export const ROOT_BYTES = 128
+/** Where the two root records begin. */
 const ROOT_SECTORS = [0, PAGE_SECTORS] as const
 
 /** Contents by sector number. A sector that is missing holds zeros. Sectors are never changed in place. */
@@ -88,9 +89,8 @@ export class Medium {
   private recent: (readonly Unsaved[])[] = []
   private settled: Sectors = new Map()
   private settledSize = 0
-  /** Sectors as they were right after somebody wrote a whole root record there. */
-  private wholeRoots = new WeakSet<Uint8Array>()
-  /** Such a sector has been on this disk for certain once: no power cut could take it any more, or one had left it. */
+  private wholeRoots = new WholeRoots()
+  /** A whole root record has been on this disk for certain once: no power cut could take it any more, or one had left it. */
   private hadRoot = false
 
   /** For so many of the last flushes the disk does not promise that they arrive, or in which order. */
@@ -150,7 +150,7 @@ export class Medium {
       done += count
     }
     if (from.length === ROOT_BYTES && ROOT_SECTORS.some((root) => root * SECTOR === at))
-      this.wholeRoots.add(sectors.get(at / SECTOR)!)
+      this.wantRoot(from)
     this.takeForgotten(sectors)
     for (const [number, sector] of sectors) this.cached.set(number, sector)
     this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize })
@@ -191,9 +191,17 @@ export class Medium {
     this.hadRoot ||= this.hasRootIn(this.settled)
   }
   private hasRootIn(sectors: Sectors): boolean {
+    return ROOT_SECTORS.some((root) => this.wholeRoots.isWhole(sectors.get(root) ?? EMPTY_SECTOR))
+  }
+  /** Somebody begins to write this record. It can arrive in several parts, or not all of it. */
+  wantRoot(record: Uint8Array): void {
+    this.wholeRoots.want(record)
+  }
+  /** A program finds a root record that is there only in part. */
+  get hasTornRoot(): boolean {
     return ROOT_SECTORS.some((root) => {
-      const sector = sectors.get(root)
-      return sector !== undefined && this.wholeRoots.has(sector)
+      const sector = this.cached.get(root) ?? EMPTY_SECTOR
+      return sector.some((byte) => byte !== 0) && !this.wholeRoots.isWhole(sector)
     })
   }
   /** A program finds a whole root record there, or the disk has had one for certain. */

@@ -76,9 +76,8 @@ export interface Session {
   past: Past
   /** Changes by any tab. */
   changes: number
-  /** So often a write by any tab has changed a root record in the file, and so often only a part of the new one arrived. */
+  /** So often a write by any tab has changed a root record in the file. */
   roots: number
-  tears: number
 }
 
 /** Sleeps with nothing to do before a turn counts as over. Retries of a full disk need some. */
@@ -114,7 +113,6 @@ export class Tab {
   /** Changes by any tab when this one was hidden. */
   private changesWhenHidden = 0
   private rootsWhenHidden = 0
-  private tearsWhenOpened = 0
   /** The file has what this tab never saw, so it must not go on. */
   private isStale = false
   /** Mounts of copies in between are not the disk Worker at work. */
@@ -137,9 +135,8 @@ export class Tab {
         note: (what) => world.note(what),
         sometimes: (witness) => world.sometimes(witness),
         tore: () => world.sometimes(TornWitness.TORN_ROOT),
-        changedRoot: (isWhole) => {
+        changedRoot: () => {
           session.roots += 1
-          if (!isWhole) session.tears += 1
         },
         during: () => this.meanwhile(),
         beforeFlush: () => this.probe(),
@@ -193,7 +190,6 @@ export class Tab {
       this.expectFault("an error is logged that no fault of the disk explains", text)
     })
     try {
-      this.tearsWhenOpened = session.tears
       const file = await program.openFile(device.storage)
       this.volume = program.mount({ pages, checkpointAt: turn.checkpointAt, file, clock })
       device.mounted()
@@ -322,7 +318,7 @@ export class Tab {
       const wasThere =
         session.changes !== this.changesWhenHidden || session.roots !== this.rootsWhenHidden
       // Nobody goes on with a root record that is there only in part, whoever wrote it.
-      const isAllowed = (this.isReturning && wasThere) || session.tears !== this.tearsWhenOpened
+      const isAllowed = (this.isReturning && wasThere) || session.medium.hasTornRoot
       world.always(DiskCheck.GOES_ON, isAllowed, "a mount ends though nobody else was there", text)
       world.sometimes(DiskWitness.DISPLACED)
       return

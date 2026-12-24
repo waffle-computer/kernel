@@ -4,12 +4,13 @@ import { R } from "../../../../store/disk/root.ts"
 import type { SegmentLog } from "../../../../store/disk/segment-log.ts"
 import { SEGMENT } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
+import { ROOT_BYTES, WholeRoots } from "../whole-roots.ts"
 import { TurnWitness } from "./checks.ts"
 import { pickOf, type Referee } from "./referee.ts"
 import { Mishap, type MishapPlan, type TurnsInput } from "./turns-input.ts"
 
 const ROOTS = 2 * PAGE
-const ROOT_BYTES = 128
+const ROOT_PLACES = [0, PAGE] as const
 const MARK = R.OWNER * 4
 /** Right before the mark, inside it and right after it a write ends as often as at all other bytes together. */
 const MARK_ENDS = [0, MARK, MARK + 1, MARK + 4, MARK + 7, MARK + 8, ROOT_BYTES] as const
@@ -35,6 +36,9 @@ export class SharedFile {
   private plan = CALM
   private calls = 0
   private readsLeft = Infinity
+  private readonly wholeRoots = new WholeRoots()
+  /** The places where the disk has had a whole root record for certain. Whatever comes later, the volume is not new any more. */
+  private readonly certainRoots = new Set<number>()
   /** Hears of every write that has changed a root record. */
   onRoot = (_tab: number): void => {}
   constructor(
@@ -88,6 +92,39 @@ export class SharedFile {
     this.referee.note("the file ends")
     if (this.input.isForgetful) this.medium.forget()
   }
+  flush(): void {
+    this.medium.flush()
+    this.noteRoots()
+  }
+  wantRoot(record: Uint8Array): void {
+    this.wholeRoots.want(record)
+  }
+  /** Whoever finds a new volume writes its first two records, also without being asked. */
+  get isNew(): boolean {
+    return this.certainRoots.size < ROOT_PLACES.length
+  }
+  /** `file` is this one or what a power cut would leave. It has a whole root record, or the disk has had one for certain. */
+  mustHaveRoot(file: DiskFile): boolean {
+    return this.certainRoots.size > 0 || this.rootsIn(file).length > 0
+  }
+  private rootsIn(file: DiskFile): readonly number[] {
+    return ROOT_PLACES.filter((at) => {
+      const record = new Uint8Array(ROOT_BYTES)
+      file.read(record, { at })
+      return this.wholeRoots.isWhole(record)
+    })
+  }
+  private noteRoots(): void {
+    if (!this.isNew) return
+    const certain = this.medium.crashed(() => false)
+    for (const place of this.rootsIn(certain)) this.certainRoots.add(place)
+  }
+
+  /** The power is cut, and what that leaves is on the disk. */
+  cutPower(): void {
+    this.medium = this.crashed()
+    this.noteRoots()
+  }
   /** What a power cut leaves: every sector, none, or some of them. */
   crashed(): MemoryFile {
     const kind = this.referee.pick(3)
@@ -126,7 +163,7 @@ export class TabFile implements DiskFile {
     const mishap = this.file.nextMishap(isRoot)
     const part =
       mishap === Mishap.NONE ? from : from.subarray(0, this.file.endOf(from.length, isRoot))
-    if (isRoot) this.noteRoot(part, from.length, options.at)
+    if (isRoot) this.noteRoot(part, from, options.at)
     const isGroup = mishap === Mishap.NONE && this.isGroup(from, options.at)
     const late = isGroup ? this.file.afterGroup() : mishap
     this.file.medium.write(part, options)
@@ -140,17 +177,18 @@ export class TabFile implements DiskFile {
     const { segment, at: next } = this.log.place
     return at === segment * SEGMENT + next && from.some((byte) => byte !== 0)
   }
-  private noteRoot(part: Uint8Array, length: number, at: number): void {
+  private noteRoot(part: Uint8Array, record: Uint8Array, at: number): void {
+    this.file.wantRoot(record)
     const old = this.file.medium.bytesAt(at, part.length)
     const hasChanged = part.some((byte, i) => byte !== old[i])
-    if (part.length === length) this.torn.delete(at)
+    if (part.length === record.length) this.torn.delete(at)
     else if (hasChanged) this.torn.add(at)
     if (hasChanged) this.file.onRoot(this.tab)
   }
   flush(): void {
     this.assertOpen()
     if (this.file.nextMishap(false) === Mishap.ENDS) this.end()
-    this.file.medium.flush()
+    this.file.flush()
   }
   getSize(): number {
     this.assertOpen()

@@ -1,13 +1,7 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import { DiskWitness } from "./checks.ts"
-import {
-  AfterFailure,
-  type Medium,
-  type Pick,
-  ROOT_BYTES,
-  SECTOR,
-  type Survivors,
-} from "./medium.ts"
+import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
+import { ROOT_BYTES } from "./whole-roots.ts"
 
 /** What the storage code asks of its file. */
 export const IoCall = { READ: "read", WRITE: "write", RESIZE: "resize", FLUSH: "flush" } as const
@@ -176,8 +170,8 @@ export interface DeviceReport {
   sometimes(witness: string): void
   /** A part of a root record is in the file, and its write failed. */
   tore(): void
-  /** A write has changed one of the two root records, and all of the new one is there or only a part. */
-  changedRoot(isWhole: boolean): void
+  /** A write has changed one of the two root records. */
+  changedRoot(): void
   /** The disk Worker is in a write or a flush, and others go on. */
   during(): void
   beforeFlush(): void
@@ -391,10 +385,11 @@ export class Device {
   }
 
   private write(from: Uint8Array, at: number): number {
+    if (isRoot({ at, length: from.length })) this.medium.wantRoot(from)
     this.report.during()
     const fault = this.fateOf(IoCall.WRITE, { at, length: from.length }, () => {
       const got = from.subarray(0, this.plan.sectors * SECTOR)
-      this.put(got, at, from)
+      this.put(got, at)
       this.report.note(`stopped in a write of ${place(at, from.length)}, ${got.length} arrived`)
     })
     if (ENDINGS_BEFORE.includes(fault)) this.end()
@@ -404,7 +399,7 @@ export class Device {
     if (fault === FaultKind.TORN || fault === FaultKind.TORN_ENDED)
       return this.tear(from, at, fault)
     const length = fault === FaultKind.SHORT ? from.length >> 1 : from.length
-    this.put(from.subarray(0, length), at, from)
+    this.put(from.subarray(0, length), at)
     this.report.note(`write ${place(at, length)}`)
     if (fault === FaultKind.SHORT && isRoot({ at, length: from.length })) this.report.tore()
     if (fault === FaultKind.ENDED_AFTER) this.end()
@@ -412,13 +407,10 @@ export class Device {
     return length
   }
 
-  /** `bytes` arrive of what a write wanted. */
-  private put(bytes: Uint8Array, at: number, wanted: Uint8Array): void {
+  private put(bytes: Uint8Array, at: number): void {
     const before = this.rootAt(at)
     this.medium.write(bytes, at)
-    const now = this.rootAt(at)
-    if (now !== before)
-      this.report.changedRoot(bytes.length === wanted.length || now === wanted.join(" "))
+    if (this.rootAt(at) !== before) this.report.changedRoot()
   }
   /** The record in the place that a write at `at` goes to, or nothing when it goes elsewhere. */
   private rootAt(at: number): string {
@@ -430,7 +422,7 @@ export class Device {
 
   private tear(from: Uint8Array, at: number, fault: FaultKind): number {
     const got = from.subarray(0, this.fault!.bytes)
-    this.put(got, at, from)
+    this.put(got, at)
     this.report.note(`write ${place(at, from.length)}, ${got.length} arrive`)
     if (isRoot({ at, length: from.length })) this.report.tore()
     if (fault === FaultKind.TORN_ENDED) this.end()

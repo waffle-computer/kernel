@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { AfterFailure, Medium, ROOT_BYTES, SECTOR, Survival, type Survivors } from "./medium.ts"
+import { AfterFailure, Medium, SECTOR, Survival, type Survivors } from "./medium.ts"
+import { ROOT_BYTES } from "./whole-roots.ts"
 
 const BLOCK = 4096
 const plain = (): number => 0
@@ -32,7 +33,7 @@ test("a power cut takes what no flush has saved, and a length with it", () => {
 })
 
 test("the disk knows whether it has a whole root record, or has had one for certain", () => {
-  const [root, piece] = [filled(1, ROOT_BYTES), filled(1, ROOT_BYTES - 1)]
+  const [root, piece] = [filled(1, ROOT_BYTES), filled(2, ROOT_BYTES - 1)]
   const loose = new Medium(2)
   loose.resize(2 * BLOCK)
   loose.write(root, BLOCK)
@@ -61,7 +62,14 @@ test("the disk knows whether it has a whole root record, or has had one for cert
   torn.write(piece, 0)
   torn.write(root, SECTOR)
   torn.flush()
+  expect([torn.mustHaveRoot, torn.hasTornRoot]).toEqual([false, true])
+  // The rest of it comes with another write.
+  const whole = piece.slice().fill(3)
+  torn.wantRoot(filled(3, ROOT_BYTES))
+  torn.write(whole, 0)
   expect(torn.mustHaveRoot).toBe(false)
+  torn.write(filled(3, 1), ROOT_BYTES - 1)
+  expect([torn.mustHaveRoot, torn.hasTornRoot]).toEqual([true, false])
 })
 
 test("a flush makes writes and lengths stay", () => {

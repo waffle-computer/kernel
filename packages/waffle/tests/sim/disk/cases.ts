@@ -295,6 +295,17 @@ const onLooseDisk = (...faults: readonly Fault[]): DiskInput => ({
 /** A new volume, and one whose second root record arrives only in part at first. */
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))
+/** No root record ever arrives whole. The first file is saved with a flush that no power cut can take at the end. */
+export const newVolumeWithoutRecord: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn([write, sync].concat(chmodAndSync(APART + 1)), {
+      faults: [tears(0, WITH_MARK, { times: FOREVER })],
+      probes: 1,
+    }),
+  ),
+  loose: APART,
+}
 
 /**
  * The first tab ends before any flush, so only the system has the first root record. The next one finds it there, and saves

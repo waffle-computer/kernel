@@ -188,7 +188,6 @@ export async function runScenario(
     past,
     changes: 0,
     roots: 0,
-    tears: 0,
   }
   const tabs = new Map<number, OpenTab>()
   let unsaved: readonly Op[] = []

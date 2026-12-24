@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, runCase, type Subject } from "../engine.ts"
-import { firstRecordCut, newVolume, newVolumeTorn, recordWithoutFlush } from "./cases.ts"
+import {
+  firstRecordCut,
+  newVolume,
+  newVolumeTorn,
+  newVolumeWithoutRecord,
+  recordWithoutFlush,
+} from "./cases.ts"
 import { OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
@@ -8,7 +14,7 @@ import { onlyRecordTooYoung, youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "./seed-tests.ts"
-import { diskSuite, orderSuite } from "./suite.ts"
+import { diskSuite, orderSuite, tornSuites } from "./suite.ts"
 import { notesOf, runInput } from "./trace.ts"
 
 /** At every power cut the first so many writes of each flush arrive, or none of a flush that has fewer. */
@@ -50,6 +56,22 @@ test(
     // Also when a sync has been answered.
     const last = notes.findLastIndex((note) => note.includes(Known.FIRST_FLUSHES_LOST))
     expect(last).toBeGreaterThan(answered)
+  },
+  HANG_MS,
+)
+
+test(
+  "a new volume has to open when the disk had a file for certain",
+  async () => {
+    const [, tornSuite] = tornSuites
+    // Every sync fails, so nothing is lost with these pieces of root records.
+    const sound = await firstOnes(await prepareSubject(tornSuite), newVolumeWithoutRecord, 1)
+    expect(sound.violation).toBeUndefined()
+    expect(sound.coverage.sometimes[Known.FIRST_FLUSHES_LOST]).toBeGreaterThan(0)
+    // Here they say that all is saved.
+    const broken = await prepareSubject(tornSuite, "refused-root-record-counts-as-written")
+    const { violation } = await firstOnes(broken, newVolumeWithoutRecord, 1)
+    expect(violation?.property).toBe(OrderCheck.OPENS)
   },
   HANG_MS,
 )

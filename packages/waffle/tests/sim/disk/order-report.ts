@@ -1,7 +1,8 @@
 import { wrongAgainst } from "./harm.ts"
-import { type Medium, ROOT_BYTES } from "./medium.ts"
+import type { Medium } from "./medium.ts"
 import type { State } from "./states.ts"
 import type { FoundEntry } from "./volume-program.ts"
+import { ROOT_BYTES } from "./whole-roots.ts"
 
 const BLOCK = 4096
 

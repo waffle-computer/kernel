@@ -5,7 +5,7 @@ import { plainFile } from "./plain-file.ts"
 import { wrongInRescue } from "./rescued.ts"
 import { type World } from "../engine.ts"
 import type { VolumeProgram } from "./tab.ts"
-import type { FoundEntry, Piece } from "./volume-program.ts"
+import type { FoundEntry, MountOptions, Piece } from "./volume-program.ts"
 
 const BLOCK = 4096
 /** The two root records. The volume has to be whole with either of them. */
@@ -148,12 +148,7 @@ function lookAt(
   } catch (error) {
     if (!(error instanceof program.Damaged) || block < ROOT_BLOCKS)
       return wrong(`the mount says ${String(error)}`)
-    const why = wrongInRescue(
-      program,
-      program.mount({ ...mount, isRescue: true }).survey(),
-      options,
-    )
-    return why === undefined ? { result: Result.REFUSED } : wrong(`the rescue ${why}`)
+    return rescued(program, mount, options)
   }
   const unread = found.filter(({ errno }) => errno !== 0)
   const isWhole = block < ROOT_BLOCKS
@@ -176,6 +171,23 @@ function lookAt(
     reasons.push(reason)
   }
   return wrong(reasons[0]!)
+}
+
+/** What a volume that does not open still gives. Only where it says that parts of it are missing, names may be. */
+function rescued(program: VolumeProgram, mount: MountOptions, options: HarmOptions): Seen {
+  const volume = program.mount({ ...mount, isRescue: true })
+  const found = volume.survey()
+  const { past, least } = options
+  const unread = found.filter(({ errno }) => errno !== 0).map(({ path }) => path)
+  const lines = linesOf(
+    program,
+    found.filter(({ errno }) => errno === 0),
+  )
+  const isSilent = (version: number): string | undefined =>
+    wrongAgainst(past.pictureAt(version).split("\n").filter(Boolean), new Set(lines), unread)
+  const silent = isSilent(past.latest) && isSilent(least)
+  const why = wrongInRescue(program, found, options) ?? (volume.saysAllIsThere ? silent : undefined)
+  return why === undefined ? { result: Result.REFUSED } : wrong(`the rescue ${why}`)
 }
 
 function resultOf(unread: number, isLatest: boolean): Seen["result"] {

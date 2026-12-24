@@ -26,6 +26,8 @@ export const onlyRecordTooYoung: SuiteMutant = {
   replace: "    const isThere = APART\n",
   caughtBy: OrderCheck.OPENS,
 }
+const RECORD_WRITTEN =
+  "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 
@@ -545,5 +547,18 @@ export const tornMutants: readonly SuiteMutant[] = [
     find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
     replace: "if (!hasLanded && !isSame(now[this.place]!, known[this.place]!)) return false\n",
     caughtBy: DiskCheck.STATE,
+  },
+  {
+    // A sync then says that a file is saved, and no record leads to it.
+    name: "refused-root-record-counts-as-written",
+    file: ROOT,
+    find: `    writeAll(${RECORD_WRITTEN})\n`,
+    replace: `    try {
+      writeAll(${RECORD_WRITTEN})
+    } catch (error) {
+      if (!("errno" in (error as object))) throw error
+    }
+`,
+    caughtBy: OrderCheck.OPENS,
   },
 ]
