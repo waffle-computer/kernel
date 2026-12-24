@@ -734,16 +734,36 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (errno === 0) return this.fill(out)
     return result === OPEN_FILE ? this.statRow(this.proc.opened.file, out) : errno
   }
-  /** The room of the volume that a name leads to. What is in no volume, like a pipe behind `/dev/fd/3`, has none. */
+  /** The room of the volume that a name leads to. */
   room(p: Task, dirfd: number, path: string, follow: boolean, out: Room): number {
     const dir = this.base(p, dirfd, path)
     const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
     const errno = this.files.waited(result)
     if (errno === 0) this.files.room(this.found.volume, out)
-    if (result !== OPEN_FILE) return errno
-    out.kind = RoomKind.COMPUTED
-    out.blocks = out.free = out.available = 0
-    return 0
+    return result === OPEN_FILE ? this.roomOfRow(this.proc.opened.file, out) : errno
+  }
+  /** The same for an open file. */
+  roomOf(p: Task, fd: number, out: Room): number {
+    const file = this.fileOf(p, fd)
+    return file < 0 ? -EBADF : this.roomOfRow(file, out)
+  }
+  private roomOfRow(file: number, out: Room): number {
+    const { kernel, files } = this
+    const handle = kernel.handleOf(file)
+    if (handle === 0) {
+      out.kind = this.placeOf(kernel.fileWord(file, F.Kind))
+      out.blocks = out.free = out.available = 0
+      return 0
+    }
+    const errno = files.fstat(handle, this.found)
+    if (errno === 0) files.room(this.found.volume, out)
+    return errno
+  }
+  private placeOf(kind: FileKind): RoomKind {
+    if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) return RoomKind.PIPES
+    const type = this.added[kind]?.type ?? FT_CHAR
+    if (type === FT_CHAR) return RoomKind.TERMINALS
+    return type === FT_UNKNOWN ? RoomKind.OTHER : RoomKind.SOCKETS
   }
   /** For what the tables alone do not know, see `Fast.stat`. */
   statTo(p: Task, dirfd: number, path: string, follow: boolean, view: DataView, out: number): number {
