@@ -7,20 +7,33 @@ import {
   type StoreSizes,
 } from "../../../kernel/core.ts"
 import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
+import { FixedCheck } from "./checks.ts"
 import { DISK, type Mounted, mounted } from "./mounted.ts"
+import { fails } from "./referee.ts"
 
 /** `performance.now()` is 0 in no Worker that has started. */
 const STARTED_AT = 1000
+/** No history looks at the clock so often. Whoever waits there for something that never comes would keep this thread busy for ever. */
+const LOOKS_MOST = 100_000
 /** Each value is how many milliseconds pass before the programs go on. */
 type Programs = (tab: Mounted) => Generator<number, void>
 /** The programs are over, and with them the tab. */
 class Over extends Error {}
 
+class Clock {
+  ms = STARTED_AT
+  private looks = 0
+  look(): number {
+    if (++this.looks > LOOKS_MOST) fails(FixedCheck.SOON, "somebody waits without end")
+    return this.ms
+  }
+}
+
 /** A tab with the disk Worker's own loop. The programs run while it sleeps, and only then the clock moves. */
 export async function live(file: OpenFile, sizes: StoreSizes, programs: Programs): Promise<void> {
   const { now } = performance
-  const clock = { ms: STARTED_AT }
-  performance.now = () => clock.ms
+  const clock = new Clock()
+  performance.now = () => clock.look()
   try {
     await run(clock, file, mounted(file, sizes), programs)
   } catch (error) {
@@ -29,12 +42,7 @@ export async function live(file: OpenFile, sizes: StoreSizes, programs: Programs
     performance.now = now
   }
 }
-function run(
-  clock: { ms: number },
-  file: OpenFile,
-  tab: Mounted,
-  programs: Programs,
-): Promise<never> {
+function run(clock: Clock, file: OpenFile, tab: Mounted, programs: Programs): Promise<never> {
   const { w, at } = tab.store
   let goesOnAt = clock.ms
   let isAsleep = false
@@ -55,7 +63,7 @@ function run(
     const { value, done } = steps.next()
     isAsleep = false
     if (done) throw new Over()
-    goesOnAt = clock.ms + value
+    goesOnAt = clock.look() + value
   }
   const sleep = (wake: number, limitMs: number): void => {
     const end = clock.ms + limitMs

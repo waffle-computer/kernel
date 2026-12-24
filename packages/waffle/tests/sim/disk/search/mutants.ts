@@ -123,10 +123,22 @@ export const rootMutants: readonly SuiteMutant[] = [
   { ...OWN_RECORD_STRANGE, caughtBy: RootCheck.OWN },
 ]
 
-/** Each with the short history that finds it. */
-export interface FixedMutant extends SuiteMutant {
+/** Each with the short history that finds it, or with several. */
+export interface FixedMutant extends SearchMutant {
   readonly foundIn: FixedSearch
+  readonly alsoIn?: readonly FixedSearch[]
 }
+/** The disk Worker flushes while nobody waits. */
+const IDLE_FLUSH = "      if (!this.flushAgain()) this.pausedUntil = performance.now() + PAUSE_MS\n"
+/** From the first of these flushes on, something is left out, and every sync is answered as before. */
+const afterIdleFlush = (name: string, find: string, replace: string): SearchMutant => ({
+  name,
+  file: DISK,
+  find: IDLE_FLUSH,
+  replace: `      Object.assign(this, { wasIdle: true })\n${IDLE_FLUSH}`,
+  also: { name, file: DISK, find, replace },
+  caughtBy: FixedCheck.SAVED,
+})
 const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
@@ -222,10 +234,76 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The blocks are written over while a power cut can still bring back the commits that name them.
     name: "flush-while-idle-counts-as-two",
     file: DISK,
-    find: "      if (!this.flushAgain()) this.pausedUntil =",
-    replace: "      this.held.flushed()\n      if (!this.flushAgain()) this.pausedUntil =",
+    find: IDLE_FLUSH,
+    replace: `      this.held.flushed()\n${IDLE_FLUSH}`,
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    ...afterIdleFlush(
+      "saves-after-an-idle-flush-are-not-in-the-log",
+      "      if (isCommit) this.append()\n",
+      `      if (isCommit && !("wasIdle" in this)) this.append()
+      else if (isCommit) this.unlogged = []\n`,
+    ),
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    ...afterIdleFlush(
+      "contents-after-an-idle-flush-are-not-written",
+      "    this.space.write(this.staging.subarray(0, count * PAGE), block)\n",
+      `    if (!("wasIdle" in this))
+      this.space.write(this.staging.subarray(0, count * PAGE), block)\n`,
+    ),
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    // The next program has to make the others, and waits for them.
+    name: "one-flush-while-idle-and-then-none",
+    file: DISK,
+    find: IDLE_FLUSH,
+    replace: "      this.flushAgain()\n      this.pausedUntil = performance.now() + 3_600_000\n",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    name: "sync-is-never-answered",
+    file: DISK,
+    find: "    Atomics.store(this.w, Head.SYNC_DONE, want)\n",
+    replace: "",
+    caughtBy: FixedCheck.SOON,
+    foundIn: FixedSearch.IDLE_FLUSHES,
+  },
+  {
+    // Every sync is answered as if there had been one.
+    name: "no-flush-once-the-file-is-back",
+    file: DISK,
+    find: "    this.isOurs = false\n",
+    replace: "    this.isOurs = false\n    Object.assign(this, { isBack: true })\n",
+    also: {
+      name: "no-flush-once-the-file-is-back",
+      file: DISK,
+      find: "      this.space.file.flush()\n",
+      replace: `      if (!("isBack" in this)) this.space.file.flush()\n`,
+    },
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+  },
+  {
+    // In all of these a program is told that something is saved, and only a power cut shows that it is not.
+    name: "only-the-first-flush-of-a-mount-is-made",
+    file: DISK,
+    find: "      this.space.file.flush()\n",
+    replace: "      if (this.flushes === 0) this.space.file.flush()\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+    alsoIn: [
+      FixedSearch.CHANGE_DURING_SYNC,
+      FixedSearch.LAST_SAVE_WITHOUT_ROOM,
+      FixedSearch.ROOM_AFTER_DELETION,
+      FixedSearch.IDLE_FLUSHES,
+      FixedSearch.ONE_MORE_TREE,
+    ],
   },
   {
     name: "nobody-flushes-while-idle",

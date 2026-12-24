@@ -25,7 +25,6 @@ import {
   firstLoose,
   lastStep,
   look,
-  put,
   replayed,
   rowsOf,
   save,
@@ -37,6 +36,7 @@ import {
 } from "./recorded.ts"
 import { fails, type Finding, findingOf, type Referee } from "./referee.ts"
 import { RefusingFile } from "./refusing-file.ts"
+import { cutPower, Told } from "./told.ts"
 
 // ---- A commit that a mount has wiped ----
 
@@ -175,28 +175,32 @@ function lostBeginning(): void {
 // ---- A first save of some megabytes, of which only the end is left ----
 
 const FIRST_PAGES = 600
-const WIDE: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 1024 }
-/** The first power cut takes both root records and all but one write. The page has to hear of it, also from the next mount. */
+const SMALL: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 128 }
+const WIDE: StoreSizes = { ...SMALL, pages: 1024 }
+/** The first power cut takes both root records and all but one write. From then on every mount has to tell the page of it. */
 function bigFirstSave(): void {
-  const file = new Recorder()
-  const first = tabOn(file, WIDE)
-  const errno = put(first.store, "/first", 1, FIRST_PAGES) || first.store.sync()
-  if (errno !== 0) throw new Error(`the first save fails: ${errno}`)
-  if (isTold(tabOn(file.after(() => false))))
+  const whole = new Recorder()
+  const { store } = tabOn(whole, WIDE)
+  if (!new Told().put(store, "/first", 1, FIRST_PAGES) || store.sync() !== 0)
+    throw new Error("the first save fails")
+  if (isTold(tabOn(whole.after(() => false))))
     fails(FixedCheck.TOLD, "the page hears of a loss, and nothing was there")
-  for (const only of file.steps.flat().filter((write) => !isRoot(write))) {
-    const left = new Recorder(file.after((_, { at }) => at === only.at))
-    const second = tabOn(left)
-    const isRight = isTold(second) && look(second.store, "/first") === -Errno.NOENT
-    save(second.store, "/next", 2)
-    const third = tabOn(left)
-    if (!isRight || !isTold(third) || look(third.store, "/next") !== 2)
-      fails(
-        FixedCheck.TOLD,
-        "a lost first save is not told",
-        `only the write at ${only.at} is left`,
-      )
-  }
+  for (const only of whole.steps.flat().filter((write) => !isRoot(write)))
+    goOnWithout(new Recorder(whole.after((_, { at }) => at === only.at)), only.at)
+}
+/** Save something else, and cut the power again. */
+function goOnWithout(file: Recorder, only: number): void {
+  const told = new Told()
+  const { store } = tabOn(file)
+  if (!told.put(store, "/next", 2, 1) || store.sync() !== 0) throw new Error("not saved")
+  told.saved(lastStep(file))
+  cutPower(file, SMALL, told, {
+    from: 0,
+    look: (tab, when) => {
+      if (!isTold(tab))
+        fails(FixedCheck.TOLD, "a lost first save is not told", `only ${only} is left, ${when}`)
+    },
+  })
 }
 
 // ---- A commit that is longer than a segment of the log ----
@@ -319,8 +323,14 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   [FixedSearch.BIG_COMMIT]: { checks: [FixedCheck.SAVED, FixedCheck.TOLD], run: bigCommit },
   [FixedSearch.ONLY_LOOKS]: { checks: [FixedCheck.LOOKS], run: onlyLooks },
   [FixedSearch.SYNC_WITHOUT_ROOM]: { checks: [FixedCheck.SAVED], run: syncWithoutRoom },
-  [FixedSearch.BIG_FIRST_SAVE]: { checks: [FixedCheck.TOLD], run: bigFirstSave },
-  [FixedSearch.CHANGE_DURING_SYNC]: { checks: [FixedCheck.SAVED], run: changeDuringSync },
+  [FixedSearch.BIG_FIRST_SAVE]: {
+    checks: [FixedCheck.SAVED, FixedCheck.TOLD],
+    run: bigFirstSave,
+  },
+  [FixedSearch.CHANGE_DURING_SYNC]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM],
+    run: changeDuringSync,
+  },
   [FixedSearch.LAST_SAVE_WITHOUT_ROOM]: {
     checks: [FixedCheck.SAVED, FixedCheck.ROOM],
     run: lastSaveWithoutRoom,
@@ -329,8 +339,11 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
     checks: [FixedCheck.SAVED, FixedCheck.SOON],
     run: roomAfterDeletion,
   },
-  [FixedSearch.IDLE_FLUSHES]: { checks: [FixedCheck.SAVED, FixedCheck.SOON], run: idleFlushes },
-  [FixedSearch.ONE_MORE_TREE]: { checks: [FixedCheck.ROOM], run: oneMoreTree },
+  [FixedSearch.IDLE_FLUSHES]: {
+    checks: [FixedCheck.SAVED, FixedCheck.ROOM, FixedCheck.SOON],
+    run: idleFlushes,
+  },
+  [FixedSearch.ONE_MORE_TREE]: { checks: [FixedCheck.SAVED, FixedCheck.ROOM], run: oneMoreTree },
 }
 export function play({ search }: FixedInput, referee: Referee): Promise<Finding | undefined> {
   const { checks, run } = SEARCHES[search]

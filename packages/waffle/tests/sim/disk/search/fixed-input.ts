@@ -1,4 +1,4 @@
-/** Short histories in which every power cut that matters is tried. */
+/** Short histories, most of them with every power cut that matters. */
 export const FixedSearch = {
   WIPED_COMMIT: "wiped commit",
   UNFLUSHED_COMMIT: "unflushed commit",

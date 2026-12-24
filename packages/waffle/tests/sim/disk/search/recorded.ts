@@ -3,7 +3,6 @@ import {
   PAGE,
   ROOT_INO,
   type SharedStore,
-  StoreErrno as Errno,
   type StoreSizes,
 } from "../../../kernel/core.ts"
 import { APART, R, readRoot } from "../../../../store/disk/root.ts"
@@ -26,45 +25,29 @@ export function tabOn(file: DiskFile, sizes: StoreSizes = SIZES): Mounted {
 }
 export const storeOn = (file: DiskFile): SharedStore => tabOn(file).store
 
-/** 0, or why not all of it could be written. */
-export function put(store: SharedStore, path: string, value: number, pages = 1): number {
+export function write(store: SharedStore, path: string, value: number): void {
   const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, MODE)
-  if (h < 0) return h
-  const bytes = new Uint8Array(pages * PAGE).fill(value)
-  const wrote = store.write(h, bytes, 0)
+  store.write(h, new Uint8Array(PAGE).fill(value), 0)
   store.close(h)
-  return wrote === bytes.length ? 0 : Math.min(wrote, -Errno.NOSPC)
 }
-export const write = (store: SharedStore, path: string, value: number): void =>
-  void put(store, path, value)
 export function save(store: SharedStore, path: string, value: number): void {
   write(store, path, value)
   const errno = store.sync()
   if (errno !== 0) throw new Error(`${path} is not saved: ${errno}`)
 }
-export function remove(store: SharedStore, path: string): void {
-  const errno = store.unlink(ROOT_INO, path)
-  if (errno !== 0) throw new Error(`${path} is not deleted: ${errno}`)
-}
 /** No file is filled with that. */
 const MIXED = 0
-/** Four at a time, because some histories look at gigabytes. */
-function isOneByte(bytes: Uint8Array): boolean {
-  const four = Math.imul(bytes[0]!, 0x0101_0101)
-  for (const word of new Int32Array(bytes.buffer)) if (word !== four) return false
-  return true
-}
-/** What fills a file of so many pages, or the error. */
-export function look(store: SharedStore, path: string, pages = 1): number {
+/** What fills a file of one page, or the error. */
+export function look(store: SharedStore, path: string): number {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return h
-  const bytes = new Uint8Array(pages * PAGE)
-  const count = store.read(h, bytes, 0)
-  const isWhole = count === bytes.length && isOneByte(bytes)
-  const isAll = isWhole && store.read(h, new Uint8Array(PAGE), bytes.length) === 0
+  const page = new Uint8Array(PAGE)
+  const count = store.read(h, page, 0)
+  const isWhole = count === PAGE && page.every((byte) => byte === page[0])
+  const isAll = isWhole && store.read(h, new Uint8Array(PAGE), PAGE) === 0
   store.close(h)
   if (count < 0) return count
-  return isAll ? bytes[0]! : MIXED
+  return isAll ? page[0]! : MIXED
 }
 
 /** The writes since the last flush, or before the `step`th one. */
