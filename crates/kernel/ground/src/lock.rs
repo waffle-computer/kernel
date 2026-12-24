@@ -343,6 +343,7 @@ impl<'held> Locked<'held> {
         let area = self.worker.area();
         let word = area.wakes_watchers().at(inotify.index() / u32::BITS);
         word.put(word.get() | 1u32.wrapping_shl(inotify.index()));
+        area.wakes_page().put(true);
         area.has_wakes().put(true);
     }
     /// The same for whoever watches which servers there are.
@@ -387,6 +388,19 @@ fn wake_all(worker: WorkerId) {
         Network::listeners().wake();
         area.wakes_listeners().put(false);
     }
+    if area.wakes_page().get() {
+        wake_page(worker);
+    }
+    if area.has_waited().get() {
+        count_turn();
+        area.has_waited().put(false);
+    }
+    area.has_wakes().put(false);
+}
+/// The page watches files, and some of its watchers have something to read.
+#[inline(never)]
+fn wake_page(worker: WorkerId) {
+    let area = worker.area();
     for part in 0..InotifyId::WORDS as u32 {
         let word = area.wakes_watchers().at(part);
         while !word.is(0) {
@@ -396,11 +410,7 @@ fn wake_all(worker: WorkerId) {
             word.put(word.get() & !1u32.wrapping_shl(bit));
         }
     }
-    if area.has_waited().get() {
-        count_turn();
-        area.has_waited().put(false);
-    }
-    area.has_wakes().put(false);
+    area.wakes_page().put(false);
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
 #[inline(always)]

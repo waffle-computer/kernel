@@ -446,7 +446,7 @@ export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) /
 export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel, and room for those of features to come, see `kernel/core/regions.ts`. */
 export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
-export const MODULE_WORDS = 50 << 12
+export const MODULE_WORDS = 52 << 12
 /** On a cache line of its own, as each row is. */
 export const PROC_BASE = Math.ceil((MODULE_BASE + MODULE_WORDS) / 16) * 16
 /** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */

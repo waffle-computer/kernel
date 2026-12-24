@@ -65,6 +65,7 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
+  "lock::wake_page": "the same",
   "lock::wake_everybody": "the same",
   "edit::wake_disk": "the word on which the disk Worker sleeps",
 }

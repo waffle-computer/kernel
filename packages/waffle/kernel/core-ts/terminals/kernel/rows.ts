@@ -203,7 +203,7 @@ export enum Inotify {
   Wait = 11,
   WORDS = Wait + LIST_WORDS,
 }
-export const MAX_INOTIFY = 64
+export const MAX_INOTIFY = 256
 /** One watch on one file. These rows are in blocks too, and are named by their number plus one. */
 export enum FileWatch {
   /** Its `Inotify` plus one, or 0 when the row is free. */
