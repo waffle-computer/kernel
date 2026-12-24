@@ -22,7 +22,7 @@ const ABOVE: i64 = 1;
 const OTHERS: i64 = 2;
 /// An entry as Preview 1 has it: where to go on behind it, the number of the file, how long the name is and the type. Then the name.
 mod dirent {
-    pub const NEXT: u32 = 0;
+    pub const GO_ON: u32 = 0;
     pub const FILE: u32 = 8;
     pub const NAME_BYTES: u32 = 16;
     pub const TYPE: u32 = 20;
@@ -201,7 +201,7 @@ fn head_of_entry(to: &Bytes, inode: InodeId, next: i64, name_bytes: u32) {
         Some(kind) => kind,
     };
     let file = row.file().get() & !store::ON_DISK;
-    to.put_long(dirent::NEXT, next as u64);
+    to.put_long(dirent::GO_ON, next as u64);
     to.put_long(dirent::FILE, file as u64);
     to.put_word(dirent::NAME_BYTES, name_bytes);
     to.put_word(dirent::TYPE, kind as u32);

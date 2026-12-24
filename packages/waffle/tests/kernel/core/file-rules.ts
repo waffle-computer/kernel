@@ -4,7 +4,7 @@
  */
 import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { InodeField, PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"

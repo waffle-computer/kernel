@@ -49,8 +49,8 @@ import {
   Task,
   fiveCalls,
   type FiveCalls,
+  Locks,
 } from "./core.ts"
-import { Locks } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
 export const AT_CWD = -2

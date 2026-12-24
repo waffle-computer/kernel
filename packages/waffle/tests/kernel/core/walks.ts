@@ -8,7 +8,6 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { Head } from "../core.ts"
 import {
-  AT_CWD,
   broken,
   clock,
   copyOf,
@@ -372,7 +371,8 @@ function tryWalk(name: string, walk: Walk, spreads: number, bad: string[]): stri
     if (step > MOST_STEPS) throw new Error(`${name}: it never ends`)
   }
   const dice = new Dice(runs)
-  for (let i = 0; i < spreads; i++) tryAt(acts.map(() => dice.below(longest)).sort((a, b) => a - b))
+  for (let i = 0; i < spreads; i++)
+    tryAt(acts.map(() => dice.below(longest)).toSorted((a, b) => a - b))
   bad.push(...Array.from(stage.wrong, (line) => `${name}: ${line}`))
   return `${name}: ${runs} times, up to ${longest} steps, ${new Set(states).size} answers`
 }
