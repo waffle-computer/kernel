@@ -45,3 +45,6 @@ export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/ev
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
+export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
