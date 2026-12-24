@@ -274,7 +274,8 @@ class DiskLoop {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) break
       this.listenForChange()
-      await this.restAway(wake)
+      if (this.hasDoubts) await this.restInReach(wake)
+      else this.rest(wake, Infinity)
     }
     await this.takeFileBack()
     Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
@@ -282,12 +283,10 @@ class DiskLoop {
     if (w[Head.SYNC_ERRNO] !== NO_ERROR) await this.commit()
   }
   /**
-   * Sleep without the file. But Firefox finishes a clear of the site's data only when each Worker that has used the site's folder
-   * has answered it, with or without an open file. It asks a moment after the sign. So from a sign on, this Worker sleeps in a way
-   * that lets it answer, until the file is wanted back.
+   * Sleep without the file, but so that the browser reaches this Worker. Firefox finishes a clear of the site's data only when each
+   * Worker that has used the site's folder has answered it, with or without an open file, and asks a moment after the sign.
    */
-  private async restAway(wake: number): Promise<void> {
-    if (!this.hasDoubts) return this.rest(wake, Infinity)
+  private async restInReach(wake: number): Promise<void> {
     this.tellUnsaved()
     await this.wokenOrLate(wake)
   }
