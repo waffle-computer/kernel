@@ -162,8 +162,11 @@ export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
 export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
 export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
+export { Kind } from "./core-ts/terminals/kernel/kinds.ts"
 export { LockErrno, LockKind, LockMode, NO_END } from "./core-ts/terminals/kernel/locks.ts"
 export {
+  APP_BASE,
+  App,
   INOTIFY_BASE,
   Inotify,
   NETWORK_BASE,
@@ -173,6 +176,7 @@ export {
 export {
   Domain,
   NetErrno,
+  Option,
   Shut,
   SocketType,
   type Sockets,
