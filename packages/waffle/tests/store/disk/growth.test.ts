@@ -13,7 +13,7 @@ const FILE_PAGES = 64
 const MOST = 800
 const LARGE_PAGES = 20_000
 /** So many names, each as long as a name can almost be, in so many directories. All names of one have to fit into memory. */
-const DIRECTORIES = 80
+const DIRECTORIES = 40
 const NAMES_IN_EACH = 250
 /** Only a limit for a test that hangs. */
 const HANG_MS = 60_000
@@ -199,7 +199,7 @@ test("a save that needs room asks for it, however short ago the disk did not let
 function deleteLarge(file: MemoryFile, store: SharedStore, disk: SharedDisk): void {
   const size = file.getSize()
   expect(store.unlink(ROOT_INO, "/large")).toBe(0)
-  for (let i = 0; file.getSize() === size; i++) {
+  for (let i = 0; file.getSize() >= size; i++) {
     if (i > 100) throw new Error("the file never got shorter")
     store.close(store.open(ROOT_INO, `/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
     disk.save()

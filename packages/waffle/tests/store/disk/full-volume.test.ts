@@ -240,7 +240,8 @@ test("while a volume takes more, all pages in memory and a tree in which everyth
   const page = new Uint8Array(PAGE).fill(1)
   for (let i = 0; store.write(h, page, i * PAGE) === PAGE && !disk.isRefusing; i++) {
     expect(store.sync()).toBe(0)
-    if (!disk.isRefusing) expect(space.free).toBeGreaterThan(sizes.pages + index.tree.nodes)
+    if (!disk.isRefusing)
+      expect(space.free).toBeGreaterThan(sizes.pages + index.tree.nodes + mapBlocksFor(MIB))
     while (disk.step());
   }
   for (const name of names) expect(store.chmod(ROOT_INO, name, 0o600)).toBe(0)
