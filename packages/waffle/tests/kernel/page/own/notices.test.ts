@@ -1,5 +1,5 @@
 /** The page looks after all words of the kernel with one timer, however much changes. */
-import { afterEach, beforeEach, expect, jest, test } from "bun:test"
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test"
 import { Notices } from "../../../../kernel/page/own/notices.ts"
 
 const WORDS = 2
@@ -23,4 +23,22 @@ test("words that change at every look leave one timer, and none after the end", 
   }
   notices.stop()
   expect(jest.getTimerCount()).toBe(0)
+})
+test("a watch that ends in its own look waits for nothing any more", async () => {
+  const waits = spyOn(Atomics, "waitAsync")
+  const notices = new Notices(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)))
+  let looks = 0
+  try {
+    const leave = notices.watch(0, () => {
+      looks++
+      leave()
+    })
+    // The first look comes in a microtask.
+    await Promise.resolve()
+    expect(looks).toBe(1)
+    expect(waits).not.toHaveBeenCalled()
+  } finally {
+    waits.mockRestore()
+    notices.stop()
+  }
 })

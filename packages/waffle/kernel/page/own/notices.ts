@@ -51,6 +51,8 @@ export class Notices {
     if (!this.watches.has(watch)) return
     const seen = Atomics.load(this.words, watch.at)
     watch.look()
+    // It may have ended this watch. Nobody would wake the wait then, and it would keep the shared memory.
+    if (!this.watches.has(watch)) return
     const waiting = waitOnPage(this.words, watch.at, seen)
     if (waiting.async) void waiting.value.then(() => this.listen(watch))
     else queueMicrotask(() => this.listen(watch))
