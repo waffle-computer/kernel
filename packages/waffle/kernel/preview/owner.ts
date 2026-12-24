@@ -1,0 +1,85 @@
+/**
+ * Which program has a server's port. Nothing is written down for that: as `ss -p` does it on Linux, this looks who has a
+ * descriptor of the listener. So it is right after a fork, after the first owner has ended, and when a Worker was ended in
+ * the middle of something.
+ */
+import {
+  App,
+  APP_BASE,
+  Domain,
+  F,
+  Kind,
+  type Kernel,
+  P,
+  ProcState,
+  Socket,
+  type Sockets,
+} from "../core.ts"
+import { addedTo } from "../core-install.ts"
+import type { RuntimeNetworkListenerOwner } from "../page/types/network.ts"
+
+interface Holder {
+  readonly slot: number
+  readonly pid: number
+  readonly parent: number
+}
+const MANUAL: RuntimeNetworkListenerOwner = Object.freeze({ kind: "manual" })
+
+/**
+ * The owner of each listener that has a port, by the listener's number. It takes one look at all descriptors, however many
+ * listeners there are, and never the lock: a page may ask at any time. What changes during the look can be missing.
+ */
+export function ownersOf(kernel: Kernel): ReadonlyMap<number, RuntimeNetworkListenerOwner> {
+  const { sockets } = addedTo(kernel)
+  const wanted = new Set(sockets.listeners().map(({ number }) => number))
+  const holders = new Map<number, Holder[]>()
+  if (wanted.size === 0) return new Map()
+  for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
+    if (!isProcess(kernel, slot)) continue
+    const holder = {
+      slot,
+      pid: kernel.proc(slot, P.Pid),
+      parent: kernel.proc(slot, P.Parent),
+    }
+    const held = listenersIn(kernel, sockets, slot)
+    // Its row can have gone to another process meanwhile.
+    if (kernel.proc(slot, P.Pid) !== holder.pid) continue
+    for (const number of held) if (wanted.has(number)) addTo(holders, number, holder)
+  }
+  return new Map(Array.from(holders, ([number, all]) => [number, ownerAmong(kernel, all)]))
+}
+
+const isProcess = (kernel: Kernel, slot: number): boolean =>
+  (kernel.proc(slot, P.State) as ProcState) !== ProcState.Free && kernel.proc(slot, P.Home) === slot
+
+/** The numbers of the listeners behind the descriptors of a process. */
+function listenersIn(kernel: Kernel, sockets: Sockets, slot: number): ReadonlySet<number> {
+  const found = new Set<number>()
+  for (let fd = 0, end = kernel.fdHigh(slot); fd < end; fd++) {
+    const file = kernel.file(slot, fd)
+    if (file < 0 || kernel.fileWord(file, F.Kind) !== Kind.SOCKET) continue
+    const socket = sockets.socketOf(file)
+    // For one of the family Unix the word is the number of a file.
+    if (sockets.get(socket, Socket.Domain) !== Domain.UNIX)
+      found.add(sockets.get(socket, Socket.Inode))
+  }
+  return found
+}
+function addTo(holders: Map<number, Holder[]>, number: number, holder: Holder): void {
+  const others = holders.get(number)
+  if (others) others.push(holder)
+  else holders.set(number, [holder])
+}
+
+/** A server and the children that it has forked all hold the listener. The one that the others come from is its owner. */
+function ownerAmong(kernel: Kernel, holders: readonly Holder[]): RuntimeNetworkListenerOwner {
+  const slots = new Set(holders.map(({ slot }) => slot))
+  const { slot, pid } = holders.find(({ parent }) => !slots.has(parent)) ?? holders[0]!
+  if (kernel.proc(slot, P.IsPage) !== 0) return MANUAL
+  return Object.freeze({ kind: "process", pid, job: jobOf(kernel, slot) ?? pid })
+}
+/** The number of the command that it belongs to, which is that of the command's first process. */
+function jobOf(kernel: Kernel, slot: number): number | undefined {
+  const app = kernel.proc(slot, P.App) - 1
+  return app < 0 ? undefined : kernel.words[APP_BASE + app * App.WORDS + App.First]
+}
