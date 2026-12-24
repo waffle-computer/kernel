@@ -4,7 +4,7 @@
 //! They follow each other by the word `again`, from a word per Worker in the head. A Worker that ends in between leaves them
 //! there, and whoever buries it gives them back.
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, PageId, WorkerId};
+use crate::ids::{InodeId, Owner, PageId};
 use crate::layout::page_state;
 use crate::lock::{Locked, Outside};
 use crate::rows::Cut;
@@ -61,14 +61,14 @@ impl HeldPage {
     }
 }
 
-/// Where the pages of a Worker begin.
+/// Where the pages of a Worker begin. The page has none, because it writes little at once.
 #[inline(always)]
-fn first_of(worker: WorkerId) -> &'static Word<OrZero<PageId>> {
-    head().held().at(worker.index())
+fn first_of(worker: Owner) -> &'static Word<OrZero<PageId>> {
+    head().held().at(worker.as_worker().index())
 }
 /// Whether this Worker has any. No other one changes that.
 #[inline(always)]
-pub fn has_held(worker: WorkerId) -> bool {
+pub fn has_held(worker: Owner) -> bool {
     first_of(worker).get().is_some()
 }
 #[inline(always)]
@@ -77,7 +77,7 @@ pub fn first_held(locked: Locked) -> Option<HeldPage> {
 }
 /// The same without the lock. No other Worker changes this as long as this one lives.
 #[inline(always)]
-pub fn my_first(_: &mut Outside, worker: WorkerId) -> Option<HeldPage> {
+pub fn my_first(_: &mut Outside, worker: Owner) -> Option<HeldPage> {
     first_of(worker).get().map(HeldPage)
 }
 /// All of them have gone to a file or were given back.

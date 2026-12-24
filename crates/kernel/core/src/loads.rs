@@ -90,11 +90,7 @@ fn ask(
     }
     let row = me.slot.load();
     let state = row.state().load();
-    let is_same = row.inode().is(Some(reader.inode)) && row.first().is(first);
-    let has_failed = state == Some(LoadState::Done) && is_same && !row.errno().is(0);
-    if has_failed {
-        return Err(why(-row.errno().get()).into());
-    }
+    refused(row, Some(reader.inode), first)?;
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
@@ -107,6 +103,15 @@ fn ask(
     }
     hold(locked, me, file);
     Ok(wait_on(locked, me.slot, global::disk_wait()))
+}
+/// Whether an earlier try of this call has asked the same, and the disk could not bring it.
+#[inline(always)]
+pub fn refused(row: &Load, of: Option<InodeId>, first: u32) -> Result<(), Refusal> {
+    let is_same = row.inode().is(of) && row.first().is(first);
+    if is_same && row.state().load() == Some(LoadState::Done) && !row.errno().is(0) {
+        return Err(why(-row.errno().get()).into());
+    }
+    Ok(())
 }
 /// The row is this thread's own until its state says that it is asked.
 #[inline(always)]

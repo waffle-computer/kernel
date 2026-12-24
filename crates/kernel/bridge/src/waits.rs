@@ -8,7 +8,7 @@
 //! ```
 use crate::turns::{self, caller};
 use crate::{Here, disk, host, once_free};
-use abi::layout::{answer, step};
+use abi::layout::{Errno, answer, step};
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
 
@@ -251,6 +251,10 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
     };
     match reply.result() {
         Ok(_) => Next::new(state, AGAIN),
+        Err(StopOf::Refused(RefusalOf::NotHere)) => Next::new(state, answer::NOT_HERE),
+        Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
+        // Everything below waits, for the lock too.
+        Err(_) if ends_here(state) => Next::new(state, Failure::from(Errno::EINTR).number()),
         Err(StopOf::NotYet(seen)) => wait(state, until, until, seen, ends),
         Err(StopOf::LookAt(seen)) => wait(state, until, sooner(until), seen, ends),
         Err(StopOf::Limited(seen)) => wait(state | state::IS_LIMITED, until, until, seen, ends),
@@ -275,9 +279,12 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
             let state = (state | step::AGAIN | state::FILE) + state::ONE_LOAD;
             Next::new(state, disk::errno_of_bringing(asked))
         }
-        Err(StopOf::Refused(RefusalOf::NotHere)) => Next::new(state, answer::NOT_HERE),
-        Err(StopOf::Refused(RefusalOf::Errno(failure))) => Next::new(state, failure.number()),
     }
+}
+/// The page may not sleep, and a wait there ends the call without an answer. One that has done a part answers that instead, or the
+/// page would do the part again.
+fn ends_here(state: u32) -> bool {
+    state & step::LATER != 0 && !host::may_sleep()
 }
 /// A call asks the disk this often. More means that its pages push each other out of memory.
 const MOST_LOADS: u32 = 32;

@@ -5,7 +5,7 @@
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
-use crate::loads::{is_disk_gone, put_question};
+use crate::loads::{is_disk_gone, put_question, refused};
 use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
@@ -82,8 +82,10 @@ fn ask(me: Caller, asked: u32) -> Result<u64, Refusal> {
     if row.state().load() == Some(LoadState::Asked) {
         return Ok(LEFT_OVER);
     }
-    let count = area.need_count().get();
-    put_question(row, area.need_of().get(), first as u32, count);
+    let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
+    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
+    refused(row, of, first)?;
+    put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
         return Err(Errno::EIO.into());

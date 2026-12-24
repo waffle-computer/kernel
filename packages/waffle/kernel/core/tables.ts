@@ -8,23 +8,25 @@ import {
   PAGE as FILE_PAGE,
   PageField,
 } from "../core-ts/files/src/shared/layout.ts"
-import { AREA } from "./area.ts"
+import { AREA, ROOM } from "./area.ts"
 
 const WORD_BYTES = 4
 const PAGE = 65536
 const ALIGNED = 64
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
-/** Behind the tables, the areas of the Workers' modules. */
+/** Behind the tables, the areas of the modules and the page's room. */
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
 export const newTables = (at: KernelLayout): WebAssembly.Memory => {
-  const pages = Math.ceil((areasOf(at) + AREA.COUNT * AREA.BYTES) / PAGE)
+  const pages = Math.ceil((areasOf(at) + ROOM.FROM + ROOM.BYTES) / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
   begin(tables.buffer as unknown as SharedArrayBuffer)
   return tables
 }
-/** The bytes that belong to one Worker's module. */
+/** The bytes that belong to the module of one Worker or of the page. */
 export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array =>
   new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
+/** Where the page's room begins. */
+export const roomOf = (at: KernelLayout): number => areasOf(at) + ROOM.FROM
 
 /**
  * The pages that one Worker's module has taken for a long write. The bytes of the program go there while nobody has the lock, and

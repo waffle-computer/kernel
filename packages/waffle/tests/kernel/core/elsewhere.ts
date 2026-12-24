@@ -114,14 +114,14 @@ function tryWay(call: string, name: string, isGone: boolean, bad: string[]): str
   })
 }
 
-/** Every `of`-th of them. */
-export function elsewhere(share = 0, of = 1): PartResult {
+/** One of so many shares of the ways, because each of them takes a while. */
+export function elsewhere(share = 0, shares = 1): PartResult {
   const bad: string[] = []
-  const said = Object.keys(calls)
-    .flatMap((call) =>
-      Object.keys(ways).flatMap((way) => [false, true].map((isGone) => ({ call, way, isGone }))),
-    )
-    .filter((_, at) => at % of === share)
+  const all = Object.keys(calls).flatMap((call) =>
+    Object.keys(ways).flatMap((way) => [false, true].map((isGone) => ({ call, way, isGone }))),
+  )
+  const said = all
+    .filter((_, at) => at % shares === share)
     .map(({ call, way, isGone }) => tryWay(call, way, isGone, bad))
   return { text: said.join("\n"), bad }
 }

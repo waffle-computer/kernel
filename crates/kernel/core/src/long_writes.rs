@@ -25,7 +25,7 @@ use ground::held_pages::{
     HeldPage, Unused, Wanted, first_held, has_held, hold, hold_none, my_first,
 };
 use ground::host;
-use ground::ids::{InodeId, PageId, WorkerId};
+use ground::ids::{InodeId, Owner, PageId};
 use ground::lock::{Ending, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
@@ -542,7 +542,7 @@ pub extern "C" fn give_pages_back(caller: u32) -> Answer {
     give_back(&mut outside, me.worker).into()
 }
 #[inline(always)]
-fn give_back(outside: &mut Outside, worker: WorkerId) -> Result<(), Refusal> {
+fn give_back(outside: &mut Outside, worker: Owner) -> Result<(), Refusal> {
     if has_held(worker) {
         give_all_back(outside, worker).unpack()
     } else {
@@ -550,7 +550,7 @@ fn give_back(outside: &mut Outside, worker: WorkerId) -> Result<(), Refusal> {
     }
 }
 #[inline(never)]
-fn give_all_back(outside: &mut Outside, worker: WorkerId) -> Packed<Result<(), Refusal>> {
+fn give_all_back(outside: &mut Outside, worker: Owner) -> Packed<Result<(), Refusal>> {
     Packed::new(edit(outside, worker, |edit| {
         free_all(edit, first_held(*edit), Unused::NONE);
         Ok(())
