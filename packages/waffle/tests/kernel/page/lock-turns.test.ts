@@ -189,3 +189,33 @@ test("a page whose watcher has thrown asks for the lock again when it is taken t
   await leave()
   watches.stop()
 })
+test("a watcher that throws while the lock is free keeps nothing from the others, nor from itself later", async () => {
+  const { page, files, worker, theirs } = pageStore()
+  watchesFor(worker, theirs)
+  const errors: string[] = []
+  const report = spyOn(globalThis, "reportError").mockImplementation((error) => {
+    errors.push(String(error))
+  })
+  const watches = new PageWatches(page, files, watchesFor(page, files))
+  const heard: string[] = []
+  const hears = (who: string, throws: boolean) => ({
+    onBatch: ({ events }: WatchBatch): void => {
+      heard.push(...events.map(({ name }) => `${who} ${name}`))
+      if (throws) throw new Error("the watcher's own")
+    },
+  })
+  const leaves = [
+    await watches.watch("/", hears("first", true)),
+    await watches.watch("/", hears("second", false)),
+  ]
+  for (const name of ["one", "two", "three"]) {
+    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+    const both = [`first ${name}`, `second ${name}`]
+    while (!both.every((line) => heard.includes(line))) await Bun.sleep(1)
+  }
+  report.mockRestore()
+  expect(errors.length).toBeGreaterThanOrEqual(3)
+  expect(new Set(errors)).toEqual(new Set(["Error: the watcher's own"]))
+  for (const leave of leaves) await leave()
+  watches.stop()
+})
