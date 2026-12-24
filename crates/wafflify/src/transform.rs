@@ -948,13 +948,14 @@ fn reencoded(
     start: Option<Growth>,
 ) -> Result<emit::Patched, TransformError> {
     let mut output = emit::Patched::plain(remap.new_function_with_parsed_locals(body)?);
+    let mut growth = start;
     if let Some(growth) = start {
         output.grown = (growth.start_gate + growth.entry) as usize;
     }
     let mut reader = body.get_operators_reader()?;
     while !reader.eof() {
         let instruction = remap.parse_instruction(&mut reader)?;
-        if let Some(growth) = start {
+        if let Some(growth) = &mut growth {
             output.grown += growth.instruction(&instruction, &mut output.widest);
         }
         output.body.instruction(&instruction);

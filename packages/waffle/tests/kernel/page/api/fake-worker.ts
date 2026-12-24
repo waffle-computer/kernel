@@ -6,7 +6,7 @@ import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
-import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
@@ -31,6 +31,7 @@ import {
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
+import { startLater } from "./start-later.ts"
 
 const WORKER = 1
 const SIZES = { pages: 512, processes: 64 }
@@ -135,7 +136,7 @@ class FakeWorker {
       files.actFor(USER, USER)
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
-      if (!files.mayRun(stat.row)) return -Errno.ACCES
+      if (!files.mayRun(stat)) return -Errno.ACCES
       const missing = await this.whole(slot, path)
       if (missing < 0) return missing
       const head = this.headOf(path)
@@ -259,34 +260,34 @@ export function makeRuntime(
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
+  const files = new PageFiles(memory, at, lastCalls)
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
-  files.lock.mayPark = kernel.mutex.mayPark = false
+  kernel.mutex.mayPark = false
   const own = new Kernel(memory, at, WORKER)
   // The file of a program is open while it runs, and its end closes it.
   const ownFiles = new Files(memory, at, WORKER + 1)
   own.handles = ownFiles
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
-  const runtime = createRuntime(options, async (_options, _onError, supplier) => {
-    await beside?.(memory, at)
-    const pending = new Pending(kernel, files, supplier, (ino, source, bytes) =>
-      files.patient(() => files.fillContents(ino, source, bytes)),
-    )
-    worker.bring = (...file) => pending.bringContents(...file)
-    return {
-      kernel,
-      files,
-      image,
-      watches: () => addedTo(kernel).watches,
-      bring: worker.bring,
-      stop: () => {
-        worker.stop()
-        return Promise.resolve(true)
-      },
-    }
-  })
+  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
+    files.patient(() => files.fillContents(ino, source, bytes)),
+  )
+  const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
+  worker.bring = bring
+  const machine: Machine = {
+    kernel,
+    files,
+    image,
+    watches: () => addedTo(kernel).watches,
+    bring,
+    stop: () => {
+      worker.stop()
+      return Promise.resolve(true)
+    },
+  }
+  Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
   return { runtime, files, image, started: worker.started }
 }

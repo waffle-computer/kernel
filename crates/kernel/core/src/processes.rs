@@ -1,5 +1,6 @@
 //! `fork`: a row for the child, with what it has from its parent. Its memory and its instance are JavaScript's to copy.
 use crate::calls::{Caller, begin};
+use crate::limits;
 use crate::signals::rows_in_use;
 use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
@@ -26,7 +27,8 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     let (own, from) = (caller.thread, caller.process);
     let new = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
     // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.
-    if !own.kill().is(None) || is_at_limit(me.quiet()) {
+    let may_run = !is_at_limit(me.quiet()) && limits::allow_one_more(me.quiet(), from);
+    if !own.kill().is(None) || !may_run {
         return Err(Errno::EAGAIN);
     }
     let slot = begin_row(me, new);
@@ -36,6 +38,7 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     me.fill(new.field(Process::thread), kernel::MAIN_THREAD);
     me.fill_from(new.field(Process::worker), own.worker());
     fill_as_parent(me, new, from);
+    limits::hand_down(me, new, from);
     // The thread that called is the first one of the child, and libc names it so. But its locks still know it by the number
     // that it had, so no other thread of the child gets that.
     me.fill_from(new.field(Process::blocked), own.blocked());

@@ -32,6 +32,11 @@ impl Step {
     pub fn is_late(self) -> bool {
         self.0 & step::LATE != 0
     }
+    /// It takes a signal for a handler.
+    #[inline(always)]
+    pub fn handles(self) -> bool {
+        self.0 & step::HANDLES != 0
+    }
     /// Its bytes have to go out together.
     #[inline(always)]
     pub fn is_whole(self) -> bool {
@@ -66,8 +71,8 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
     if me.has_threads() && me.thread.uses().is(None) {
-        locked.set(me.thread.uses(), Some(file));
-        locked.add(file.row().refs(), 1);
+        locked.set_hot(me.thread.uses(), Some(file));
+        locked.add_hot(file.row().refs(), 1);
     }
 }
 
@@ -77,14 +82,16 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let kept = [me.thread.uses(), me.thread.uses_too()];
-    let is_free = kept.iter().all(|word| word.is(None));
-    if is_free && me.slot.lock_wait().waiter().is(None) {
+    let has_note = !me.slot.lock_wait().waiter().is(None);
+    if !has_note && kept.iter().all(|word| word.is(None)) {
         return Answer::DONE;
     }
-    lock::with(&mut outside, me.worker, |locked| {
-        locks::stop_waiting(locked, me.slot);
-        // This stays, whoever has to do the rest.
-        locked.savepoint();
+    lock::with_hot(&mut outside, me.worker, |locked| {
+        if has_note {
+            locks::stop_waiting(locked, me.slot);
+            // This stays, whoever has to do the rest.
+            locked.savepoint();
+        }
         if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);
         }

@@ -14,11 +14,11 @@
 mod children;
 mod descriptors;
 mod fifos;
-#[cfg(feature = "shared")]
 mod futexes;
 mod groups;
 mod host;
 mod kill;
+mod limits;
 mod locks;
 mod names;
 mod paths;

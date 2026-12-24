@@ -13,14 +13,13 @@ import {
   NONE,
   P,
   QUEUE_BASE,
-  ROOT_INO,
   Task,
   THREAD_OVER,
   W,
   WORKER_BASE,
   WorkerState,
 } from "../core.ts"
-import { newWorker, OTHER, WORKER, type World } from "../world.ts"
+import { keepProgram, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { as, type Cases, childOf, isOwn, mask, neverWaits, open, pipe, thread } from "./case.ts"
 import type { Program } from "./program.ts"
 
@@ -416,8 +415,7 @@ const EXEC: Cases = {
   "close the program that was read": {
     prepare: (p) => {
       const { slot } = p.task
-      if (p.world.calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0)
-        throw new Error("no program")
+      if (keepProgram(p.world, slot) !== 0) throw new Error("no program")
       p.kernel.setProc(slot, P.Program, p.kernel.proc(slot, P.Uses))
       p.kernel.setProc(slot, P.Uses, 0)
     },

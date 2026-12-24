@@ -1,0 +1,186 @@
+/** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
+import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
+import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
+import { FileState, Head, isSaved } from "../core.ts"
+import { waitOnPage } from "../events/page-waits.ts"
+import { errorOf, SavesLost } from "./disk-errors.ts"
+import { reasonOf } from "../worker/script-error.ts"
+import type { DiskTrouble, FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { type StartLimit, within } from "./start-limit.ts"
+import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
+
+/** WebKit loses some wake-ups. */
+const LOOK_MS = 50
+const NO_ERROR = 0
+
+export interface DiskHooks {
+  readonly source: WorkerSource
+  readonly tellStage: TellStage
+  readonly onError: (error: Error) => void
+  /** Ends the wait for the volume, and with it the Worker. */
+  readonly signal: AbortSignal | undefined
+  /** For its first word. The volume may be taken for much longer. */
+  readonly startLimit?: StartLimit
+  /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
+  readonly whenGone: (over: AbortSignal) => Promise<void>
+  /** A test plays the browser. */
+  readonly stuck?: StuckVolume
+}
+export const DISK_ENDED = "the disk Worker has ended"
+/** Says that this page can't tell whether the Worker lives. */
+export const OTHER_LOCKS = Symbol("other locks")
+
+export class OwnDisk {
+  /** What the Worker has said about its end. */
+  trouble: DiskTrouble | undefined
+  /** When the device has last finished something. */
+  private movedAt = -Infinity
+  /** It has given its file and its lock back, and won't take them again. */
+  private hasLetGo = false
+  private ending: Promise<void> | undefined
+  private readonly here = Promise.withResolvers<void>()
+  private readonly opened = Promise.withResolvers<void>()
+
+  private constructor(
+    readonly worker: Worker,
+    private readonly hooks: DiskHooks,
+    private readonly stuck: StuckVolume,
+  ) {
+    worker.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
+    worker.onerror = (event) =>
+      this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
+  }
+  /** Settled when the volume is mounted. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
+  static async start(setup: OwnDiskSetup, hooks: DiskHooks): Promise<OwnDisk> {
+    const { signal } = hooks
+    signal?.throwIfAborted()
+    const disk = new OwnDisk(
+      createModuleWorker(hooks.source),
+      hooks,
+      hooks.stuck ?? stuckVolume(setup),
+    )
+    const over = new AbortController()
+    const stop = (): void => disk.opened.reject(signal?.reason)
+    signal?.addEventListener("abort", stop, { once: true })
+    try {
+      disk.worker.postMessage(setup)
+      const speaking = Promise.race([disk.here.promise, disk.opened.promise])
+      await within(speaking, "the disk Worker", hooks.startLimit)
+      disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
+      void disk.watch(over.signal)
+      await disk.opened.promise
+      return disk
+    } catch (error) {
+      await disk.end()
+      throw error
+    } finally {
+      signal?.removeEventListener("abort", stop)
+      over.abort()
+    }
+  }
+  /** The browser may end it while it waits for the volume or mounts it. */
+  private async watch(over: AbortSignal): Promise<void> {
+    try {
+      await this.hooks.whenGone(over)
+      this.opened.reject(new Error(DISK_ENDED))
+    } catch (error) {
+      this.opened.reject(error)
+    }
+  }
+  private hear(data: FromDisk): void {
+    if ("here" in data) this.here.resolve()
+    else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
+    else if ("moved" in data) this.movedAt = performance.now()
+    else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
+    else if ("trouble" in data) this.fail(data.trouble)
+    else this.open(data.lostSince)
+  }
+  private open(lostSince: number | undefined): void {
+    if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
+    this.opened.resolve()
+  }
+  /** Its Web Lock is free only when it is gone, and that is what everybody is told by. */
+  private fail(trouble: DiskTrouble): void {
+    this.trouble = trouble
+    this.opened.reject(errorOf(trouble))
+    void this.end()
+  }
+  /** Ends the Worker at once. Resolves when others can have the volume, and never rejects. */
+  end(): Promise<void> {
+    return (this.ending ??= this.leave())
+  }
+  private async leave(): Promise<void> {
+    this.worker.terminate()
+    if (!this.hasLetGo) await this.stuck.free()
+  }
+
+  /**
+   * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
+   * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
+   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and what the disk refused before
+   * is not saved.
+   */
+  async close(w: Int32Array, limitMs: number): Promise<boolean> {
+    const isKept = await this.saveLast(w, limitMs)
+    this.hasLetGo = isAway(w)
+    return isKept
+  }
+  private async saveLast(w: Int32Array, limitMs: number): Promise<boolean> {
+    const wasClosed = hadLastSave(w)
+    // The file closes also when the disk has refused its last save.
+    const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
+    await this.whileIn(w, isComingBack, limitMs)
+    if (wasClosed && !isOpen(w)) return wasSaved
+    letGo(w)
+    await this.whileIn(w, isOpen, limitMs)
+    const isSavedNow = isAllSaved(w)
+    if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
+    // A file that never finishes closing may be gone, with all that was saved.
+    return isSavedNow && (await answerOr(this.stuck.isThere(), false))
+  }
+  private async whileIn(
+    w: Int32Array,
+    isSo: (w: Int32Array) => boolean,
+    limitMs: number,
+  ): Promise<void> {
+    const started = performance.now()
+    while (isSo(w) && !this.trouble) {
+      const left = Math.max(started, this.movedAt) + limitMs - performance.now()
+      if (left <= 0) return
+      await fileChange(w, Math.min(left, LOOK_MS))
+    }
+  }
+}
+/** The disk Worker has done its last save, and nothing was refused or came later. */
+export const isAllSaved = (w: Int32Array): boolean => hadLastSave(w) && isSaved(w)
+const isOpen = (w: Int32Array): boolean =>
+  fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
+/** The disk Worker says that it closes the file only once its last save is done. */
+const hadLastSave = (w: Int32Array): boolean =>
+  fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
+
+async function fileChange(w: Int32Array, limitMs: number): Promise<void> {
+  const waiting = waitOnPage(w, Head.FILE_STATE, fileState(w), limitMs)
+  if (!waiting.async) return
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const timer = setTimeout(resolve, limitMs)
+  void waiting.value.then(() => resolve())
+  await promise
+  clearTimeout(timer)
+}
+
+const REASONS: Partial<Readonly<Record<FileState, OwnerLossReason>>> = {
+  [FileState.CHANGED]: OwnerLossReason.Superseded,
+  [FileState.CLEARED]: OwnerLossReason.StorageLost,
+}
+const LOSSES: Readonly<Record<OwnerLossReason, string>> = {
+  [OwnerLossReason.Superseded]: "Another owner has taken the workspace, or written to it",
+  [OwnerLossReason.StorageLost]: "The site's data was cleared, and the workspace with it",
+  [OwnerLossReason.Fault]: "The storage of the workspace has failed",
+}
+/** Why the volume is gone, now that its Worker is. */
+export function lossOf(w: Int32Array, trouble: DiskTrouble | undefined): OwnerLoss {
+  const reason = REASONS[fileState(w)] ?? OwnerLossReason.Fault
+  return { reason, message: trouble?.message ?? LOSSES[reason] }
+}

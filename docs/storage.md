@@ -236,94 +236,48 @@ fail with `ENOSPC` before `f_bavail` is 0, and the counts are smaller after that
 
 ## When storage is full
 
-A write is saved by a later commit: `sync()`, `O_SYNC` or the background commit that follows a
-change. The browser can refuse that commit, usually because the site's quota is used up. The kernel
-then keeps the writes in memory and tries again:
+Changes are saved 40 ms after the last one, and at the latest 5 seconds after the first. `sync()`,
+`fsync` and writes to a file opened with `O_SYNC` don't wait for that. The browser can refuse to save
+them, because the site's quota is used up or because the device itself is full. Nothing that programs
+wrote is lost then. It stays in memory, and the runtime tries again:
 
-- Reads keep returning the new data.
-- Every `sync()` and `fsync` tries another commit, and fails with the cause, `ENOSPC` for a full
-  quota, until one succeeds. No sync succeeds before the data is on disk.
-- A call that adds data fails with the same cause: a write, a create, or a truncate that makes the
-  file longer. Deleting, shortening, renaming, `chmod` and setting times still work, and the data of
-  a file deleted before it was saved is not written anymore.
-- The kernel retries in the background, at first after a second and then less often, up to every 30
-  seconds, so the data is also saved when space is freed elsewhere.
-- `unmount()` fails and leaves the volume mounted. The last close of a detached volume and
-  `dispose()` try once more, and then report what they could not save. The data is then gone, as it
-  is when the tab closes first.
+- Reads return the new data.
+- Every `sync()` and `fsync` tries once more. Until one succeeds they fail with the cause, `ENOSPC` when
+  there is no room. WebKit doesn't say that a device is full, and there the cause is `EIO`.
+- A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
+  file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
+  memory have room for one more name.
+- Those tables can fill up when programs go on changing names for a long time, after some thousand
+  changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
+  until the disk takes a save.
+- After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
+  was. When that takes long and does not help, the pause before the next one is nine times as long as the
+  try.
+- When programs change nothing, the runtime tries again after a second, then less and less often, up to
+  every 30 seconds. So the data is also saved when room comes from elsewhere.
+- What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
+  takes a save.
+- `dispose()` tries once more and then reports what it could not save. That is gone, as it is when the
+  tab closes first.
 
-Each 4 KiB block of data gets its place in an extent file when it is written, and the browser counts
-how long those files are. Deleting a file that was never saved gives its places to the next data, so
-that needs no more room. The next commit itself needs less room only if those places were the last
-ones in an extent file; places with waiting data after them still count. Deleting the files written
-last therefore helps at once.
+A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
+fails, keep the page open, and tell the person that their last changes are only in this tab until there
+is room. When the quota is used up, they can delete files of the site. When the device is full, that is
+not enough, and they have to make room on the device. When a later `sync()` returns, everything is saved.
 
-Deleting a saved file frees its space only after a commit without it, about a second after the last
-commit. While other writes wait to be saved, that commit has to fit those too. Each OPFS volume
-therefore holds back 16 MiB of the site's quota, in a file named `reserve` next to its extents. A
-commit that finds no room may use it in two cases:
+A volume keeps a few MiB of its file back, so that a deletion can be saved when the quota has nothing
+left. A browser gives a file its place on the device only when something is written there. So on a full
+device these MiB may not be there, and then a deletion is saved only after there is room again. The
+blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
+bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait
+than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 
-- The volume then holds no more than before: what was deleted or cut short since the last commit is
-  at least as much as what was written.
-- After freeing everything that was deleted, also in earlier sessions, the volume and the site have
-  room for a whole reserve again.
+A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
+try again. Every later write and sync on the volume fails until it is mounted again.
 
-On a full site, delete at least as much saved data as is waiting for a sync. Allow some extra space
-for the volume's own records. The next sync can then save both changes if the waiting data and
-those records fit in the reserve and the free space together. If more is waiting, delete some of
-that data too, or free space elsewhere on the site. The records take under half a megabyte on a
-small volume and up to 6 MiB on a full 2 GiB volume with many small gaps.
-
-The volume collects the deleted blocks and refills the reserve. Small commits can share a
-collection while there is still room for the next delete. If the page closes between a large
-commit and its collection, the next session checks for room before the first write. Opening the
-volume itself does not wait for this collection.
-
-The price is that new writes reach the limit up to 16 MiB earlier. Once the site has no more room,
-a commit that adds data has to leave 16 MiB in the reserve and in free blocks inside the extent
-files together. `chmod`, setting times and renames only rewrite records and may use the reserve like
-a delete, unless those records grow.
-
-A snapshot of a file larger than 256 bytes keeps the whole file data tree and the blocks waiting
-to be saved when it opened. Even a delete of another file in that tree cannot free its blocks until
-the snapshot closes. On the first shortage after reopening a volume, Waffle checks the extent file
-lengths. Blocks a snapshot held only in memory never count as free space on disk.
-
-The reserve is an empty file with a length: it counts against the quota but holds no data. WebKit
-counts it twice, so there it takes 32 MiB. A volume takes it with the first commit that needs new
-room, or about a second after another one, and keeps it between sessions. On a site with less room
-it takes what fits, and asks for the rest after later commits, from a second to 30 seconds apart. If
-the file cannot be opened, the volume saves without a reserve and asks again in the same way. A
-delete that empties no whole extent file makes room inside the volume but gives none back to the
-site, so after many small ones the reserve can stay smaller.
-
-In a runtime's filesystem worker, a background commit runs after 40 ms of idle time, at most 5
-seconds after the first unsaved change, or once buffered writes and visible staged publications
-reach 4 MiB of unfrozen pending blocks. Visible publications overlap a running commit until
-unfrozen pending blocks reach 8 MiB, unless a pending operation receipt needs that barrier to
-settle first. Past 8 MiB, new writes wait for the running barrier before proceeding. Under
-sustained writes, pending data plateaus near two epochs of about 16 MiB, plus open stages and
-pinned snapshots. Discarded stages reclaim their unreachable unfrozen data and metadata pages in
-memory without starting a commit. Aborting a stage always drops its live handle even if deleting
-the on-disk stage record fails, leaving mount recovery to sweep that record on reopen. Complete-file
-diskfs publications strictly under 256 KiB commit directly in one savepoint without opening stage
-records, while files of 256 KiB or more stream through a stage outside the mutation queue so disk
-spills do not block concurrent operations. Direct
-`workspaces.open()` sessions run without a background scheduler, so their uncommitted writes stay
-in memory until `sync()` or `close()`.
-
-A failure while the commit itself is being made final is different: a flush that fails, a storage
-Worker that stopped, or storage the browser took away. The kernel cannot tell then what reached the
-disk, so it does not try again. Reads return the last saved data, and every later write and sync on
-the volume fails until it is mounted again.
-
-Each volume has its own 2 GiB limit, including filesystem records. Waffle keeps up to 1 MiB
-within that limit for deletes, overwrites and changes to file attributes. This space comes out of
-the volume's block budget and takes no extra site quota.
-
-If a write still fails with `ENOSPC` after a collection, repeating it skips the scan of the
-volume's trees. Waffle checks again for a smaller write, when deletes or shorter files free
-space, when a snapshot releases blocks, or after a delay based on the cost of the last scan.
+In Firefox before 163, a site can't open its files for writing any more once its page was left while the
+whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
+still there, and Firefox 163 opens them again.
 
 ## Park a hidden page
 
@@ -401,8 +355,9 @@ saying the page was hidden while the filesystem was opening.
 Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
 `ECANCELED`, and the workspace keeps what the park committed. Writes the kernel applied in memory
 while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
-The same holds when disposal begins during a reattach: the runtime stays parked, and
-`onOwnershipLost` does not fire, whatever the reattach finds.
+When disposal begins during a reattach, it waits until the storage is back, which takes a moment, and
+saves what was written since. If another owner has written to the workspace meanwhile, the storage
+does not come back, and the runtime ends as a parked one does.
 
 ## Workspace presence
 
@@ -571,7 +526,10 @@ checkpoint are lost. Reload the page and create a new runtime, which formats a f
 
 A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
 storage each time the window gets the focus, as it does when the user comes back from the browser's
-settings, its site information or the developer tools.
+settings, its site information or the developer tools. It also keeps an empty IndexedDB database open,
+because browsers close its connection within milliseconds of a clear. A page without `indexedDB` has no
+such early sign. While idle, it notices the clear only with its next save or when its window is used
+again, and Firefox does not finish the clear before that.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
 while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
@@ -597,7 +555,9 @@ attempt to delete. If the site has another root by then, it deletes nothing and 
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already
-in progress. Close the site's tabs before clearing data.
+in progress. Close the site's tabs before clearing data. A page that loses its files this way can't
+close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
+and lets the next page have the volume.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

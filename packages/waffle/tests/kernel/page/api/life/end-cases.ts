@@ -1,0 +1,276 @@
+/** The end of a runtime in a real browser when something is in its way: a hidden page, a disk in trouble, a start that isn't over. */
+import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import type { Runtime } from "../../../../../runtime.ts"
+import { VfsErrorCode } from "../../../../../vfs/shared/error-code.ts"
+import { DASH, ENV, type PageCase, sleep } from "../case.ts"
+import { codeOf, sh } from "./in-page.ts"
+import {
+  encoder,
+  Eyes,
+  fullDisk,
+  hangingDisk,
+  inVolume,
+  isVolumeFree,
+  leftBy,
+  MARK,
+  SETTLE_MS,
+  TICKS,
+  until,
+  whenDiskHangs,
+  withRuntime,
+} from "./tools.ts"
+
+const OLD = "/work/old"
+const IMPATIENT_MS = 300
+const withOldFile = (name: string): Promise<unknown> =>
+  withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
+const printed = (name: string, script: string): Promise<string> =>
+  withRuntime(inVolume(name), (runtime) => sh(runtime, script))
+/** Its page is hidden, and has given its volume away before anybody has read a file. */
+async function parked(name: string): Promise<Runtime> {
+  const eyes = new Eyes()
+  const runtime = createRuntime(inVolume(name), undefined, eyes)
+  await runtime.filesystem.ready()
+  eyes.see(Sight.Hidden)
+  if (!(await until(() => isVolumeFree(name)))) throw new Error("the page has kept its volume")
+  return runtime
+}
+const UNREAD = "/work/a/b"
+/** Such a page that has begun to watch a folder. It can't: nobody has read the folder, and the disk is away. */
+async function parkedWatcher(name: string): Promise<Runtime> {
+  await printed(name, `mkdir -p ${UNREAD}; echo old >${UNREAD}/c`)
+  const runtime = await parked(name)
+  runtime.filesystem.watch(UNREAD, {})
+  await sleep(100)
+  return runtime
+}
+const HOOKS: readonly ((runtime: Runtime) => Promise<unknown>)[] = [
+  ({ filesystem }) => filesystem.writeFile("/work/new", encoder.encode("from a hook")),
+  ({ filesystem }) => filesystem.readText(OLD),
+  ({ filesystem }) => filesystem.remove(OLD),
+]
+/** Whatever a page may have been through when its runtime ends. */
+const SIGHTS: readonly (readonly Sight[])[] = [
+  [],
+  [Sight.Hidden],
+  [Sight.Hidden, Sight.Visible],
+  [Sight.Left],
+  [Sight.Left, Sight.Restored],
+  [Sight.Left, Sight.Restored, Sight.Hidden],
+]
+interface Moment {
+  readonly sights: readonly Sight[]
+  readonly pauseMs: number
+  /** The page is left as soon as the end has begun. */
+  readonly isLeft: boolean
+}
+const MOMENTS: readonly Moment[] = SIGHTS.flatMap((sights) =>
+  [0, 20].flatMap((pauseMs) => [false, true].map((isLeft) => ({ sights, pauseMs, isLeft }))),
+)
+
+export const endCases: readonly PageCase[] = [
+  {
+    name: "a hook that needs a file of a volume that the page has given away is told so, and the runtime ends",
+    right: ["ECANCELED", "ECANCELED", "ECANCELED", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      await withOldFile("end-hooks")
+      const left = await leftBy(async () => {
+        for (const hook of HOOKS) {
+          const runtime = await parked("end-hooks")
+          runtime.onDispose(async () => void (await hook(runtime)))
+          said.push(await codeOf(runtime.dispose()))
+        }
+      })
+      return said.concat(left)
+    },
+  },
+  {
+    name: "a call that waits for such a volume is answered when the runtime ends",
+    right: ["ECANCELED", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      await withOldFile("end-open-call")
+      let reading: Promise<unknown> = Promise.resolve()
+      const left = await leftBy(async () => {
+        const runtime = await parked("end-open-call")
+        reading = codeOf(runtime.filesystem.readText(OLD))
+        await sleep(100)
+        await runtime.dispose()
+      })
+      return [await Promise.race([reading, sleep(SETTLE_MS).then(() => "nothing")]), left]
+    },
+  },
+  {
+    name: "nor does a watch that waits for such a volume hold up a hook or a call behind it",
+    right: ["ECANCELED", "ECANCELED", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      let reading: Promise<unknown> = Promise.resolve()
+      let ofHook: unknown
+      const left = await leftBy(async () => {
+        const behind = await parkedWatcher("end-watch-call")
+        reading = codeOf(behind.filesystem.readText(`${UNREAD}/c`))
+        await behind.dispose()
+        const hooked = await parkedWatcher("end-watch-hook")
+        hooked.onDispose(async () => void (await hooked.filesystem.readText(`${UNREAD}/c`)))
+        ofHook = await codeOf(hooked.dispose())
+      })
+      return [await Promise.race([reading, sleep(SETTLE_MS).then(() => "nothing")]), ofHook, left]
+    },
+  },
+  {
+    name: "a disk that hangs keeps no hook that needs it from its end",
+    right: [["ECANCELED", "OWNER_LOST"], {}],
+    async got(place) {
+      await place.runtime.dispose()
+      await withOldFile("end-stuck")
+      let codes: unknown
+      const left = await leftBy(async () => {
+        const hangs = whenDiskHangs()
+        const options = {
+          filesystem: { shutdownTimeoutMs: IMPATIENT_MS },
+          workers: { disk: hangingDisk },
+        }
+        const runtime = createRuntime(inVolume("end-stuck", options))
+        await runtime.filesystem.writeFile("/work/new", encoder.encode(MARK))
+        sh(runtime, "sync").catch(() => {})
+        await hangs
+        runtime.onDispose(async () => void (await runtime.filesystem.readText(OLD)))
+        codes = await runtime
+          .dispose()
+          .catch(({ errors }: AggregateError) =>
+            Promise.all(errors.map((error) => codeOf(Promise.reject(error)))),
+          )
+      })
+      return [codes, left]
+    },
+  },
+  {
+    name: "what a full disk has refused is told at the end, also when the page was hidden by then",
+    right: ["OWNER_LOST", "saved\ngone\n", "OWNER_LOST", "saved\ngone\n"],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      for (const isHidden of [false, true]) {
+        const name = `end-full-${isHidden}`
+        const eyes = new Eyes()
+        const runtime = createRuntime(
+          inVolume(name, { workers: { disk: fullDisk } }),
+          undefined,
+          eyes,
+        )
+        await sh(runtime, "echo saved >/work/first; sync")
+        await runtime.filesystem.writeFile("/work/new", encoder.encode(MARK))
+        if (isHidden) eyes.see(Sight.Hidden)
+        if (isHidden) await until(() => isVolumeFree(name))
+        said.push(await codeOf(runtime.dispose()))
+        said.push(await printed(name, "cat /work/first; test -e /work/new || echo gone"))
+      }
+      return said
+    },
+  },
+  {
+    name: "a start that ends at any moment leaves nothing, and the next one can have its volume",
+    right: [[], {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const failures: unknown[] = []
+      const left = await leftBy(async () => {
+        for (let ms = 0; ms < 60; ms += 3) {
+          const runtime = createRuntime(ms % 2 === 0 ? {} : inVolume("end-early"))
+          const starting = codeOf(runtime.filesystem.ready())
+          await sleep(ms)
+          const failure = await codeOf(runtime.dispose())
+          if (failure !== undefined) failures.push(`${ms} ms: ${failure}`)
+          // The runtime before this one has ended, whatever it was doing.
+          if ((await starting) === VfsErrorCode.WorkspaceBusy) failures.push(`${ms} ms: busy`)
+        }
+      })
+      return [failures, left]
+    },
+  },
+  {
+    name: "a program that was asked for just before the end does not run beside the hooks",
+    right: [0, 0, 0],
+    async got(place) {
+      await place.runtime.dispose()
+      const more: number[] = []
+      const script = `while echo >>${TICKS}; do sleep 0.01; done`
+      const start = async (pause: () => Promise<unknown>): Promise<void> => {
+        const runtime = createRuntime()
+        const written = async (): Promise<number> =>
+          (await runtime.filesystem.readText(TICKS))?.length ?? 0
+        await sh(runtime, "true")
+        runtime.run(DASH, ["-c", script], { env: ENV }).catch(() => {})
+        await pause()
+        runtime.onDispose(async () => {
+          await sleep(100)
+          const before = await written()
+          await sleep(200)
+          more.push((await written()) - before)
+        })
+        await runtime.dispose()
+      }
+      await start(() => Promise.resolve())
+      await start(() => sleep(0))
+      await start(() => sleep(2))
+      return more
+    },
+  },
+  {
+    name: "what a page writes as soon as somebody looks at it again is saved, also when it ends at once",
+    right: "1 2 3 4\n",
+    async got(place) {
+      await place.runtime.dispose()
+      for (let round = 1; round <= 4; round++) {
+        const eyes = new Eyes()
+        const runtime = createRuntime(inVolume("end-back"), undefined, eyes)
+        await sh(runtime, "cat /work/* >/dev/null 2>&1")
+        eyes.see(Sight.Hidden)
+        await until(() => isVolumeFree("end-back"))
+        eyes.see(Sight.Visible)
+        await runtime.filesystem.writeFile(`/work/${round}`, encoder.encode("new"))
+        await runtime.dispose()
+      }
+      return printed("end-back", "cd /work; echo *")
+    },
+  },
+  {
+    name: "a hook that takes longer than the disk may takes no time from it",
+    right: [undefined, "saved\n"],
+    async got(place) {
+      await place.runtime.dispose()
+      const options = { filesystem: { shutdownTimeoutMs: IMPATIENT_MS } }
+      const runtime = createRuntime(inVolume("end-slow-hook", options))
+      await sh(runtime, "echo saved >/work/file")
+      runtime.onDispose(() => sleep(2 * IMPATIENT_MS))
+      const said = await codeOf(runtime.dispose())
+      return [said, await printed("end-slow-hook", "cat /work/file")]
+    },
+  },
+  {
+    name: "whenever a page is hidden, left or seen again before its end, what it wrote before that is saved",
+    right: [[], MOMENTS.map((_, at) => at).join(" ")],
+    async got(place) {
+      await place.runtime.dispose()
+      const failures: unknown[] = []
+      for (const [at, { sights, pauseMs, isLeft }] of MOMENTS.entries()) {
+        const eyes = new Eyes()
+        const runtime = createRuntime(inVolume("end-moments"), undefined, eyes)
+        await sh(runtime, `echo ${at} >>/work/log`)
+        for (const sight of sights) {
+          eyes.see(sight)
+          await sleep(pauseMs)
+        }
+        const ending = codeOf(runtime.dispose())
+        if (isLeft) eyes.see(Sight.Left)
+        const failure = await ending
+        if (failure !== undefined) failures.push(`${at}: ${failure}`)
+      }
+      return [failures, (await printed("end-moments", "echo $(cat /work/log)")).trim()]
+    },
+  },
+]

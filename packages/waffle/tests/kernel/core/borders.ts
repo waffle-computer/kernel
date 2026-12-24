@@ -547,6 +547,9 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const child = childOf(h, h.task)
     const second = thread(h, child, true)
+    const CPU = 7
+    kernel.setProc(second, P.Cpu, CPU)
+    kernel.setProc(second, P.Active, 1)
     kernel.setProc(child.slot, P.NextThread, 0)
     let threw = false
     try {
@@ -555,9 +558,13 @@ const cases: Readonly<Record<string, Case>> = {
       threw = true
     }
     f.isTrue("its end throws, and nobody looks for it for ever", threw)
+    // What the core in Rust had changed is taken back before the next change of this Worker, which is this one.
     kernel.setProc(child.slot, P.NextThread, second + 1)
+    f.equal("whether the thread still runs", kernel.proc(second, P.Active), 1)
+    f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
     kernel.end(second, THREAD_OVER)
+    f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
     f.isWhole(h)
   },
