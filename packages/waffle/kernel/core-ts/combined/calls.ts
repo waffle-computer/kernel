@@ -19,6 +19,7 @@ import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
 import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
+import { ringAlarm } from "./kernel/alarms.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
@@ -198,10 +199,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
-    const now = performance.now()
-    if (now < p.alarm) return
-    p.alarm = p.alarmEvery > 0 ? now + p.alarmEvery : Infinity
-    this.kernel.kill(p.pid, Signal.ALRM)
+    if (performance.now() >= p.alarm) p.alarm = ringAlarm(this.kernel, p.slot)
   }
   inherited(p: Task): readonly number[] {
     return p.inherited

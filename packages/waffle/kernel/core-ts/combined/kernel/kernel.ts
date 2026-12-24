@@ -8,6 +8,7 @@ import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
+import { passAlarmOn } from "./alarms.ts"
 import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
@@ -1851,6 +1852,7 @@ export class Kernel {
     const { words } = this
     const row = rowOf(slot)
     const home = words[row + P.Home]!
+    passAlarmOn(this, slot)
     this.set(rowOf(home) + P.CpuPast, words[rowOf(home) + P.CpuPast]! + words[row + P.Cpu]!)
     let before = home
     for (let next = this.nextThread(home); next !== slot; next = this.nextThread(next)) {
@@ -1902,6 +1904,7 @@ export class Kernel {
   private leaveFirst(row: number, status: number): void {
     this.set(row + P.FirstLeft, 1)
     this.set(row + P.Worker, NONE)
+    passAlarmOn(this, (row - PROC_BASE) / P.WORDS)
     if (status !== THREAD_OVER) return
     this.set(row + P.Thread, 0)
     this.set(row + P.Blocked, ALL_SIGNALS)
