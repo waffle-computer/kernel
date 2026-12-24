@@ -12,6 +12,13 @@ const TURN_BYTES = 256 * 1024
 /** The least that a piece counts, because whoever gets it takes some time too. */
 const LEAST_BYTES = 8 * 1024
 
+/** What this needs of the kernel. */
+export interface Tables extends Pick<
+  Terminals,
+  "askEnd" | "askSize" | "isLeft" | "look" | "serveNotes" | "type"
+> {
+  readonly kernel: { readonly words: Int32Array }
+}
 /** What this needs of `Notices`: the page looks after all words of the kernel in one place. */
 export interface Watching {
   watch(at: number, look: () => void): () => void
@@ -88,7 +95,7 @@ export class Screens {
   private leave: (() => void) | undefined
 
   constructor(
-    readonly terminals: Terminals,
+    readonly terminals: Tables,
     private readonly notices: Watching,
   ) {
     this.words = terminals.kernel.words
