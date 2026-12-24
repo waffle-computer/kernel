@@ -10,6 +10,12 @@ export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
 export { holding } from "./core-ts/combined/holding.ts"
 export {
+  alarmOf,
+  type AlarmSetting,
+  readAlarm,
+  setAlarm,
+} from "./core-ts/combined/kernel/alarms.ts"
+export {
   Start,
   appCount,
   endApp,
@@ -48,11 +54,13 @@ export {
   HOME,
   I,
   Job,
+  LANES,
   LEAVING,
   MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
+  NO_BIRTH,
   NONE,
   P,
   PAGE_OWNER,
