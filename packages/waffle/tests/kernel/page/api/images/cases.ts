@@ -56,7 +56,8 @@ export const imagesCases: readonly PageCase[] = [
       back: "one\n0",
       again: ["one", "one\n0", true],
     },
-    async got() {
+    async got(place) {
+      await place.runtime.dispose()
       const options = inVolume(`images-${crypto.randomUUID()}`)
       const before = await inOwn(options, async (own) => {
         const { filesystem } = own.runtime
@@ -95,7 +96,8 @@ export const imagesCases: readonly PageCase[] = [
   {
     name: "a volume that a runtime has or that opens is not erased, and the name of none can be wrong",
     right: [Errno.EBUSY, "none", Errno.EINVAL, Errno.EINVAL, "kept"],
-    async got() {
+    async got(place) {
+      await place.runtime.dispose()
       const name = `images-${crypto.randomUUID()}`
       const busy = await inOwn(inVolume(name), async ({ runtime }) => {
         await runtime.filesystem.writeFile("/work/file", "kept")
