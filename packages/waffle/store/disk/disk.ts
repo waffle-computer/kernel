@@ -135,6 +135,7 @@ export class SharedDisk {
     Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
     this.mustStartOver = volume.hasGap
+    if (volume.hasGap) this.savedGroup = volume.highest
     this.leftovers = volume.leftovers
     this.names = new NameCache(
       this.w,
@@ -340,7 +341,8 @@ export class SharedDisk {
     const needsRoom = this.hasToSave(isSync)
     if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    const copies = this.takeChanges()
+    // Programs may have changed something since `startOver` looked. Behind a gap that has to wait for the next save.
+    const copies = this.mustStartOver ? [] : this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     while (this.held.count > HELD_MOST && this.flushAgain());
@@ -351,13 +353,16 @@ export class SharedDisk {
     return this.volume.held
   }
   private get canHaveRoom(): boolean {
-    return this.w[Head.FULL] === Errno.NOSPC && this.isProven && this.held.count > 0
+    return this.w[Head.FULL] === Errno.NOSPC && this.isProven && this.isWaitingForRoom
+  }
+  /** Some blocks are free only after a few more flushes: those of the last commits, or of the tree before this one. */
+  private get isWaitingForRoom(): boolean {
+    return this.held.count > 0 || this.outdated !== undefined
   }
   /** As `makeSure`, but nothing is refused as long as something only waits to be free. It flushes no more often than it has to. */
   private findRoom(): number {
     let errno = this.makeSure()
-    while (errno !== 0 && (this.held.count > 0 || this.outdated) && this.flushAgain())
-      errno = this.makeSure()
+    while (errno !== 0 && this.isWaitingForRoom && this.flushAgain()) errno = this.makeSure()
     return errno
   }
   /** Flush until every block that is held back can be used again. */
@@ -448,7 +453,10 @@ export class SharedDisk {
   }
   /** The root record carries the mark of this opening of the file. */
   private isOurs: boolean
-  /** The last group that a flush has returned for. */
+  /**
+   * The last group that a flush has returned for. After a gap that is one of the missing ones, until the log goes on behind all
+   * of them: with a lower number in the root record, the next mount would see no gap and go on in the old log.
+   */
   private savedGroup = 0
 
   /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
@@ -479,7 +487,7 @@ export class SharedDisk {
     // A disk that has failed for good says that, and not that it is full.
     if (w[Head.FAILED] !== 0) return
     // As long as something only waits to be free, whoever wants to write has to ask, and gets it flushed.
-    const canAsk = errno === Errno.NOSPC && this.held.count > 0
+    const canAsk = errno === Errno.NOSPC && this.isWaitingForRoom
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - (canAsk ? 1 : 0)
     Atomics.store(w, Head.FULL, errno)
   }
@@ -564,7 +572,7 @@ export class SharedDisk {
     }
     this.flushes++
     if (this.isOurs) Atomics.store(this.w, Head.MARKED, Flag.UP)
-    this.savedGroup = this.log.group
+    this.savedGroup = Math.max(this.savedGroup, this.log.group)
     this.root.flushed()
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
@@ -862,6 +870,8 @@ export class SharedDisk {
     this.baseBefore = this.base
     this.mapBlocks = mapBlocks
     this.outdated = { blocks: (this.outdated?.blocks ?? []).concat(dead), place }
+    // Whoever was refused before may ask again.
+    if (this.isRefusing) this.refuse(this.w[Head.FULL]!)
     this.root.change(
       (words) => {
         words.set(
