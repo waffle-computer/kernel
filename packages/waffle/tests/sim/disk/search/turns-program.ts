@@ -271,8 +271,8 @@ class Turns {
     // What this tab wrote can have been on the disk for long, so that others have opened the volume with it.
     const hasMissed = ({ seen }: Tab): boolean =>
       PATHS.some((path) => seen.get(path) !== saved.get(path))
-    const others = this.tabs.filter((one) => one !== undefined && one !== tab)
-    if (tab.unsaved.size > 0) for (const one of others.filter(hasMissed)) one.isOvertaken = true
+    if (tab.unsaved.size > 0)
+      for (const one of this.tabs) if (one && one !== tab && hasMissed(one)) one.isOvertaken = true
     this.saved = saved
     tab.seen = saved
     tab.unsaved.clear()
