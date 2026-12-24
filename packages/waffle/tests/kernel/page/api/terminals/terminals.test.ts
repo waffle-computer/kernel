@@ -206,11 +206,10 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
 test("a key that comes at any step of the opening is in the kernel at once", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
     const { terminals } = addedTo(worker)
-    // The first one also loads the code for terminals.
+    // This one stays open. The page watches already then, and doesn't look again because of the next one.
     const first = runtime.openTerminal()
     type(first, "x")
     await new Looking(first).until("x")
-    first.close()
     const late: number[] = []
     const echo = new Uint8Array(1)
     for (let steps = 0; steps < OPENING_STEPS; steps++) {
@@ -221,7 +220,7 @@ test("a key that comes at any step of the opening is in the kernel at once", asy
       // The page's timer doesn't come in between, because these are all microtasks.
       for (let step = 0; step < OPENING_STEPS; step++) await Promise.resolve()
       // Nobody reads on the page, so its echo is still there.
-      if (terminals.look(0, echo) === 0) late.push(steps)
+      if (terminals.look(1, echo) === 0) late.push(steps)
       terminal.close()
     }
     expect(late).toEqual([])
