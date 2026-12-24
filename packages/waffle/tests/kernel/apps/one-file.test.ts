@@ -526,6 +526,21 @@ test.each(KILLED)(
   HANG_MS,
 )
 
+test(
+  "at any step a link leads to a program of the system that nobody has started before",
+  async () => {
+    const ends = new Set<number>()
+    const dir = "/work/first"
+    for (let step = 0; !ends.has(NONE); step++) {
+      const { host, other, run, isClean } = await world()
+      await put(host.files, dir)
+      ends.add(await run(dir, "l", () => moves("to-system", "l")(other, dir), step))
+      isClean()
+    }
+    expect(ends).toEqual(new Set([SYSTEM, LOOKED_AT, NONE]))
+  },
+  HANG_MS,
+)
 /** A folder in which `one` is a copy of the system's program. Its first start was killed before anybody had compiled that. */
 async function withKilledCopy(dir: string): Promise<World> {
   const { promise: isAsked, resolve } = Promise.withResolvers<void>()

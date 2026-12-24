@@ -15,8 +15,7 @@ export class Starting {
   request: ExecRequest
   /** Not for a program that is known without a look into its file. */
   file: ProgramFile | undefined
-  /** What the file is, once that is certain. */
-  program: Program | undefined
+  private found: Program | undefined
   /** Which of the names it is at. */
   private at = 0
   /** How many scripts were on the way from there. */
@@ -43,10 +42,14 @@ export class Starting {
   opens(file: ProgramFile): void {
     this.file = file
   }
-  /** It is certain what to start. Always answers 0. */
+  /** It is certain what is in the file. Always answers 0. */
   finds(program: Program): number {
-    this.program = program
+    this.found = program
     return 0
+  }
+  /** What to start, once that is certain. While it is compiled it can turn out to be a copy of another one. */
+  get program(): Program | undefined {
+    return this.found?.toRun
   }
   /** Goes on with the interpreter that a script names in `head`. Answers 0, or why it can't. */
   interpret(head: Uint8Array): number {
