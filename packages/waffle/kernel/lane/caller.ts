@@ -2,7 +2,15 @@
 import type { StringBlock } from "../abi/calls.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { E2BIG, EFAULT, EINVAL, ENOSYS, type Guest, MOST_PIECES, writeNs } from "../abi/wire.ts"
+import {
+  E2BIG,
+  EFAULT,
+  EINVAL,
+  ENOSYS,
+  type GuestMemory,
+  MOST_PIECES,
+  writeNs,
+} from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
 import { Flag, L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
@@ -69,7 +77,7 @@ export class Caller implements LaneCalls {
 
   constructor(
     { control, window, bell }: LaneBuffers,
-    private readonly guest: Guest,
+    private readonly guest: GuestMemory,
     options: CallerOptions = {},
   ) {
     this.words = new Int32Array(control)
@@ -166,9 +174,6 @@ export class Caller implements LaneCalls {
     this.top = (at + bytes + 7) & ~7
     return at
   }
-  copyIn(ptr: number, bytes: number, at: number): void {
-    this.window.set(this.guest.bytes.subarray(ptr, ptr + bytes), at)
-  }
   private put(i: number, value: number | bigint): void {
     if (typeof value === "bigint")
       this.wide[(L.Args + i * WORDS_PER_ARGUMENT) / WORDS_PER_ARGUMENT] = value
@@ -181,7 +186,7 @@ export class Caller implements LaneCalls {
     if (!this.guest.holds(ptr, bytes)) return -EFAULT
     const at = this.room(bytes)
     if (at === 0) return -E2BIG
-    this.copyIn(ptr, bytes, at)
+    this.guest.copyTo(this.window, at, ptr, bytes)
     if (writes) this.results.push({ ptr, at, bytes })
     return at
   }
@@ -273,7 +278,7 @@ export class Caller implements LaneCalls {
   }
   private start(index: number, ptr: number, length: number): number {
     this.begin()
-    const at = moveRequest(this.guest, this.view, this, ptr, length)
+    const at = moveRequest(this.guest, this, ptr, length)
     if (at < 0) return at
     this.put(0, at)
     this.put(1, length)
@@ -296,14 +301,15 @@ export class Caller implements LaneCalls {
   private buffers(iovs: number, count: number): Uint32Array | number {
     const { guest } = this
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    if (!guest.holds(iovs, count * IOVEC_BYTES)) return EFAULT
-    const list = new Uint32Array(guest.bytes.slice(iovs, iovs + count * IOVEC_BYTES).buffer)
+    const copy = guest.take(iovs, count * IOVEC_BYTES)
+    if (!copy) return EFAULT
+    const list = new Uint32Array(copy.buffer)
     for (let i = 0; i < list.length; i += 2) if (!guest.holds(list[i]!, list[i + 1]!)) return EFAULT
     return list
   }
   /** Copies `length` bytes between the window and a list of buffers, from byte `skip` of the list on. */
   private spread(list: Uint32Array, skip: number, length: number, at: number, into: boolean): void {
-    const { bytes } = this.guest
+    const { guest } = this
     for (let i = 0; length > 0; i += 2) {
       const size = list[i + 1]!
       if (skip >= size) {
@@ -312,8 +318,8 @@ export class Caller implements LaneCalls {
       }
       const ptr = list[i]! + skip
       const part = Math.min(size - skip, length)
-      if (into) bytes.set(this.window.subarray(at, at + part), ptr)
-      else this.window.set(bytes.subarray(ptr, ptr + part), at)
+      if (into) guest.bytes.set(this.window.subarray(at, at + part), ptr)
+      else guest.copyTo(this.window, at, ptr, part)
       at += part
       length -= part
       skip = 0
@@ -367,6 +373,7 @@ export class Caller implements LaneCalls {
   ): number {
     const list = this.buffers(iovs, count)
     if (typeof list === "number") return list
+    if (!this.guest.holds(out, 4)) return EFAULT
     const total = roomOf(list)
     let done = 0
     do {
@@ -393,17 +400,18 @@ function roomOf(list: Uint32Array): number {
   return sum
 }
 function sizes(
-  guest: Guest,
+  guest: GuestMemory,
   { count, bytes }: StringBlock,
   countAt: number,
   sizeAt: number,
 ): number {
+  if (!guest.holds(countAt >>> 0, 4) || !guest.holds(sizeAt >>> 0, 4)) return EFAULT
   guest.view.setUint32(countAt >>> 0, count, true)
   guest.view.setUint32(sizeAt >>> 0, bytes.length, true)
   return 0
 }
 function strings(
-  guest: Guest,
+  guest: GuestMemory,
   { count, bytes }: StringBlock,
   pointers: number,
   at: number,
@@ -416,7 +424,7 @@ function strings(
   }
   return 0
 }
-function random(guest: Guest, ptr: number, length: number): number {
+function random(guest: GuestMemory, ptr: number, length: number): number {
   if (!guest.holds(ptr, length)) return EFAULT
   for (let at = 0; at < length; at += RANDOM_CHUNK)
     guest.bytes.set(fillRandom(new Uint8Array(Math.min(RANDOM_CHUNK, length - at))), ptr + at)

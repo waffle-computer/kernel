@@ -88,7 +88,6 @@ const RAW: readonly Raw[] = [
     scene: "place-of-count",
     about: "refuses a count that has no place",
     out: ["the count across the end: refused 1"],
-    missing: "it waits first, and then the program ends",
   },
 ]
 const CLOCKS: readonly Raw[] = [
@@ -104,7 +103,6 @@ const CLOCKS: readonly Raw[] = [
     scene: "clock-places",
     about: "write only where there is memory",
     out: ["into new memory: 0, told 1", "across the end: 21, behind it: 21"],
-    missing: "the program ends",
   },
   {
     scene: "clock-kinds",

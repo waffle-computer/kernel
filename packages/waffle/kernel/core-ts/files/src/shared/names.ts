@@ -3,7 +3,7 @@ import { freePage, freeSlot, type Locked } from "./changes.ts"
 import { HandleLost } from "./disk-file.ts"
 import { eachPlace, type Index, Item } from "./index.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, fileAt, isStaying, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O,
+  DentryField as D, DentryFlag, DIRECT_PAGES, fileAt, isStaying, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, ModeFlag, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O,
   PAGE, PAGE_WORDS, PageField as P,
 } from "./layout.ts"
 import { bucketOf, hashOf } from "./name-hash.ts"
@@ -12,6 +12,8 @@ import { SavedName, takeInode, TYPE_SHIFT } from "./records.ts"
 
 /** Try this often when programs take the room that was just made. */
 const ROOM_TRIES = 3
+/** A directory with programs stays only up to this share of the rows. The others need room, too. */
+const PROGRAMS_SHARE = 1 / 4
 const NAME_BYTES = (1 << TYPE_SHIFT) - 1
 const slotsFor = (words: number): number => Math.ceil(words / OVERFLOW_WORDS)
 
@@ -329,12 +331,21 @@ export class NameCache {
     const e = this.at.dentry + d * D.WORDS
     const child = w[e + D.CHILD]!
     const r = this.inode(child)
-    if (w[e + D.DIRTY] !== 0 || child === keep) return false
+    if (w[e + D.DIRTY] !== 0 || child === keep || this.isForStarts(e)) return false
     if (this.typeAt(r) === FileType.DIR) return this.isIdle(child) && (w[r + I.COUNT] === 0 || w[r + I.ABSENT] !== 0)
     // With a name in another directory the row stays, and must be found again when this name comes back. All its names can
     // be in this one, too, so nobody may have it in use either way.
     if (w[r + I.NAMED]! > 1 && !this.shared.has(fileAt(w, this.at, child))) return false
     return this.isIdle(child) && this.isSaved(r)
+  }
+  /**
+   * Programs of the system image have their contents in memory, so they can start also when the disk is gone for good. They
+   * need their names for that, and nobody could bring those back.
+   */
+  private isForStarts(e: number): boolean {
+    const { w } = this
+    const isProgram = (w[this.inode(w[e + D.CHILD]!) + I.MODE]! & ModeFlag.OF_IMAGE) !== 0
+    return isProgram && w[this.inode(w[e + D.PARENT]!) + I.COUNT]! <= this.at.inodes * PROGRAMS_SHARE
   }
   private isIdle(row: number): boolean {
     const { w } = this
