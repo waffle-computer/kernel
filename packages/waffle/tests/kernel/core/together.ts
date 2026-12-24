@@ -247,9 +247,11 @@ export class Side {
     return runner
   }
   private sleep({ kernel }: World, { slot }: Task): Promise<void> {
-    if (kernel.proc(slot, P.Wake) !== kernel.parkedAt)
-      this.wrong.push(`${slot} waits for a word that has moved`)
+    const hasMoved = kernel.proc(slot, P.Wake) !== kernel.parkedAt
     this.woken.delete(slot)
+    // Whoever gives up a lock and waits for another one in the same change can wake itself. That wait is over at once.
+    if (hasMoved && this.runners.get(slot)!.doing === "flock") this.woken.add(slot)
+    else if (hasMoved) this.wrong.push(`${slot} waits for a word that has moved`)
     this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
   }
