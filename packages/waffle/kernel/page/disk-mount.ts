@@ -2,7 +2,7 @@
 import { Damaged, VolumeError } from "../../store/disk/damage.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
-import { Files, type KernelLayout, newStat, ROOT_INO, StoreErrno } from "../core.ts"
+import { type KernelLayout, newStat, ROOT_INO, SharedStore, StoreErrno } from "../core.ts"
 import type { ToldFile } from "./disk-progress.ts"
 import { STORE_OWNER } from "./disk-sleep.ts"
 
@@ -38,7 +38,7 @@ export async function mountVolume(
   }
 }
 function lookAtNames(memory: SharedArrayBuffer, at: KernelLayout, disk: SharedDisk): void {
-  const files = new Files(memory, at, STORE_OWNER)
+  const files = new SharedStore(memory, at, STORE_OWNER)
   files.loader = disk.loader
   const found = newStat()
   const lost = NEEDED.find((path) => files.stat(ROOT_INO, path, true, found) === -StoreErrno.IO)
