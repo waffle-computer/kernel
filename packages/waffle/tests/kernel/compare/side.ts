@@ -17,6 +17,7 @@ import {
   type Answering,
   answering,
   broken,
+  clearFreeFiles,
   clearFreeHandles,
   clearOldLinks,
   clock,
@@ -50,8 +51,8 @@ const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.Wor
 
 /**
  * The tables without what the versions need not have in common: how often somebody was woken, the time of day, where a thread has waited
- * for a word that doesn't any more, what free handles say, and how many changes the call was. TypeScript frees a file in a change of its
- * own, after the one that takes its last name.
+ * for a word that doesn't any more, what free files and handles say, and how many changes the call was. TypeScript frees a file in a
+ * change of its own, after the one that takes its last name.
  */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
@@ -69,6 +70,7 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  clearFreeFiles(tables)
   clearFreeHandles(tables)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0

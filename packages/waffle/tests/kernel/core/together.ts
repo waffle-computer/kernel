@@ -53,6 +53,7 @@ import {
   AT_CWD,
   broken,
   clearBehindEnds,
+  clearFreeFiles,
   clearFreeHandles,
   clearOldLinks,
   clock,
@@ -541,6 +542,7 @@ export class Side {
     joinWaiting(tables)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
+    clearFreeFiles(tables)
     clearFreeHandles(tables)
     clearOldLinks(tables)
     // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.

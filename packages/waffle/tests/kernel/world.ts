@@ -455,6 +455,20 @@ export function clearOldLinks({ at, store }: Tables): void {
   for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
 }
 /**
+ * Free rows of open files say what they were when they were in use, and only Rust takes one for a call that cuts a long file by its
+ * name. The hint says where to look for a free one, so all that counts is which one that finds.
+ */
+export function clearFreeFiles({ kernel: words }: Tables): void {
+  const isFree = (file: number): boolean =>
+    words[FILE_BASE + file * F.WORDS + F.Kind] === FileKind.Free
+  const free = upTo(MAX_FILES).filter(isFree)
+  for (const file of free)
+    for (const field of [F.Refs, F.Flags, F.Target, F.Aux, F.Mark])
+      words[FILE_BASE + file * F.WORDS + field] = 0
+  const hint = words[G.FileHint]!
+  words[G.FileHint] = free.find((file) => file >= hint) ?? free[0] ?? 0
+}
+/**
  * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
  * the list was empty that is the next one after all that were ever used, and it is the last of the list from then on.
  */
