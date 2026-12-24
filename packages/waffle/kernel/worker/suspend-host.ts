@@ -437,6 +437,16 @@ export class SuspendHost extends Host {
     this.load(program, source)
     return this.waitFor(p, program)
   }
+  protected override compilesLater({ length }: Uint8Array): boolean {
+    return length > AT_ONCE_BYTES
+  }
+  /** What `p` has become runs here. Undefined while that is still compiled. */
+  private launchNext(p: Task, program: Program): Image | undefined {
+    if (program.module) return this.launch(p)
+    this.resumed()
+    void this.launchLater(p, program, this.image.bytesOf(program.id))
+    return undefined
+  }
   protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
     this.resumed()
     void this.startLater(p, program, file)
@@ -448,6 +458,10 @@ export class SuspendHost extends Host {
       bytes = file.readAll(p.slot)
     }
     this.kernel.closeProgram(p.slot)
+    await this.launchLater(p, program, bytes)
+  }
+  /** Start `p` once `program` is compiled from these bytes, or can't be. An errno says why they are not there. */
+  private async launchLater(p: Task, program: Program, bytes: Uint8Array | number): Promise<void> {
     const isMissing = (): boolean => !program.toRun.module && !program.failure
     while (typeof bytes !== "number" && isMissing() && !this.calls.gone(p)) {
       this.load(program, bytes)
@@ -600,7 +614,7 @@ export class SuspendHost extends Host {
     const { p, lender } = this.vacate(image)
     if (lender) this.resumed()
     // What it became runs first, on a stack of its own, and its parent goes on when that waits or ends.
-    const next = p.next && this.launch(p)
+    const next = p.next && this.launchNext(p, p.next)
     if (next) this.enter(next)
     else this.suspended()
     if (!lender || !this.computing.has(p) || !this.mayBeThrough(p))

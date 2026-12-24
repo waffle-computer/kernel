@@ -319,10 +319,10 @@ export abstract class Host implements Lifecycle {
   }
   /** Compile without waiting for it. */
   protected load(program: Program, bytes: Uint8Array): void {
-    const source = bytes.slice()
     void this.workOn(
       program,
-      (signal) => this.identify(program, source, signal),
+      // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
+      async (signal) => this.identify(program, bytes.slice(), signal),
       ({ is, compiled }) => {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
@@ -955,10 +955,8 @@ export abstract class Host implements Lifecycle {
   /** Starts the first of `names` that can. Only a search along `PATH` has several. */
   exec(p: Task, asked: ExecRequest, names: readonly string[] = [asked.executable]): number {
     const start = this.startOf(p, asked, names)
-    const waits = this.found(p, start)
-    if (waits === BLOCK) return BLOCK
-    const result = waits || this.whyNot(start.program!) || this.become(p, start, start.program!)
-    this.endStart(p)
+    const result = this.found(p, start) || this.startFound(p, start, start.program!)
+    if (result !== BLOCK) this.endStart(p)
     return result
   }
   /** The start that this call has begun, or a new one. A signal handler may have left the call before. */
@@ -971,26 +969,26 @@ export abstract class Host implements Lifecycle {
     p.starting?.close()
     p.starting = undefined
   }
-  /** `prepared` for the first name whose file can start, or why there is none. */
+  /** 0 when it is certain which program is at the first name that can start. `BLOCK` until then, or why there is none. */
   private found(p: Task, start: Starting): number {
-    for (;;) {
-      const errno = this.prepared(p, start)
-      if (errno === 0 || errno === BLOCK) return errno
-      const why = start.goOn(errno)
-      if (why !== 0) return why
-    }
-  }
-  /** 0 when a program can start. */
-  private whyNot(program: Program): number {
-    return program.module ? 0 : -this.failureOf(program)
-  }
-  /** 0 when it is certain which program starts, and that is compiled or can't be. `BLOCK` until then, or why there is none. */
-  private prepared(p: Task, start: Starting): number {
     while (!start.program) {
       const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
-      if (errno !== 0) return errno
+      if (errno === BLOCK) return BLOCK
+      const why = errno === 0 ? 0 : start.goOn(errno)
+      if (why !== 0) return why
     }
-    const { program, file } = start
+    return 0
+  }
+  private startFound(p: Task, start: Starting, program: Program): number {
+    if (this.leavesEarly(p, program)) return this.become(p, start, program)
+    const waits = this.prepared(p, start, program)
+    if (waits !== 0) return waits
+    const next = start.program!
+    if (!next.module) return -this.failureOf(next)
+    return this.startsApart(p, next) ? this.startApart(p, start, next) : this.become(p, start, next)
+  }
+  /** 0 when `program` is compiled or can't be. `BLOCK` until then, or why its file can't be read. */
+  private prepared(p: Task, { file }: Starting, program: Program): number {
     if (program.module || program.failure) return 0
     const asker = this.calls.caller ?? p
     // Its bytes are with the compiler already.
@@ -1043,9 +1041,7 @@ export abstract class Host implements Lifecycle {
   private startsApart(p: Task, program: Program): boolean {
     return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program)
   }
-  private become(p: Task, start: Starting, program: Program): number {
-    const { request, name } = start
-    if (this.startsApart(p, program)) return this.startApart(p, start, program)
+  private become(p: Task, { request, name }: Starting, program: Program): number {
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
@@ -1061,6 +1057,21 @@ export abstract class Host implements Lifecycle {
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
+  }
+  /**
+   * Whether `p` leaves the instance that its parent has lent it before its next program is compiled. The parent goes on in
+   * there at once then. It would need a second instance otherwise, and a memory for it. Only for programs of the image, which
+   * can be compiled. For any other file `exec` may still have to answer that it can't.
+   */
+  private leavesEarly(p: Task, program: Program): boolean {
+    const isInImage = program.id !== NONE && program.id < this.image.entries.length
+    if (program.module || program.failure || !isInImage || this.hasLane(program)) return false
+    if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
+    return this.compilesLater(this.image.bytesOf(program.id))
+  }
+  /** Whether a process can be there without an instance while its program is compiled, and whether that takes long. */
+  protected compilesLater(_bytes: Uint8Array): boolean {
+    return false
   }
   /** Its links are not followed. Whoever asks for the name does that. */
   private absolute(p: Task, path: string): string {
@@ -1156,6 +1167,8 @@ export abstract class Host implements Lifecycle {
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
   private mayQueue(p: Task, program: Program, kind: Job): boolean {
     if (this.spread === Spread.NONE || !this.isCrowded(p)) return false
+    // Only a Worker that has compiled a program takes it from the queue, and perhaps none ever does.
+    if (!program.module) return false
     // Of a process that was just forked nobody knows yet whether it is in the background.
     if (kind === Job.Exec && this.comesFirst(p)) return false
     return this.kernel.isWorthLeaving(program.id, kind)
@@ -1382,12 +1395,20 @@ export abstract class Host implements Lifecycle {
   protected startCompiled(p: Task, program: Program): Image | undefined {
     const { same } = program
     if (same) p.next = same
-    if (!(same ?? program).module) this.failureOf(program)
-    if (!this.calls.gone(p)) return this.launch(p)
+    const next = same ?? program
+    if (!next.module) this.failureOf(program)
+    if (!this.calls.gone(p)) return this.leaves(p, next) ? undefined : this.launch(p)
     p.next = undefined
     this.conclude(p, LEAVE)
     this.finish(p)
     return undefined
+  }
+  /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
+  private leaves(p: Task, program: Program): boolean {
+    if (!program.module || program.id === NONE || !this.goesAway(p)) return false
+    if (!this.send(p, program)) return false
+    this.forgetTask(p)
+    return true
   }
 
   /**
@@ -1470,7 +1491,8 @@ export abstract class Host implements Lifecycle {
   protected abstract started(child: Task): void
   /** Bring and compile the program that `request` means. `BLOCK` while that is under way. `exec` finds out again why there is none. */
   private loaded(p: Task, request: SpawnRequest, names: readonly string[]): number {
-    const waits = this.found(p, this.startOf(p, request, names))
+    const start = this.startOf(p, request, names)
+    const waits = this.found(p, start) || this.prepared(p, start, start.program!)
     if (waits !== BLOCK) this.endStart(p)
     return waits
   }
