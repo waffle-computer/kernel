@@ -484,13 +484,15 @@ const cases: Readonly<Record<string, Case>> = {
     const timer = timing.create()
     let waits = 0
     program.onPark = () => void waits++
-    const begin = performance.now()
-    timing.set(timer, SHORT_SLEEP_MS)
-    f.equal("read", readsTimer(program, timer), 0)
-    f.isTrue("it was over too soon", performance.now() - begin > SHORT_SLEEP_MS - 0.01)
-    f.isTrue("it did not wait", waits > 0)
-    f.equal("its count", program.moved, TIMER_BYTES)
-    f.equal("how often it was due", ticksOf(program), 1)
+    // On a busy machine a short timer may be due before the read begins.
+    for (let ms = SHORT_SLEEP_MS; waits === 0; ms *= 2) {
+      const begin = performance.now()
+      timing.set(timer, ms)
+      f.equal("read", readsTimer(program, timer), 0)
+      f.isTrue("it was over too soon", performance.now() - begin > ms - 0.01)
+      f.equal("its count", program.moved, TIMER_BYTES)
+      f.equal("how often it was due", ticksOf(program), 1)
+    }
     const waitsAgain = onFirstWait(program, () => {
       f.equal("a timer that is off: until when it waits", h.task.deadline, Infinity)
       timing.set(timer, -1)

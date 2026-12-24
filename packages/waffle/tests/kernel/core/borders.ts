@@ -22,11 +22,23 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, clock, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import {
+  answering,
+  clock,
+  copyOf,
+  differences,
+  idle,
+  newWorker,
+  OTHER,
+  stopClock,
+  tablesOf,
+  WORKER,
+} from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
+import { link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
@@ -708,6 +720,72 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isWhole(h)
   },
+  // `unlink("file/")` removed the file, and `rename("link/", …)` moved the link.
+  "only a directory has a name with a slash at its end"(f) {
+    const h = new Hand(false)
+    const { NOENT, NOTDIR, ISDIR, EXIST, PERM } = Errno
+    symlink(h, "/open/d", "/open/way")
+    const tables = copyOf(tablesOf(h.world))
+    for (const [what, got, want] of [
+      ["unlink of a file", unlink(h, "/open/a/"), NOTDIR],
+      ["unlink of a link", unlink(h, "/open/way/"), NOTDIR],
+      ["unlink of a directory", unlink(h, "/open/d//"), ISDIR],
+      ["unlink of nothing", unlink(h, "/open/none/"), NOENT],
+      ["rmdir of a file", rmdir(h, "/open/a/"), NOTDIR],
+      ["rmdir of a link", rmdir(h, "/open/way/"), NOTDIR],
+      ["rename of a file", rename(h, "/open/a/", "/open/c"), NOTDIR],
+      ["rename of a file to such a name", rename(h, "/open/a", "/open/c/"), NOTDIR],
+      ["rename of a file onto such a name", rename(h, "/open/a", "/open/b/"), NOTDIR],
+      ["rename of a link", rename(h, "/open/way/", "/open/c"), NOTDIR],
+      ["rename of nothing", rename(h, "/open/none/", "/open/c"), NOENT],
+      ["symlink", symlink(h, "a", "/open/c/"), NOENT],
+      ["symlink where a file is", symlink(h, "a", "/open/a/"), EXIST],
+      ["link of a file", link(h, "/open/a/", "/open/c"), NOTDIR],
+      ["link of a file to such a name", link(h, "/open/a", "/open/c/"), NOENT],
+      ["link of what a link leads to", link(h, "/open/way/", "/open/c"), PERM],
+      ["mkdir where a file is", mkdir(h, "/open/a/"), EXIST],
+    ] as const)
+      f.equal(what, got, want)
+    const changes = differences(tables, tablesOf(h.world), true)
+    f.equal("what is different afterwards", changes.join(), "")
+    for (const [what, got] of [
+      ["mkdir", mkdir(h, "/open/more/")],
+      ["rename", rename(h, "/open/more/", "/open/less//")],
+      ["rmdir", rmdir(h, "/open/less/")],
+    ] as const)
+      f.equal(what, got, 0)
+    f.isWhole(h)
+  },
+  "a file that somebody neither owns nor may write gets no other name"(f) {
+    const h = new Hand(false)
+    const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
+    h.open("/open/set-user", { flags: Open.CREAT, write: true })
+    h.chmod("/open/set-user", 0o4777)
+    h.open("/open/set-group", { flags: Open.CREAT, write: true })
+    h.chmod("/open/set-group", 0o2676)
+    symlink(h, "a", "/open/way")
+    const { ACCES, PERM } = Errno
+    for (const [user, path, want] of [
+      [STRANGER, "/etc/passwd", PERM],
+      [STRANGER, "/open/a", 0],
+      [STRANGER, "/open/set-user", PERM],
+      [STRANGER, "/open/set-group", PERM],
+      [STRANGER, "/open/way", PERM],
+      [STRANGER, "/dev/null", PERM],
+      [OWNER, "/home/u/ro", 0],
+      [ROOT, "/etc/shadow", 0],
+      [ROOT, "/open/set-user", 0],
+    ] as const)
+      f.equal(
+        `${path} for user ${user}`,
+        link(h.as(user), path, `/open/${user}${path.length}`),
+        want,
+      )
+    h.as(STRANGER)
+    f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
+    f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
+    f.isWhole(h)
+  },
   // A reader sees all of a write or nothing. With a change for each piece it would see a part.
   "a list of pieces goes into a file as one change"(f) {
     const h = new Hand(true)
@@ -847,6 +925,8 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "a list of pieces goes into a file as one change",
   "an open that empties a file tells the time, also of one that was empty",
   "a new file has all bits of its mode that the mask leaves",
+  "only a directory has a name with a slash at its end",
+  "a file that somebody neither owns nor may write gets no other name",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([

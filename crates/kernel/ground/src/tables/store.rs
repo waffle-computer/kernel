@@ -40,6 +40,8 @@ row! {
         next_free: Word<OrZero<InodeId>> = DIRTY;
         /// The number that programs see, and whether it is on disk.
         file: Word<i32> = FILE;
+        /// Of one that nothing names or holds any more: the next such one, see `Head::dying`.
+        next_dying: Word<OrZero<InodeId>> = NEXT_DYING;
 
         // Of a directory
 
@@ -49,6 +51,8 @@ row! {
         count: Word<u32> = COUNT;
         /// Its names are on disk.
         is_absent: Word<bool> = ABSENT;
+        /// Of one that was removed: the number of the directory that it was in.
+        above: Word<i32> = ABOVE;
         cookie: Word<i32> = COOKIE;
 
         // Of everything else
@@ -56,9 +60,8 @@ row! {
         /// When its bytes last changed.
         contents: Word<i64> = CONTENTS;
         aux: Word<i32> = AUX;
-        /// It has a name in memory.
-        is_named: Word<bool> = NAMED;
-        above: Word<i32> = ABOVE;
+        /// How many of its names are in memory.
+        named: Word<u32> = NAMED;
         /// The first pages, then a page of more, and a page of such pages.
         direct: [Word<Place>; DIRECT_ROOM] = DIRECT;
         indirect: Word<Place> = INDIRECT;
@@ -298,6 +301,8 @@ row! {
         dirty_entries: Word<i32> = DIRTY_DENTRIES;
         dirty_pages: Word<i32> = DIRTY_PAGES;
         dirty_page_count: Word<u32> = DIRTY_PAGE_COUNT;
+        /// The first file that nothing names or holds any more. Its pages are freed step by step.
+        dying: Word<OrZero<InodeId>> = DYING;
         /// There is a disk.
         is_durable: Word<bool> = DURABLE;
         disk_state: Word<DiskState> = DISK_IDLE;
@@ -355,6 +360,8 @@ pub struct Mode(u32);
 stored_as! { Mode: i32, |bits: i32| Mode(bits as u32), |mode: Mode| mode.0 as i32; }
 impl Mode {
     const TYPE: u32 = 16;
+    /// Of a row that no file has.
+    pub const FREE: Mode = Mode(0);
     #[inline(always)]
     pub fn new(kind: FileType, permissions: u32) -> Mode {
         Mode((kind as u32) << Mode::TYPE | permissions)

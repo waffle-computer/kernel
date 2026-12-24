@@ -70,6 +70,18 @@ pub fn dirty_inode(edit: Edit, inode: InodeId) {
     dirty(edit, is_kept, row.dirty(), head().dirty_inodes(), inode);
 }
 
+/// The names in a directory changed. Its readers wait already.
+#[inline(always)]
+pub fn touch_directory(edit: Edit, inode: InodeId, times: Times) {
+    let row = inode.row();
+    let mut notes = edit.notes();
+    let modified = notes.note(row.modified());
+    let changed = notes.note(row.changed());
+    let marked = notes.mark();
+    marked.put(modified, times.now);
+    marked.put(changed, times.latest);
+    dirty_inode(edit, inode);
+}
 /// The bytes of a file changed, and with them its size. Its readers wait already.
 #[inline(always)]
 pub fn touch_file(edit: Edit, inode: InodeId, size: f64, times: Times) {

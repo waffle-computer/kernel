@@ -71,7 +71,7 @@ const FILLS: Reasons = {
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
-  "create::put_words": "a part of a name that is free until its last word",
+  "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::write": "room in a pipe that its row does not count yet",
   "pages::made_within": "a page that no file names yet",

@@ -1,7 +1,8 @@
 /** Random programs that work with files and names, for `together.ts`. */
 import { Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, STAT_BYTES, type Task } from "../core.ts"
+import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
+import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
 import {
   BUFFER,
@@ -178,6 +179,15 @@ function through(
   }
 }
 
+/** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
+const mayName = ({ runners }: Side, { slot }: Now, path: string): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const uid = worker.kernel.proc(task.home, P.Uid)
+  const found = new Stat()
+  const errno = worker.calls.letGo(task, worker.calls.stat(task, AT_CWD, path, false, found))
+  const isFile = found.type === FileType.FILE && (found.mode & 0o6666) === 0o666
+  return errno !== 0 || uid === 0 || found.uid === uid || isFile
+}
 const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boolean): boolean => {
   const { worker, task } = runners.get(slot)!
   const found = new Stat()
@@ -228,34 +238,51 @@ const truncate: Make = (now) => {
   const size = now.dice.of(PLACES)
   return through(now, `truncate(${fd}, ${size})`, (calls, task) => calls.truncate(task, fd, size))
 }
-const unlink: Make = (now) =>
-  through(now, `unlink(${now.directory}, ${now.path})`, (calls, task) =>
-    calls.unlink(task, now.directory, now.path),
-  )
+/** Where a call finds its second text. */
+const OTHER = 2 * PAGE
+const putTexts =
+  (path: string, other: string): Fill =>
+  (bytes) => {
+    for (const [at, text] of [
+      [PATH, path],
+      [OTHER, other],
+    ] as const)
+      for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
+  }
+/** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
+const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
+  texts.includes("") ? AT_CWD : directory
+/** Only a directory has a name with a slash at its end. Rust knows that, and TypeScript looks past the slash. */
+const withoutSlash = (path: string): string => path.replace(/([^/])\/+$/, "$1")
+const withPath =
+  (name: "unlink" | "rmdir"): Make =>
+  (now) => {
+    const path = name === "unlink" ? withoutSlash(now.path) : now.path
+    return call(now, name, [directoryFor(now, path), PATH, path.length], path, putText(path))
+  }
+const mkdir: Make = (now) => {
+  const { path } = now
+  const mode = now.dice.of([0o777, 0o755, 0o700, 0o1777])
+  const args = [directoryFor(now, path), PATH, path.length, mode]
+  return call(now, "mkdir", args, path, putText(path))
+}
 const symlink: Make = (now) => {
+  const path = withoutSlash(now.path)
   const text = now.dice.of(LINKS)
-  return through(now, `symlink(${text.slice(0, 40)}, ${now.path})`, (calls, task) =>
-    calls.symlink(task, text, now.directory, now.path),
-  )
+  const args = [OTHER, text.length, directoryFor(now, path, text), PATH, path.length]
+  return call(now, "symlink", args, `${text.slice(0, 40)}, ${path}`, putTexts(path, text))
 }
-const link: Make = (now) => {
-  const other = pathFrom(now.dice)
-  return through(now, `link(${other}, ${now.path})`, (calls, task) =>
-    calls.link(task, AT_CWD, other, false, now.directory, now.path),
-  )
-}
-const rename: Make = (now) => {
-  const other = pathFrom(now.dice)
-  return through(now, `rename(${other}, ${now.path})`, (calls, task) =>
-    calls.rename(task, AT_CWD, other, now.directory, now.path),
-  )
-}
-const mkdir: Make = (now) =>
-  through(now, `mkdir(${now.path})`, (calls, task) =>
-    calls.mkdir(task, now.directory, now.path, 0o777),
-  )
-const rmdir: Make = (now) =>
-  through(now, `rmdir(${now.path})`, (calls, task) => calls.rmdir(task, now.directory, now.path))
+const withTwoPaths =
+  (name: "link" | "rename"): Make =>
+  (now) => {
+    const [path, from] = [now.path, pathFrom(now.dice)].map(withoutSlash) as [string, string]
+    const flags = name === "link" ? [0] : []
+    const to = [directoryFor(now, path, from), PATH, path.length]
+    const args = [[AT_CWD], flags, [OTHER, from.length], to].flat()
+    const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
+    if (name === "rename") return step
+    return { ...step, run: (at) => (mayName(at, now, from) ? step : stat(now)).run(at) }
+  }
 const chdir: Make = (now) =>
   through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))
 const chmod: Make = (now) => {
@@ -292,12 +319,12 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [3, close],
   [1, (now) => call(now, "dup", [now.fd, now.dice.below(12), now.dice.below(4)])],
   [1, truncate],
-  [1, unlink],
+  [2, withPath("unlink")],
   [1, symlink],
-  [1, link],
-  [1, rename],
-  [1, mkdir],
-  [1, rmdir],
+  [1, withTwoPaths("link")],
+  [2, withTwoPaths("rename")],
+  [2, mkdir],
+  [1, withPath("rmdir")],
   [1, chdir],
   [1, chmod],
   [1, fork],

@@ -27,6 +27,11 @@ const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"
 const WANTED = [
   [FS, "path_filestat_ext"],
   [FS, "path_open_mode"],
+  [FS, "path_create_directory_mode"],
+  [WASI, "path_link"],
+  [WASI, "path_remove_directory"],
+  [WASI, "path_rename"],
+  [WASI, "path_symlink"],
   [WASI, "path_unlink_file"],
   [WASI, "fd_close"],
   [WASI, "fd_read"],
@@ -181,6 +186,12 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     return 0
   }
   const made = program.text("/open/made")
+  const [here, there] = [program.text("/open/here"), program.text("/open/there")]
+  program.once(open("/open/here", Open.CREAT, READ_WRITE))
+  const rename = (from: readonly [number, number], to: readonly [number, number]): Made =>
+    program.call("path_rename", AT_CWD, ...from, AT_CWD, ...to)
+  const unlink = (path: readonly [number, number]): Made =>
+    program.call("path_unlink_file", AT_CWD, ...path)
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
     "stat, five names": stat(`${DEEP}/file`),
@@ -195,12 +206,21 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     "write 4 KiB into a file": through("fd_write", written, 4 * KIB),
     "write 5,000 bytes into a file": through("fd_write", written, 5000),
     "make and remove a file": {
+      calls: [open("/open/made", Open.CREAT, READ_WRITE), close, unlink(made)],
+    },
+    "make and remove a directory": {
       calls: [
-        open("/open/made", Open.CREAT, READ_WRITE),
-        close,
-        program.call("path_unlink_file", AT_CWD, ...made),
+        program.call("path_create_directory_mode", AT_CWD, ...made, MODE),
+        program.call("path_remove_directory", AT_CWD, ...made),
       ],
     },
+    "make and remove a link": {
+      calls: [program.call("path_symlink", ...here, AT_CWD, ...made), unlink(made)],
+    },
+    "give a file another name and take it away": {
+      calls: [program.call("path_link", AT_CWD, 0, ...here, AT_CWD, ...made), unlink(made)],
+    },
+    "rename a file there and back": { calls: [rename(here, there), rename(there, here)] },
     "empty a file and write 64 bytes": {
       calls: [
         open("/open/again", Open.CREAT | Open.TRUNC, READ_WRITE),

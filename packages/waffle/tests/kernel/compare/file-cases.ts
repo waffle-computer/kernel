@@ -3,19 +3,15 @@ import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
   COLD_MAP,
   DiskState,
-  END,
   FIRST_VOLUME,
   InodeField,
   ModeFlag,
   MountField,
   PAGE,
-  PageField,
-  PageState,
   PLACES_LOST_LEAST,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { DupFlag, Errno, FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
 import { LONG } from "../world.ts"
 import {
@@ -24,7 +20,10 @@ import {
   CREATE,
   CWD,
   dup2,
+  freezePages,
   GROUP,
+  MEMORY,
+  mountMemory,
   open,
   OWNER,
   pipe,
@@ -46,13 +45,6 @@ const SECOND_MAPPED = (7 + 1024) * PAGE
 /** Where the row of a file begins among the words of the store. */
 const rowOf = ({ world: { files } }: Program, path: string): number =>
   files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
-/** Files in this directory are only in memory. */
-const MEMORY = "/open/d"
-function mountMemory({ world: { files } }: Program): number {
-  const volume = new Volumes(files).mount(MEMORY)
-  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
-  return volume
-}
 /** A file of two pages, open for writing, that are on the disk and no more in memory. */
 function onlyOnDisk(p: Program, path: string): void {
   open(p, path, { ...CREATE, mode: 0o666 })
@@ -68,17 +60,6 @@ function onlyOnDiskInMemory(p: Program): void {
   const { w } = p.world.files
   for (const each of [volume, FIRST_VOLUME]) w[mountRow(each) + MountField.PAGES]! += 2
   w[Head.PLACES_LOST] = PLACES_LOST_LEAST - 2
-}
-/** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
-function freezePages({ world: { files } }: Program): void {
-  const { w, at } = files
-  for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
-    const row = at.pageTable + page * PageField.WORDS
-    w[row + PageField.STATE] = PageState.FROZEN
-    page = w[row + PageField.NEXT]!
-  }
-  w[Head.DIRTY_PAGES] = END
-  w[Head.DIRTY_PAGE_COUNT] = 0
 }
 function writtenInMemory(p: Program): void {
   mountMemory(p)
@@ -359,9 +340,4 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.write(0, 100),
   },
-  "rename a file onto another": {
-    notInRust: true,
-    call: (p) => p.call("path_rename", CWD, "/open/a", CWD, "/open/b"),
-  },
-  "remove a file": { notInRust: true, call: (p) => unlink(p, "/home/u/file") },
 }

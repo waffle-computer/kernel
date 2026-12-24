@@ -100,6 +100,8 @@ function tryWay(call: string, name: string, isGone: boolean, bad: string[]): str
   const ino = h.world.files.find(ROOT_INO, OLD, true)
   const title = `${call} while another thread changes ${name}${isGone ? ", which goes" : ""}`
   const act = (other: Hand): void => {
+    // The call has made its file and is about to return, and a directory with a file in it can't go.
+    if (isGone && other.stat(`${OLD}/${MADE}`) === 0) return
     const row = file(other, helper)
     if (go(other, helper) !== 0) throw new Error("it stays")
     if (isGone) replace(other, ino)
