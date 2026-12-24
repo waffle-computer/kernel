@@ -56,12 +56,29 @@ export class MemoryBudget {
       return image
     })
   }
+  /** The same in a `memory` that another program has left. That counts already, and goes when nothing comes of it. */
+  madeIn(memory: WebAssembly.Memory, program: Program, make: () => Image): Image {
+    const { first, tables } = program
+    const has = memory.buffer.byteLength / PAGE
+    const missing = Math.max(0, first.pages - has)
+    const making = (): Image => {
+      memory.grow(missing)
+      return make()
+    }
+    try {
+      return this.counted(missing + tables, making, first.pages + tables)
+    } catch (error) {
+      this.count(-has)
+      throw error
+    }
+  }
   /** The same for one on a shared memory, which has only its tables for itself. */
   madeOnShared({ tables }: Program, make: () => Image): Image {
     return tables === 0 ? make() : this.counted(tables, make)
   }
-  private counted(pages: number, make: () => Image): Image {
-    if (!this.reserve(pages, this.mostFor(pages)))
+  /** `make` it with `pages` more. `all` is what it has then. */
+  private counted(pages: number, make: () => Image, all = pages): Image {
+    if (!this.reserve(pages, this.mostFor(all)))
       throw new RangeError("the programs of this page have no memory left")
     try {
       return make()

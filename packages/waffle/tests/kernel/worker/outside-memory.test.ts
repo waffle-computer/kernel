@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission.ts"
-import type { Admission } from "../../../kernel/worker/compile.ts"
+import { type Admission, compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import { MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
@@ -160,6 +160,24 @@ test("an instance whose memory is not as large as it was counted is not used", (
   counted.made(ofPages(9), () => withPages(9))
   expect(kernel.memoryHeld()).toBe(9)
 })
+test("a memory that another program has left counts once, and no more when nothing begins in it", () => {
+  const { kernel, budget: counted } = budget(true)
+  const left = (): WebAssembly.Memory => {
+    counted.count(4)
+    return new WebAssembly.Memory({ initial: 4, maximum: 100 })
+  }
+  const memory = left()
+  counted.madeIn(memory, ofPages(6), () => withPages(6))
+  expect([kernel.memoryHeld(), memory.buffer.byteLength / PAGE]).toEqual([6, 6])
+  counted.count(-6)
+  const fails = (): Image => {
+    throw new WebAssembly.LinkError("no instance")
+  }
+  expect(() => counted.madeIn(left(), ofPages(6), fails)).toThrow("no instance")
+  expect(kernel.memoryHeld()).toBe(0)
+  expect(() => counted.madeIn(left(), ofPages(LIMITS.pages), fails)).toThrow("no memory left")
+  expect(kernel.memoryHeld()).toBe(0)
+})
 test("the checked build notices when a Worker gives back more than it had", () => {
   const { budget: counted } = budget(true)
   counted.count(3)
@@ -192,9 +210,9 @@ const ends = (more: Partial<Shape>): Bytes =>
 async function withFiles(
   memory: MemoryLimits,
   files: Readonly<Record<string, Bytes>>,
-  away?: Admission["away"],
+  more?: Parameters<typeof bootReleased>[0],
 ): Promise<SuspendHost> {
-  const host = await bootReleased({ memory, away, checked: true, diagnostic: () => {} })
+  const host = await bootReleased({ memory, checked: true, diagnostic: () => {}, ...more })
   host.files.makeDirs("/work")
   for (const [name, bytes] of Object.entries(files))
     await host.files.put(`/work/${name}`, bytes, 0o755)
@@ -248,6 +266,30 @@ testReleased(
   },
   60_000,
 )
+testReleased(
+  "a program that begins in the memory of another one has only its own tables",
+  async () => {
+    const admission = { admitter: async () => rewriteInterruptsOwned, outside: true }
+    const table = MOST_ENTRIES - EMPTY_TABLE
+    const host = await withFiles(
+      LIMITS,
+      { first: ends({ table }), next: ends({ table, pages: 3 }), last: ends({ pages: 5 }) },
+      {
+        compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+      },
+    )
+    const { kernel, slots } = host
+    for (const name of ["first", "next", "last"]) {
+      const { passedOn } = slots.counts
+      expect(await started(host, name)).toBe("0\n")
+      expect([name, slots.counts.passedOn > passedOn]).toEqual([name, name !== "first"])
+      isRight(host)
+    }
+    slots.makeRoom()
+    expect(kernel.memoryHeld()).toBe(0)
+  },
+  60_000,
+)
 /** Make the file of a program as long as this, without anything in it. */
 function lengthen({ files }: SuspendHost, name: string, bytes: number): void {
   const handle = files.open(ROOT_INO, `/work/${name}`, OpenFlag.WRITE, 0)
@@ -282,10 +324,11 @@ testReleased(
     const bad = good.slice()
     bad[HEADER_BYTES] = 0xff
     const held: number[] = []
-    const host = await withFiles(LIMITS, { good, bad }, async (source, checked) => {
+    const away: Admission["away"] = async (source, checked) => {
       held.push(host.kernel.memoryHeld() - host.slots.held)
       return admitted(source, rewriteInterruptsOwned, checked)
-    })
+    }
+    const host = await withFiles(LIMITS, { good, bad }, { away })
     expect(await started(host, "good")).toBe("0\n")
     isRight(host)
     expect(await started(host, "bad")).not.toBe("0\n")

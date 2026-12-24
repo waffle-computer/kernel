@@ -95,6 +95,8 @@ export class Program {
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
+  /** How many processes have begun with it in this Worker. */
+  runs = 0
   /** Whether it has threads, and so a shared memory. */
   shared = false
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
@@ -230,13 +232,13 @@ export function adopt(
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
-/** `shared` is the memory of a program with threads. Without `core` TypeScript answers all calls. */
+/** `given` is the memory of a program with threads, or one that another program has left. Without `core` TypeScript answers all calls. */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
   calls: CombinedCalls,
   placement: Placement<Task>,
   core?: RustCore,
-  shared?: WebAssembly.Memory,
+  given?: WebAssembly.Memory,
 ): Place {
   const seat = newSeat(undefined as unknown as Task)
   const guest = guests.make()
@@ -244,7 +246,7 @@ export function makePlace(
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
   const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
-  const memory = shared ?? (program.outside && new WebAssembly.Memory(program.outside))
+  const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
