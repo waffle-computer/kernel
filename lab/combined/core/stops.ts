@@ -1,16 +1,21 @@
 /**
  * A Worker that ends in the middle of a call, tried at every single step. Another Worker then takes the
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
+ * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything.
  */
 import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
 import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
+/** What becomes of the Worker whose call is cut off. */
+export const Fate = { ENDS: "ends", GOES_ON: "goes on" } as const
+export type Fate = (typeof Fate)[keyof typeof Fate]
 const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
 const create = { flags: Open.CREAT, write: true } as const
 /** When the tables are made, and when the call comes. Far enough apart for both words of a time to differ. */
@@ -33,6 +38,8 @@ const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
 const WAKES = new RegExp(`^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})): `)
 const isWake = (text: string): boolean => WAKES.test(text)
+/** Which wake words are not as before. How often somebody was woken makes no difference. */
+const wokenIn = (now: Tables, before: Tables): readonly string[] => differences(now, before, true).filter(isWake).map((text) => text.slice(0, text.indexOf(": ")))
 /** First the change, then the file that nobody has any more is freed, in steps. */
 const AND_FREED = true
 const stops: Readonly<Record<string, Stop>> = {
@@ -136,8 +143,7 @@ export const repair = {
     files.lock.drop()
   },
 }
-/** `look` answers what else is wrong with the tables. */
-export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
+export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false }: Stop, durable: boolean, fate: Fate = Fate.ENDS): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
   const { kernel: { memory }, at, tasks } = hand.world
@@ -150,10 +156,13 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const witness = newWorker(memory, at, OTHER, tasks)
   const judge = newWorker(memory, at, OTHER, tasks)
   let left = Infinity
+  const goesOn = fate === Fate.GOES_ON
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so what it left is kept.
   const relics: Tables[] = []
   const step = (): void => {
     if (left-- > 0) return
+    // It tidies up, and that isn't cut off once more.
+    if (goesOn && left < -1) return
     if (relics.length === 0) relics.push(copyOf(live))
     throw new Stopped()
   }
@@ -171,6 +180,11 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     } catch (error) {
       const [left] = relics
       if (!(error instanceof Stopped) || !left) throw error
+      if (goesOn) {
+        // As the host does when a program comes back with an error.
+        ;(doomed.kernel.core as RustCore | undefined)?.abandon()
+        return true
+      }
       live.kernel.set(left.kernel)
       live.store.set(left.store)
       return true
@@ -182,9 +196,10 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
-    if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
-    for (const text of broken(judge).concat(look(judge))) say(text)
+    if (goesOn && judge.files.lock.holder !== 0) say("nobody else gets the lock")
+    if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
+    for (const text of broken(judge)) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
     const notDone = differences(live, after, true).filter((text) => !wakes || !isWake(text))
     const isOld = notOld.length === 0
@@ -192,6 +207,10 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     if (isOld) count.old++
     if (isDone) count.done++
     if (!isOld && !isDone && !several) for (const text of notOld.concat("or", notDone)) say(text)
+    if (goesOn && isDone && !isOld && !several) {
+      const woken = new Set(wokenIn(live, before))
+      for (const word of wokenIn(after, before)) if (!woken.has(word)) say(`nobody is woken: ${word}`)
+    }
     if (view(witness) !== view(judge)) say("another Worker remembers something that is not so")
   }
   if (durable && after.store[Head.CHANGES] === before.store[Head.CHANGES] && [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].some((list) => after.store[list] !== before.store[list])) bad.push(`${name}: the disk does not hear of it`)
@@ -201,12 +220,12 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
 
 export interface StopResult { readonly steps: number; readonly bad: readonly string[]; readonly each: Readonly<Record<string, string>> }
 export const STOPS: readonly string[] = Object.keys(stops)
-export function stopEverywhere(names: readonly string[]): StopResult {
+export function stopEverywhere(names: readonly string[], fate: Fate = Fate.ENDS): StopResult {
   const each: Record<string, string> = {}
   const bad: string[] = []
   let steps = 0
   for (const name of names) for (const durable of [false, true]) {
-    const tried = tryAll(name, stops[name]!, durable)
+    const tried = tryAll(name, stops[name]!, durable, fate)
     steps += tried.steps
     each[durable ? `${name} (on disk)` : name] = `${tried.steps} steps, ${tried.old} old, ${tried.done} done`
     bad.push(...tried.bad)

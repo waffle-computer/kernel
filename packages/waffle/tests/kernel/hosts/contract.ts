@@ -4,7 +4,7 @@ import type { BytesOf } from "../core.ts"
 import { between } from "../core/between.ts"
 import { Core } from "../core/builds.ts"
 import { noted } from "../core/noted.ts"
-import { stopped } from "../core/stopped.ts"
+import { cutOff, stopped } from "../core/stopped.ts"
 import { together } from "../core/together.ts"
 import { chooseCore } from "../core/version.ts"
 import { stopClock } from "../world.ts"
@@ -18,9 +18,10 @@ const Kind = {
   Noted: "noted",
   Between: "between",
   Stopped: "stopped",
+  CutOff: "cut-off",
   Together: "together",
 } as const
-/** These two take longest, so they are spread over several parts. */
+/** These take longest, so they are spread over several parts. */
 const SHARES = 6
 const SEEDS = 8
 const STEPS = 1000
@@ -28,9 +29,14 @@ const spread = (kind: string): string[] =>
   Array.from({ length: SHARES }, (_, at) => `${kind} ${at + 1}`)
 /** What each version is tried with. The build that a page gets has no place where it could be stopped. */
 const TRIED: Readonly<Record<Core, readonly string[]>> = {
-  [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped)),
+  [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped), spread(Kind.CutOff)),
   [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted),
-  [Core.CHECKED]: PARTS.concat(Kind.Noted, spread(Kind.Stopped), spread(Kind.Together)),
+  [Core.CHECKED]: PARTS.concat(
+    Kind.Noted,
+    spread(Kind.Stopped),
+    spread(Kind.CutOff),
+    spread(Kind.Together),
+  ),
   [Core.LOADS]: [Kind.Between],
 }
 export const ALL_PARTS: readonly Part[] = Object.values(Core).flatMap((core) =>
@@ -50,5 +56,6 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   await chooseCore(core, bytesOf)
   if (kind === Kind.Noted) return noted()
   if (kind === Kind.Between) return between()
+  if (kind === Kind.CutOff) return cutOff(share, SHARES)
   return kind === Kind.Stopped ? stopped(share, SHARES) : runPart(part)
 }

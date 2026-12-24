@@ -71,6 +71,7 @@ export interface Around {
   awaitLock(): void
 }
 interface KernelExports {
+  abandon(caller: number): void
   fork(caller: number, now: number): number
   end(caller: number, status: number): number
   version(): number
@@ -130,10 +131,26 @@ export class RustCore {
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
   }
+  /**
+   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for which
+   * others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   */
+  abandon(): void {
+    // Whose call it was makes no difference.
+    this.calls.abandon(this.caller(0))
+  }
+  private whole(call: () => number): number {
+    try {
+      return call()
+    } catch (error) {
+      this.abandon()
+      throw error
+    }
+  }
   /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
   private onceFree(call: () => number): number | undefined {
     for (;;) {
-      const answer = call()
+      const answer = this.whole(call)
       if (answer === Answer.NOT_HERE) return undefined
       if (answer !== Answer.BUSY) return answer
       this.around.awaitLock()

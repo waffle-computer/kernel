@@ -3,6 +3,7 @@
  * half done, takes the lock from somebody who is gone, and writes a text. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts`.
  */
 import { AREA } from "../../../kernel/core/area.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -113,6 +114,15 @@ interface Meeting {
 }
 const CHANGED = 77
 const demandOf = ({ world }: Hand): number => world.words[G.Demand]!
+function throws(act: () => void): boolean {
+  try {
+    act()
+    return false
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error
+    return true
+  }
+}
 /** The Worker ends in the middle of a change, with the lock. */
 function leaveHalfWay({ world }: Hand): void {
   try {
@@ -181,6 +191,32 @@ function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
 const met = Object.entries(MEETINGS).map(([name, meeting]) => meetEverywhere(name, meeting))
 // Before the look at the lock, and between that and the swap.
 for (const times of met) equal("they were in time", times, 2)
+
+/** A Worker goes on after a call that was cut off, and ends while it tidies up, at every step of that. */
+{
+  let steps = 0
+  let isOver = false
+  for (; !isOver; steps++) {
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const before = demandOf(h)
+    leaveHalfWay(h)
+    let left = steps
+    const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+      if (left-- <= 0) throw new RangeError("the end of this Worker")
+    })
+    left = steps
+    isOver = !throws(() => (doomed.kernel.core as RustCore).abandon())
+    const what = `it ends at step ${steps} of tidying up`
+    if (isOver) equal(`${what}: the lock before anybody else came`, kernel.mutex.holder, 0)
+    checksOf(h.world).take_over(TAKER, WORKER)
+    equal(`${what}: the lock`, kernel.mutex.holder, 0)
+    equal(`${what}: the word`, demandOf(h), before)
+    const judge = newWorker(kernel.memory, at, OTHER, tasks)
+    equal(`${what}: the tables`, broken(judge).join(), "")
+  }
+  equal("it tidies up in several steps", steps > 5, true)
+}
 
 /** The number belonged to others before. Whoever looked at the lock when one of those had it must not take it from this one. */
 {

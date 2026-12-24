@@ -658,7 +658,9 @@ export abstract class Host implements Lifecycle {
     if (error !== undefined && error !== LEAVE) image.spoiled = true
     this.conclude(p, error)
   }
+  /** The program of `p` is no longer in any call. `error` as in `outcome`. */
   protected conclude(p: Task, error: unknown): void {
+    if (error !== undefined && error !== LEAVE) this.core?.abandon()
     if (p.over !== undefined || p.next || p.moved) return
     const told = this.toldStatus(p)
     if (told !== undefined) p.over = told
