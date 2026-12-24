@@ -29,6 +29,10 @@ const TEXT = "still here"
 /** What an app hears from `dispose()` when it has waited long enough for the disk. */
 const NOT_SAVED = "before all files were saved"
 const LIMIT_MS = 60_000
+/** Every program that the build has not prepared needs it for its first fork. */
+const TOOL = "/wafflify.wasm"
+const FORKER = "forker"
+const NOT_FOUND = 404
 
 type Op = keyof PackageOps
 const ask = <Name extends Op>(
@@ -90,10 +94,20 @@ async function tellsLoss(page: TestPage): Promise<string | undefined> {
     ? unlike(JSON.stringify([early.status, files]), JSON.stringify([0, [TEXT, undefined]]))
     : `nobody said that it was not saved: ${JSON.stringify({ said, files })}`
 }
+/** The app hears why a fork has failed, and the next one works. */
+async function lacksTool(page: TestPage, lost: Set<string>): Promise<string | undefined> {
+  const fork = async () => (await ask(page, "run", `/usr/bin/${FORKER}`)).out
+  lost.add(TOOL)
+  const got = [await fork(), await ask(page, "heard"), await fork()]
+  const reason = `RuntimeFileError: Could not load ${new URL(TOOL, page.url).href}: the server refused it (HTTP ${NOT_FOUND})`
+  const wanted = ["no child: I/O error\n", [reason], "child\nparent of 3\n"]
+  return unlike(JSON.stringify(got), JSON.stringify(wanted))
+}
 interface Case {
   readonly name: string
   readonly options: RuntimeOptions
-  work(page: TestPage): Promise<string | undefined>
+  /** The server doesn't find what is in `lost`, once. */
+  work(page: TestPage, lost: Set<string>): Promise<string | undefined>
 }
 const CASES: readonly Case[] = [
   {
@@ -106,15 +120,19 @@ const CASES: readonly Case[] = [
     options: {},
     work: (page) => prints(page, `${name}: right\n`, `/usr/bin/${name}`),
   })),
+  { name: "the tool for a fork isn't there", options: {}, work: lacksTool },
   { name: "a disk that is too slow", options: {}, work: tellsLoss },
   { name: "files are kept", options: SAVED, work: keeps },
 ]
 async function shipped(run: TestRun): Promise<void> {
   const chosen = run.choose(CASES)
   if (chosen.length === 0) return
-  const page = await TestPage.open(run, Site.Package, { ready: GLOBAL })
+  const lost = new Set<string>()
+  const respond = (path: string): Response | undefined =>
+    lost.delete(path) ? new Response("", { status: NOT_FOUND }) : undefined
+  const page = await TestPage.open(run, Site.Package, { ready: GLOBAL, respond })
   for (const { name, options, work } of chosen) {
-    const startAndWork = async () => (await ask(page, "start", options)) ?? work(page)
+    const startAndWork = async () => (await ask(page, "start", options)) ?? work(page, lost)
     await run.test(name, startAndWork, { limitMs: LIMIT_MS, recover: () => page.reload() })
   }
 }
@@ -126,7 +144,7 @@ const suite: Suite = {
   limitMs: 4 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Package,
-  guests: () => kernelGuests(...Object.keys(GUESTS)),
+  guests: () => kernelGuests(...Object.keys(GUESTS), FORKER),
   run: shipped,
 }
 export default suite

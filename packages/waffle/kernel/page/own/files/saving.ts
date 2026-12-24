@@ -1,7 +1,9 @@
 /** What the disk has of the page's files. */
 import { fileState } from "../../../../store/disk/disk-hold.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { type Files, FileState, FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
+import { FileState, FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
+import { canceled } from "../last-calls.ts"
 import type { Notices } from "../notices.ts"
 import { failure, type Steps } from "./steps.ts"
 
@@ -20,7 +22,7 @@ export interface Saved {
 
 export class Saving {
   constructor(
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly steps: Steps,
   ) {}
 
@@ -45,11 +47,12 @@ export class Saving {
       const { files } = this
       const { w } = files
       const ticket = files.askSync()
+      const isTooLate = files.lastCalls.waiting(w)
       for (;;) {
         const seen = Atomics.load(w, Head.SYNC_DONE)
         if (files.isLost) throw failure(StoreErrno.IO, "/")
         if (seen - ticket >= 0) break
-        this.steps.mustGoOn()
+        if (isTooLate(true)) throw canceled()
         await changeOrLook(w, Head.SYNC_DONE, seen, LOOK_MS)
       }
       const errno = Atomics.load(w, Head.SYNC_ERRNO)

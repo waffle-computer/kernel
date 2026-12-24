@@ -1,5 +1,6 @@
 /** The imports that a program with threads needs beside those of `abi/imports.ts`, and a few that `git` calls. */
 import { BLOCK } from "../abi/calls.ts"
+import { timeOf } from "../abi/clocks.ts"
 import {
   type BlockingImport,
   NO_DEADLINE,
@@ -101,9 +102,7 @@ export function threadImports(
     writeNs(
       guest.view,
       out >>> 0,
-      cpu
-        ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU)
-        : performance.timeOrigin + performance.now(),
+      cpu ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU) : timeOf(which),
     )
     return 0
   }
