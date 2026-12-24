@@ -13,9 +13,12 @@ const USES_LIST = /\b(?:waitOn|wakeWaiters|on)\(.*\+ [A-Z]\w*\.(\w+)\)/
 type Row = readonly [name: string, fields: Readonly<Record<string, unknown>>]
 const isRow = (row: readonly [string, unknown]): row is Row =>
   typeof row[1] === "object" && row[1] !== null
-const rows: readonly Row[] = Object.entries({ ...KernelRows, ...ModuleRows, TerminalRow }).filter(
-  isRow,
-)
+const named: readonly (readonly [string, unknown])[] = Object.entries({
+  ...KernelRows,
+  ...ModuleRows,
+  TerminalRow,
+})
+const rows: readonly Row[] = named.filter(isRow)
 const placesIn = (fields: Row[1]): number[] =>
   Object.values(fields).filter((place) => typeof place === "number")
 
