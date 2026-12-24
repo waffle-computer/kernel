@@ -402,6 +402,24 @@ export function unusedPages({ at, store }: Tables): Set<number> {
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
 }
+/**
+ * Bytes behind the end of a file mean nothing either, and whoever makes it longer clears them first. A page that a write gave back
+ * half full can have some.
+ */
+export function clearBehindEnds({ at, store }: Tables): void {
+  const PAGE_BYTES = PAGE_WORDS * WORD_BYTES
+  const bytes = new Uint8Array(store.buffer, store.byteOffset, store.byteLength)
+  const numbers = new Float64Array(store.buffer, store.byteOffset, store.length >> 1)
+  for (let page = 1; page < store[Head.PAGE_HIGH]!; page++) {
+    const row = at.pageTable + page * PageField.WORDS
+    const [ino, index] = [store[row + PageField.INODE]!, store[row + PageField.INDEX]!]
+    if (ino <= 0 || index < 0) continue
+    const size = numbers[(at.inode + ino * I.WORDS + I.SIZE) / 2]!
+    const used = Math.min(Math.max(size - index * PAGE_BYTES, 0), PAGE_BYTES)
+    const start = (at.page + page * PAGE_WORDS) * WORD_BYTES
+    bytes.fill(0, start + used, start + PAGE_BYTES)
+  }
+}
 const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
