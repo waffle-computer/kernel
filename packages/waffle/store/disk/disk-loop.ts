@@ -237,7 +237,8 @@ class DiskLoop {
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
     // go back to its event loop to hear the truth. So no program is told of a full disk before that. If the file has to go
     // first, whoever waits goes on waiting until it is back.
-    const isSure = !disk.isRefusing || file.isLost || (await this.unlessGivenUp(this.ask()))
+    const isSure =
+      !disk.isRefusing || file.isLost || (!isLast && (await this.unlessGivenUp(this.ask())))
     if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR)) return
     disk.answer(want)
     this.calm.reset()
