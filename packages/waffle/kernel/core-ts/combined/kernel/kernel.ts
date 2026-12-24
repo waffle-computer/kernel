@@ -1806,7 +1806,11 @@ export class Kernel {
     const home = words[row + P.Home]!
     this.set(rowOf(home) + P.CpuPast, words[rowOf(home) + P.CpuPast]! + words[row + P.Cpu]!)
     let before = home
-    while (this.nextThread(before) !== slot) before = this.nextThread(before)
+    for (let next = this.nextThread(home); next !== slot; next = this.nextThread(next)) {
+      // Else it would look for ever, and nobody else would get the lock.
+      if (next === NONE) throw new Error(`thread ${slot} is not in the list of process ${home}`)
+      before = next
+    }
     this.set(rowOf(before) + P.NextThread, words[row + P.NextThread]!)
     this.set(rowOf(home) + P.Threads, words[rowOf(home) + P.Threads]! - 1)
     this.unqueue(row)
@@ -1895,11 +1899,15 @@ export class Kernel {
     if (after !== Job.None && words[row + P.HeldBy] !== 0) return
     // If this Worker is ended before it is through, whoever buries it goes on from here.
     this.set(row + P.Worker, this.worker)
+    // What follows closes files. If the process has both ends of its terminal, that sends it a signal, which must not end it once more in the middle of this.
+    this.set(row + P.FirstLeft, 0)
     if (after === Job.None) return this.endLocked(home, status)
     this.savepoint()
     this.prepareExecLocked(home)
+    // Such a signal has ended it, so nothing follows.
+    if (words[row + P.After] === Job.None) return this.endLocked(home, words[row + P.Exit]! - 1)
     this.freeMemoryOf(home)
-    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
+    for (const field of [P.After, P.Exit, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
     this.set(row + P.Shared, 0)
     this.set(row + P.Blocked, words[row + P.AfterMask]!)
@@ -1999,9 +2007,22 @@ export class Kernel {
     if (state === Futex.Waiting) this.countWaiters(rowOf(this.words[row + P.Home]!), -1)
     this.set(row + P.Futex, Futex.None)
   }
-  /** A signal handler ran during the wait, which is over then. */
-  endWaitAt(slot: number): void {
-    if (this.proc(slot, P.Futex) !== Futex.None) this.change(this, this.stopWaiting, slot)
+  /**
+   * The thread does not wait any more, although nobody woke it. Before a signal handler runs this comes first: the handler
+   * may wait for something else, and a thread waits in one place. Answers whether the thread had been woken after all,
+   * which `wakeAgain` gives back to the wait.
+   */
+  endWaitAt(slot: number): boolean {
+    // No lock when it does not wait. Only the thread itself begins to.
+    return this.proc(slot, P.Futex) !== Futex.None && this.change(this, this.endWaitAtLocked, slot)
+  }
+  private endWaitAtLocked(slot: number): boolean {
+    const wasWoken = this.words[rowOf(slot) + P.Futex] === Futex.Woken
+    this.stopWaiting(slot)
+    return wasWoken
+  }
+  wakeAgain(slot: number): void {
+    this.change(this, this.set, rowOf(slot) + P.Futex, Futex.Woken)
   }
   /** Wakes up to `count` threads that wait for `address`, the one that waits longest first. Answers how many. */
   wakeAt(caller: number, address: number, count: number): number {
