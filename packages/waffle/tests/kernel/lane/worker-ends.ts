@@ -14,9 +14,11 @@ export const KILLED_FROM_OUTSIDE: Script = [
   `ends wait epoll & kept=$!; for what in ${WAITS.join(" ")}; do ends wait $what & all="$all $!"; done; sleep 0.5; kill -9 $all; for one in $all $kept; do [ $one = $kept ] && kill $one; wait $one; echo $?; done; rm socket`,
   "137\n".repeat(WAITS.length).concat("143\n"),
 ]
-/** Long enough for all of them to wait. Those that don't yet are ended too. */
+/** Once all of them are in their lanes, long enough for them to wait. Those that don't yet are ended too. */
 const REST_MS = 500
 const OVER_WITHIN_MS = 10_000
+/** A process that the Worker for lanes has, in what the page tells about all of them. */
+const IN_LANE = new RegExp(`, Worker ${LANES},`, "g")
 const LOOK_MS = 20
 const STORM_SECONDS = 10
 /** Longest rest between two ends. The programs take about a second, and are to be ended at their later steps too. */
@@ -64,6 +66,7 @@ async function waitersEnd(
 ): Promise<string | undefined> {
   const waits = WAITS.map((what) => `${path}/ends wait ${what} &`).join(" ")
   await page.call("begin", `${waits} wait; rm socket; echo all over`)
+  if (!(await haveLanes(page, WAITS.length))) return "they did not all get a lane"
   await Bun.sleep(REST_MS)
   const early = await page.call<string>("printed")
   if (early !== "") return `they did not wait: ${early}`
@@ -77,6 +80,15 @@ async function waitersEnd(
   if (!text.startsWith("all over\nstatus 0")) return `the shell printed ${JSON.stringify(text)}`
   await page.call("start", LANES)
   return wrongAfter(page, script)
+}
+/** Whether so many processes are in lanes soon. One that comes only when the Worker is gone would wait for the next one. */
+async function haveLanes(page: KernelPage, count: number): Promise<boolean> {
+  for (const end = performance.now() + OVER_WITHIN_MS; performance.now() < end;) {
+    const where = await page.call<string>("whereabouts")
+    if ((where.match(IN_LANE)?.length ?? 0) >= count) return true
+    await Bun.sleep(LOOK_MS)
+  }
+  return false
 }
 /** What is wrong once there are new lanes: with the output of a program behind one, or with the tables of the kernel, sockets, events and locks. */
 async function wrongAfter(page: KernelPage, [script, out]: Script): Promise<string | undefined> {
