@@ -321,7 +321,8 @@ export class PageProcess {
       const seen = Atomics.load(this.words, this.wakeAt)
       const result = await this.change(work)
       if (result !== WOULD_BLOCK) return result
-      if (Atomics.load(this.words, this.wakeAt) === seen)
+      // The end wakes those who wait already, and may have come since the look.
+      if (!this.isStopped && Atomics.load(this.words, this.wakeAt) === seen)
         await new Promise<void>((resolve) => this.waiting.push(resolve))
     }
   }
