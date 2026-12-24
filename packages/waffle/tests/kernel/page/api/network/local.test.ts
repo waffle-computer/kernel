@@ -32,6 +32,8 @@ const PATH = `${FOLDER}/service`
 const OWNER = { pid: 7, uid: 1000, gid: 1000 }
 /** What one direction of a connection holds before somebody has to wait. */
 const ROOM = 65_536
+/** No more than this goes in whole or not at all, as into a pipe. */
+const ALWAYS_WHOLE = 4096
 const PATTERN = 251
 const MODE_BITS = 0o777
 /** Long enough for whatever would come. */
@@ -187,7 +189,7 @@ test("a service that asks for nothing holds up the program", async () => {
 test("a send says how much of it has found room", async () => {
   const { stream, client } = await pair()
   expect(await client.send(patterned(ROOM - 10))).toMatchObject({ errno: 0, count: ROOM - 10 })
-  expect(await client.send(patterned(64))).toMatchObject({ errno: 0, count: 10 })
+  expect(await client.send(patterned(2 * ALWAYS_WHOLE))).toMatchObject({ errno: 0, count: 10 })
   expect(await nextOf(stream)).toEqual(Buffer.concat([patterned(ROOM - 10), patterned(10)]))
 })
 test("closing a program's connection ends what is asked of it, and says so first", async () => {
@@ -256,7 +258,13 @@ test("the end of a listener ends its connections, also those that nobody has met
   await filesystem.sync()
   expect(open()).toBe(before)
 })
-test("its file belongs to whom the page says, and keeps others out", async () => {
+test("what is asked in the moment in which the listener closes is answered too", async () => {
+  const { listener, client } = await pair()
+  const receive = client.receive()
+  await listener.close()
+  expect(await receive).toMatchObject({ errno: ECANCELED })
+})
+test("its file belongs to whom the page says, and says that others stay out", async () => {
   const { files, listen } = await world()
   await listen({ credentials: { pid: 0, uid: 1001, gid: 1002 } })
   const stat = newStat()
