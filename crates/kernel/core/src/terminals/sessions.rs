@@ -92,16 +92,17 @@ pub fn hang_up(locked: Locked, terminal: TerminalId) {
     let leader = process_called(locked.quiet(), row.session().get());
     let group = row.foreground().get();
     release(locked, terminal);
-    if let Some(leader) = leader {
-        // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it.
-        locked.set(leader.row().terminal(), Controls::Lost(group));
-        // It may end right here, and its last side of this terminal with it. So nothing that was read above holds after this.
-        send(locked, leader, Signal::HUP);
-        send(locked, leader, Signal::CONT);
-    }
     wake_waiters(locked, row.read_wait());
     wake_waiters(locked, row.room_wait());
     free_if_unused(locked, terminal);
+    let Some(leader) = leader else {
+        return;
+    };
+    // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it.
+    locked.set(leader.row().terminal(), Controls::Lost(group));
+    // These come last. The leader may end right here, and take its last side of this terminal with it.
+    send(locked, leader, Signal::HUP);
+    send(locked, leader, Signal::CONT);
 }
 #[inline(always)]
 fn process_called(quiet: Quiet, pid: Pid) -> Option<Slot> {

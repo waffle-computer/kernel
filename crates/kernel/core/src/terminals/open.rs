@@ -192,11 +192,11 @@ pub fn close_slave(locked: Locked, terminal: TerminalId) {
     show_page(locked, terminal);
     free_if_unused(locked, terminal);
 }
-/// Nobody types, and nobody has it open. A `hang_up` whose signal ends the leader at once finds it free already.
+/// When nobody types any more, and nobody has it open.
 #[inline(always)]
 pub fn free_if_unused(locked: Locked, terminal: TerminalId) {
     let row = terminal.row();
-    if !row.is_used().get() || !row.master().is(Master::Nobody) || !row.slaves().is(0) {
+    if !row.master().is(Master::Nobody) || !row.slaves().is(0) {
         return;
     }
     free(locked, row.block().get());

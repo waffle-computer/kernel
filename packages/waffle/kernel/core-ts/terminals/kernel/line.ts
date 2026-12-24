@@ -146,11 +146,15 @@ export class Line {
     this.draining = false
     return this
   }
+  private putState(): void {
+    const { s, row, store } = this
+    for (let i = 0; i < L.STATE_WORDS; i++) if (s[i] !== store.words[row + i]) store.set(row + i, s[i]!)
+  }
   /** What was done so far counts, all of it at once, and new output may be read. */
   save(): void {
-    const { s, row, store } = this
+    const { row, store } = this
     const { words } = store
-    for (let i = 0; i < L.STATE_WORDS; i++) if (s[i] !== words[row + i]) store.set(row + i, s[i]!)
+    this.putState()
     store.savepoint()
     const shown = this.shownEnd
     if (words[row + L.Shown] !== shown) Atomics.store(words, row + L.Shown, shown)
@@ -248,9 +252,8 @@ export class Line {
   }
   private work = 0
   private signal(signal: KeySignal): void {
-    const { s, row, store } = this
     // The key goes away in the same step that sends the signal.
-    for (let i = 0; i < L.STATE_WORDS; i++) if (s[i] !== store.words[row + i]) store.set(row + i, s[i]!)
+    this.putState()
     this.onSignal(signal)
     this.save()
   }
@@ -773,7 +776,8 @@ export class Line {
     s[L.Flow] = Flow.RUNNING
     s[L.RawTail] = Atomics.load(words, row + L.RawHead)
     this.shorten(0)
-    this.save()
+    // One change with the rest of the hang-up. Output may be looked at up to the same place as before.
+    this.putState()
   }
   discard(): void {
     const { s } = this

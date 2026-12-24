@@ -683,6 +683,9 @@ pub fn flush(locked: Locked, terminal: &'static Terminal, what: Flush) {
     ends.out_tail().without_lock().store(end);
 }
 /// Nobody will type or look any more. What is finished can still be read.
+///
+/// It is one change with the rest of the hang-up, or whoever ends in between would leave a terminal that nobody ever hangs up. So
+/// nothing is saved here. There is no need to: output may be looked at up to the same place as before.
 #[inline(always)]
 pub fn close(locked: Locked, terminal: &'static Terminal) {
     let editing = Editing::begin(locked, terminal);
@@ -694,5 +697,4 @@ pub fn close(locked: Locked, terminal: &'static Terminal) {
     edit.put(Line::flow, Flow::Running);
     edit.put(Line::raw_tail, terminal.ends().raw_head().load());
     shorten(edit, 0);
-    editing.end(shown_end(terminal));
 }

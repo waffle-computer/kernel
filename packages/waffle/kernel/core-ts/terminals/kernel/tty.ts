@@ -268,15 +268,15 @@ export class Terminals implements FileType {
     const leader = kernel.find(this.get(terminal, Y.Session))
     const group = this.get(terminal, T.Foreground)
     this.release(terminal)
-    if (leader !== NONE) {
-      // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it, below zero.
-      kernel.set(procRow(leader) + P.Terminal, -group)
-      kernel.sendLocked(leader, Signal.HUP)
-      kernel.sendLocked(leader, Signal.CONT)
-    }
     kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
     kernel.wakeWaiters(rowOf(terminal) + Y.RoomWait)
     this.freeIfUnused(terminal)
+    if (leader === NONE) return
+    // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it, below zero.
+    kernel.set(procRow(leader) + P.Terminal, -group)
+    // These come last. The leader may end right here, and take its last side of this terminal with it.
+    kernel.sendLocked(leader, Signal.HUP)
+    kernel.sendLocked(leader, Signal.CONT)
   }
 
   /**
@@ -511,6 +511,8 @@ export class Terminals implements FileType {
       this.kernel.savepoint()
       Atomics.compareExchange(this.kernel.words, row + Y.AskedSize, size, 0)
     }
+    // Somebody may have ended before they could say up to where the output may be read.
+    this.line(terminal).save()
     this.goOn(terminal)
     if (Atomics.load(this.kernel.words, row + Y.AskedEnd) && this.get(terminal, Y.Master) !== Master.NOBODY) this.hangUp(terminal)
   }
