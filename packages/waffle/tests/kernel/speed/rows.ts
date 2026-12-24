@@ -104,7 +104,7 @@ export const ROWS: readonly Row[] = [
     turns: 200_000,
     turnsToday: 1000,
     setup: makeTree(TREE),
-    body: (turns) => `files stat ${turns} ${FILE}`,
+    body: (turns) => `file-calls stat ${turns} ${FILE}`,
   },
   {
     name: "small read",
@@ -112,7 +112,7 @@ export const ROWS: readonly Row[] = [
     turns: 200_000,
     turnsToday: 10_000,
     setup: makeTree(TREE),
-    body: (turns) => `files read ${turns} ${FILE}`,
+    body: (turns) => `file-calls read ${turns} ${FILE}`,
   },
   {
     name: `git status, ${FILES} files`,
@@ -126,8 +126,10 @@ export const ROWS: readonly Row[] = [
 ]
 export const WARMING = { times: 12, turns: 100, turnsToday: 2, body: "clear >/dev/null" } as const
 
-export const GUESTS: readonly Guest[] = [{ name: "files", source: `${import.meta.dir}/files.c` }]
+export const GUESTS: readonly Guest[] = [
+  { name: "file-calls", source: `${import.meta.dir}/file-calls.c` },
+]
 /** A page starts with only these programs, so that its start is the kernel's and not theirs. */
 export const PROGRAMS: ReadonlySet<string> = new Set(
-  "dash clear cat wc cp rm mkdir grep git files".split(" "),
+  "dash clear cat wc cp rm mkdir grep git file-calls".split(" "),
 )

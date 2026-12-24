@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs"
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import type { ProgramRow } from "../hosts/machine.ts"
 import { MANIFEST, programsFrom, RECEIPTS } from "../hosts/programs.ts"
 import { type Built, buildForKernels, type Guest, pathOf } from "./guests.ts"
@@ -11,13 +12,23 @@ import { type Plan, planned } from "./plan.ts"
 import { buildForToday, todayPrograms } from "./today.ts"
 
 export type GuestsOfSuites = ReadonlyMap<string, readonly Guest[]>
-/** Suites may share some. */
-export const eachOnce = (guests: GuestsOfSuites): Guest[] =>
-  Array.from(
-    new Map(
-      Array.from(guests.values()).flatMap((all) => all.map((one) => [one.name, one])),
-    ).values(),
-  )
+/** Suites may share some. Two that differ can't have one name, because each is built into the file `NAME.wasm`. */
+export function eachOnce(guests: GuestsOfSuites): Guest[] {
+  const all = new Map<string, Guest>()
+  for (const one of Array.from(guests.values()).flat()) {
+    const other = all.get(one.name) ?? one
+    if (!isDeepStrictEqual(madeOf(one), madeOf(other)))
+      throw new Error(
+        `two programs are called ${one.name}: ${sourceName(other)} and ${sourceName(one)}`,
+      )
+    all.set(one.name, one)
+  }
+  return Array.from(all.values())
+}
+/** All that its file depends on. The rest says where a page finds it. */
+const madeOf = ({ path: _path, isApart: _isApart, ...made }: Guest): object => made
+const sourceName = ({ source }: Guest): string =>
+  typeof source === "string" ? source : JSON.stringify(source)
 
 const releasedFor = (kernel: Kernel): Promise<string> =>
   kernel === Kernel.Today ? todayPrograms() : releasedPrograms()

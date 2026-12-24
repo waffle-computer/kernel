@@ -16,7 +16,7 @@ const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
-  guestOf(join(API, "catalog/threads.c")),
+  guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
 const GUESTS = BROUGHT.concat(guestOf(join(API, "commands/tree.c")))
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */

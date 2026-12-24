@@ -192,8 +192,8 @@ const preparedCases: readonly PageCase[] = [
     name: "a prepared program has threads",
     right: ["4000\n"],
     async got(place) {
-      await installPrograms(place.runtime, [await prepared("threads")])
-      return [await runIn(place, "/usr/bin/threads")]
+      await installPrograms(place.runtime, [await prepared("counting-threads")])
+      return [await runIn(place, "/usr/bin/counting-threads")]
     },
   },
   {
