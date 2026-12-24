@@ -194,6 +194,7 @@ test("spawn reads the actions in order, the search path and the signal sets", ()
   expect(spawn(0, PAGE - 4)).toBe(-EFAULT)
   expect(spawn(PAGE, 0)).toBe(-EFAULT)
   expect(spawn(0, 0, PAGE - 4)).toBe(-EFAULT)
+  expect(spawn(0, 0, 0, PAGE - 4)).toBe(-EFAULT)
   // A list that leads back to itself.
   const loop = action(0, FileActionKind.CLOSE, 3)
   memory.guest.view.setUint32(loop, loop, true)

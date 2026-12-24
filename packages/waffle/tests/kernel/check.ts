@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url"
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
+  type BellOf,
   SharedStore,
   auditFiles,
   Files,
@@ -45,10 +46,16 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
-type Options = Partial<HostOptions & Pick<Admission, "away">> & {
-  /** A host that also looks at what it does. */
-  readonly Host?: typeof SuspendHost
-}
+type Options = Partial<
+  HostOptions &
+    Pick<Admission, "away"> & {
+      readonly bell: BellOf
+      /** How many pages of 4 KiB the files may take. */
+      readonly pages: number
+      /** A host that also looks at what it does. */
+      readonly Host: typeof SuspendHost
+    }
+>
 
 export async function boot(
   trace?: (line: string) => void,
@@ -86,14 +93,14 @@ export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string,
   trace?: (line: string) => void,
-  { away, Host = SuspendHost, ...more }: Options = {},
+  { away, bell, pages, Host = SuspendHost, ...more }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(
     await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
   )
   const at = kernelLayout({
-    pages: chosen("LAB_PAGES"),
+    pages: chosen("LAB_PAGES") ?? pages,
     rows: chosen("LAB_ROWS"),
     processes: chosen("LAB_PROCESSES"),
   })
@@ -108,7 +115,7 @@ export async function bootWith(
     return readFile(join(dirname(fileOf(id)), forkFile(id, file)))
   }
   addFeatures()
-  const host = new Host(new Kernel(memory, at, 0), files, image, {
+  const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),

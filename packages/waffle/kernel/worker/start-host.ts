@@ -20,27 +20,41 @@ const HTTP_OK = 200
 /** Where a file of a program is served. */
 export type UrlOf = (file: string) => string
 
+/** One that this Worker waits for. */
+export type WaitingRequest = Pick<
+  XMLHttpRequest,
+  "open" | "send" | "status" | "response" | "responseType"
+>
+
 /** The programs with their bytes, which only a program that reads one as a file needs. The Worker stops until they are here. */
 class Contents extends SystemImage {
   private readonly loaded = new Map<number, Uint8Array>()
   constructor(
     programs: readonly PackedProgram[],
     private readonly urlOf: UrlOf,
+    private readonly newRequest: () => WaitingRequest,
   ) {
     super(imageOf(programs))
   }
   override bytesOf(index: number): Uint8Array {
     const known = this.loaded.get(index)
     if (known) return known
-    const { name } = this.entries[index]!
-    const request = new XMLHttpRequest()
-    request.open("GET", this.urlOf(`${name}.wasm`), false)
-    request.responseType = "arraybuffer"
-    request.send()
-    if (request.status !== HTTP_OK) throw new Error(`GET ${name}: ${request.status}`)
-    const bytes = new Uint8Array(request.response as ArrayBuffer)
+    const bytes = this.fetchNow(this.entries[index]!.name)
     this.loaded.set(index, bytes)
     return bytes
+  }
+  /** When it fails, it throws what `fetch` would, so that nobody has to tell the two apart. */
+  private fetchNow(name: string): Uint8Array {
+    const request = this.newRequest()
+    request.open("GET", this.urlOf(`${name}.wasm`), false)
+    request.responseType = "arraybuffer"
+    try {
+      request.send()
+    } catch (cause) {
+      throw new TypeError(`GET ${name}`, { cause })
+    }
+    if (request.status !== HTTP_OK) throw new TypeError(`GET ${name}: ${request.status}`)
+    return new Uint8Array(request.response as ArrayBuffer)
   }
 }
 /** The programs as `exec` sees them. Their bytes stay with the engine. */
@@ -65,9 +79,10 @@ export class StartHost extends SuspendHost {
     programs: readonly PackedProgram[],
     urlOf: UrlOf,
     options: Omit<HostOptions, "compile" | "companion">,
+    newRequest = (): WaitingRequest => new XMLHttpRequest(),
   ) {
     const modules = new Modules(programs, urlOf)
-    const contents = new Contents(programs, urlOf)
+    const contents = new Contents(programs, urlOf, newRequest)
     super(kernel, files, new Headers(contents), {
       ...options,
       compile: (id, source, checked) =>
@@ -86,9 +101,8 @@ export class StartHost extends SuspendHost {
   /** They come over the network, so never while this Worker waits, however few bytes stand for them here. */
   protected override await(p: Task, program: Program, bytes: () => Uint8Array): number {
     if (program.id === NONE) return super.await(p, program, bytes)
-    program.waiting.push(p.slot)
     this.load(program, HEADER)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
   override async preload(name: string): Promise<void> {
     const id = this.image.entries.findIndex((entry) => entry.name === name)
@@ -120,9 +134,13 @@ class Modules {
     private readonly programs: readonly PackedProgram[],
     private readonly urlOf: UrlOf,
   ) {}
+  /** One that failed is forgotten, so that whoever asks next tries again. */
   get(id: number): Promise<Compiled> {
-    let coming = this.coming.get(id)
-    if (!coming) this.coming.set(id, (coming = this.fetch(id)))
+    const known = this.coming.get(id)
+    if (known) return known
+    const coming = this.fetch(id)
+    this.coming.set(id, coming)
+    coming.catch(() => this.coming.delete(id))
     return coming
   }
   expect(id: number): (module: WebAssembly.Module) => void {
