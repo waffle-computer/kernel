@@ -58,9 +58,7 @@ export class PageTerminals {
   }
   /** One for a person, who types `input`. */
   async open({ rows, cols }: Size, input: Input): Promise<Screen> {
-    const terminal = await this.make(() =>
-      this.terminals.create(Master.PAGE, rows, cols, USER),
-    )
+    const terminal = await this.make(() => this.terminals.create(Master.PAGE, rows, cols, USER))
     return this.screens.attach(terminal, input)
   }
   /**
@@ -85,9 +83,7 @@ export class PageTerminals {
   /** A descriptor of the page for the side that programs have. */
   programSide({ terminal }: Screen): Promise<number> {
     const { slot } = this.owner
-    return this.make(() =>
-      this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false),
-    )
+    return this.make(() => this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false))
   }
   private async make(work: () => number): Promise<number> {
     const made = await this.owner.change(work)

@@ -1,16 +1,7 @@
 /** Terminals with real programs in a real browser: long output, slow readers, keys and sizes that come meanwhile, and the end. */
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { count } from "../files/leftovers.ts"
-import {
-  begin,
-  exitOf,
-  GLASS,
-  lettersOf,
-  Looking,
-  messageOf,
-  type,
-  typeAll,
-} from "./looking.ts"
+import { begin, exitOf, GLASS, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
 import { pageTests } from "./page-tests.ts"
 
 const MB = 1_000_000

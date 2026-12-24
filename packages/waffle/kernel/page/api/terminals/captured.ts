@@ -60,7 +60,8 @@ class CapturedStreams implements Streams {
     given[0] = pipes.given[0]
     if (options.stdout !== CLOSED) given[1] = await this.add(this.out)
     if (options.stderr !== CLOSED) given[2] = await this.add(this.err)
-    if (options.stdin === undefined) given[0] = this.sides[0] ?? (await this.add(new Capture(CLOSED)))
+    if (options.stdin === undefined)
+      given[0] = this.sides[0] ?? (await this.add(new Capture(CLOSED)))
   }
   private async add(capture: Capture): Promise<number> {
     const screen = await this.terminals.openUnseen()

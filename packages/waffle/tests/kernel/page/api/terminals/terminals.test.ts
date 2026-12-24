@@ -231,7 +231,9 @@ test("a callback that throws ends a command with terminal: true", async () => {
 test("too many commands with terminal: true end like all others that find no room", async () => {
   await withPrograms({ sleeps }, async ({ runtime }) => {
     const all = Array.from({ length: MAX_TERMINALS }, () => runtime.openTerminal())
-    await Promise.all(all.map((terminal) => (type(terminal, "x"), new Looking(terminal).until("x"))))
+    await Promise.all(
+      all.map((terminal) => (type(terminal, "x"), new Looking(terminal).until("x"))),
+    )
     const { exit } = await runtime.run("/bin/sleeps", [], { terminal: true })
     expect(exit).toMatchObject({ kind: "start-failed", error: "EAGAIN" })
   })

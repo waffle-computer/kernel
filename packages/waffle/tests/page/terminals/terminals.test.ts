@@ -199,30 +199,27 @@ inPage(
   PATIENCE_MS,
 )
 
-inPage(
-  "whoever waits for a terminal hears that it closes or that the runtime ends",
-  async () => {
-    const runtime = await start()
-    const [closed, disposed] = [runtime.openTerminal(SIZE), runtime.openTerminal(SIZE)]
-    /** Room that nobody makes: no command reads. */
-    for (const terminal of [closed, disposed]) terminal.write(new Uint8Array(TYPED_AHEAD).fill(65))
-    const waits = [closed, disposed].map((terminal) => ({
-      read: terminal.output.getReader().read(),
-      room: terminal.writable().then(
-        () => "room",
-        (error: Error) => error.message,
-      ),
-    }))
-    closed.close()
-    expect((await waits[0]!.read).done).toBe(true)
-    expect(await waits[0]!.room).toBe("Terminal is closed")
-    await runtime.dispose()
-    expect((await waits[1]!.read).done).toBe(true)
-    expect(await waits[1]!.room).toBe("Runtime is disposed")
-    expect(() => type(disposed, "x")).toThrow("Runtime is disposed")
-    await expect(disposed.writable()).rejects.toThrow("Runtime is disposed")
-  },
-)
+inPage("whoever waits for a terminal hears that it closes or that the runtime ends", async () => {
+  const runtime = await start()
+  const [closed, disposed] = [runtime.openTerminal(SIZE), runtime.openTerminal(SIZE)]
+  /** Room that nobody makes: no command reads. */
+  for (const terminal of [closed, disposed]) terminal.write(new Uint8Array(TYPED_AHEAD).fill(65))
+  const waits = [closed, disposed].map((terminal) => ({
+    read: terminal.output.getReader().read(),
+    room: terminal.writable().then(
+      () => "room",
+      (error: Error) => error.message,
+    ),
+  }))
+  closed.close()
+  expect((await waits[0]!.read).done).toBe(true)
+  expect(await waits[0]!.room).toBe("Terminal is closed")
+  await runtime.dispose()
+  expect((await waits[1]!.read).done).toBe(true)
+  expect(await waits[1]!.room).toBe("Runtime is disposed")
+  expect(() => type(disposed, "x")).toThrow("Runtime is disposed")
+  await expect(disposed.writable()).rejects.toThrow("Runtime is disposed")
+})
 
 inPage(
   "a terminal can be given up before it is open",
