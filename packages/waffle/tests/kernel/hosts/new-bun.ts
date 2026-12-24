@@ -5,7 +5,7 @@ import { auditFiles, Kernel, PAGE_OWNER } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { addDevices, addNameFiles } from "../../../../../lab/terminals/devices.ts"
 import { auditAdded, terminalsOf } from "../../../kernel/core-ts/terminals/install.ts"
-import { Screens } from "../../../kernel/terminals/screen.ts"
+import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import {
