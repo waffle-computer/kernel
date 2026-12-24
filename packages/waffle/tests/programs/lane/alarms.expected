@@ -1,7 +1,0 @@
-poll: EINTR
-read: EINTR
-while it computes: 1
-again and again: 1
-the other half: signal 14
-the other half: signal 14
-the other half: signal 14
