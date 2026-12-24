@@ -3,7 +3,6 @@ import { current, ops } from "../combined/page.ts"
 import type { Result } from "../combined/driver.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import "../terminals/page.ts"
-import { addDevices } from "../terminals/devices.ts"
 import { type Case, chosen, Helper, LATER, type LatePlace, type Page, PROGRAM_MODE, type Verdict } from "./cases.ts"
 import { Later } from "./later.ts"
 import { outsider } from "./outsider.ts"
@@ -38,7 +37,6 @@ const later = new Later((path, bytes) => current().call("put", [path, bytes]))
 const page: Page & LatePlace = {
   async start({ workers, volume, lanes } = {}) {
     await ops.boot!({ guests: GUEST_NAMES.concat("faults"), workers, volume, host: { lanes }, supplier: later } as never)
-    addDevices(current().files)
     await current().call("giveDir", [LATER])
     await current().call("awaitNames", [LATER])
   },
