@@ -1,4 +1,5 @@
 /** The count of shared memory in a real browser, where Workers make it and the browser says when they are gone. */
+import { kernelLayout } from "../../../../../kernel/core.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   bytes,
@@ -32,6 +33,12 @@ const THREADS: ProcessPlan = {
   connection: true,
   controls: true,
 }
+/** Whether the memory in which the kernel keeps its state and its files is counted. */
+function countsTables({ runtime }: Place): boolean {
+  const { base, bytes: more } = kernelLayout()
+  const size = base * Int32Array.BYTES_PER_ELEMENT + more
+  return runtime.sharedMemory.snapshot().holders.some(({ declaredBytes }) => declaredBytes === size)
+}
 const reserved = ({ runtime }: Place): number => runtime.sharedMemory.snapshot().reservedBytes
 /** The page hears of a new memory by a message, which can come after the end of the program. */
 async function reaches(place: Place, wanted: number): Promise<boolean> {
@@ -64,6 +71,7 @@ export const observeCases: readonly PageCase[] = [
     async got(place) {
       const { runtime } = place
       await runtime.filesystem.ready()
+      const hasTables = countsTables(place)
       const before = reserved(place)
       const wanted = before + THREADS_MIB * MIB
       const first = [await runThreads(place), await reaches(place, wanted)]
@@ -71,7 +79,7 @@ export const observeCases: readonly PageCase[] = [
       const second = [again.exit?.status, await reaches(place, wanted)]
       await runtime.dispose()
       await reaches(place, 0)
-      return { hasTables: before > MIB, first, second, left: reserved(place) }
+      return { hasTables, first, second, left: reserved(place) }
     },
   },
   {
