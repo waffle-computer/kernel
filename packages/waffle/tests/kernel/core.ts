@@ -31,6 +31,7 @@ export {
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
   ModeFlag,
+  PAGE_WAITS,
   PageField,
   STEP_PAGES,
   type Sizes as StoreSizes,
