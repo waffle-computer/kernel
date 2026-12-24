@@ -72,7 +72,7 @@ export class Model {
   /** Of the last change. No two have the same, even within one millisecond of `now`. */
   private time: bigint
   /** With `isRepaired`, `open` answers as Linux where the calls in TypeScript don't. */
-  constructor(private readonly now: () => number, private readonly isRepaired = false) {
+  constructor(private readonly now: () => number, public isRepaired = false) {
     this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
     this.root.parent = this.root
@@ -223,9 +223,12 @@ export class Model {
     for (let fd = from; fd < this.ends(p); fd++) if (!p.fds[fd]) return fd
     return -MFILE
   }
+  /** `open` doesn't make directories. */
+  refusesFlags(oflags: number): boolean {
+    return this.isRepaired && (oflags & (Open.CREAT | Open.DIRECTORY | Open.PATH)) === (Open.CREAT | Open.DIRECTORY)
+  }
   open(p: Process, dirfd: number, path: string, dirflags: number, oflags: number, rights: number, fdflags: number, mode: number): number {
-    const makesDirectory = (oflags & (Open.CREAT | Open.DIRECTORY | Open.PATH)) === (Open.CREAT | Open.DIRECTORY)
-    if (makesDirectory && this.isRepaired) return -EINVAL
+    if (this.refusesFlags(oflags)) return -EINVAL
     if (path === "") return -ENOENT
     if (path.length > LONGEST_PATH) return -ENAMETOOLONG
     const cloexec = (oflags & Open.CLOEXEC) !== 0

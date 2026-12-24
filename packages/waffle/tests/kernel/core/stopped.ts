@@ -953,12 +953,13 @@ async function tryEnd(
   }
 }
 
-/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that puts the thread on the list. */
+/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that moves it or puts the thread on the list. */
 const KEEPS_FIRST = [
   "write in a thread that has to wait",
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
+  "seek in a file that others have",
 ]
 
 /** It frees what nobody names any more in a change of its own, after the one that takes the name away. */

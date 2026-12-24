@@ -10,6 +10,8 @@ import { Model, type Node, type Process } from "./model.ts"
 import { answering, AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 
 const PATH_AT = 1024
+/** So many bytes of a path go to Rust at once. */
+const PIECE = 64
 const OUT_AT = 24_576
 const GUEST_BYTES = 65536
 /** Whole tables are compared this often. */
@@ -90,8 +92,14 @@ function openStep(dice: Dice): Step {
     put: (memory) => write(memory, at, path),
     run: ({ five }) => five.open(dir, follow, at, path.length, oflags, rights, fdflags, mode, out),
     want({ model, process, memory }) {
-      if (isOutside(at, path.length) || isOutside(out, Int32Array.BYTES_PER_ELEMENT)) return EFAULT
+      if (isOutside(out, Int32Array.BYTES_PER_ELEMENT)) return EFAULT
+      // Linux looks at the flags before it looks for the path.
+      if (model.refusesFlags(oflags)) return EINVAL
+      if (isOutside(at, path.length)) return EFAULT
+      // The memory ends before Rust could load all pieces of the path, so TypeScript answers.
+      model.isRepaired = answering.isRepaired && !isOutside(at, Math.max(1, Math.ceil(path.length / PIECE)) * PIECE)
       const fd = model.open(process, dir, path, follow, oflags, rights, fdflags, mode)
+      model.isRepaired = answering.isRepaired
       if (fd < 0) return -fd
       memory.setInt32(out, fd, true)
       return 0
