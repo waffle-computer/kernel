@@ -18,7 +18,7 @@ import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
+import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted } from "../mounted.ts"
 import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
@@ -156,6 +156,50 @@ test("a new volume whose first root records are both missing opens empty, and sa
   other.write(new TextEncoder().encode("a letter"), { at: 0 })
   other.truncate(SEGMENT)
   expect(() => volume(other)).toThrow("not a volume")
+})
+
+/** One file full of ones, and a sync after every `each` pages. */
+function largeFile(file: MemoryFile, pages: number, each: number): void {
+  const { store } = volume(file)
+  const h = store.open(ROOT_INO, "/large", NEW, 0o644)
+  for (let page = 0; page < pages; page += each) {
+    const bytes = new Uint8Array(Math.min(each, pages - page) * PAGE).fill(1)
+    expect(store.write(h, bytes, page * PAGE)).toBe(bytes.length)
+    expect(store.sync()).toBe(0)
+  }
+}
+
+test("a new volume says that all is gone, wherever in the file the rest of its first save lies", () => {
+  for (const pages of [200, 300, 600]) {
+    const file = new Recorder()
+    largeFile(file, pages, pages)
+    const writes = file.steps.flat().filter((write) => !isRoot(write))
+    expect(Math.max(...writes.map(({ at }) => at)) > 2 * SEGMENT).toBe(pages > 2 * SEGMENT_BLOCKS)
+    for (const only of writes) {
+      const { store } = volume(file.after((_, { at }) => at === only.at))
+      expect([only.at, look(store, "/large"), lostSince(store.w)]).toEqual([
+        only.at,
+        -Errno.NOENT,
+        0,
+      ])
+    }
+    expect(lostSince(volume(file.after(() => false)).store.w)).toBeUndefined()
+  }
+})
+
+test("a large volume whose root records are gone is refused without reading it from end to end", () => {
+  const file = new MemoryFile()
+  largeFile(file, 40 * SEGMENT_BLOCKS, 200)
+  const left = copyOf(file)
+  left.write(new Uint8Array(2 * PAGE), { at: 0 })
+  let bytes = 0
+  const read = left.read.bind(left)
+  left.read = (into, options) => {
+    bytes += into.length
+    return read(into, options)
+  }
+  expect(() => volume(left)).toThrow("both root records are gone")
+  expect(bytes).toBeLessThan(2 * SEGMENT)
 })
 
 test("a volume opens after every power cut that undoes some of the last flushes, however young it is", () => {
