@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { Head, Kernel, LOCK_WAITERS } from "../../../core.ts"
+import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { makeRuntime } from "../fake-worker.ts"
@@ -137,6 +138,20 @@ test("so is a call behind a watch that is being opened", async () => {
   await endsInVain(made)
   expect(await reading).toBe(Errno.ECANCELED)
   await watch.closed
+})
+test("so are a program that is being installed and a command that waits for it", async () => {
+  const made = await runtimeWithLock(IMPATIENT)
+  const { runtime, lock } = made
+  lock.keep()
+  const heard: unknown[] = []
+  runtime.registerProgram("/bin/late", {
+    source: () => Promise.reject(new Error("nobody runs it")),
+    onLoad: (state) => heard.push(state.kind === ProgramLoadKind.ERROR && errnoOf(state.error)),
+  })
+  const end = runtime.run("/bin/late").catch(String)
+  await endsInVain(made)
+  expect(await end).toBe(ENDED)
+  expect(heard).toEqual([Errno.ECANCELED])
 })
 test("a start that waits for the lock ends with its runtime, and asks no more for it", async () => {
   const { runtime, lock } = await startWithLock(IMPATIENT, true)
