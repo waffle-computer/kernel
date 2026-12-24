@@ -728,7 +728,7 @@ export abstract class Host implements Lifecycle {
   private inherited(child: Snapshot, parent: Snapshot): Snapshot {
     const before = heldBy(child) + heldBy(parent)
     const all = wholeFrom(child, parent)
-    this.kernel.countMemory(heldBy(all) - before)
+    this.budget.count(heldBy(all) - before)
     return all
   }
   /** What was saved is not needed any more. */
