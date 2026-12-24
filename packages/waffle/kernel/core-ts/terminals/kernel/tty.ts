@@ -148,9 +148,9 @@ export class Terminals implements FileType {
     }
     return -Errno.NOSPC
   }
-  /** Nobody types, and nobody has it open. */
+  /** Nobody types, and nobody has it open. A `hangUp` whose signal ends the leader at once finds it free already. */
   private freeIfUnused(terminal: number): void {
-    if (this.get(terminal, Y.Master) !== Master.NOBODY || this.get(terminal, Y.Slaves) > 0) return
+    if (!this.isOpen(terminal) || this.get(terminal, Y.Master) !== Master.NOBODY || this.get(terminal, Y.Slaves) > 0) return
     this.kernel.free(this.get(terminal, Y.Block), 1)
     this.put(terminal, T.State, 0)
   }
