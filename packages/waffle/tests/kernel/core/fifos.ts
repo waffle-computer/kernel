@@ -6,5 +6,9 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 export function addFifos({ calls, kernel }: Hand["world"]): void {
   const fifos = new Fifos(kernel)
   addFifoCalls(calls, fifos)
-  kernel.onAudit = (readers, writers) => fifos.countEnds(readers, writers)
+  const { onAudit } = kernel
+  kernel.onAudit = (readers, writers) => {
+    onAudit?.(readers, writers)
+    fifos.countEnds(readers, writers)
+  }
 }

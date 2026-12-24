@@ -23,11 +23,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   ],
   socket: ["make a socket", "make a socket for datagrams"],
   socket_pair: ["make a pair of sockets"],
-  bind: ["bind to a port", "bind to a name"],
+  bind: ["bind to a port", "bind to a name", "bind to a path"],
   listen: ["listen without a port"],
   connect: [
     "connect to somebody who waits",
     "connect to a name",
+    "connect to a path",
     "connect to a listener that is full",
     "connect that doesn't wait and is refused",
     "connect that is refused at once and hears of it later",

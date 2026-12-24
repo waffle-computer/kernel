@@ -80,7 +80,7 @@ const FILLS: Reasons = {
 const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write": "room in a pipe that its row does not count yet",
+  "pipes::put_in": "room in a pipe that its row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",
   "writes::copy_in":

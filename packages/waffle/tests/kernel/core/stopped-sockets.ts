@@ -23,6 +23,7 @@ const VALUE_BYTES = 4
 const PORT = 5000
 const HERE = inet(PORT)
 const NAME = unix("\0here")
+const FILE = unix("/open/name")
 const NOBODY = Uint8Array.of(NO_DOMAIN)
 /** On, for 7 seconds. */
 const LINGERS = Uint8Array.of(1, 0, 0, 0, 7, 0, 0, 0)
@@ -69,6 +70,23 @@ const receive = (h: Hand, bytes: number): number =>
   net(h, "recvfrom", 0, BUFFER, bytes, 0, ADDRESS, LENGTH, RESULT, FLAGS)
 
 /** What is made in one step. */
+/** What the end of a process is tried with. */
+interface SocketEnd {
+  prepare(h: Hand): void
+  /** The Worker is lost in this call, and not in the end. */
+  call?(h: Hand): unknown
+}
+/** A child waits for bytes from the other side, which only its parent has. That side has bytes that nobody has read. */
+function readsFromParent(h: Hand): void {
+  const child = pairWithChild(h)
+  write(h, 0, LITTLE)
+  close(h, 0)
+  as(h, child, () => {
+    close(h, 1)
+    waits(() => read(h, 0, LITTLE))
+  })
+}
+
 export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
   "make a pair of sockets": { call: (h) => socketPair(h) },
   "make a pair that closes with exec and doesn't wait": { call: (h) => socketPair(h, true) },
@@ -132,19 +150,16 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => read(h, 0, LITTLE),
   },
-  "close a socket": { prepare: (h) => void socketPair(h), call: (h) => close(h, 0) },
+  "close a socket": {
+    prepare: (h) => void socketPair(h),
+    call: (h) => close(h, 0),
+    several: true,
+  },
   "close a socket with bytes in it, for somebody who waits": {
-    prepare: (h) => {
-      const child = pairWithChild(h)
-      write(h, 0, LITTLE)
-      close(h, 0)
-      as(h, child, () => {
-        close(h, 1)
-        waits(() => read(h, 0, LITTLE))
-      })
-    },
+    prepare: (h) => readsFromParent(h),
     call: (h) => close(h, 1),
     wakes: true,
+    several: true,
   },
   "close the second socket of a pair": {
     prepare: (h) => {
@@ -153,6 +168,7 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
       close(h, 0)
     },
     call: (h) => close(h, 1),
+    several: true,
   },
   "make a socket": { call: (h) => socket(h) },
   "make a socket for datagrams": { call: (h) => socket(h, SocketType.DGRAM) },
@@ -163,6 +179,10 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
   "bind to a name": {
     prepare: (h) => void socket(h, SocketType.STREAM, Domain.UNIX),
     call: (h) => netWith(h, "bind", 0, NAME),
+  },
+  "bind to a path": {
+    prepare: (h) => void socket(h, SocketType.STREAM, Domain.UNIX),
+    call: (h) => netWith(h, "bind", 0, FILE),
   },
   "listen without a port": {
     prepare: (h) => void socket(h),
@@ -197,6 +217,13 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
       socket(h, SocketType.STREAM, Domain.UNIX)
     },
     call: (h) => netWith(h, "connect", 1, NAME),
+  },
+  "connect to a path": {
+    prepare: (h) => {
+      listens(h, FILE)
+      socket(h, SocketType.STREAM, Domain.UNIX)
+    },
+    call: (h) => netWith(h, "connect", 1, FILE),
   },
   "connect to nobody": {
     prepare: (h) => {
@@ -240,6 +267,7 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     prepare: (h) => connected(h),
     call: (h) => close(h, 0),
     wakes: true,
+    several: true,
   },
   "shut down a connection for somebody who waits": {
     prepare: (h) => {
@@ -315,7 +343,15 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
   },
 }
 /** Whoever leaves has these. */
-export const SOCKET_ENDS: Readonly<Record<string, { prepare(h: Hand): void }>> = {
+export const SOCKET_ENDS: Readonly<Record<string, SocketEnd>> = {
+  "close a listener that has a connection, and be lost": {
+    prepare: (h) => connected(h),
+    call: (h) => close(h, 0),
+  },
+  "close a socket that somebody waits for, and be lost": {
+    prepare: (h) => readsFromParent(h),
+    call: (h) => close(h, 1),
+  },
   "exit of the last that has a pair of sockets": {
     prepare: (h) => {
       socketPair(h)
