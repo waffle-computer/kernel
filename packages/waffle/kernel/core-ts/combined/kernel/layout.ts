@@ -220,8 +220,12 @@ export enum P {
   App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 68,
-  /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
-  Fds = 80,
+  /**
+   * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
+   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `AfterMask` and
+   * this is room for more fields.
+   */
+  Fds = 96,
   WORDS = Fds + MAX_FDS,
 }
 /** The number of a process's first thread. */
