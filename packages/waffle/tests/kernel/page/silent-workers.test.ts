@@ -1,8 +1,11 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
+import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
+import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { Head, HOME, Kernel, SharedStore } from "../core.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
@@ -14,6 +17,7 @@ const QUIET_MS = 20
 /** Longer than a system waits for a lock that nobody gives back. */
 const PATIENT_MS = 15_000
 const STUCK = 99
+const TRIES = 3
 const READY = { ready: true }
 const HERE = { here: true }
 const GO_AHEAD = { goAhead: true }
@@ -116,6 +120,29 @@ test("a start ends when the second Worker stays silent too, and says so", async 
   expect(await wordOf(boot())).toBe("nothing came from Worker 0 for 0.08 s")
   expect(endedOf(workers)).toEqual([true, true])
 })
+/** What the start says when a silent Worker's end can't be waited for either. */
+const NO_END = "Worker 0 stayed silent, and its end could not be waited for"
+test("a start ends when the browser never says that a silent Worker is gone, and nobody gets its number", async () => {
+  const booting = boot()
+  const { setup } = (await started(workers, 1)).told[0] as { setup: WorkerSetup }
+  void locks.request(setup.lockName, {}, () => new Promise(() => {}))
+  expect(await wordOf(booting)).toBe(NO_END)
+  expect(endedOf(workers)).toEqual([true])
+})
+test(
+  "a start ends when nobody gives the store's lock back while its first Worker is silent, and asks for it no more",
+  async () => {
+    const { startDisk, stick, end } = mounted()
+    const booting = boot({ volume: "one", startDisk })
+    await started(workers, 1)
+    stick()
+    expect(await wordOf(booting)).toBe(NO_END)
+    expect(endedOf(workers)).toEqual([true])
+    end()
+    await untilQuiet()
+  },
+  PATIENT_MS,
+)
 test("a later Worker that stays silent is ended, and the next one that programs ask for has longer", async () => {
   const failures: unknown[] = []
   const booting = boot({ workers: 2, onError: (error) => failures.push(error) })
@@ -199,20 +226,70 @@ test("a disk Worker that ends while it waits for the volume ends the start", asy
   expect(await word).toBe("the disk Worker has ended")
   expect(endedOf(disks)).toEqual([true])
 })
+/** A volume that somebody else has mounted. `stick`: somebody takes the store's lock, and never gives it back. */
+function mounted(isStuck = false) {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  let words = new Int32Array(new SharedArrayBuffer(0))
+  const stick = (): void => void Atomics.store(words, Head.LOCK, STUCK)
+  const startDisk = async ({ memory, at, life }: DiskSetup): Promise<Worker> => {
+    void locks.request(lifeLock(life), {}, () => promise)
+    SharedStore.format(memory, at, false)
+    words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    if (isStuck) stick()
+    return new ToldWorker() as unknown as Worker
+  }
+  return { startDisk, stick, end: resolve }
+}
+/** Whoever asks for the lock again and again needs a timer for each time. */
+async function untilQuiet(): Promise<void> {
+  const timers = spyOn(globalThis, "setTimeout")
+  try {
+    for (let before = -1; before !== timers.mock.calls.length;) {
+      before = timers.mock.calls.length
+      // Without a timer that counts.
+      const end = performance.now() + QUIET_MS
+      while (performance.now() < end) await new Promise(setImmediate)
+    }
+  } finally {
+    timers.mockRestore()
+  }
+}
 test(
   "a start ends when nobody gets at the store that was mounted",
   async () => {
-    const startDisk = async ({ memory, at, life }: DiskSetup): Promise<Worker> => {
-      void locks.request(lifeLock(life), {}, () => new Promise(() => {}))
-      SharedStore.format(memory, at, false)
-      const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-      Atomics.store(words, Head.LOCK, STUCK)
-      return new ToldWorker() as unknown as Worker
-    }
+    const { startDisk } = mounted(true)
     expect(await wordOf(boot({ volume: "one", startDisk }))).toBe(
       "nothing came from the disk for 0.04 s",
     )
     expect(workers).toEqual([])
+  },
+  PATIENT_MS,
+)
+test(
+  "an app that tries again and again with a disk that nobody gets at keeps the memory of none of these starts",
+  async () => {
+    const platform = defaultSharedMemoryPlatform
+    const ledger = new SharedMemoryLedger(platform)
+    const tables: WeakRef<SharedArrayBuffer>[] = []
+    const tryIt = async (): Promise<void> => {
+      const { startDisk, end } = mounted(true)
+      const counted = new CountedMemory(ledger.openRuntime(platform))
+      const booting = boot({
+        volume: "one",
+        counted,
+        startDisk: (setup) => (tables.push(new WeakRef(setup.memory)), startDisk(setup)),
+      })
+      expect(await wordOf(booting)).toBe("nothing came from the disk for 0.04 s")
+      end()
+    }
+    for (let tries = 0; tries < TRIES; tries++) await tryIt()
+    while (ledger.snapshot().reservedBytes > 0) await Bun.sleep(1)
+    // The engine may take a number on its stack for the address of the last one.
+    while (tables.filter((memory) => memory.deref()).length > 1) {
+      await Bun.sleep(1)
+      Bun.gc(true)
+    }
+    expect(tables).toHaveLength(TRIES)
   },
   PATIENT_MS,
 )

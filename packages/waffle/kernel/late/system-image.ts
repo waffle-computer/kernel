@@ -124,10 +124,21 @@ const DEVICE_PAGES = 64
 /** One step of the installation, which may be done twice. */
 type Step = readonly [what: string, work: () => number]
 
-/** Put the programs, the devices and the usual directories into the tree. What a saved volume has stays. It never waits for room on the disk, and is never refused for want of it. */
-export async function installImage(files: Files, image: SystemImage): Promise<void> {
-  for (const [what, work] of stepsOf(files, image))
-    judge(what, await files.patient(() => files.withoutRoom(work)))
+/**
+ * Put the programs, the devices and the usual directories into the tree. What a saved volume has stays. It never waits for room on
+ * the disk, and is never refused for want of it. `over` ends it, also while it waits for the lock: else it would ask for that for
+ * good, and keep the tables.
+ */
+export async function installImage(
+  files: Files,
+  image: SystemImage,
+  over?: AbortSignal,
+): Promise<void> {
+  const step = (work: () => number) => (): number => {
+    over?.throwIfAborted()
+    return files.withoutRoom(work)
+  }
+  for (const [what, work] of stepsOf(files, image)) judge(what, await files.patient(step(work)))
 }
 /** The same at once, for a store whose disk is in the same thread. */
 export function installNow(files: Files, image: SystemImage): void {

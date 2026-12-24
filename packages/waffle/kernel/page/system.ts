@@ -285,7 +285,8 @@ export class System {
         )
       tellStage?.(Stage.StorageReady)
     }
-    await within(installImage(this.files, new SystemImage(this.image)), "the disk", startLimit)
+    const installing = installImage(this.files, new SystemImage(this.image), this.ended.signal)
+    await within(installing, "the disk", startLimit)
     await this.startNeeded(HOME)
     if (this.runners) await this.startNeeded(LANES)
     for (let number = 1; number < warm; number++) await this.startNeeded(number)
@@ -415,8 +416,21 @@ export class System {
     try {
       return await within(ready, `Worker ${number}`, limit)
     } catch (error) {
-      if (error instanceof TookTooLong) await this.kill(number)
+      if (error instanceof TookTooLong) await this.endSilent(number, limit)
       throw error
+    }
+  }
+  /**
+   * That needs the browser's proof that it is gone, and then the store's lock. When one of them doesn't come, its number stays out of
+   * use, and a second Worker can't help.
+   */
+  private async endSilent(number: number, limit: StartLimit): Promise<void> {
+    try {
+      await within(this.kill(number), `the end of Worker ${number}`, limit)
+    } catch (cause) {
+      throw new Error(`Worker ${number} stayed silent, and its end could not be waited for`, {
+        cause,
+      })
     }
   }
   /** It runs nothing and never will. */
