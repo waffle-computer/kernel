@@ -1,23 +1,33 @@
 /** `timerfd` in the small kernels of `../world.ts`. TypeScript makes and sets the timers in both versions. */
-import { addEventCalls } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
+import {
+  addEventCalls,
+  eventImports,
+  type EventTables,
+} from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { modules } from "../../../kernel/core-ts/combined/modules.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import { Events, SignalFiles, Timers } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { epollsOf } from "./watching.ts"
 
 const TIMER_CLOCK = 0
 
+const tablesOf = ({ kernel }: Hand["world"]["calls"]): EventTables => ({
+  timers: new Timers(kernel),
+  events: new Events(kernel),
+  signals: new SignalFiles(kernel),
+  epolls: epollsOf(kernel),
+})
+/** The programs of these small kernels have the calls of `event-calls.ts` too, for whoever imports this. */
+modules.imports.push((seat, guest, calls) => eventImports(seat, guest, calls, tablesOf(calls)))
+
 export class Timing {
   private readonly timers: Timers
   constructor(private readonly h: Hand) {
-    const { kernel, calls } = h.world
-    this.timers = new Timers(kernel)
-    addEventCalls(calls, {
-      timers: this.timers,
-      events: new Events(kernel),
-      signals: new SignalFiles(kernel),
-      epolls: epollsOf(kernel),
-    })
+    const { calls } = h.world
+    const tables = tablesOf(calls)
+    this.timers = tables.timers
+    addEventCalls(calls, tables)
   }
   create(nonblock = false): number {
     const fd = this.timers.create(this.h.task.slot, TIMER_CLOCK, nonblock, false)

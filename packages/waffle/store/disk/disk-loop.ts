@@ -30,6 +30,8 @@ const ASK_EVERY_MS = 1000
 const LOOK_MS = 5
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often whether programs have changed something. */
 const LOOK_FOR_CHANGES_MS = 250
+/** A browser that has not said by then how much room there is does not say it at all. */
+const ROOM_MS = 5000
 /**
  * The sign of a clear can come before the files are gone, and Firefox does not go on with the clear while this Worker sleeps
  * with the file open. So after a sign, ask again after this long, then after twice as long, until the pause would be over the most.
@@ -37,7 +39,7 @@ const LOOK_FOR_CHANGES_MS = 250
 const ASK_AGAIN_MS = 5
 const ASK_AGAIN_MOST_MS = 3000
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
-const LOSSES_MOST = 3
+export const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
 const PAGE_LIMIT_MS = 10_000
 
@@ -49,6 +51,8 @@ export interface OpenFile extends DiskFile {
   readonly isLost: boolean
   isCurrent(): Promise<boolean>
   reopen(): Promise<boolean>
+  /** How much more the site may store, or `undefined` when nobody knows. */
+  bytesLeft?(): Promise<number | undefined>
 }
 export interface DiskJob {
   readonly w: Int32Array
@@ -84,6 +88,7 @@ export async function runDisk(job: DiskJob): Promise<never> {
   const { w, at, owner } = job
   const loop = new DiskLoop(job)
   try {
+    loop.askRoom()
     for (;;) await loop.turn()
   } catch (error) {
     if (error instanceof MountOver) setFileState(w, error.state)
@@ -147,6 +152,21 @@ class DiskLoop {
       throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
   }
 
+  /** Until there is an answer about the room, this Worker sleeps in a way that lets it hear one. Nobody waits for it. */
+  private asking: Promise<void> | undefined
+  askRoom(): void {
+    const { disk, file } = this.job
+    disk.space.isMostOutdated = false
+    const answer = file.bytesLeft?.().then((bytes) => {
+      if (bytes !== undefined) disk.learnRoom(bytes)
+    })
+    if (!answer) return
+    const asking = Promise.race([answer, after(ROOM_MS)]).then(() => {
+      if (this.asking === asking) this.asking = undefined
+    })
+    this.asking = asking
+  }
+
   private get isGivenUp(): boolean {
     return Atomics.load(this.job.w, Head.DISK_HOLD) === DiskHold.LET_GO
   }
@@ -159,6 +179,7 @@ class DiskLoop {
   private async work(wake: number): Promise<void> {
     const { w, disk } = this.job
     if (disk.isTight && !(await this.growFirst())) return
+    if (disk.space.isMostOutdated) this.askRoom()
     const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
     // needed or too many changed pages should.
@@ -168,8 +189,11 @@ class DiskLoop {
     const left = timeLeft(w, unsaved, this.calm)
     if (left > 0 && this.isCrowded()) return disk.putDown()
     if (left > 0) {
-      if (!disk.step())
-        this.rest(wake, Math.min(left, Math.max(0, this.askAgainAt - performance.now())))
+      if (disk.step()) return
+      const limitMs = Math.min(left, Math.max(0, this.askAgainAt - performance.now()))
+      if (!this.asking) return this.rest(wake, limitMs)
+      this.tellUnsaved()
+      await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
       return
     }
     await this.commit()
@@ -303,13 +327,10 @@ class DiskLoop {
     await isBack
   }
   /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
-  private async wokenOrLate(wake: number): Promise<false> {
+  private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
     const { w } = this.job
-    const late = new Promise((resolve) => setTimeout(resolve, LOOK_FOR_CHANGES_MS))
-    await Promise.race([
-      Atomics.waitAsync(w, Head.DISK_WAKE, wake, LOOK_FOR_CHANGES_MS).value,
-      late,
-    ])
+    const limitMs = Math.min(mostMs, LOOK_FOR_CHANGES_MS)
+    await Promise.race([Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value, after(limitMs)])
     return false
   }
 
@@ -324,10 +345,13 @@ class DiskLoop {
       )
     // The browser has just answered, and a save may come right after this.
     if (disk.isTight) disk.growAhead()
+    this.askRoom()
     // Here, because the file may have ended while it was taken back, and then the next turn opens it.
     setFileState(w, FileState.OPEN)
   }
 }
+
+const after = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** Milliseconds until a commit is due. */
 function timeLeft(w: Int32Array, unsaved: boolean, calm: Calm): number {

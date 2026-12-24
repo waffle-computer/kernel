@@ -54,6 +54,9 @@ global_asm!(
     ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
     ".import_module wait, kernel",
     ".import_name wait, wait",
+    ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".import_module take_signal, kernel",
+    ".import_name take_signal, take_signal",
     // 64 bytes from the stage into the program's memory. Rust's inline assembly has no operands of this size.
     ".globl take_whole",
     ".type take_whole, @function",
@@ -373,4 +376,26 @@ pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32) {
         )
     };
     (Reply::with(Answer::from_number(answer), first), second)
+}
+/// A signal as `claim_signal` tells it, then the process that sent it, or 0, and what became of that child. `how` is in the bits
+/// of `layout::step`.
+#[inline(always)]
+pub fn take_signal(signals: u32, how: u32) -> (Reply, u32, i32) {
+    let (answer, claimed, sender, status): (i32, u32, u32, i32);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {signals}", "local.get {how}",
+            "call take_signal",
+            "local.set {status}", "local.set {sender}", "local.set {claimed}", "local.set {answer}",
+            caller = in(local) caller(), signals = in(local) signals, how = in(local) how,
+            status = out(local) status, sender = out(local) sender, claimed = out(local) claimed, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    (
+        Reply::with(Answer::from_number(answer), claimed),
+        sender,
+        status,
+    )
 }

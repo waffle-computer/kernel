@@ -1,0 +1,179 @@
+//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop and ends its programs for everybody. But until it
+//! has stopped, it may still store what takes no lock: into its blocks, into the memories and rows of its processes, and the
+//! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
+//! Worker has provably stopped. `revive` gives its number to another one.
+use crate::calls::begin;
+use crate::ends::{
+    can_anybody_end, can_drop, can_leave, close_orphan, give_up_blocks, hand_over, leave, let_go,
+};
+use crate::jobs::running_in;
+use crate::memories::{forget_memories, lose_memory};
+use crate::waits::wake_waiters;
+use abi::layout::{FileKind, WorkerState, taken_over};
+use abi::times::Moment;
+use abi::{Answer, Refusal};
+use ground::ids::{FileId, Slot, WorkerId};
+use ground::lock::{self, Locked, Quiet};
+use ground::tables::files::BlockOwner;
+use ground::tables::global;
+use ground::tables::processes::{Programs, Signal, Status};
+
+/// Nobody has to wait for the browser to stop the Worker `gone`. It is not in the middle of a change now, because this has the
+/// lock, and it looks whether it was told to stop each time that it gets the lock. `NotHere` when an end is for TypeScript.
+#[unsafe(no_mangle)]
+pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
+    let gone = WorkerId::at(gone);
+    for_everybody(caller, |locked| {
+        if !can_end_programs(locked.quiet(), gone) {
+            return Err(Refusal::NotHere);
+        }
+        locked.retire(gone);
+        locked.set(gone.row().state(), WorkerState::Dead);
+        end_programs(locked, gone, true, now);
+        Ok(())
+    })
+}
+/// If the Worker `gone` had the lock, what it had half done is undone or finished, and others can have the lock. Answers how many
+/// words were put back, minus the number of a finished change, or `taken_over::NOT_THEIRS` when it didn't have the lock.
+///
+/// # Safety
+///
+/// The caller must ensure that the Worker `gone` has stopped for good.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
+    let (me, mut outside) = begin(caller);
+    // SAFETY: by the contract of this function `gone` has stopped. This is the start of a call, so without the lock.
+    let settled = unsafe { lock::take_over(&mut outside, me.worker, WorkerId::at(gone)) };
+    settled.unwrap_or(taken_over::NOT_THEIRS)
+}
+/// After `take_over`: the Worker `gone` writes nothing any more, so what it had can be somebody else's. Everybody looks again,
+/// because it may have changed something and told nobody. `NotHere` when an end is for TypeScript.
+#[unsafe(no_mangle)]
+pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
+    let gone = WorkerId::at(gone);
+    for_everybody(caller, |locked| {
+        if !can_end_programs(locked.quiet(), gone) || !can_release(locked.quiet(), gone) {
+            return Err(Refusal::NotHere);
+        }
+        close_orphans(locked);
+        locked.set(gone.row().state(), WorkerState::Dead);
+        end_programs(locked, gone, false, now);
+        release_rows(locked, gone, now);
+        hand_over(locked, BlockOwner::from(gone), None, 0, 0);
+        forget_memories(locked, gone);
+        clear(locked, gone);
+        locked.add(global::deaths(), 1);
+        Ok(())
+    })
+}
+/// Another Worker can have the number now. It knows nothing yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn revive(caller: u32, gone: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let gone = WorkerId::at(gone);
+    lock::with(&mut outside, me.worker, |locked| {
+        locked.set(gone.row().state(), WorkerState::Off);
+        let known = gone.knowledge();
+        for programs in [known.start(), known.forks(), known.all_forks()] {
+            forget(locked, programs);
+        }
+        locked.admit(gone);
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+fn forget(me: Locked, programs: &Programs) {
+    for word in programs {
+        if !word.is(0) {
+            me.set(word, 0);
+        }
+    }
+}
+/// The disk Worker is gone, and what it was doing has ended. It may have taken some from the list of who waits for it, and told
+/// them nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn end_disk_waits(caller: u32) -> Answer {
+    for_everybody(caller, |locked| {
+        wake_waiters(locked, global::disk_wait());
+        Ok(())
+    })
+}
+/// A change after which everybody looks again.
+#[inline(always)]
+fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let changed = lock::with(&mut outside, me.worker, change);
+    if changed.is_ok() {
+        lock::wake_everybody(&mut outside, me.worker);
+    }
+    changed.into()
+}
+
+// What is asked before the first change
+
+/// The rows that nobody can have yet, because this Worker may still write into them.
+fn held_by(gone: WorkerId) -> impl Iterator<Item = Slot> {
+    Slot::first(Slot::count()).filter(move |slot| slot.row().held_by().is(Some(gone)))
+}
+/// Open files that nobody has, and that a Worker was still closing.
+fn orphans() -> impl Iterator<Item = FileId> {
+    FileId::first(FileId::MOST)
+        .filter(|file| file.row().refs().is(0) && !file.row().kind().is(FileKind::Free))
+}
+fn can_end_programs(quiet: Quiet, gone: WorkerId) -> bool {
+    running_in(gone).all(|slot| can_leave(quiet, slot))
+}
+/// What `let_go` and `close_orphan` close.
+fn can_release(quiet: Quiet, gone: WorkerId) -> bool {
+    held_by(gone).all(|slot| can_leave(quiet, slot))
+        && orphans().all(|file| can_anybody_end() && can_drop(quiet, Some(file)))
+}
+
+// What happens to the programs of the Worker, and to what it had
+
+/// The programs end for everybody: their status, pipes and wakes. `stops` says that the Worker may still write.
+fn end_programs(me: Locked, gone: WorkerId, stops: bool, now: Moment) {
+    for slot in running_in(gone) {
+        let row = slot.row();
+        if stops {
+            me.set(row.held_by(), Some(gone));
+            lose_memory(me, row.home().get().row(), gone);
+        }
+        let keeper = if stops {
+            Some(BlockOwner::from(gone))
+        } else {
+            None
+        };
+        give_up_blocks(me, slot, keeper);
+        me.savepoint();
+        leave(me, slot, Status::ended_by(Signal::KILL), now);
+        me.savepoint();
+    }
+}
+fn release_rows(me: Locked, gone: WorkerId, now: Moment) {
+    for slot in held_by(gone) {
+        let_go(me, slot, now);
+    }
+}
+fn close_orphans(me: Locked) {
+    for file in orphans() {
+        close_orphan(me, file);
+        me.savepoint();
+    }
+}
+/// What the Worker told about itself.
+fn clear(me: Locked, gone: WorkerId) {
+    // It may have ended while it waited for a memory.
+    global::starves(gone, false);
+    let row = gone.row();
+    for word in [
+        row.memories(),
+        row.load(),
+        row.active(),
+        row.spare(),
+        row.pages(),
+        row.dropped(),
+    ] {
+        me.set(word, 0);
+    }
+}

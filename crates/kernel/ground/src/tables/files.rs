@@ -1,8 +1,8 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal, wire};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId};
+use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId, WorkerId};
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
 use crate::word::{Named, OrMinusOne, OrZero, Word};
@@ -78,6 +78,11 @@ impl FileFlags {
     #[inline(always)]
     pub fn is_nonblocking(self) -> bool {
         self.0 & fd_flag::NONBLOCK as u32 != 0
+    }
+    /// A write is over when the disk has it.
+    #[inline(always)]
+    pub fn saves(self) -> bool {
+        self.0 & wire::SAVING_FLAGS as u32 != 0
     }
     /// Of the bits in `layout::fd_flag`.
     #[inline(always)]
@@ -229,7 +234,8 @@ impl BlockId {
         }
     }
 }
-/// One number for each process and for each pipe.
+/// One number for each process and for each pipe, and one for each Worker that was told to stop and may still write into what its
+/// processes had.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlockOwner(NonZeroU32);
@@ -243,6 +249,13 @@ impl From<PipeId> for BlockOwner {
     #[inline(always)]
     fn from(pipe: PipeId) -> BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
+    }
+}
+impl From<WorkerId> for BlockOwner {
+    #[inline(always)]
+    fn from(gone: WorkerId) -> BlockOwner {
+        const BEFORE: u32 = kernel::MOST_PROCS as u32 + PipeId::MOST;
+        BlockOwner(NonZeroU32::MIN.saturating_add(BEFORE + gone.index()))
     }
 }
 impl Named for BlockOwner {

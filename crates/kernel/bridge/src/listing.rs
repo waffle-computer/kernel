@@ -46,7 +46,7 @@ pub extern "C" fn fd_readdir(fd: i32, to: u32, room: u32, cookie: i64, out: u32)
 /// is at the end, as with several calls.
 #[inline(always)]
 fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     let mut left = Span::of(to, room)?;
     let out = Span::of(out, COUNT_BYTES)?;
     let mut done = 0;
@@ -89,7 +89,7 @@ pub extern "C" fn path_readlink(
 /// What there is no room for is left out, and the program learns only how much it has.
 #[inline(always)]
 fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
-    turns(bytes)?;
+    turns(bytes);
     let path = Path::of(path, bytes)?;
     let read = once_free(|| {
         path.send();

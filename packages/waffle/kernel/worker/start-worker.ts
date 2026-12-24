@@ -8,6 +8,7 @@ import { addFeatures } from "../features.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { StartHost } from "./start-host.ts"
 import { addMarks, mark, type Mark, marks } from "./marks.ts"
+import { takePageClock } from "./page-clock.ts"
 import { imageOf, type PackedProgram } from "./programs.ts"
 
 mark("worker: script runs")
@@ -101,6 +102,7 @@ async function start({
     isTaken(navigator.locks, pageLock),
     holdLock(navigator.locks, lockName),
   ])
+  takePageClock((question) => postMessage(question))
   const there =
     typeof from === "string"
       ? undefined

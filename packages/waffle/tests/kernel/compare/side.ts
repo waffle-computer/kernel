@@ -5,6 +5,7 @@ import {
   Futex,
   G,
   Head,
+  MAX_WORKERS,
   P,
   PROC_BASE,
   QUEUE_BASE,
@@ -19,6 +20,7 @@ import {
   clearFreeHandles,
   clock,
   copyOf,
+  joinWaiting,
   makeWorld,
   newWorker,
   OTHER,
@@ -59,7 +61,7 @@ export function comparable(live: Tables): Tables {
     if (words[row + P.Futex] !== Futex.Waiting)
       words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
   }
-  for (const worker of [WORKER, OTHER]) {
+  for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
     words.fill(0, row + W.Woken, row + W.Ran)
@@ -68,6 +70,7 @@ export function comparable(live: Tables): Tables {
   for (const word of COUNTERS) words[word] = 0
   clearFreeHandles(tables)
   tables.store[Head.CHANGES] = 0
+  joinWaiting(tables)
   return tables
 }
 
@@ -129,6 +132,7 @@ export class Side {
       files.mend()
       lock.drop()
     }
+    if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
     // TypeScript opens a file for a call that names it, and may have ended before it could close that.
     for (const handle of files.orphansOf(WORKER)) files.close(handle)
   }

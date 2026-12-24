@@ -13,8 +13,12 @@ import {
   NONE,
   P,
   QUEUE_BASE,
+  ROOT_INO,
   Task,
   THREAD_OVER,
+  W,
+  WORKER_BASE,
+  WorkerState,
 } from "../core.ts"
 import { newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { as, type Cases, childOf, isOwn, mask, neverWaits, open, pipe, thread } from "./case.ts"
@@ -23,6 +27,8 @@ import type { Program } from "./program.ts"
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
 const SOME_PAGES = 100
+/** Longer than any computer needs between two calls. */
+const A_MINUTE_MS = 60_000
 const job = (kind: Job, more: Partial<JobRequest> = {}): JobRequest => ({
   kind,
   module: PROGRAM,
@@ -125,7 +131,7 @@ const JOBS: Cases = {
   "take the process that has waited longest": {
     prepare: (p) => {
       begins(p, Job.Exec)
-      queue(p, 3, 60_000)
+      queue(p, 3, A_MINUTE_MS)
     },
     call: (p) => [p.kernel.nextJob(), p.kernel.nextJob()].join(),
   },
@@ -407,6 +413,16 @@ const EXEC: Cases = {
     },
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), 0),
   },
+  "close the program that was read": {
+    prepare: (p) => {
+      const { slot } = p.task
+      if (p.world.calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0)
+        throw new Error("no program")
+      p.kernel.setProc(slot, P.Program, p.kernel.proc(slot, P.Uses))
+      p.kernel.setProc(slot, P.Uses, 0)
+    },
+    call: (p) => p.kernel.closeProgram(p.task.slot),
+  },
   "one of several threads leaves for the next program": {
     prepare: (p) => {
       const { slot } = second(p)
@@ -428,6 +444,117 @@ function freeMemories(p: Program, count: number): void {
 }
 const lose = (p: Program, memory: number, worker: number): void => {
   p.world.words[MEMORY_BASE + memory * M.WORDS + M.Lost + (worker >>> 5)] = 1 << (worker & 31)
+}
+const REST = 300
+/**
+ * What a Worker counts and says without the lock. A case makes several such calls, and each is right by itself. What a lost Worker
+ * has said goes when somebody buries it.
+ */
+const PAGES: Cases = {
+  "count what the programs of a Worker have": {
+    isInPieces: true,
+    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    call: (p) => {
+      p.kernel.countMemory(REST)
+      p.kernel.countMemory(-1)
+      return p.kernel.memoryHeld()
+    },
+  },
+  "reserve pages until there are none left": {
+    isInPieces: true,
+    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    call: (p) => {
+      const most = SOME_PAGES + REST
+      return [REST - 1, 2, 1, 1]
+        .map((pages) => p.kernel.reserveMemory(pages, most))
+        .concat(p.kernel.memoryHeld() === most)
+        .join()
+    },
+  },
+  "make a memory larger, up to its end": {
+    isInPieces: true,
+    prepare: (p) => p.kernel.addMemory(p.task.slot, SOME_PAGES),
+    call: (p) => {
+      p.kernel.setMemoryPages(0, 7)
+      const grown = [3, SOME_PAGES, SOME_PAGES - 10, 1].map((pages) =>
+        p.kernel.growMemory(0, pages, () => {}),
+      )
+      return grown.concat(p.kernel.memoryPages(0)).join()
+    },
+  },
+  "make a memory larger that another thread makes larger too": {
+    isInPieces: true,
+    prepare: (p) => p.kernel.addMemory(p.task.slot, SOME_PAGES),
+    call: (p) => {
+      const asked: number[] = []
+      const grown = p.kernel.growMemory(0, 5, (pages) => {
+        asked.push(pages)
+        if (asked.length === 1) p.world.words[MEMORY_BASE + M.Pages] = 11
+      })
+      return asked.concat(grown, p.kernel.memoryPages(0)).join()
+    },
+  },
+  "what a Worker says about itself": {
+    isInPieces: true,
+    prepare: comes,
+    call: ({ kernel, task }) => {
+      kernel.begin()
+      kernel.setLoad(3)
+      kernel.setActive(2)
+      kernel.needsSpare = true
+      kernel.setRunning(task.slot, true)
+      kernel.demandWorker()
+      return [kernel.spareWorkers, kernel.missingWorkers(0)].join()
+    },
+  },
+  "a Worker that has nothing to do, and has": {
+    isInPieces: true,
+    call: ({ kernel }) => {
+      kernel.begin()
+      const rests = [true, false, true, true].map((idle) => {
+        kernel.setIdle(idle)
+        return kernel.restingSince(kernel.worker)
+      })
+      return rests.join()
+    },
+  },
+  "a Worker that was told to stop is ready for nothing": {
+    isInPieces: true,
+    prepare: ({ world: { words }, kernel }) =>
+      void (words[WORKER_BASE + kernel.worker * W.WORDS + W.State] = WorkerState.Dead),
+    call: ({ kernel }) => {
+      kernel.begin()
+      kernel.setIdle(true)
+      kernel.setIdle(false)
+    },
+  },
+  "what the page says about its Workers": {
+    isInPieces: true,
+    call: ({ kernel }) => {
+      kernel.room = 5
+      kernel.allow(OTHER, 77)
+      return kernel.room
+    },
+  },
+  "ask all Workers for a memory": {
+    isInPieces: true,
+    prepare: comes,
+    call: (p) => {
+      const { kernel } = p
+      const { onWake } = kernel
+      let heard = 0
+      kernel.onStarving = () => void heard++
+      kernel.onWake = (slot) => {
+        kernel.helpStarving()
+        onWake?.(slot)
+      }
+      kernel.starve(0)
+      kernel.onWake = onWake
+      const during = heard > 0
+      kernel.helpStarving()
+      return [during, heard].join()
+    },
+  },
 }
 const MEMORIES: Cases = {
   "a memory that this Worker has made": {
@@ -481,4 +608,4 @@ const MEMORIES: Cases = {
   },
   "give back a memory that nobody has": { call: (p) => p.kernel.releaseMemory(p.task.slot) },
 }
-export const JOB_CASES: Cases = { ...JOBS, ...THREADS, ...EXEC, ...MEMORIES }
+export const JOB_CASES: Cases = { ...JOBS, ...THREADS, ...EXEC, ...PAGES, ...MEMORIES }

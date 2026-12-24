@@ -94,15 +94,20 @@ testReleased(
         return WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes))
       },
     })
-    const bash = async (script: string): Promise<string> =>
-      (await sh(host, script, { argv: ["/usr/bin/bash", "-c", script], env: ENV })).out
-    expect(await bash("for i in 1 2; do echo $i; done")).toBe("1\n2\n")
+    const bash = (script: string) =>
+      sh(host, script, { argv: ["/usr/bin/bash", "-c", script], env: ENV })
+    expect((await bash("for i in 1 2; do echo $i; done")).out).toBe("1\n2\n")
     expect(asked).toBe(0)
-    expect(await bash("echo $(echo a); echo b")).toContain("b\n")
-    expect(await bash("echo $(echo a) $(echo b)")).toBe("a b\n")
+    // Only after `EAGAIN` would bash wait and fork again by itself. With any other error it gives up the whole line.
+    const refused = await bash("echo $(echo a); echo b")
+    expect(refused.out).toBe("")
+    expect(refused.err).toContain("fork: I/O error")
+    expect(refused.status).not.toBe(0)
+    expect(asked).toBe(1)
+    expect((await bash("echo $(echo a) $(echo b)")).out).toBe("a b\n")
     expect(asked).toBeGreaterThan(1)
     const before = asked
-    expect(await bash("echo $(echo c)")).toBe("c\n")
+    expect((await bash("echo $(echo c)")).out).toBe("c\n")
     expect(asked).toBe(before)
     expect(host.kernel.audit()).toEqual([])
   },

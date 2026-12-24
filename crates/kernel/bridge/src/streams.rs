@@ -2,11 +2,10 @@
 //! stage and the program. A long call has several steps. How far it has come is on the program's own stack, which the engine
 //! puts aside with everything else while the program waits.
 //!
-//! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When the program has had
-//! its turn in the middle of a call, or a step is not for this module, the import that was there before goes on behind what is
-//! moved already. It looks at the clock and lets others have theirs.
+//! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
+//! this module, the import that was there before goes on behind what is moved already.
 use crate::program::{Pieces, Span};
-use crate::turns::{Call, Done, caller, elsewhere, finish, spend, turns, turns_after};
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host, once_free, once_free_long};
 use abi::Reply;
@@ -64,14 +63,14 @@ fn settle(
     call: Call,
     fd: i32,
     out: Span,
-    tries: Tries,
+    mut tries: Tries,
     moved: Moved,
     make: impl FnOnce() -> i32,
 ) -> Done {
     let bytes = moved.bytes;
+    tries.spend(bytes);
     let Some(end) = moved.end else {
         tries.hand_over(bytes, fd);
-        spend(bytes);
         return elsewhere(call, 0, 0, make);
     };
     let errno = if bytes > 0 {
@@ -82,7 +81,6 @@ fn settle(
     if errno == wire::SUCCESS {
         out.put_word::<0>(bytes);
     }
-    spend(bytes);
     // The handlers that `finish` runs make calls of their own.
     drop(tries);
     finish(call, 0, errno)
@@ -91,7 +89,7 @@ fn settle(
 /// for the import that was there before. So is a list that is not in the memory.
 #[inline(always)]
 fn begin(pieces: u32, count: u32, out: u32) -> Here<(Span, Pieces, u32)> {
-    turns(0)?;
+    turns(0);
     let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
         return Some(Err(Errno::EFAULT.into()));
     };
@@ -210,10 +208,7 @@ fn read_pieces(
         if came < wanted.min(area::STAGE_BYTES) || done == total {
             break Some(Ok(()));
         }
-        tries.has_done_a_part();
-        if turns_after(done).is_none() {
-            break None;
-        }
+        tries.has_done_a_part(done);
     };
     (Moved { bytes: done, end }, taken)
 }
@@ -301,10 +296,7 @@ fn write_pieces(
         if done == total {
             break Some(Ok(()));
         }
-        tries.has_done_a_part();
-        if turns_after(done).is_none() {
-            break None;
-        }
+        tries.has_done_a_part(done);
     };
     Moved { bytes: done, end }
 }

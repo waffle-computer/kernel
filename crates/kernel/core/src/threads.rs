@@ -128,22 +128,10 @@ fn make_thread(me: Locked, caller: Caller) -> Result<(Slot, i32), Errno> {
     me.fill(new.field(Process::thread), number);
     me.fill_from(new.field(Process::blocked), own.blocked());
     me.fill_from(new.field(Process::next_thread), process.next_thread());
-    if process.threads().is(0) {
-        share_signals(me, process);
-    }
     me.set(process.next_thread(), Some(slot));
     me.add(process.threads(), 1);
     me.set(last, number);
     Ok((slot, number))
-}
-/// What was sent to a process while it had one thread is for any of them now.
-#[inline(always)]
-fn share_signals(me: Locked, process: &Process) {
-    let waiting = process.pending().get();
-    if !waiting.is_empty() {
-        me.set(process.shared(), process.shared().get().and(waiting));
-        me.set(process.pending(), SignalSet::NONE);
-    }
 }
 
 /// Keeps all other threads of the process where they are, because the caller copies their memory. False when another one already

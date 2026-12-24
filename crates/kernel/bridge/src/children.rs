@@ -37,7 +37,7 @@ pub extern "C" fn pipe2(out: u32, flags: i32) -> Done {
 #[inline(always)]
 fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     const BYTES: u32 = 8;
-    turns(0)?;
+    turns(0);
     let out = Span::of(out, BYTES)?;
     let made = once_free(|| kernel::pipe(caller(), flags))?;
     Some(made.map(|ends| {
@@ -65,7 +65,7 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     /// `siginfo` up to the status, and with the usage behind it.
     const INFO_BYTES: u32 = 20;
     const LONG_INFO_BYTES: u32 = 32;
-    turns(0)?;
+    turns(0);
     let how = asked(options)?;
     let has_usage = options & wait_option::WUSAGE != 0;
     let out = Span::of(
@@ -122,7 +122,7 @@ fn tell(out: Span, pid: u32, status: i32) {
 }
 /// What a status says about a child, and the signal or the number that goes with it.
 #[inline(always)]
-fn became(status: i32) -> (ChildCode, i32) {
+pub fn became(status: i32) -> (ChildCode, i32) {
     const SIGNAL: i32 = 127;
     let value = status >> 8 & 0xff;
     match (status, status & SIGNAL) {
