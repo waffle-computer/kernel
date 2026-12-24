@@ -1,9 +1,9 @@
 //! What a directory of `/proc` has in it.
-use super::{About, Subject, above, shapes};
+use super::{About, Subject, above, is_seen, shapes};
 use crate::listing::{dirent, file_number, put_head};
 use crate::signals::rows_in_use;
 use abi::Numbered;
-use abi::layout::{Errno, FileType, ProcEntry, ProcessState, mode_flag};
+use abi::layout::{Errno, FileType, ProcEntry, mode_flag};
 use ground::Cut;
 use ground::ids::{Fd, Node, ProcId, Slot, WorkerId};
 use ground::lock::Quiet;
@@ -180,7 +180,7 @@ impl<'held> Listing<'held> {
     #[inline(always)]
     fn least_pid(self, least: u32, is_in: impl Fn(Slot) -> bool) -> Option<Pid> {
         let numbers = rows_in_use(self.quiet)
-            .filter(|&slot| !slot.row().state().is(ProcessState::Free) && is_in(slot))
+            .filter(|&slot| is_seen(slot) && is_in(slot))
             .map(|slot| slot.row().pid().get().0 as u32);
         let lowest = numbers
             .filter(|&pid| pid >= least && pid < ProcId::PIDS)

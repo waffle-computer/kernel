@@ -3,6 +3,7 @@ use super::shapes::{LONG, up_to_zero};
 use super::{has_ended, load};
 use crate::commands::{Name, name_of, steady};
 use crate::signals::{rows_in_use, threads_of};
+use crate::threads::threads_beside;
 use abi::layout::{ProcEntry, ProcessState};
 use ground::ids::{ProcId, Slot, VolumeId, WorkerId};
 use ground::lock::{Locked, Quiet};
@@ -57,7 +58,7 @@ pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot) {
             text.number(pages);
             say!(text, " 0 0 0 0 0\n");
         }
-        ProcEntry::Status | ProcEntry::TaskStatus => say_status(text, row),
+        ProcEntry::Status | ProcEntry::TaskStatus => say_status(quiet, text, row),
         // Those of the machine, the directories and the links.
         ProcEntry::Top
         | ProcEntry::Own
@@ -161,7 +162,7 @@ fn parent_of(home: Slot) -> Pid {
 }
 
 #[inline(always)]
-fn say_status(text: Text, row: Slot) {
+fn say_status(quiet: Quiet, text: Text, row: Slot) {
     let home = row.row().home().get();
     let process = home.row();
     say!(text, "Name:\t");
@@ -188,7 +189,7 @@ fn say_status(text: Text, row: Slot) {
     say!(text, "\nNSsid:\t");
     text.signed(process.session().get().0);
     say!(text, "\nThreads:\t");
-    text.number(process.threads().get() as u64 + 1);
+    text.number(threads_beside(quiet, home) as u64 + 1);
     say!(text, "\n");
 }
 /// The real, effective, saved and file system's one are the same here.
@@ -242,7 +243,7 @@ fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool) {
     text.number((process.cpu_children().get() / UNITS_PER_TICK) as u64);
     // The usual priority.
     say!(text, " 0 20 0 ");
-    text.number(process.threads().get() as u64 + 1);
+    text.number(threads_beside(quiet, home) as u64 + 1);
     say!(text, " 0 ");
     let started = steady(text.area(), row, |command| command.started().get());
     column(text, ticks(started - global::began().get()));

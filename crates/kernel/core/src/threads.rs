@@ -117,7 +117,7 @@ fn has_all_threads(quiet: Quiet, home: Slot) -> bool {
 }
 /// The threads beside the first. One that has said its last call doesn't count, though it keeps its row until its Worker has left it.
 #[inline(never)]
-fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
+pub fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
     threads_of(quiet, home)
         .filter(|&slot| slot != home && !slot.row().thread().is(NO_THREAD))
         .count() as u32

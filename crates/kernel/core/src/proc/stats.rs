@@ -1,5 +1,6 @@
 //! What `stat` tells about a file of `/proc`.
 use super::{Subject, names};
+use crate::threads::threads_beside;
 use abi::layout::{Errno, FileType, ProcEntry};
 use ground::ids::{Node, ProcId, Slot, VolumeId};
 use ground::lock::Quiet;
@@ -22,7 +23,7 @@ pub fn stat(quiet: Quiet, file: ProcId, looks: Slot, to: &Found) -> Result<(), E
     to.mode().put(crate::stat::shown(mode, volume));
     to.uid().put(uid);
     to.gid().put(gid);
-    to.links().put(links_of(subject, home, is_directory));
+    to.links().put(links_of(quiet, subject, home, is_directory));
     to.device().put(0);
     to.size().put(size as i64);
     to.accessed().put(made);
@@ -32,9 +33,9 @@ pub fn stat(quiet: Quiet, file: ProcId, looks: Slot, to: &Found) -> Result<(), E
 }
 /// Linux counts the directories of threads and no others, and those of its settings have one name each.
 #[inline(always)]
-fn links_of(subject: Subject, home: Option<Slot>, is_directory: bool) -> u32 {
+fn links_of(quiet: Quiet, subject: Subject, home: Option<Slot>, is_directory: bool) -> u32 {
     match subject.entry() {
-        ProcEntry::Tasks => 2 + home.map_or(0, |home| home.row().threads().get() + 1),
+        ProcEntry::Tasks => 2 + home.map_or(0, |home| threads_beside(quiet, home) + 1),
         ProcEntry::Sys | ProcEntry::SysKernel => 1,
         _ if is_directory => 2,
         _ => 1,

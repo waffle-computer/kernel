@@ -41,6 +41,10 @@ const LONG = STAGE_BYTES + 3000
 const SOMEBODY = 1000
 /** Permission bits, without the kind of file. */
 const BITS = 0o7777
+/** How long the head of each name in a listing is, and where it tells the length of the name. */
+const [ENTRY_BYTES, NAME_BYTES_AT] = [24, 16]
+/** Which number of `stat` counts the threads, behind the name of the program. */
+const THREADS_IN_STAT = 17
 const ARGUMENTS = new TextEncoder().encode("look\0around\0")
 const LOOK = { path: "look", args: ARGUMENTS, name: "/bin/look" }
 
@@ -81,6 +85,21 @@ class Look {
     const text = this.read(fd)
     this.f.equal(`close ${path}`, this.program.close(fd), 0)
     return text
+  }
+  /** The names in a directory, without `.` and `..`. */
+  names(path: string): string[] {
+    const fd = this.open(path)
+    const { program } = this
+    this.f.equal(`list ${path}`, program.readdir(fd), 0)
+    const end = BUFFER + (program.moved ?? 0)
+    const names: string[] = []
+    for (let at = BUFFER; at < end;) {
+      const from = at + ENTRY_BYTES
+      at = from + program.view.getUint32(at + NAME_BYTES_AT, true)
+      names.push(asText(program.bytes.slice(from, at)))
+    }
+    this.f.equal(`close ${path}`, program.close(fd), 0)
+    return names.filter((name) => name !== "." && name !== "..")
   }
   links(path: string): number {
     this.f.equal(`stat ${path}`, this.program.stat(path), 0)
@@ -167,6 +186,35 @@ const cases: Readonly<Record<string, Case>> = {
       look.program.readlink(`/proc/self/fd/${fd}`),
       "/ (deleted)",
     )
+    f.isWhole(look.h)
+  },
+  "a thread that has made its last call is gone, though it keeps its row"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const { kernel } = look.h.world
+    const rows = [thread(look.h, child, true), thread(look.h, child, true)]
+    const [last, other] = rows.map((row) => kernel.proc(row, P.Pid))
+    const path = `/proc/${child.pid}`
+    const counts = (when: string, wanted: number): void => {
+      f.isTrue(`status ${when}`, look.text(`${path}/status`).includes(`\nThreads:\t${wanted}\n`))
+      const [, fields = ""] = look.text(`${path}/stat`).split(") ")
+      f.equal(`stat ${when}`, fields.split(" ")[THREADS_IN_STAT], `${wanted}`)
+      f.equal(`links ${when}`, look.links(`${path}/task`), 2 + wanted)
+      f.equal(`names ${when}`, look.names(`${path}/task`).length, wanted)
+    }
+    counts("before", 3)
+    look.program.by = new Task(rows[0]!, child.pid, child.slot)
+    f.equal("its last call", look.program.endThread(), 0)
+    look.program.by = undefined
+    f.equal("its row", kernel.proc(rows[0]!, P.Pid), last)
+    counts("afterwards", 2)
+    f.equal(
+      "who is left",
+      look.names(`${path}/task`).toSorted().join(),
+      [child.pid, other].map(String).toSorted().join(),
+    )
+    f.equal("its directory", look.program.stat(`${path}/task/${last}`), Errno.NOENT)
+    f.equal("that under its own number", look.program.stat(`/proc/${last}`), Errno.NOENT)
     f.isWhole(look.h)
   },
   "most files have no end that somebody could look for"(f) {

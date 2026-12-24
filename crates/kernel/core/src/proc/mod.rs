@@ -12,6 +12,7 @@ mod stats;
 mod text;
 
 use crate::signals::rows_in_use;
+use crate::threads::NO_THREAD;
 use abi::Numbered;
 use abi::layout::{ProcEntry, ProcessState};
 use ground::ids::{Fd, Node, ProcId, Slot, VolumeId};
@@ -227,10 +228,15 @@ fn about(number: u32) -> Option<About> {
 /// them is also a directory next to the processes, which no listing has, as on Linux.
 #[inline(never)]
 fn find(quiet: Quiet, pid: Pid) -> Option<Slot> {
-    rows_in_use(quiet).find(|&slot| {
-        let row = slot.row();
-        row.pid().is(pid) && !row.state().is(ProcessState::Free)
-    })
+    rows_in_use(quiet).find(|&slot| slot.row().pid().is(pid) && is_seen(slot))
+}
+/// Whether the row is that of a process or of a thread that others still see. A thread that has said its last call is gone for
+/// them, though it keeps its row until its Worker has left it.
+#[inline(always)]
+fn is_seen(slot: Slot) -> bool {
+    let row = slot.row();
+    let has_retired = !row.home().is(slot) && row.thread().is(NO_THREAD);
+    !row.state().is(ProcessState::Free) && !has_retired
 }
 #[inline(always)]
 fn has_ended(home: Slot) -> bool {

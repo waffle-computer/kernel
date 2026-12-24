@@ -37,6 +37,8 @@ const WANTED = [
   [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "thread_exit"],
+  [WASI, "fd_readdir"],
   [PROC, "clock_nanosleep"],
   [PROC, WAIT32],
   [PROC, WAIT64],
@@ -303,6 +305,14 @@ export class Program {
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  /** The last call of a thread. */
+  endThread(): number | undefined {
+    return this.call(PROC, "thread_exit")
+  }
+  /** Lists names into the buffer. `moved` says how many bytes they take. */
+  readdir(fd: number): number | undefined {
+    return this.call(WASI, "fd_readdir", fd, BUFFER, PAGE - BUFFER, 0n, OUT)
   }
   startThread(argument: number): number | undefined {
     return this.call("wasi", "thread-spawn", argument)
