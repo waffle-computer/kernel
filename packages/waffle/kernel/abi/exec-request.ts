@@ -35,8 +35,18 @@ enum SpawnField {
   ACTIONS = 16,
   MASK = 20,
   DEFAULT = 24,
-  BYTES = 28,
+  FLAGS = 28,
+  GROUP = 32,
+  BYTES = 36,
 }
+/** Those of libc's `posix_spawn` flags that the kernel is asked for. */
+enum SpawnFlag {
+  /** A process has one user and one group here, so there is nothing to reset. */
+  RESETIDS = 1,
+  SETPGROUP = 2,
+  SETSID = 128,
+}
+const KNOWN_FLAGS = SpawnFlag.RESETIDS | SpawnFlag.SETPGROUP | SpawnFlag.SETSID
 /** JSON is always longer, so the length says which of the two a request is. Its first byte cannot: that is part of an address. */
 export const isRecord = (size: number): boolean => size <= SpawnField.BYTES
 /** musl's `struct fdop`. */
@@ -50,6 +60,8 @@ enum ActionField {
   PATH = 28,
 }
 const POINTER_BYTES = 4
+/** The longest name of one file. */
+const NAME_MAX = 255
 /** Linux's limits: one string with its NUL, and both lists with a pointer for each string. */
 export const MAX_STRING = 0x20000
 export const MAX_STRINGS = 0x200000
@@ -121,12 +133,16 @@ export function readSpawn(guest: GuestMemory, at: number, size: number): SpawnRe
   const defaults = record.getUint32(SpawnField.DEFAULT, true)
   const [masked, defaulted] = [guest.take(mask, 8), guest.take(defaults, 8)]
   if (!masked || !defaulted) return -EFAULT
+  const flags = record.getUint32(SpawnField.FLAGS, true)
+  if (flags & ~KNOWN_FLAGS) return -EINVAL
   return {
     ...exec,
     search,
     fileActions,
     signalMask: mask === 0 ? undefined : masked.getBigUint64(0, true),
     signalDefault: defaults === 0 ? 0n : defaulted.getBigUint64(0, true),
+    beginsSession: (flags & SpawnFlag.SETSID) !== 0,
+    group: flags & SpawnFlag.SETPGROUP ? record.getInt32(SpawnField.GROUP, true) : undefined,
   }
 }
 /** libc keeps the newest action first. Their paths take up no more than a list of arguments may. */
@@ -195,8 +211,12 @@ export function interpreterArguments(names: readonly string[], argv: StringBlock
   bytes.set(rest, own)
   return { bytes, count: names.length + Math.max(0, argv.count - 1) }
 }
-/** The files that a request may mean, in the order in which to look. */
-export function candidates({ executable, search }: SpawnRequest): readonly string[] {
+/** The files that a request may mean, in the order in which to look, or an errno. */
+export function candidates({ executable, search }: SpawnRequest): readonly string[] | number {
   if (search === undefined) return [executable]
-  return search.split(":").map((dir) => (dir === "" ? executable : `${dir}/${executable}`))
+  if (executable.length > NAME_MAX) return -ENAMETOOLONG
+  // As in Linux's C libraries, an entry that is too long for a path is passed over.
+  const dirs = search.split(":").filter((dir) => dir.length < PATH_MAX)
+  if (dirs.length === 0) return -ENOENT
+  return dirs.map((dir) => (dir === "" ? executable : `${dir}/${executable}`))
 }
