@@ -23,7 +23,6 @@ const PROGRAM = "/tmp/sync-write"
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
-const NO_CODES = "errors of the start have no codes yet"
 const NO_SYNC_FLAGS = "O_SYNC and O_DSYNC do nothing yet"
 const NO_ERASE = "eraseCorrupt is not built yet"
 
@@ -88,7 +87,6 @@ const starts = CURABLE.concat(DAMAGED, NEWER).flatMap((ill): PageCase[] => [
   },
   {
     name: `a start on a volume ${ill.about} says ${ill.code}`,
-    known: NO_CODES,
     async work(t, volume) {
       const page = await withVolume(t, volume)
       await ill.before?.(page, volume)
@@ -161,7 +159,6 @@ const denials = DENIALS.flatMap((trouble): PageCase[] => [
   },
   {
     name: `without storage (${trouble}) the start says STORAGE_UNAVAILABLE`,
-    known: NO_CODES,
     async work(t, volume) {
       const failed = await denied(t, volume, trouble)
       const isRight =
