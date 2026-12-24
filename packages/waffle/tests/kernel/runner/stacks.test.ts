@@ -1,0 +1,96 @@
+import { expect, test } from "bun:test"
+import { mappedIn, shorten, stacksOf } from "./stacks.ts"
+
+const MAPPED = mappedIn(
+  [
+    "7f0000000000-7f0000100000 r--p 00000000 00:1f 12   /opt/web kit/lib/libWeb.so.1",
+    "7f0000100000-7f0000900000 r-xp 00100000 00:1f 12   /opt/web kit/lib/libWeb.so.1",
+    "7f0001000000-7f0001100000 r-xp 00000000 00:1f 13   /usr/lib/libc.so.6",
+    "7f0002000000-7f0002100000 rwxp 00000000 00:00 0",
+  ].join("\n"),
+)
+/** The same three threads. The first one comes twice, as both debuggers are asked for it. lldb begins with one frame of each. */
+const GDB = `[New LWP 12]
+0x00007f0001000010 in poll () from /usr/lib/libc.so.6
+
+Thread 1 (Thread 0x7f1 (LWP 11) "Web"):
+#0  0x00007f0001000010 in poll () from /usr/lib/libc.so.6
+#1  0x00007f0000100020 in ?? () from /opt/lib/libWeb.so.1
+#2  0x00007f0002000030 in ?? ()
+#3  0x00007f0000200000 in Web::main(int, char**) () from /opt/lib/libWeb.so.1
+
+Thread 1 (Thread 0x7f1 (LWP 11) "Web"):
+#0  0x00007f0001000010 in poll () from /usr/lib/libc.so.6
+(More stack frames follow...)
+
+Thread 2 (Thread 0x7f2 (LWP 12) "Pool A"):
+#0  0x00007f0001000010 in poll () from /usr/lib/libc.so.6
+#1  0x00007f0000100040 in ?? () from /opt/lib/libWeb.so.1
+
+Thread 3 (Thread 0x7f3 (LWP 13) "Pool B"):
+#0  0x00007f0001000010 in poll () from /usr/lib/libc.so.6
+#1  0x00007f0000100040 in ?? () from /opt/lib/libWeb.so.1
+[Inferior 1 (process 11) detached]`
+const LLDB = `(lldb) process attach --pid 11
+Process 11 stopped
+* thread #1, name = 'Web', stop reason = signal SIGSTOP
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+libc.so.6\`poll:
+->  0x7f0001000010 <+16>: retq
+  thread #2, name = 'Pool A', stop reason = signal SIGSTOP
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+  thread #3, name = 'Pool B', stop reason = signal SIGSTOP
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+(lldb) thread backtrace -c 40 1
+* thread #1, name = 'Web', stop reason = signal SIGSTOP
+  * frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+    frame #1: 0x00007f0000100020 libWeb.so.1\`___lldb_unnamed_symbol12 + 4
+    frame #2: 0x00007f0002000030
+    frame #3: 0x00007f0000200000 libWeb.so.1\`Web::main(int, char**) + 32
+(lldb) thread backtrace -c 8 all
+* thread #1, name = 'Web', stop reason = signal SIGSTOP
+  * frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+  thread #2, name = 'Pool A', stop reason = signal SIGSTOP
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+    frame #1: 0x00007f0000100040 libWeb.so.1\`___lldb_unnamed_symbol12 + 36
+  thread #3, name = 'Pool B', stop reason = signal SIGSTOP
+    frame #0: 0x00007f0001000010 libc.so.6\`poll + 16
+    frame #1: 0x00007f0000100040 libWeb.so.1\`___lldb_unnamed_symbol12 + 36
+(lldb) quit`
+const placesIn = (said: string): string[] =>
+  shorten(said, MAPPED).map((stack) => stack.replaceAll(/ \(\)$| \+ \d+$/gm, ""))
+const SHORT = [
+  `  1 at this place: Web
+    libc.so.6+10 poll
+    libWeb.so.1+100020
+    compiled code
+    libWeb.so.1+200000 Web::main(int, char**)`,
+  `  2 at this place: Pool A, Pool B
+    libc.so.6+10 poll
+    libWeb.so.1+100040`,
+]
+
+test("both debuggers' stacks name libraries and places that are the same in each run, and each place once", () => {
+  expect(placesIn(GDB)).toEqual(SHORT)
+  expect(placesIn(LLDB)).toEqual(SHORT)
+})
+test("a debugger that says nothing of threads gives no stacks", () => {
+  expect(shorten("ptrace: Operation not permitted.\nNo threads.", MAPPED)).toEqual([])
+})
+// Only there is it known that a debugger is installed and may look into another process.
+test.skipIf(process.platform !== "linux" || !process.env.GITHUB_ACTIONS)(
+  "in CI there is a debugger that sees where another process waits, and lets it go on",
+  async () => {
+    const child = Bun.spawn(["sleep", "60"])
+    try {
+      expect(await stacksOf(child.pid)).toMatch(
+        /^stacks of \d+\n  1 at this place: sleep\n    libc\S*\+[0-9a-f]+ \S*nanosleep.*\n    \S/,
+      )
+      expect(child.exitCode).toBeNull()
+    } finally {
+      child.kill("SIGKILL")
+      await child.exited
+    }
+  },
+  60_000,
+)
