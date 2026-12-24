@@ -73,9 +73,13 @@ impl NewEntry {
             entry: Free::find(quiet).ok_or(no_room())?,
         })
     }
+    #[inline(always)]
+    pub fn id(self) -> EntryId {
+        self.entry.id
+    }
     /// Gives the name to `child`.
     #[inline(always)]
-    pub fn give(self, edit: Edit, child: InodeId) {
+    pub fn give(self, edit: Edit, child: InodeId) -> EntryId {
         let NewEntry {
             parent,
             name,
@@ -123,6 +127,7 @@ impl NewEntry {
         }
         count_name(edit, child, 1);
         dirty_entry(edit, entry.id, parent);
+        entry.id
     }
 }
 /// A program can choose names for one bucket, and every lookup there would take long under the lock.

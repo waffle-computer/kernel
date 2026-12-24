@@ -96,7 +96,7 @@ import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets
 import { HOST_STOPS } from "./stopped-hosts.ts"
 import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
-import { watchStops } from "./watch-stops.ts"
+import { WATCH_ENDS, watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
 
 class Stopped extends Error {}
@@ -958,6 +958,7 @@ function goesOn(h: Hand, task: Task): void {
 }
 const ends: Readonly<Record<string, End>> = {
   ...SOCKET_ENDS,
+  ...WATCH_ENDS,
   exit: {},
   "copy a file onto the last end of a pipe, and be lost": {
     prepare: (h) => {
@@ -1283,6 +1284,10 @@ const FREES_LATER = [
   "rmdir",
   "rmdir where somebody works",
   "move a file to the number of another",
+  "rename a file that is watched onto another one",
+  "unlink a file that is watched",
+  "unlink the only file that is watched",
+  "rmdir of a directory that is watched",
 ]
 const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(TELLS_APART, TELLS_ONE_BY_ONE, FREES_LATER))
 

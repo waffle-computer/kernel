@@ -11,8 +11,8 @@ import {
   PLACES_LOST_LEAST,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { DupFlag, Errno, FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
+import { telling } from "../core/eventful.ts"
 import { LONG } from "../world.ts"
 import {
   type Cases,
@@ -24,6 +24,7 @@ import {
   GROUP,
   MEMORY,
   mountMemory,
+  observe,
   open,
   OWNER,
   pipe,
@@ -187,6 +188,31 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => close(p, 0),
   },
+  "open a file that somebody watches": {
+    prepare: (p) => observe(p, "/open"),
+    call: (p) => open(telling(p), "/open/a"),
+  },
+  "make a file where somebody watches": {
+    prepare: (p) => observe(p, "/open"),
+    call: (p) => open(telling(p), "/open/more", CREATE),
+  },
+  "close the last of a file that somebody watches": {
+    isInPieces: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      observe(p, "/open")
+    },
+    call: (p) => close(telling(p), 0),
+  },
+  "copy a file onto the last of another that somebody watches": {
+    isInPieces: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      open(p, "/etc")
+      observe(p, "/open")
+    },
+    call: (p) => dup2(telling(p), 1, 0),
+  },
   "close the end of a pipe": {
     isInPieces: true,
     prepare: (p) => pipe(p),
@@ -321,22 +347,11 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a file that somebody watches": {
-    notInRust: true,
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
-      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+      observe(p, "/open/a")
     },
-    call: (p) => {
-      let told = 0
-      p.world.files.witness = {
-        tell: () => {},
-        tellOpen: () => void told++,
-        tellGone: () => {},
-        spread: () => {},
-      }
-      p.write(0, 100)
-      return told
-    },
+    call: (p) => telling(p).write(0, 5000),
   },
   "write a file that is only read": {
     notInRust: true,

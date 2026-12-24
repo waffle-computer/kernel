@@ -1,9 +1,10 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
+//! changed: terminals, FIFOs, files whose bytes are elsewhere, and files that somebody has locked.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
+use crate::notices::{is_told_of_end, name_behind, tell_opened};
 use crate::path::*;
 use crate::stat::Question;
 use crate::writes::{empty, is_long};
@@ -17,7 +18,7 @@ use ground::change;
 use ground::edit::{Edit, edit};
 use ground::free::{Free, Fresh};
 use ground::host;
-use ground::ids::{Fd, FileId, HandleId, InodeId, WorkerId};
+use ground::ids::{EntryId, Fd, FileId, HandleId, InodeId, WorkerId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
@@ -114,11 +115,6 @@ pub fn open(
     charge_links(outside, me.area());
     opened
 }
-/// Somebody wants to hear of changes.
-#[inline(always)]
-pub fn is_watched() -> bool {
-    !head().watched().is(0)
-}
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
@@ -129,7 +125,8 @@ struct Opening {
 }
 #[derive(Clone, Copy)]
 enum Target {
-    There(InodeId),
+    /// With its name, when that was looked up already.
+    There(InodeId, Option<EntryId>),
     New(NewFile),
 }
 impl Opening {
@@ -140,9 +137,6 @@ impl Opening {
         question: Question,
         wanted: Wanted,
     ) -> Result<Opening, Refusal> {
-        if is_watched() {
-            return Err(Refusal::NotHere);
-        }
         // A full table is told before a wrong path.
         let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
         let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
@@ -150,10 +144,10 @@ impl Opening {
         let target = if wanted.has(flag::CREAT) {
             find_or_plan(quiet, question, wanted)?
         } else {
-            Target::There(find(quiet, question)?)
+            Target::There(find(quiet, question)?, None)
         };
         // Whoever makes a file has it open as asked, whatever its mode says.
-        if let Target::There(inode) = target {
+        if let Target::There(inode, _) = target {
             may_open(question.who, inode.row(), wanted)?;
         }
         Ok(Opening {
@@ -171,19 +165,21 @@ impl Opening {
             handle,
             target,
         } = self;
-        let inode = match target {
-            Target::There(inode) => {
+        let is_emptied = wanted.has(flag::TRUNC) && matches!(target, Target::There(..));
+        let (inode, name) = match target {
+            Target::There(inode, name) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     empty(edit, inode, ms);
                 }
-                inode
+                let name = name.or_else(|| name_behind(edit.quiet(), question, inode));
+                (inode, name)
             }
             Target::New(new) => {
                 // Also the bits for the user, the group and the names in a directory, as on Linux.
                 let all = store::PERMISSIONS as u32;
                 let permissions = wanted.mode & all & !me.process.umask().get();
-                new.make(
+                let made = new.make(
                     edit,
                     Maker {
                         kind: FileType::File,
@@ -191,8 +187,8 @@ impl Opening {
                         permissions,
                         ms,
                     },
-                )
-                .id()
+                );
+                (made.id(), Some(new.name()))
             }
         };
         let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
@@ -235,6 +231,7 @@ impl Opening {
             marked.put(high, fd.index() + 1);
         }
         marked.fill(global::file_hint(), to.next());
+        tell_opened(*edit, handle.id, inode, name, is_emptied);
         fd
     }
 }
@@ -323,7 +320,7 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     }
     let known = question.known().filter(|_| !wanted.has(flag::EXCL));
     if let Some(Led::To(inode)) = known.filter(is_no_directory) {
-        return Ok(Target::There(inode));
+        return Ok(Target::There(inode, None));
     }
     question.lay_out();
     let mut at = question;
@@ -349,7 +346,7 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
             return Err(Errno::EISDIR.into());
         }
         if !mode.is(FileType::Link) || !at.follow {
-            return Ok(Target::There(inode));
+            return Ok(Target::There(inode, Some(entry)));
         }
         links += 1;
         if links > LOOP_MAX {
@@ -575,13 +572,18 @@ pub struct Dropped {
     last: Option<(HandleId, InodeId)>,
 }
 impl Dropped {
-    /// With a descriptor that closes a process gives up all locks that it has on the file, and that is not for here.
+    /// With a descriptor that closes a process gives up all locks that it has on the file, and that is not for here. Nor is telling
+    /// somebody that the file is closed: `ends.rs` does that.
     #[inline(always)]
     fn with_a_descriptor(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         if global::locks().get() {
             return Err(Refusal::NotHere);
         }
-        Dropped::of(quiet, file)
+        let dropped = Dropped::of(quiet, file)?;
+        match dropped.last {
+            Some((handle, _)) if is_told_of_end(handle) => Err(Refusal::NotHere),
+            _ => Ok(dropped),
+        }
     }
     /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, a lock on the file may let
     /// others in, an unlinked file has pages to free, and one without a name in memory goes back to the disk Worker.
@@ -591,7 +593,7 @@ impl Dropped {
         if row.refs().get() > 1 {
             return Ok(Dropped { file, last: None });
         }
-        if !is_stored(row.kind().get()) || !row.watches().is(0) || is_watched() {
+        if !is_stored(row.kind().get()) || !row.watches().is(0) {
             return Err(Refusal::NotHere);
         }
         let handle = row.handle().get().ok_or(Refusal::NotHere)?;
@@ -607,6 +609,11 @@ impl Dropped {
             file,
             last: Some((handle, inode)),
         })
+    }
+    /// The handle and the inode of a file that is closed with this.
+    #[inline(always)]
+    pub fn last(self) -> Option<(HandleId, InodeId)> {
+        self.last
     }
     /// Lets go of it. What goes with it is written down behind what `notes` has already, and then all of that may change.
     #[inline(always)]

@@ -1,13 +1,14 @@
 //! A new file, directory or link under a name.
 use crate::entries::{NewEntry, may_add, put_pieces};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_directory};
+use crate::notices::{By, tell};
 use crate::path::{Name, Who};
 use abi::Refusal;
-use abi::layout::{Errno, FileType, store};
+use abi::layout::{Errno, FileType, store, told};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names};
 use ground::free::{Free, Fresh};
-use ground::ids::InodeId;
+use ground::ids::{EntryId, InodeId};
 use ground::lock::Quiet;
 use ground::tables::store::{Inode, Mode, head};
 use ground::word::Word;
@@ -80,6 +81,11 @@ impl NewFile {
             number: Number::next(volume).ok_or(Errno::ENOSPC)?,
         })
     }
+    /// Its name in the directory.
+    #[inline(always)]
+    pub fn name(self) -> EntryId {
+        self.entry.id()
+    }
     #[inline(always)]
     pub fn make(self, edit: Edit, maker: Maker) -> Fresh<InodeId> {
         let NewFile {
@@ -129,12 +135,13 @@ impl NewFile {
             marked.fill(new.field(Inode::cookie), 0);
         }
         dirty_inode(edit, inode.id);
-        entry.give(edit, inode.id);
+        let name = entry.give(edit, inode.id);
         if is_directory {
             // By the `..` in the new one.
             edit.add(directory.links(), 1);
         }
         touch_directory(edit, parent, times);
+        tell(*edit, told::CREATED, inode.id, By::Name(name), 0);
         new
     }
 }

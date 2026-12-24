@@ -5,6 +5,7 @@ use crate::calls::{Behind, Caller, begin};
 use crate::held::{Step, opened};
 use crate::inodes::{Times, lacks_room, touch_file};
 use crate::loads::ask_for;
+use crate::notices::tell_open;
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
@@ -15,11 +16,11 @@ use abi::{Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{InodeId, PageId};
+use ground::ids::{HandleId, InodeId, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
-use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
+use ground::tables::store::{PAGE_BYTES, Place};
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all.
@@ -94,17 +95,14 @@ fn write_file(
 }
 /// The file of the store that a descriptor can write.
 #[inline(always)]
-fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId), Refusal> {
+fn file_of(me: Caller, fd: i32, step: Step) -> Result<(HandleId, InodeId), Refusal> {
     let row = opened(me, fd, step)?.row();
-    // Whoever watches files wants to hear of this.
-    let is_usual = row.kind().is(FileKind::Regular)
-        && row.flags().get().may_write()
-        && head().watched().get() & told::WRITTEN == 0;
+    let is_usual = row.kind().is(FileKind::Regular) && row.flags().get().may_write();
     if !is_usual {
         return Err(Refusal::NotHere);
     }
-    let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
+    let handle = row.handle().get().ok_or(Refusal::NotHere)?;
+    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
     if inode.is_computed() || !inode.row().mode().get().is(FileType::File) {
         return Err(Refusal::NotHere);
     }
@@ -114,12 +112,12 @@ fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId)
 #[inline(always)]
 fn write_next(
     edit: Edit,
-    handle: &Handle,
+    opened: HandleId,
     inode: InodeId,
     from: &Bytes,
     ms: f64,
 ) -> Result<u32, Halt> {
-    let row = inode.row();
+    let (row, handle) = (inode.row(), opened.row());
     // The disk Worker may find room when it looks again.
     if lacks_room(row.volume().get()) {
         return Err(Refusal::NotHere.into());
@@ -147,6 +145,7 @@ fn write_next(
     edit.set(handle.position(), end);
     let size = if end > size { end } else { size };
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    tell_open(*edit, told::WRITTEN, inode, opened);
     Ok(count)
 }
 /// How many of `bytes` bytes a file has place for from `start` on.

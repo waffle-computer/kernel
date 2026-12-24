@@ -5,10 +5,12 @@
 //! This file knows who watches what. What is told of a change is in `telling`, and how it is kept until somebody reads it in
 //! `records`. The page watches files with the same rows, and does so in TypeScript.
 mod calls;
+mod opened;
 mod records;
 mod telling;
+pub use opened::{is_told_of_end, name_behind, tell_closing, tell_opened};
 pub use records::{can_read, read};
-pub use telling::tell_open;
+pub use telling::{By, tell, tell_gone, tell_open};
 
 use crate::path::Who;
 use crate::pipes::{allocate, free as free_block};

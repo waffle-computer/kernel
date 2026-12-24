@@ -14,7 +14,15 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  open: ["open a file", "make a file", "empty a file", "empty a file of some pages"],
+  open: [
+    "open a file",
+    "make a file",
+    "empty a file",
+    "empty a file of some pages",
+    "open a file that is watched",
+    "make a file where somebody watches",
+    "empty a file that is watched",
+  ],
   close: [
     "close one of two",
     "close the last",
@@ -23,9 +31,16 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "close an epoll that watches all kinds of files",
     "close an inotify with watches and news",
     "close one of two descriptors of a process",
+    "close a file that is watched",
+    "close a file that is watched, and be lost",
   ],
   socket_pair: ["make a pair of sockets"],
-  dup: ["dup", "dup onto the last of an eventfd that two epolls watch"],
+  dup: [
+    "dup",
+    "dup onto the last of an eventfd that two epolls watch",
+    "dup onto the last of a file that is watched",
+    "copy a file onto one that is watched, and be lost",
+  ],
   mask: ["block a signal"],
   stat: ["stat"],
   stat_into: ["stat"],
@@ -62,6 +77,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write to a socket",
     "write to a socket that is full, in a thread",
     "write over several pages of a file",
+    "write a file that is watched",
   ],
   poll: [
     "poll that has to wait for each kind of file",
@@ -94,9 +110,9 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "epoll tells once",
     "epoll that has to wait",
   ],
-  mkdir: ["mkdir", "mkdir with a long name, where others were"],
+  mkdir: ["mkdir", "mkdir with a long name, where others were", "mkdir where somebody watches"],
   symlink: ["symlink", "symlink with a long text"],
-  link: ["link", "link into an empty directory"],
+  link: ["link", "link into an empty directory", "link a file that is watched"],
   rename: [
     "rename",
     "rename of a directory into another",
@@ -104,6 +120,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "rename onto another",
     "rename onto one that somebody has open",
     "rename onto an empty directory",
+    "rename a file that is watched onto another one",
   ],
   remove: [
     "unlink",
@@ -114,6 +131,9 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "unlink of a file whose bytes are not here",
     "rmdir",
     "rmdir where somebody works",
+    "unlink a file that is watched",
+    "unlink the only file that is watched",
+    "rmdir of a directory that is watched",
   ],
   reap: ["unlink of a file that takes several steps"],
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
@@ -123,6 +143,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "exit",
     "exit of the last that has a pipe",
     "exit of the last that has a pair of sockets",
+    "exit of the last that has files that are watched",
     "end of a thread",
     "exit of one that descriptors stand for",
   ],

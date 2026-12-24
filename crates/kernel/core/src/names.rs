@@ -3,20 +3,21 @@
 use crate::calls::{Caller, Given, begin};
 use crate::create::{Maker, NewFile, put_link_text};
 use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
-use crate::files::{find, is_watched};
+use crate::files::find;
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
+use crate::notices::{By, tell, tell_gone};
 use crate::path::{Name, Who, charge_links};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
-use abi::layout::{Errno, FileType, area, may, store};
+use abi::layout::{Errno, FileType, area, may, store, told};
 use abi::{Answer, Refusal, Small};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
 use ground::ids::{EntryId, InodeId};
-use ground::lock::{Outside, Quiet};
+use ground::lock::{Locked, Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
 use ground::tables::store::{Mode, head};
@@ -201,15 +202,6 @@ fn new_name(
         None => Ok((leaf.parent, name)),
     }
 }
-/// `NotHere` when somebody wants to hear of what this changes.
-#[inline(always)]
-fn unwatched() -> Result<(), Refusal> {
-    if is_watched() {
-        Err(Refusal::NotHere)
-    } else {
-        Ok(())
-    }
-}
 #[inline(always)]
 fn child_of(entry: EntryId) -> Result<InodeId, Refusal> {
     entry.row().child().get().ok_or(Refusal::NotHere)
@@ -236,7 +228,6 @@ fn make_directory(
     const FROM_MODE: u32 = 0o1777;
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let question = given.by(me)?;
         question.lay_out();
         let (parent, name) = new_name(edit.quiet(), question, true)?;
@@ -261,7 +252,6 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
     }
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let question = given.by(me)?;
         question.lay_out();
         let (parent, name) = new_name(edit.quiet(), question, false)?;
@@ -287,7 +277,6 @@ fn add_name(
 ) -> Result<(), Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let quiet = edit.quiet();
         let (first, second) = (given.by(me)?, other.by(me)?);
         let inode = find(quiet, first)?;
@@ -308,12 +297,14 @@ fn add_name(
         }
         let entry = NewEntry::plan(quiet, parent, name, 0)?;
         edit.open_names(Names::Come, inode, parent);
-        entry.give(edit, inode);
+        let name = entry.give(edit, inode);
         let times = Times::take(quiet, ms);
         edit.add(inode.row().links(), 1);
         edit.set(inode.row().changed(), times.latest);
         dirty_inode(edit, inode);
         touch_directory(edit, parent, times);
+        tell(*edit, told::ATTRIBUTES, inode, By::Alone, 0);
+        tell(*edit, told::CREATED, inode, By::Name(name), 0);
         Ok(())
     })
 }
@@ -354,7 +345,6 @@ fn move_name(
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let quiet = edit.quiet();
         let (first, second) = (given.by(me)?, other.by(me)?);
         first.lay_out();
@@ -408,7 +398,8 @@ fn move_name(
         edit.open_names(Names::Move, from, to);
         edit.open(inode);
         // First, because it may not get the row of a name that goes.
-        new.give(edit, inode);
+        let renamed = new.give(edit, inode);
+        tell_of_move(*edit, inode, entry, renamed);
         take_away(edit, entry);
         if let Some((there, _)) = over {
             take_away(edit, there);
@@ -425,11 +416,21 @@ fn move_name(
         if to != from {
             touch_directory(edit, to, times);
         }
-        let Some((_, old)) = over else {
-            return Ok(false);
+        let is_gone = match over {
+            Some((_, old)) => lose_name(edit, to, old, times),
+            None => false,
         };
-        Ok(lose_name(edit, to, old, times) && reap_step(edit, ms))
+        tell(*edit, told::MOVED, inode, By::Alone, 0);
+        Ok(is_gone && reap_step(edit, ms))
     })
+}
+/// While it has both names. Apart from `rename`, because hardly anybody watches.
+#[inline(never)]
+fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
+    // No other move has this number before four thousand million others.
+    let pair = head().moved().get();
+    tell(me, told::MOVED_FROM, inode, By::Name(from), pair);
+    tell(me, told::MOVED_TO, inode, By::Name(to), pair);
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
@@ -472,7 +473,6 @@ fn remove_name(
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        unwatched()?;
         let question = given.by(me)?;
         question.lay_out();
         let leaf = Leaf::of(edit.quiet(), question)?;
@@ -502,6 +502,7 @@ fn remove_name(
         may_remove(parent, inode, wants_directory)?;
 
         edit.open_names(Names::Move, parent, inode);
+        tell(*edit, told::DELETED, inode, By::Name(entry), 0);
         take_away(edit, entry);
         let times = Times::take(edit.quiet(), ms);
         let is_gone = lose_name(edit, parent, inode, times);
@@ -536,6 +537,7 @@ fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool 
         edit.add(parent.row().links(), -1);
     } else {
         edit.add(row.links(), -1);
+        tell(*edit, told::ATTRIBUTES, inode, By::Alone, 0);
     }
     edit.set(row.changed(), times.latest);
     dirty_inode(edit, inode);
@@ -559,9 +561,7 @@ pub fn let_die(edit: Edit, inode: InodeId) {
 /// whether there is more to do.
 #[inline(always)]
 pub fn reap_step(edit: Edit, ms: f64) -> bool {
-    // Whoever watches one wants to hear that it is gone, and TypeScript tells that.
-    let first = head().dying().get().filter(|_| !is_watched());
-    let Some(inode) = first else {
+    let Some(inode) = head().dying().get() else {
         return false;
     };
     if take_what_it_has(edit, inode, ms) {
@@ -599,6 +599,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
 #[inline(always)]
 fn forget(edit: Edit, inode: InodeId) {
     let row = inode.row();
+    tell_gone(*edit, inode);
     edit.set(row.mode(), Mode::FREE);
     edit.set(head().dying(), row.next_dying().get());
     edit.set(row.next_dying(), None);

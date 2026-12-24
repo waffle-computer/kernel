@@ -1,5 +1,7 @@
 /** The calls of `inotify` for `stopped.ts`, which ends the Worker at each of their steps. */
+import { Open } from "../../../kernel/abi/wire.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import {
   ALL_CHANGES,
@@ -11,9 +13,10 @@ import {
 import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { eventsOf } from "./eventful.ts"
+import { eventsOf, telling } from "./eventful.ts"
 import { sleeps, works } from "./event-stops.ts"
 import { BUFFER } from "./program.ts"
+import { link, mkdir, rename, rmdir, unlink, write } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -149,5 +152,94 @@ export const watchStops: Readonly<Record<string, Stop>> = {
     },
     call: (h) => works(programOf(h).close(FIRST)),
     several: true,
+  },
+  "open a file that is watched": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/a", "/"),
+    call: (h) => works(telling(h).open("/open/a")),
+  },
+  "make a file where somebody watches": {
+    prepare: (h) => {
+      const program = watching(h, ALL_CHANGES, "/open", "/etc")
+      works(program.epoll(), program.watch(SECOND, FIRST))
+      sleeps(programOf(h, true).wait(SECOND, -1))
+    },
+    call: (h) => works(telling(h).open("/open/one", { flags: Open.CREAT, write: true })),
+    wakes: true,
+  },
+  "empty a file that is watched": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/a"),
+    call: (h) => works(telling(h).open("/open/a", { flags: Open.TRUNC, write: true })),
+  },
+  "write a file that is watched": {
+    prepare: (h) => {
+      works(watching(h, ALL_CHANGES, "/open", "/open/a") && h.open("/open/a", { write: true }))
+    },
+    call: (h) => works(-write(telling(h), SECOND, 20)),
+  },
+  "close a file that is watched": {
+    prepare: (h) => works(watching(h, ALL_CHANGES, "/open", "/open/a") && h.open("/open/a")),
+    call: (h) => works(-programOf(h).close(SECOND)!),
+    several: true,
+  },
+  "dup onto the last of a file that is watched": {
+    prepare: (h) => {
+      watching(h, ALL_CHANGES, "/open", "/open/a")
+      twoFiles(h)
+    },
+    call: (h) => works(programOf(h).dup(THIRD, SECOND, DupFlag.EXACT)),
+    several: true,
+  },
+  "mkdir where somebody watches": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open"),
+    call: (h) => works(-mkdir(telling(h), "/open/more")),
+  },
+  "link a file that is watched": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/a"),
+    call: (h) => works(-link(telling(h), "/open/a", "/open/d/a2")),
+  },
+  "rename a file that is watched onto another one": {
+    prepare: (h) => {
+      const program = watching(h, ALL_CHANGES, "/open", "/open/a", "/open/b")
+      works(program.inotify(), program.observe(SECOND, "/open/b", ALL_CHANGES))
+    },
+    call: (h) => works(-rename(telling(h), "/open/a", "/open/b")),
+  },
+  "unlink a file that is watched": {
+    prepare: (h) => {
+      const program = watching(h, ALL_CHANGES, "/open", "/open/a", "/open/b")
+      works(program.inotify(), program.observe(SECOND, "/open/a", ALL_CHANGES))
+    },
+    call: (h) => works(-unlink(telling(h), "/open/a")),
+  },
+  "unlink the only file that is watched": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open/a"),
+    call: (h) => works(-unlink(telling(h), "/open/a")),
+  },
+  "rmdir of a directory that is watched": {
+    prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/d"),
+    call: (h) => works(-rmdir(telling(h), "/open/d")),
+  },
+}
+/** The process has the last descriptors of two files, and its child watches them. */
+function hasWatched(h: Hand): void {
+  const program = watching(h, ALL_CHANGES, "/open", "/open/a")
+  childOf(h, h.task)
+  works(-program.close(FIRST)!)
+  twoFiles(h)
+}
+interface WatchEnd {
+  prepare(h: Hand): void
+  call?(h: Hand): void
+}
+/** The end of a process whose files somebody else watches. Each close is told once, wherever the process is lost. */
+export const WATCH_ENDS: Readonly<Record<string, WatchEnd>> = {
+  "exit of the last that has files that are watched": { prepare: hasWatched },
+  "close a file that is watched, and be lost": {
+    prepare: hasWatched,
+    call: (h) => works(-programOf(h).close(FIRST)!),
+  },
+  "copy a file onto one that is watched, and be lost": {
+    prepare: hasWatched,
+    call: (h) => works(programOf(h).dup(SECOND, FIRST, DupFlag.EXACT)),
   },
 }

@@ -17,6 +17,7 @@ import {
   STAT_BYTES,
   type Task,
 } from "../core.ts"
+import { observe as observeFor } from "../core/eventful.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -130,3 +131,5 @@ export function freezePages({ world: { files } }: Program): void {
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
 }
+/** The caller hears of all that happens to a file, or in a directory, with a new descriptor. */
+export const observe = (p: Program, path: string): void => observeFor(p.world, p.task, path)

@@ -3,7 +3,7 @@ use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin};
 use crate::epoll;
 use crate::exec::go_on;
-use crate::files::{Dropped, is_leaving, is_watched};
+use crate::files::{Dropped, is_leaving};
 use crate::first::end_system;
 use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
@@ -67,7 +67,7 @@ pub fn can_signal(quiet: Quiet, mut homes: impl Iterator<Item = Slot>) -> bool {
     !homes.any(|home| home.row().first_left().get()) || can_anybody_end() && can_all_end(quiet)
 }
 pub fn can_anybody_end() -> bool {
-    !global::locks().get() && !is_watched() && !is_anybody_writing()
+    !global::locks().get() && !is_anybody_writing()
 }
 fn can_end(quiet: Quiet, process: &Process) -> bool {
     let leads =
@@ -127,8 +127,7 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         Behind::Store => {}
         Behind::Elsewhere => return false,
     }
-    // Nor is it for here to tell somebody who watches files.
-    let Some(handle) = row.handle().get().filter(|_| !is_watched()) else {
+    let Some(handle) = row.handle().get() else {
         return false;
     };
     let inode = handle.row().inode().get();
@@ -211,6 +210,9 @@ fn drop_stored(me: Locked, file: FileId) {
     let Ok(dropped) = Dropped::of(me.quiet(), file) else {
         ground::trap();
     };
+    if let Some((handle, inode)) = dropped.last() {
+        notices::tell_closing(me, handle, inode);
+    }
     dropped.go(&mut me.notes());
 }
 

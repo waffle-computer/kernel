@@ -3,10 +3,12 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { F, FD_CLOEXEC, G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import {
@@ -30,6 +32,7 @@ import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
+import { link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
@@ -165,6 +168,114 @@ const cases: Readonly<Record<string, Case>> = {
     works(f, "a file goes", files.unlink(ROOT_INO, "/open/a"))
     tells(f, program, fd, "a file goes", "1:200 a, 2:4, 2:400, 2:8000")
     isGood(f, h)
+  },
+  "names that come, move and go"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of ["/open", "/open/d", "/open/a", "/open/b"])
+      program.observe(fd, path, ALL_CHANGES)
+    const told = (what: string, answer: number, want: string): void => {
+      works(f, what, answer)
+      f.equal(`${what} is told`, toldOf(f, program, fd), want)
+    }
+    told("a directory", mkdir(h, "/open/more"), "1:40000100 more")
+    told("a link", symlink(h, "a", "/open/link"), "1:100 link")
+    told("another name", link(h, "/open/a", "/open/d/a2"), "3:4, 2:100 a2")
+    told("a move", rename(h, "/open/link", "/open/d/link"), "1:40 link #, 2:80 link #")
+    told("a move to itself", rename(h, "/open/a", "/open/d/a2"), String(Errno.AGAIN))
+    told("onto another", rename(h, "/open/b", "/open/a"), "1:40 b #, 1:80 a #, 3:4, 4:800")
+    told("the last name", unlink(h, "/open/d/a2"), "2:200 a2, 3:4, 3:400, 3:8000")
+    told("a link goes", unlink(h, "/open/d/link"), "2:200 link")
+    told("a directory goes", rmdir(h, "/open/more"), "1:40000200 more")
+    const moved = "1:40000040 d #, 1:40000080 e2 #, 2:800"
+    told("a directory moves", rename(h, "/open/d", "/open/e2"), moved)
+    told("and goes", rmdir(h, "/open/e2"), "1:40000200 e2, 2:400, 2:8000")
+    works(f, "elsewhere", mkdir(h, "/etc/more"))
+    tells(f, program, fd, "elsewhere", Errno.AGAIN)
+    const changes = ["path_create_directory", "path_link", "path_remove_directory"]
+    isGood(f, h, ...changes, "path_rename", "path_symlink", "path_unlink_file")
+  },
+  "files that open and close"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of ["/open", "/open/d"]) program.observe(fd, path, ALL_CHANGES)
+    works(f, "another name", link(h, "/open/a", "/open/d/a2"))
+    works(f, "a link", symlink(h, "/open/d/a2", "/home/u/to-a"))
+    program.news(fd)
+    const told = (what: string, file: number, opened: string, closed: string): void => {
+      f.isTrue(`${what}: ${file}`, file >= 0)
+      f.equal(`${what} opens`, String(program.news(fd)), opened)
+      f.equal("close", program.close(file), 0)
+      f.equal(`${what} closes`, String(program.news(fd)), closed)
+    }
+    const [writes, makes] = [{ write: true }, { write: true, flags: Open.CREAT }]
+    const nothing = String(Errno.AGAIN)
+    told("to read", h.open("/open/b"), "1:20 b", "1:10 b")
+    told("to write", h.open("/open/b", writes), "1:20 b", "1:8 b")
+    told("a new one", h.open("/open/one", makes), "1:100 one, 1:20 one", "1:8 one")
+    told("one that is there", h.open("/open/one", makes), "1:20 one", "1:8 one")
+    const makesEmpty = { write: true, flags: Open.CREAT | Open.TRUNC }
+    told("a new one that is to be empty", h.open("/open/2", makesEmpty), "1:100 2, 1:20 2", "1:8 2")
+    const empties = { write: true, flags: Open.TRUNC }
+    told("one that is emptied", h.open("/open/one", empties), "1:20 one, 1:2 one", "1:8 one")
+    const made = "made-through-a-link"
+    told("through a link", h.open("/open/new", makes), `1:100 ${made}, 1:20 ${made}`, `1:8 ${made}`)
+    told("one of its two names", h.open("/open/d/a2"), "2:20 a2", "2:10 a2")
+    told("the other", h.open("/open/a"), "1:20 a", "1:10 a")
+    told("the one of a link", h.open("/home/u/to-a"), "2:20 a2", "2:10 a2")
+    const long = `/home/u/${"./".repeat(60)}to-a`
+    told("a long way", h.open(long), "2:20 a2", "2:10 a2")
+    told("a long way with a new file", h.open(long, makes), "2:20 a2", "2:8 a2")
+    told("a directory", h.open("/open/d"), "1:40000020 d, 2:40000020", "1:40000010 d, 2:40000010")
+    told("only a name", h.open("/open/a", { flags: Open.PATH }), nothing, nothing)
+    told("elsewhere", h.open("/home/u/file"), nothing, nothing)
+    isGood(f, h, "path_open_mode", "fd_close")
+  },
+  "the last who has a file"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const read = h.open("/open/a")
+    const written = h.open("/open/b", { write: true })
+    const other = h.open("/etc/passwd")
+    const copy = 9
+    program.observe(fd, "/open", ALL_CHANGES)
+    f.equal("dup", program.dup(read, copy), copy)
+    f.equal("one of two closes", program.close(read), 0)
+    tells(f, program, fd, "one of two", Errno.AGAIN)
+    const child = childOf(h, h.task)
+    for (const each of [written, copy, other]) program.close(each)
+    tells(f, program, fd, "the child has them", Errno.AGAIN)
+    program.by = child
+    f.equal("dup2", program.dup(other, copy, DupFlag.EXACT), copy)
+    tells(f, program, fd, "another takes its place", "1:10 a")
+    program.by = undefined
+    kernel.end(child.slot, 0)
+    tells(f, program, fd, "the child ends", "1:8 b")
+    isGood(f, h, "fd_close", "fd_dup", "end")
+  },
+  "a write by its name"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of ["/open", "/open/b"]) program.observe(fd, path, Change.WRITTEN)
+    const file = h.open("/open/b", { write: true })
+    const writes = (bytes: number): void => {
+      program.list([BUFFER, bytes])
+      f.equal(`write ${bytes}`, program.write(file), 0)
+    }
+    writes(1)
+    writes(8192)
+    tells(f, program, fd, "twice the same, by turns", "1:2 b, 2:2, 1:2 b, 2:2")
+    works(f, "another name", rename(h, "/open/b", "/open/d/c"))
+    writes(3)
+    tells(f, program, fd, "no longer in this directory", "2:2")
+    works(f, "back", rename(h, "/open/d/c", "/open/c"))
+    writes(3)
+    tells(f, program, fd, "by its new name", "1:2 c, 2:2")
+    works(f, "without a name", unlink(h, "/open/c"))
+    writes(3)
+    tells(f, program, fd, "only the file", "2:2")
+    isGood(f, h, "fd_write", "path_rename", "path_unlink_file")
   },
   "a read in several steps"(f) {
     const [h, program] = programOf()
@@ -480,6 +591,13 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("nobody wants to hear any more", wantedOf(h), 0)
     isGood(f, h)
   },
+}
+/** What is told, without the number that joins the two halves of a move. It is the same in both, and another one each time. */
+function toldOf(f: Findings, program: WatchProgram, fd: number): string {
+  const news = String(program.news(fd))
+  const pairs = Array.from(news.matchAll(/#(\d+)/g), ([, pair]) => pair)
+  f.equal("moves", new Set(pairs).size, pairs.length / 2)
+  return news.replaceAll(/#\d+/g, "#")
 }
 /** Another file in a directory that has no short path. */
 function putIn({ world: { files } }: Hand, directory: number, name: string): number {

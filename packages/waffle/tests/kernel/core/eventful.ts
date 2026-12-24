@@ -5,13 +5,14 @@ import {
   type EventTables,
   eventTables,
 } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import type { FileWatches } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { ALL_CHANGES, type FileWatches } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import {
   addWatchCalls,
   watchesOn,
   watchImports,
+  watchPath,
 } from "../../../kernel/core-ts/terminals/watch-calls.ts"
-import { type Kernel, modules } from "../core.ts"
+import { F, type Kernel, modules, ROOT_INO, type Task } from "../core.ts"
 import type { World } from "../world.ts"
 
 /** Each kernel has them once, because the last ones that are made hear of the changes. */
@@ -27,6 +28,22 @@ export function eventsOf({ kernel, calls }: Pick<World, "kernel" | "calls">): Ta
   addEventCalls(calls, tables)
   addWatchCalls(calls, tables.files)
   return tables
+}
+/** A Worker tells those who watch files only when it knows of them, and each stop has a new Worker. */
+export function telling<Caller extends { readonly world: World }>(caller: Caller): Caller {
+  eventsOf(caller.world)
+  return caller
+}
+/** This process hears of all that happens to a file, or in a directory. */
+export function observe({ kernel, calls }: World, task: Task, path: string): void {
+  const { files } = eventsOf({ kernel, calls })
+  const inotify = kernel.fileWord(
+    calls.fileOf(task, files.create(task.slot, true, false)),
+    F.Target,
+  )
+  const add = (): number => watchPath(calls.files, files, inotify, ROOT_INO, path, ALL_CHANGES)
+  const watch = calls.files.withNames(() => kernel.update(add))
+  if (watch < 0) throw new Error(`nobody can watch ${path}: ${watch}`)
 }
 // For the programs of kernels that have them by then.
 modules.imports.push((seat, guest, calls) => {

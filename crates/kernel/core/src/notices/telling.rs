@@ -22,18 +22,41 @@ const TOLD_TO_ITSELF: i32 = told::READ
 const LONGEST_PATH: u32 = notices::LONGEST_PATH as u32;
 const SLASH: u8 = b'/';
 
-/// Something happened to a file that was reached through an open one, which remembers under which name it was found. `change` is one
-/// of the bits in `layout::told`.
+/// By which name somebody got to a file.
+#[derive(Clone, Copy)]
+pub enum By {
+    /// Only those who watch the file itself are told, and not those who watch its directory.
+    Alone,
+    Unknown,
+    Name(EntryId),
+}
+
+/// Something happened to a file. `change` is one of the bits in `layout::told`, and `pair` joins the two halves of a move.
+#[inline(always)]
+pub fn tell(me: Locked, change: i32, inode: InodeId, by: By, pair: i32) {
+    if is_heard(change) {
+        tell_watchers(me, change, inode, by, pair);
+    }
+}
+/// The same for a file that was reached through an open one, which remembers under which name it was found.
 #[inline(always)]
 pub fn tell_open(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
     if is_heard(change) {
         tell_of_handle(me, change, inode, handle);
     }
 }
+/// The last thing that is told of a file. Its row may be another one's afterwards.
+#[inline(always)]
+pub fn tell_gone(me: Locked, inode: InodeId) {
+    if is_heard(told::GONE) {
+        drop_all_on(me, inode);
+    }
+}
+
 #[inline(never)]
 fn tell_of_handle(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
     if is_directory(inode) {
-        return tell_watchers(me, change, inode, name_of_directory(me, inode), 0);
+        return tell_watchers(me, change, inode, By::Unknown, 0);
     }
     let hint = handle.row().dir_at();
     let known = EntryId::from_word(hint.get()).filter(|&entry| is_name_of(entry, inode));
@@ -42,16 +65,19 @@ fn tell_of_handle(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
         me.set(hint, found.map_or(0, EntryId::word));
         found
     });
-    tell_watchers(me, change, inode, entry, 0);
+    tell_watchers(me, change, inode, entry.map_or(By::Unknown, By::Name), 0);
 }
-/// `entry` is the name by which somebody got to the file, and `pair` joins the two halves of a move. Without a name only those who
-/// watch the file itself are told, and not those who watch its directory.
 #[inline(never)]
-fn tell_watchers(me: Locked, change: i32, inode: InodeId, entry: Option<EntryId>, pair: i32) {
+fn tell_watchers(me: Locked, change: i32, inode: InodeId, by: By, pair: i32) {
     let what = if is_directory(inode) && change != told::MOVED {
         change | watch_bit::ISDIR
     } else {
         change
+    };
+    let entry = match by {
+        By::Alone => None,
+        By::Unknown => name_of(me, inode),
+        By::Name(entry) => Some(entry),
     };
     if let Some(entry) = entry {
         tell_above(me, change, what, entry, pair);
@@ -60,6 +86,18 @@ fn tell_watchers(me: Locked, change: i32, inode: InodeId, entry: Option<EntryId>
         tell_here(me, inode, change, what, pair, None, false);
     }
 }
+#[inline(never)]
+fn drop_all_on(me: Locked, inode: InodeId) {
+    let mut next = watches_on(inode);
+    while let Some(watch) = next {
+        next = after(watch, inode);
+        if watch.row().mask().get().hears(told::GONE) {
+            note(me, watch, told::GONE, 0, None);
+        }
+        super::drop_watch(me, watch);
+    }
+}
+
 /// Tells all who watch this file or directory, or only those who do so together with all below it.
 fn tell_here(
     me: Locked,
@@ -153,7 +191,15 @@ fn is_name_of(entry: EntryId, inode: InodeId) -> bool {
         && !row.parent().is(None)
         && row.length().get() & dentry_flag::GONE as u32 == 0
 }
-/// The only name of a directory. The root has none.
+/// A name of it, and the only one of a directory. The root has none.
+#[inline(always)]
+fn name_of(me: Locked, inode: InodeId) -> Option<EntryId> {
+    if is_directory(inode) {
+        name_of_directory(me, inode)
+    } else {
+        any_name(inode)
+    }
+}
 #[inline(never)]
 fn name_of_directory(me: Locked, directory: InodeId) -> Option<EntryId> {
     if directory == InodeId::ROOT {
