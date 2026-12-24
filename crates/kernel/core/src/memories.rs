@@ -84,7 +84,12 @@ pub extern "C" fn add_memory(caller: u32, maximum: u32) -> Answer {
         let memory = new.id();
         new.clear(locked.quiet());
         locked.fill(new.field(Memory::maximum), maximum);
-        put_bit(locked, memory.row().known(), me.worker.as_worker().index(), true);
+        put_bit(
+            locked,
+            memory.row().known(),
+            me.worker.as_worker().index(),
+            true,
+        );
         locked.set(memory.row().state(), MemoryState::Used);
         locked.set(me.process.memory(), Some(memory));
         Ok(Some(memory))
