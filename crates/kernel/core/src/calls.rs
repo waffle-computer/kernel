@@ -185,9 +185,10 @@ pub extern "C" fn stat_into(
     c: v128,
     d: v128,
 ) -> Loaded {
+    let (me, mut outside) = begin(caller);
     let path = Head64(a, b, c, d);
-    question(Caller::of(caller), directory, follow != 0, bytes, path)
-        .and_then(stat)
+    question(me, directory, follow != 0, bytes, path)
+        .and_then(|asked| stat(&mut outside, me.worker, asked))
         .into()
 }
 

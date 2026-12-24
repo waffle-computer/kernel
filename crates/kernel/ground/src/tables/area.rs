@@ -12,6 +12,10 @@ use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
+/// So many bytes there are for each of the two paths, with what may be read and written behind them.
+pub const PATH_ROOM: u32 = area::PATH_ROOM;
+/// So many texts can wait.
+pub const TRAIL: u32 = area::TRAIL_ROOM;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
 const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == WorkerId::MOST);
@@ -29,6 +33,10 @@ row! {
         position: Own<f64> = POSITION;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
+        /// How much text of links this Worker has read that no program has paid for yet.
+        linked: Own<u32> = LINKED;
+        /// The texts that a walk goes on with later, the last one first.
+        trail: [Waiting; TRAIL as usize] = TRAIL;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
@@ -67,19 +75,6 @@ impl Area {
         };
         piece(self, first, area::PATH_ROOM)
     }
-    /// Keeps `bytes` bytes of a path apart as a name, because a walk uses both paths.
-    #[inline(always)]
-    pub fn keep_name(&self, side: Side, from: u32, bytes: u32) -> &Bytes {
-        let name = piece(self, area::NAME, area::PATHS - area::NAME).part(0, bytes);
-        name.take_quietly(self.path(side).part(from, bytes));
-        name
-    }
-    /// Copies `bytes` bytes of the other path to `to` in the one of `side`.
-    #[inline(always)]
-    pub fn take_rest(&self, side: Side, to: u32, from: u32, bytes: u32) {
-        let rest = self.path(side.other()).part(from, bytes);
-        self.path(side).part(to, bytes).take_quietly(rest);
-    }
     /// A path that this Worker remembers. The number is cut to how many there are.
     #[inline(always)]
     pub fn kept(&self, index: u32) -> &Kept {
@@ -94,19 +89,24 @@ impl Area {
         }
     }
 }
-/// Two paths can be worked on: a link is put together with what is left of the path in the one that is free.
+/// There is room for two paths: the one of a call, and what a link on its way says.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     First,
     Second,
 }
-impl Side {
-    #[inline(always)]
-    pub fn other(self) -> Side {
-        match self {
-            Side::First => Side::Second,
-            Side::Second => Side::First,
-        }
+
+mod waiting {
+    pub const TEXT: u32 = 0;
+    pub const PLACE: u32 = 4;
+}
+row! {
+    /// A text that goes on behind a link, which is read first.
+    Waiting at waiting, area::TRAIL_BYTES, aligned 4 {
+        /// The link whose text it is, or nothing for the path itself.
+        text: Own<OrZero<InodeId>> = TEXT;
+        /// Where it goes on.
+        place: Own<u32> = PLACE;
     }
 }
 

@@ -53,7 +53,7 @@ function takeOver({ kernel: { memory }, at }: World, before: () => void): number
   const { exports } = new WebAssembly.Instance(paused, {
     kernel: { memory: tables },
     at: addressesOf(tables, at),
-    host: { now: () => clock.now, woken: nothing, notes: nothing },
+    host: { now: () => clock.now, woken: nothing, notes: nothing, spend: nothing },
     sim: { ...transparent(tables, before) },
   })
   const { take_over: take } = exports as unknown as {

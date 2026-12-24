@@ -12,6 +12,8 @@ unsafe extern "C" {
     safe fn host_woken(slot: u32);
     #[link_name = "notes"]
     safe fn host_notes();
+    #[link_name = "spend"]
+    safe fn host_spend(calls: u32);
 }
 /// Milliseconds since the epoch, as the tables have them.
 #[inline(always)]
@@ -26,4 +28,9 @@ pub(crate) fn woken(slot: Slot) {
 #[inline(never)]
 pub(crate) fn notes() {
     host_notes();
+}
+/// The program that calls has used up so many more of the calls that it may make before the next look at the clock.
+#[inline(never)]
+pub fn spend(_: &Outside, calls: u32) {
+    host_spend(calls);
 }

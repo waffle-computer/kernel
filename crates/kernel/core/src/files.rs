@@ -101,12 +101,14 @@ pub fn open(
     } else {
         0.0
     };
-    change::commit(
+    let opened = change::commit(
         outside,
         me.worker,
         |quiet| Opening::plan(quiet, me, question, wanted),
         |change, opening| opening.make(change, me, question, wanted, ms),
-    )
+    );
+    charge_links(outside, question.area);
+    opened
 }
 /// Somebody wants to hear of changes.
 #[inline(always)]
@@ -346,12 +348,9 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     loop {
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
-        // The walk uses both path buffers, so the last name is kept apart.
-        let length = end - from;
-        let is_too_long = length > LONGEST_NAME;
-        let name = area.keep_name(Side::First, from, length.min(LONGEST_NAME));
+        let name = path.part(from, end - from);
         let parent = parent_of(area, who, start, from)?;
-        if is_too_long {
+        if name.len() > LONGEST_NAME {
             return Err(Errno::ENAMETOOLONG.into());
         }
         // A slash at the end asks for a directory, and this makes files.
@@ -377,12 +376,12 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
         if links > LOOP_MAX {
             return Err(Errno::ELOOP.into());
         }
-        bytes = size_of_link(inode).ok_or(Refusal::NotHere)?;
+        bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
         linked += bytes;
         if linked > MOST_LINK_TEXT {
-            return Err(Refusal::NotHere);
+            return Err(Errno::ELOOP.into());
         }
-        link_text(inode, bytes, path);
+        lay_out_link(area, Side::First, inode, bytes);
         start = if path.byte(0) == SLASH {
             InodeId::ROOT
         } else {

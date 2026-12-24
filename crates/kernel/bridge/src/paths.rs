@@ -3,7 +3,7 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, finish, missed, turns};
 use crate::{Here, errno_of, once_free};
-use abi::layout::{access, open, stat_has, wire};
+use abi::layout::{FileType, access, open, stat_has, wire};
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -85,25 +85,36 @@ fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32
 /// The fields of `filestat_ext`.
 #[inline(always)]
 fn tell(out: Span, found: &Found) {
-    /// Those that are valid.
+    /// Those that are valid for every file.
     const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
     const BLOCK_BYTES: u64 = 512;
     const LOW: u64 = u32::MAX as u64;
     // The file system, the type and the permissions, from the top.
     let mode = (found.ids >> u32::BITS) as u32;
+    let kind = mode >> 16 & 0xff;
+    let device = found.links >> u32::BITS;
+    // Preview 1 has no number for a FIFO, so one has a flag instead.
+    let is_fifo = kind == FileType::Fifo as u32;
+    let shown = if is_fifo {
+        FileType::Unknown as u32
+    } else {
+        kind
+    };
+    let of_fifo = if is_fifo { stat_has::FIFO } else { 0 };
+    let of_device = if device != 0 { stat_has::RDEV } else { 0 };
     out.put_long::<0>((mode >> 24) as u64);
     out.put_long::<8>(found.ids & LOW);
-    out.put_long::<16>((mode >> 16 & 0xff) as u64);
+    out.put_long::<16>(shown as u64);
     out.put_long::<24>(found.links & LOW);
     out.put_long::<32>(found.size);
     out.put_long::<40>(found.accessed);
     out.put_long::<48>(found.modified);
     out.put_long::<56>(found.changed);
-    out.put_word::<64>(HAS as u32);
+    out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
     out.put_long::<72>(found.owner);
     out.put_long::<80>(found.size.div_ceil(BLOCK_BYTES));
-    out.put_long::<88>(0);
+    out.put_long::<88>(device);
 }
 
 /// `path_open` has no mode. Nobody else may use what it makes.

@@ -30,7 +30,7 @@ export const FILE_CASES: Cases = {
   },
   "open a file that is not for everybody": { call: (p) => open(p.as(STRANGER), "/home/u/file") },
   "open what is not there": { call: (p) => open(p, "/home/none") },
-  "open a loop of links": { notInRust: true, call: (p) => open(p, "/loop1") },
+  "open a loop of links": { call: (p) => open(p, "/loop1") },
   "open a link and not its file": { call: (p) => open(p, "/l1", { follow: 0 }) },
   "open a directory": { call: (p) => open(p, "/etc", { flags: Open.DIRECTORY }) },
   "open a file as a directory": {

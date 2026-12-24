@@ -78,6 +78,8 @@ export class RustCore {
   private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   private readonly stage: Uint8Array
+  /** How many more calls the programs of this Worker may make before one looks at the clock. */
+  private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
   constructor(
     private readonly modules: CoreModules,
@@ -94,6 +96,7 @@ export class RustCore {
       now: () => this.now(),
       woken: (slot: number) => this.woken(slot),
       notes: () => this.notes(),
+      spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
@@ -113,6 +116,10 @@ export class RustCore {
   }
   protected notes(): void {
     this.around.mutex.onDropped?.()
+  }
+  /** A call has done the work of so many more. */
+  private spend(calls: number): void {
+    if (this.budget) this.budget.value -= calls
   }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -176,6 +183,7 @@ export class RustCore {
     budget: WebAssembly.Global,
     waits: Waits,
   ): Beside {
+    this.budget = budget
     const own = imports as Imports
     const wanted = this.offered.map(({ whole, module, name }) => ({
       whole,

@@ -4,7 +4,7 @@ import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
 const ALIGNED = 64
 /** Workers that run programs. The page and the disk Worker have no instance. */
 export const COUNT = 64
-/** The longest path that Rust takes, and room after it for the vector steps of a search. */
+/** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
 const LONGEST_PATH = PATH_BYTES - 1
 const PATH_ROOM = PATH_BYTES + ALIGNED
@@ -13,11 +13,8 @@ const OUT = 0
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
-/** One name, for `O_CREAT`. */
-const NAME = ALIGNED
-const NAME_ROOM = 256 + ALIGNED
-const PATHS = NAME + NAME_ROOM
-/** Two paths: a link's text goes into the one that is not being read. */
+/** The path of a call, and what a link on the way says. */
+const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
 /** Paths a Worker remembers. */
 const KEPT_BITS = 9
@@ -45,7 +42,13 @@ const ANY_WAKES = WAKES_SYSTEM + 4
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
-const BYTES = Math.ceil((TEXT_END + 4) / ALIGNED) * ALIGNED
+/** How much text of links was read that no program has paid for yet. */
+const LINKED = TEXT_END + 4
+/** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
+const TRAIL = LINKED + 4
+const TRAIL_ROOM = 64
+const TRAIL_BYTES = 8
+const BYTES = Math.ceil((TRAIL + TRAIL_ROOM * TRAIL_BYTES) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
@@ -55,13 +58,16 @@ export const AREA = {
   ANY_WAKES,
   POSITION,
   TEXT_END,
+  LINKED,
+  TRAIL,
+  TRAIL_ROOM,
+  TRAIL_BYTES,
   COUNT,
   PATH_BYTES,
   LONGEST_PATH,
   PATH_ROOM,
   OUT,
   FENCE,
-  NAME,
   PATHS,
   KEPT: KEPT_AT,
   KEPT_BITS,
