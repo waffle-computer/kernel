@@ -10,7 +10,15 @@ import {
   type StringBlock,
 } from "../calls.ts"
 import { isRecord, MAX_STRINGS, readExec, readSpawn } from "../exec-request.ts"
-import { byteString, E2BIG, EFAULT, EINVAL, ENOENT, type Guest, writeByteString } from "../wire.ts"
+import {
+  byteString,
+  E2BIG,
+  EFAULT,
+  EINVAL,
+  ENOENT,
+  type GuestMemory,
+  writeByteString,
+} from "../wire.ts"
 
 /** Above every descriptor a program can have when it starts another: file actions go through these numbers. */
 const SPARE_FD = 40
@@ -119,11 +127,12 @@ const isWire = has({
  * Strings come out with one character per byte, like all names in the kernel: the text is read that way. The rest of the
  * kernel relies on the types, so a program that writes something else gets EINVAL here.
  */
-function parse(guest: Guest, at: number, size: number): Wire | number {
+function parse(guest: GuestMemory, at: number, size: number): Wire | number {
   if (size > MAX_JSON) return -E2BIG
-  if (!guest.holds(at, size)) return -EFAULT
+  const json = guest.take(at, size)
+  if (!json) return -EFAULT
   try {
-    const wire: unknown = JSON.parse(byteString(guest.bytes, at, size))
+    const wire: unknown = JSON.parse(byteString(new Uint8Array(json.buffer), 0, size))
     return isWire(wire) ? (wire as Wire) : -EINVAL
   } catch {
     return -EINVAL
@@ -144,13 +153,13 @@ const execOf = ({ executable, argv, env }: Wire): ExecRequest => ({
   environ: blockOf(Object.entries(env).map(([name, value]) => `${name}=${value}`)),
 })
 
-function readExecJson(guest: Guest, at: number, size: number): ExecRequest | number {
+function readExecJson(guest: GuestMemory, at: number, size: number): ExecRequest | number {
   const wire = parse(guest, at, size)
   if (typeof wire === "number") return wire
   return wire.executable === "" ? -ENOENT : execOf(wire)
 }
 function readSpawnJson(
-  guest: Guest,
+  guest: GuestMemory,
   at: number,
   size: number,
   isPreopen: (fd: number) => boolean,
@@ -206,12 +215,12 @@ function actionOf(action: WireAction): FileAction {
   }
 }
 
-export function readAnyExec(guest: Guest, at: number, size: number): ExecRequest | number {
+export function readAnyExec(guest: GuestMemory, at: number, size: number): ExecRequest | number {
   return isRecord(size) ? readExec(guest, at, size) : readExecJson(guest, at, size)
 }
 /** `isPreopen` says which descriptors every program starts with, whatever its parent names. */
 export function readAnySpawn(
-  guest: Guest,
+  guest: GuestMemory,
   at: number,
   size: number,
   isPreopen: (fd: number) => boolean,
