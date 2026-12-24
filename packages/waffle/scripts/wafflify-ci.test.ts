@@ -105,7 +105,7 @@ test("each package preparation and parity job takes the verified Wafflify group 
   const consumers = []
   for (const [name, { steps }] of Object.entries(jobs)) {
     const use = steps.findIndex((step) =>
-      /prepare:package|wafflify-wasm\.test\.ts/.test(step.run ?? ""),
+      /prepare:package|wafflify-wasm\.test\.ts|tests\/kernel\/worker/.test(step.run ?? ""),
     )
     const copies = steps.filter((step) => step.uses === install)
     if (name !== "artifacts") {
@@ -132,6 +132,7 @@ test("each package preparation and parity job takes the verified Wafflify group 
     "browser-webkit",
     "rust-sdk",
     "wafflify",
+    "kernel-core",
   ])
 })
 
