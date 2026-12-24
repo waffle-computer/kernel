@@ -5,7 +5,6 @@ use crate::abi::layout::{
 };
 use crate::abi::questions::{Ready, Want};
 use crate::abi::times::Milliseconds;
-use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{EpollId, EventId, FileId, SignalFileId, TimerId, WatchId};
 use crate::rows::{Field, piece, row, row_at};
@@ -79,19 +78,6 @@ impl Link {
     pub fn is_on(&self, first: &First) -> bool {
         self.list.is(Link::name_of(first))
     }
-    /// The first word of the list that it is on.
-    #[inline(always)]
-    pub fn first(&self) -> Option<&'static First> {
-        let place = self.list.get();
-        if place == 0 {
-            return None;
-        }
-        if place >= at::areas() / WORD {
-            crate::trap();
-        }
-        // SAFETY: the word is not at 0, and by the check it is before the areas of the Workers, so in the memory.
-        Some(unsafe { row_at(place * WORD, 0) })
-    }
 }
 
 impl EpollId {
@@ -128,10 +114,6 @@ crate::abi::stored_as! { Events: i32, Events, |events: Events| events.0; }
 impl Events {
     /// Bits that say how to tell, not what.
     const WAYS: i32 = epoll_bit::ET | epoll_bit::ONESHOT | epoll_bit::EXCLUSIVE;
-    #[inline(always)]
-    pub fn from_program(events: i32) -> Events {
-        Events(events)
-    }
     /// It wants to hear of something. After its one shot it doesn't, until it is set again.
     #[inline(always)]
     pub fn is_any(self) -> bool {
@@ -141,15 +123,6 @@ impl Events {
     #[inline(always)]
     pub fn is_edge(self) -> bool {
         self.0 & epoll_bit::ET != 0
-    }
-    #[inline(always)]
-    pub fn is_once(self) -> bool {
-        self.0 & epoll_bit::ONESHOT != 0
-    }
-    /// What is left after its one shot.
-    #[inline(always)]
-    pub fn after_shot(self) -> Events {
-        Events(self.0 & Events::WAYS)
     }
     /// What its file is asked.
     #[inline(always)]
