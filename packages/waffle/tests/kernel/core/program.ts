@@ -16,6 +16,7 @@ const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "path_rename"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
   [FS, "path_open_mode"],
@@ -47,6 +48,8 @@ const STAT_SIZE = STAT + 32
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
 const PIECE_BYTES = 8
+/** Where the second path of a call begins. */
+const SECOND_PATH = BUFFER + 256
 const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
@@ -184,6 +187,17 @@ export class Program {
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>
     this.call(WASI, "fd_seek", fd, BigInt(position), Whence.SET, SEEK_OUT)
+  /** The paths are below open directories. */
+  rename(fromDir: number, from: string, toDir: number, to: string): number | undefined {
+    const text = new TextEncoder()
+    this.bytes.set(text.encode(from), BUFFER)
+    this.bytes.set(text.encode(to), SECOND_PATH)
+    const [first, second] = [
+      [fromDir, BUFFER, from.length],
+      [toDir, SECOND_PATH, to.length],
+    ] as const
+    return this.call(WASI, "path_rename", ...first, ...second)
+  }
   /** The same without a net around it, for a stack that is full. The task is the one that called last. */
   get rawWrite(): (fd: number) => number {
     const write = this.place.imports[WASI]!.fd_write as unknown as (...args: number[]) => number
@@ -194,8 +208,13 @@ export class Program {
   }
   /** Until a time of the clock, or with `isLong` for so many milliseconds. */
   sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
-    this.view.setBigInt64(TIME, BigInt(Math.floor(milliseconds / MS_PER_SECOND)), true)
-    this.view.setInt32(TIME + 8, (milliseconds % MS_PER_SECOND) * NS_PER_MS, true)
+    const seconds = Math.floor(milliseconds / MS_PER_SECOND)
+    return this.sleepFor(clock, seconds, (milliseconds % MS_PER_SECOND) * NS_PER_MS, isLong)
+  }
+  /** The same with seconds and nanoseconds, as a program says it. */
+  sleepFor(clock: Clock, seconds: number, rest: number, isLong: boolean): number | undefined {
+    this.view.setBigInt64(TIME, BigInt(seconds), true)
+    this.view.setInt32(TIME + 8, rest, true)
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)

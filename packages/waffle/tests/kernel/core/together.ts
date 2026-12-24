@@ -11,10 +11,13 @@ import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   Disposition,
+  F,
+  FileKind,
   FOLLOW,
   G,
   Job,
@@ -23,6 +26,7 @@ import {
   MaskChange,
   NONE,
   P,
+  PAGE_WORDS,
   PIPE_BUF,
   PROC_BASE,
   ProcState,
@@ -47,6 +51,7 @@ import {
   newWorker,
   type Tables,
   tablesOf,
+  unusedPages,
   USERS,
   type World,
 } from "../world.ts"
@@ -61,6 +66,8 @@ export const PAGE = 65536
 /** More than a pipe holds. */
 export const GUEST_PAGES = 4
 export const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
+/** Where an `open` of a FIFO tells the descriptor. TypeScript does so before the other end is there, so nobody compares it. */
+export const OPENED = 448
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -74,7 +81,15 @@ const IMPORTS = {
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
+  stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
+  seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
+  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  rmdir: [WASI, "path_remove_directory", "iii"],
+  unlink: [WASI, "path_unlink_file", "iii"],
+  symlink: [WASI, "path_symlink", "iiiii"],
+  link: [WASI, "path_link", "iiiiiii"],
+  rename: [WASI, "path_rename", "iiiiii"],
   flock: ["runtime_fs", "fd_flock", "ii"],
   lock: ["runtime_fs", "fd_lock", "iiiiIIi"],
 } as const
@@ -123,6 +138,9 @@ interface Runner {
   readonly settle: () => Promise<number>
   /** A call that is not over. */
   busy: boolean
+  /** Which that was, or the last one. */
+  doing?: Name
+  args: readonly number[]
   /** How its last call ended. */
   said: string
   /** A call of its threw, and that ends a program. */
@@ -146,11 +164,12 @@ export class Side {
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = answering.tables(at)
-    SharedStore.format(memory, at, false)
+    SharedStore.format(memory, at, habits.isDurable)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
     furnish(first.files)
     makeFifo(first)
+    if (habits.volume) new Volumes(first.files).mount(habits.volume.at, habits.volume)
     this.tables = tablesOf(first)
     for (const user of USERS) this.add(newTask(first.calls, user), first)
     first.kernel.beFirst(0)
@@ -192,6 +211,7 @@ export class Side {
       place,
       worker,
       busy: false,
+      args: [],
       said: "",
       hasFailed: false,
       handled: [],
@@ -235,6 +255,8 @@ export class Side {
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
     runner.busy = true
+    runner.doing = name
+    runner.args = args
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
       type === "I" ? BigInt(args[i]!) : args[i]!,
@@ -357,6 +379,25 @@ export class Side {
       kernel.kill(kernel.proc(slot, P.Pid), Signal.KILL)
     }
   }
+  isFile(slot: number, fd: number): boolean {
+    const { kernel } = this.workers[0]!
+    const file = kernel.file(slot, fd)
+    return file !== NONE && kernel.fileWord(file, F.Kind) === FileKind.Regular
+  }
+  /** So many bytes has the longest write that waits for room where this descriptor leads. The first piece has most of a long one. */
+  waitingToWrite(slot: number, fd: number): number {
+    const { kernel } = this.workers[0]!
+    const targetOf = (slot: number, fd: number): number => {
+      const file = kernel.file(slot, fd)
+      return file === NONE ? NONE : kernel.fileWord(file, F.Target)
+    }
+    const target = targetOf(slot, fd)
+    const lengths = Array.from(this.runners.values())
+      .filter(({ busy, doing }) => busy && doing === "write")
+      .filter(({ task, args }) => targetOf(task.slot, args[0]!) === target)
+      .map(({ place }) => new DataView(place.memory!.buffer).getUint32(IOVS + 4, true))
+    return Math.max(0, ...lengths)
+  }
   startThread(slot: number): number {
     const { kernel } = this.runners.get(slot)!.worker
     const number = kernel.spawnThread(slot, 0, 0)
@@ -404,6 +445,7 @@ export class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     return tables
   }
 }
@@ -472,6 +514,10 @@ export interface Habits {
   readonly hasHandlers: boolean
   /** Epolls watch the pipes. With them more is for TypeScript, such as the end of a process that has one. */
   readonly watches: boolean
+  /** What changes is noted for a disk Worker, though there is none. */
+  readonly isDurable: boolean
+  /** Another volume, and how many pages it may have. */
+  readonly volume?: { readonly at: string; readonly pages?: number }
 }
 /** Chooses what the process `slot` does next. */
 export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
@@ -486,6 +532,7 @@ export const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
   watches: seed % 3 === 0,
+  isDurable: false,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
@@ -497,11 +544,20 @@ function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
     return piece
   })
 }
-/** A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a part of the list has. */
-function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces {
-  const count = hasThreads ? 1 : dice.of([1, 1, 1, 2, 3, 0])
-  if (count === 1)
-    return piecesFrom(dice, [Math.min(dice.of(LENGTHS), hasHandlers ? PIPE_BUF : Infinity)])
+/**
+ * A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a
+ * part of the list has. Each piece for a file is a change of its own there, and has its own time. The end of a longer write waits
+ * there until there is room for all of it. That shows when a second writer waits, for whom less is enough.
+ */
+function piecesToWrite(
+  dice: Dice,
+  { hasThreads, hasHandlers }: Habits,
+  isFile: boolean,
+  isAlone: boolean,
+): Pieces {
+  const count = hasThreads || isFile ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+  const most = hasHandlers || !isAlone ? PIPE_BUF : Infinity
+  if (count === 1) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), most)])
   let left: number = PIPE_BUF
   return piecesFrom(
     dice,
@@ -620,8 +676,11 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
     case 13:
     case 14:
     case 15: {
-      const writes = dice.rarely(2)
-      const pieces = writes ? piecesToWrite(dice, side.habits) : piecesToRead(dice)
+      const waiting = side.waitingToWrite(slot, fd)
+      const writes = dice.rarely(2) && waiting <= PIPE_BUF
+      const pieces = writes
+        ? piecesToWrite(dice, side.habits, side.isFile(slot, fd), waiting === 0)
+        : piecesToRead(dice)
       const out = dice.rarely(80) ? GUEST_PAGES * PAGE - 2 : OUT
       return {
         text: `${writes ? "write" : "read"}(${fd}, ${JSON.stringify(pieces)})`,
@@ -734,7 +793,7 @@ function isSame(one: Place, two: Place): boolean {
     BigInt64Array,
     BigInt64Array,
   ]
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && i !== OPENED / 8) return false
   return true
 }
 function compareSteps(

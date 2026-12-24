@@ -111,7 +111,12 @@ impl Word<i32> {
     /// Others may go on that wait for a change here.
     #[inline(always)]
     pub(crate) fn wake(&self) {
-        self.add_one();
+        self.wake_by(1);
+    }
+    /// The same where the lowest bits of the word say something else.
+    #[inline(always)]
+    pub(crate) fn wake_by(&self, more: i32) {
+        self.atomic().fetch_add(more, SeqCst);
         self.notify(u32::MAX);
     }
 }
@@ -136,6 +141,11 @@ impl<T: Stored> Hint<T> {
     #[inline(always)]
     pub fn get(&self) -> T::Read {
         self.0.get()
+    }
+    /// Anybody may change it at any time.
+    #[inline(always)]
+    pub fn put(&self, value: T::Written) {
+        self.0.put(value);
     }
 }
 impl<T: Stored> sealed::Sealed for &'static Hint<T> {}

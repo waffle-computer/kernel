@@ -1,6 +1,6 @@
 //! FIFOs. The name is a file of the store, and the bytes are in a pipe, which is there as long as somebody has the FIFO open.
 //!
-//! Opening one may have to wait, so it takes two steps. [`Attaching`] is part of the change that opens the file: the descriptor, the
+//! Opening one may have to wait, so it takes two steps. [`attach`] is part of the change that opens the file: the descriptor, the
 //! handle and the count of readers or writers come to be together. [`meet`] lets those go on who waited for this end, and waits
 //! until somebody has opened the other one. Whoever opens a file for a program needs both.
 use crate::calls::{Caller, begin};
@@ -9,126 +9,75 @@ use crate::waits::{wait_on, wake_waiters};
 use abi::layout::{Errno, FileKind};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::free::Fresh;
-use ground::ids::{Fd, FifoId, FileId, HandleId, InodeId, PipeId, Slot};
+use ground::ids::{Fd, FifoId, FileId, InodeId, PipeId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::fifos::Fifo;
-use ground::tables::files::{Descriptor, File, FileFlags};
-use ground::undo::Notes;
+use ground::tables::files::{Descriptor, File};
+use ground::tables::processes::Process;
 
 // Opening
 
-/// What the first step of an `open` takes.
-#[derive(Clone, Copy)]
-pub struct Attaching {
-    place: Place,
-    flags: FileFlags,
-    /// What the new file says in `File::others`.
-    others: u32,
-}
-/// Where the FIFO is.
-#[derive(Clone, Copy)]
-enum Place {
-    /// Somebody has it open.
-    There(FifoId),
-    New {
-        inode: InodeId,
-        fifo: Fresh<FifoId>,
-        pipe: Fresh<PipeId>,
-    },
-}
-impl Attaching {
-    /// `flags` are those of the new file, which is on the FIFO `inode`.
-    #[inline(always)]
-    pub fn plan(
-        quiet: Quiet,
-        me: Caller,
-        inode: InodeId,
-        flags: FileFlags,
-    ) -> Result<Attaching, Errno> {
-        let (reads, writes) = (flags.may_read(), flags.may_write());
-        if !reads && !writes {
-            return Err(Errno::EINVAL);
-        }
-        let there = find(quiet, inode);
-        let nobody_reads = there.is_none_or(|fifo| pipe_of(fifo).row().readers().is(0));
-        if writes && !reads && flags.is_nonblocking() && nobody_reads {
-            return Err(Errno::ENXIO);
-        }
-        let place = match there {
-            Some(fifo) => Place::There(fifo),
-            None => Place::New {
-                inode,
-                fifo: free_fifo(quiet).ok_or(Errno::ENFILE)?,
-                pipe: free_pipe(quiet, me).ok_or(Errno::ENFILE)?,
-            },
-        };
-        let row = place.fifo().row();
-        // Whoever opens both ends has met somebody: itself.
-        let others = if reads && writes {
-            row.reader_opens().get().wrapping_sub(1)
-        } else {
-            let opens = if reads {
-                row.writer_opens()
-            } else {
-                row.reader_opens()
-            };
-            let has_met = there.is_some_and(|fifo| {
-                let pipe = pipe_of(fifo).row();
-                let ends = if reads {
-                    pipe.writers()
-                } else {
-                    pipe.readers()
-                };
-                !ends.is(0)
-            });
-            opens.get().wrapping_sub(has_met as u32)
-        };
-        Ok(Attaching {
-            place,
-            flags,
-            others,
-        })
+/// The first step. `file` was opened on the name of a FIFO in the same change, by or for `process`, and says how. It becomes an end
+/// of the FIFO's pipe, or both. What this has changed when it fails is taken back with the rest.
+#[inline(never)]
+pub fn attach(me: Locked, process: &Process, file: FileId) -> Result<(), Errno> {
+    let row = file.row();
+    let flags = row.flags().get();
+    let (reads, writes) = (flags.may_read(), flags.may_write());
+    if !reads && !writes {
+        return Err(Errno::EINVAL);
     }
-    /// `handle` is the one that the change has made for `file`. This writes down the rest of the row, whose kind has to be
-    /// `FileKind::Fifo`.
-    #[inline(always)]
-    pub fn make(self, notes: &mut Notes, file: Fresh<FileId>, handle: HandleId) {
-        let id = self.place.fifo();
-        let fifo = id.row();
-        if let Place::New { inode, fifo, pipe } = self.place {
-            pipes::start(notes, pipe, 0, 0);
-            let name = notes.note(fifo.id().row().inode());
-            let marked = notes.mark();
-            marked.put(name, Some(inode));
-            marked.fill(fifo.field(Fifo::pipe), pipe.id());
-        }
-        let pipe = pipe_of(id).row();
-        let readers = notes.note(pipe.readers());
-        let writers = notes.note(pipe.writers());
-        let reader_opens = notes.note(fifo.reader_opens());
-        let writer_opens = notes.note(fifo.writer_opens());
-        let marked = notes.mark();
-        if self.flags.may_read() {
-            marked.put(readers, readers.get() + 1);
-            marked.put(reader_opens, reader_opens.get().wrapping_add(1));
-        }
-        if self.flags.may_write() {
-            marked.put(writers, writers.get() + 1);
-            marked.put(writer_opens, writer_opens.get().wrapping_add(1));
-        }
-        marked.fill(file.field(File::fifo), id);
-        marked.fill(file.field(File::name), Some(handle));
-        marked.fill(file.field(File::others), self.others);
+    let handle = row.handle().get();
+    let inode = handle.and_then(|handle| handle.row().inode().get());
+    let inode = inode.ok_or(Errno::EBADF)?;
+    let there = find(me.quiet(), inode);
+    let nobody_reads = there.is_none_or(|fifo| pipe_of(fifo).row().readers().is(0));
+    if writes && !reads && flags.is_nonblocking() && nobody_reads {
+        return Err(Errno::ENXIO);
     }
+    let id = match there {
+        Some(fifo) => fifo,
+        None => create(me, process, inode)?,
+    };
+    let fifo = id.row();
+    let pipe = pipe_of(id).row();
+    let (opens, ends) = if writes {
+        (fifo.reader_opens().get(), pipe.readers())
+    } else {
+        (fifo.writer_opens().get(), pipe.writers())
+    };
+    // Whoever opens both ends has met somebody: itself.
+    let has_met = reads && writes || !ends.is(0);
+    if reads {
+        me.add(pipe.readers(), 1);
+        me.set(
+            fifo.reader_opens(),
+            fifo.reader_opens().get().wrapping_add(1),
+        );
+    }
+    if writes {
+        me.add(pipe.writers(), 1);
+        me.set(
+            fifo.writer_opens(),
+            fifo.writer_opens().get().wrapping_add(1),
+        );
+    }
+    me.set(row.kind(), FileKind::Fifo);
+    me.set(row.fifo(), id);
+    me.set(row.name(), handle);
+    me.set(row.others(), opens.wrapping_sub(has_met as u32));
+    Ok(())
 }
-impl Place {
-    #[inline(always)]
-    fn fifo(self) -> FifoId {
-        match self {
-            Place::There(fifo) => fifo,
-            Place::New { fifo, .. } => fifo.id(),
-        }
-    }
+/// Nobody has it open yet.
+#[inline(always)]
+fn create(me: Locked, process: &Process, inode: InodeId) -> Result<FifoId, Errno> {
+    let quiet = me.quiet();
+    let new = free_fifo(quiet).ok_or(Errno::ENFILE)?;
+    let pipe = free_pipe(quiet, process).ok_or(Errno::ENFILE)?;
+    pipes::start(&mut me.notes(), pipe, 0, 0);
+    me.fill(new.field(Fifo::pipe), pipe.id());
+    me.set(new.id().row().inode(), Some(inode));
+    Ok(new.id())
 }
 #[inline(always)]
 fn find(_: Quiet, inode: InodeId) -> Option<FifoId> {

@@ -156,23 +156,30 @@ pub extern "C" fn lock(
     lock::with(&mut outside, me.worker, |locked| {
         let file = file_of(me, fd, Step(how))?;
         let (ask, wanted) = asked.on(me, file)?;
-        if ask == LockAsk::Get {
-            return Ok(Ok(tell_conflict(locked.quiet(), me, wanted)));
+        if ask != LockAsk::Get {
+            begin_change(locked, me, wanted);
         }
-        if let Some(holder) = begin_change(locked, me, wanted) {
-            return if ask == LockAsk::SetWait {
-                wait_for(locked, me, file, wanted, holder)
-            } else {
-                Ok(Err(Errno::EAGAIN))
-            };
+        let holder = match wanted.mode {
+            LockMode::None => None,
+            LockMode::Read | LockMode::Write => conflict(locked.quiet(), wanted),
+        };
+        match (ask, holder) {
+            (LockAsk::Get, None) => Ok(Ok(0)),
+            (LockAsk::Get, Some(holder)) => {
+                tell(me, holder.row());
+                Ok(Ok(1))
+            }
+            (LockAsk::Set, Some(_)) => Ok(Err(Errno::EAGAIN)),
+            (LockAsk::SetWait, Some(holder)) => wait_for(locked, me, file, wanted, holder),
+            // Another thread may have closed the descriptor while this one waited. That has cost the process its locks on the
+            // file, and nothing would take this one away.
+            (LockAsk::Set | LockAsk::SetWait, None)
+                if wanted.kind == LockKind::Process && !stands_for(me, fd, file) =>
+            {
+                Ok(Err(Errno::EBADF))
+            }
+            (LockAsk::Set | LockAsk::SetWait, None) => Ok(put(locked, wanted).map(|()| 0)),
         }
-        // Another thread may have closed the descriptor while this one waited. That has cost the process its locks on the file,
-        // and nothing would take this one away.
-        let is_open = me.descriptor(fd).map(Descriptor::file) == Some(file);
-        if wanted.kind == LockKind::Process && !is_open {
-            return Ok(Err(Errno::EBADF));
-        }
-        Ok(put(locked, wanted).map(|()| 0))
     })
     .and_then(|changed| changed.map_err(Stop::from))
     .into()
@@ -189,15 +196,15 @@ fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     }
     Ok(file)
 }
-/// How many locks are in the way: none, or the first of them.
 #[inline(always)]
-fn tell_conflict(quiet: Quiet, me: Caller, wanted: Wanted) -> u32 {
+fn stands_for(me: Caller, fd: i32, file: FileId) -> bool {
+    me.descriptor(fd).map(Descriptor::file) == Some(file)
+}
+/// Puts the lock that is in the way on the stage.
+#[inline(always)]
+fn tell(me: Caller, row: &Lock) {
     /// As Linux tells of a lock that no process has.
     const NOBODY: Pid = Pid(-1);
-    let Some(lock) = conflict(quiet, wanted) else {
-        return 0;
-    };
-    let row = lock.row();
     let pid = if row.kind().is(Some(LockKind::Process)) {
         row.owner().get().pid()
     } else {
@@ -211,22 +218,16 @@ fn tell_conflict(quiet: Quiet, me: Caller, wanted: Wanted) -> u32 {
     stage.put_word(4, pid.0 as u32);
     stage.put_long(8, start as u64);
     stage.put_long(16, length as u64);
-    1
 }
 
-/// Gives up what the caller loses in any case, and answers with the lock that is in the way. As on Linux, `flock` gives up the old
-/// lock before it asks for the new one, so that two who both want more can't wait for each other. That stays, also when the call
-/// fails then.
+/// Gives up what the caller loses in any case. As on Linux, `flock` gives up the old lock before it asks for the new one, so that
+/// two who both want more can't wait for each other. That stays, also when the call fails then.
 #[inline(always)]
-fn begin_change(me: Locked, caller: Caller, wanted: Wanted) -> Option<LockId> {
+fn begin_change(me: Locked, caller: Caller, wanted: Wanted) {
     stop_waiting(me, caller.slot);
     if wanted.kind == LockKind::Flock {
-        give_up_other(me, wanted);
+        give_up(me, wanted.place, wanted.owner, Loss::FlockBut(wanted.mode));
     }
-    if wanted.mode == LockMode::None {
-        return None;
-    }
-    conflict(me.quiet(), wanted)
 }
 #[inline(always)]
 fn wait_for(
@@ -301,7 +302,15 @@ fn put(me: Locked, wanted: Wanted) -> Result<(), Errno> {
         None => make_room(me, wanted),
     };
     if is_lock {
-        add(me, wanted);
+        let Wanted {
+            kind,
+            owner,
+            place,
+            mode,
+            start,
+            end,
+        } = wanted;
+        add(me, kind, owner, place, mode, start, end);
     }
     if is_less {
         wake(me, wanted.place);
@@ -311,14 +320,16 @@ fn put(me: Locked, wanted: Wanted) -> Result<(), Errno> {
 /// The rest behind `wanted` gets a row of its own.
 #[inline(always)]
 fn cut_in_two(me: Locked, row: &Lock, wanted: Wanted) {
+    let (kind, owner, place) = (wanted.kind, wanted.owner, wanted.place);
+    let mode = row.mode().get().unwrap_or(LockMode::Write);
     add(
         me,
-        Wanted {
-            mode: row.mode().get().unwrap_or(LockMode::Write),
-            start: wanted.end + 1,
-            end: row.end().get(),
-            ..wanted
-        },
+        kind,
+        owner,
+        place,
+        mode,
+        wanted.end + 1,
+        row.end().get(),
     );
     me.set(row.end(), wanted.start - 1);
 }
@@ -357,30 +368,29 @@ fn make_room(me: Locked, mut wanted: Wanted) -> (Wanted, bool) {
     (wanted, is_less)
 }
 /// `put` has looked that there is room. Every word is written down, because the same change may have freed the row.
-#[inline(always)]
-fn add(me: Locked, new: Wanted) {
+#[inline(never)]
+fn add(
+    me: Locked,
+    kind: LockKind,
+    owner: LockOwner,
+    place: LockPlace,
+    mode: LockMode,
+    start: i64,
+    end: i64,
+) {
     let free = LockId::first(LockId::MOST)
         .map(LockId::row)
         .find(|row| row.kind().is(None));
     let Some(row) = free else {
         ground::trap();
     };
-    let mut notes = me.notes();
-    let kind = notes.note(row.kind());
-    let owner = notes.note(row.owner());
-    let place = notes.note(row.place());
-    let mode = notes.note(row.mode());
-    let start = notes.note(row.start());
-    let end = notes.note(row.end());
-    let locks = notes.note(global::locks());
-    let marked = notes.mark();
-    marked.put(kind, Some(new.kind));
-    marked.put(owner, new.owner);
-    marked.put(place, Some(new.place));
-    marked.put(mode, new.mode);
-    marked.put(start, new.start);
-    marked.put(end, new.end);
-    marked.put(locks, locks.get() + 1);
+    me.set(row.kind(), Some(kind));
+    me.set(row.owner(), owner);
+    me.set(row.place(), Some(place));
+    me.set(row.mode(), mode);
+    me.set(row.start(), start);
+    me.set(row.end(), end);
+    me.add(global::locks(), 1);
 }
 #[inline(always)]
 fn free(me: Locked, lock: LockId) {
@@ -390,24 +400,34 @@ fn free(me: Locked, lock: LockId) {
 
 // Giving up
 
-/// All locks on this file that `is_meant` says. Others may get in then.
-#[inline(always)]
-fn give_up(me: Locked, place: LockPlace, is_meant: impl Fn(&Lock) -> bool) {
+/// What an owner loses of the locks that it has on a file.
+#[derive(Clone, Copy)]
+enum Loss {
+    /// The ranges of a process.
+    Ranges,
+    /// Whatever an open file has.
+    OfFile,
+    /// The `flock` of an open file, unless it has this mode.
+    FlockBut(LockMode),
+}
+/// Others may get in then.
+#[inline(never)]
+fn give_up(me: Locked, place: LockPlace, owner: LockOwner, loss: Loss) {
     let before = global::locks().get();
     for lock in all_on(me.quiet(), place) {
-        if is_meant(lock.row()) {
+        let row = lock.row();
+        let is_meant = match loss {
+            Loss::Ranges => row.kind().is(Some(LockKind::Process)),
+            Loss::OfFile => !row.kind().is(Some(LockKind::Process)),
+            Loss::FlockBut(mode) => row.kind().is(Some(LockKind::Flock)) && !row.mode().is(mode),
+        };
+        if is_meant && row.owner().is(owner) {
             free(me, lock);
         }
     }
     if !global::locks().is(before) {
         wake(me, place);
     }
-}
-#[inline(always)]
-fn give_up_other(me: Locked, wanted: Wanted) {
-    give_up(me, wanted.place, |row| {
-        wanted.has_owner_of(row) && !row.mode().is(wanted.mode)
-    });
 }
 /// Which file an open file is on. Everything can have locks.
 #[inline(always)]
@@ -434,10 +454,7 @@ fn give_up_ranges(me: Locked, pid: Pid, file: FileId) {
     let Some(place) = place_of(file.row()) else {
         return;
     };
-    let owner = LockOwner::from(pid);
-    give_up(me, place, |row| {
-        row.kind().is(Some(LockKind::Process)) && row.owner().is(owner)
-    });
+    give_up(me, place, pid.into(), Loss::Ranges);
 }
 /// Somebody is about to have this open file no more, and names it nowhere now. With the last one its own locks go.
 #[inline(always)]
@@ -455,10 +472,7 @@ fn give_up_kept(me: Locked, file: FileId) {
     if file.row().refs().get() - 1 > kept_by_ended(me.quiet(), file) {
         return;
     }
-    let owner = LockOwner::from(file);
-    give_up(me, place, |row| {
-        !row.kind().is(Some(LockKind::Process)) && row.owner().is(owner)
-    });
+    give_up(me, place, file.into(), Loss::OfFile);
 }
 /// How often those have an open file that nobody runs any more, but whose Worker may still write.
 #[inline(always)]

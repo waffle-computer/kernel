@@ -1,19 +1,39 @@
 /** Cases that go wrong in every way, for the test of the runner itself. The list of suites leaves it out. */
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { LOCK_MISUSED } from "../core.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { siteOf } from "../runner/sites.ts"
 import type { Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
 const LIMIT_MS = 20_000
-/** Nobody waits for it, and its name shows whose it is. */
+/** What a page says of the kernel's lock, whether a case runs or not. */
+const MISUSE = `page error: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`
+/** More than what is shown of all that a page says. */
+const MANY_LINES = 50
+interface Check {
+  readonly work: Work
+  readonly known?: string
+  /** What the page says before the case begins. */
+  readonly before?: string
+}
+/** A file of the run. The process that a case leaves when it never ends has its path as an argument. */
+export const LEFT_OPEN = "left-open"
+/** Nobody waits for it, and its arguments show whose it is. */
 function leaveProcess(run: TestRun): void {
-  const link = join(run.plan.folder, "sleeper")
-  Bun.spawnSync(["ln", "-sf", Bun.which("sleep")!, link])
-  Bun.spawn(["setsid", link, "300"], { stdio: ["ignore", "ignore", "ignore"] }).unref()
+  const file = join(run.plan.folder, LEFT_OPEN)
+  writeFileSync(file, "")
+  const command = ["setsid", "timeout", "300", "tail", "-f", file]
+  Bun.spawn(command, { stdio: ["ignore", "ignore", "ignore"] }).unref()
+}
+/** What the page says last hides what it said first. */
+function sayMisuse(run: TestRun): void {
+  run.log(MISUSE)
+  for (let line = 0; line < MANY_LINES; line++) run.log(`console: line ${line}`)
 }
 async function runnerCheck(run: TestRun): Promise<void> {
-  const cases: Readonly<Record<string, { work: Work; known?: string }>> = {
+  const cases: Readonly<Record<string, Check>> = {
     right: { work: async () => undefined },
     wrong: { work: async () => "expected 1, got 2" },
     "known to fail": { work: async () => "as always", known: "nobody knows" },
@@ -26,9 +46,41 @@ async function runnerCheck(run: TestRun): Promise<void> {
         await new Promise(() => {})
       },
     },
+    "two faults": {
+      async work() {
+        sayMisuse(run)
+        return "expected 3, got 4"
+      },
+    },
+    "answers a misuse": {
+      work: async () => Promise.reject(new Error(MISUSE)),
+      known: "nobody knows",
+    },
+    "ends after a misuse": {
+      async work() {
+        sayMisuse(run)
+        process.exit(3)
+      },
+    },
+    "begins after a misuse": { work: async () => undefined, before: MISUSE },
+    "misuse at the end": {
+      async work() {
+        run.closers.push(async () => run.log(MISUSE))
+      },
+    },
+    "hangs after a misuse": {
+      async work() {
+        sayMisuse(run)
+        leaveProcess(run)
+        await new Promise(() => {})
+      },
+    },
   }
   const all = Object.entries(cases).map(([name, one]) => ({ name, ...one }))
-  for (const { name, work, known } of run.choose(all)) await run.test(name, work, { known })
+  for (const { name, work, known, before } of run.choose(all)) {
+    if (before) run.log(before)
+    await run.test(name, work, { known })
+  }
 }
 const suite: Suite = {
   about: "Cases that go wrong in every way",

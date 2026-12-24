@@ -12,6 +12,7 @@ import {
   GUEST_PAGES,
   habitsOf,
   type Name,
+  OPENED,
   OUT,
   PAGE,
   PATH,
@@ -57,7 +58,18 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     run: (at) => {
       const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
       const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
-      return at.call(slot, "open", [AT_CWD, FOLLOW, PATH, written, 0, rights, 0, fdFlags, 0, OUT])
+      return at.call(slot, "open", [
+        AT_CWD,
+        FOLLOW,
+        PATH,
+        written,
+        0,
+        rights,
+        0,
+        fdFlags,
+        0,
+        OPENED,
+      ])
     },
   })
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(6)

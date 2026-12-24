@@ -18,6 +18,13 @@ export const CALLS = [
   "pipe2",
   "waitid",
   "clock_nanosleep",
+  "path_create_directory_mode",
+  "path_create_directory",
+  "path_link",
+  "path_remove_directory",
+  "path_rename",
+  "path_symlink",
+  "path_unlink_file",
   "fd_flock",
   "fd_lock",
 ] as const
@@ -107,6 +114,10 @@ export class CheckedCore extends RustCore {
   protected override woken(slot: number): void {
     this.mustBeFree("woken")
     super.woken(slot)
+  }
+  protected override ring(): void {
+    this.mustBeFree("ring")
+    super.ring()
   }
   protected override notes(): void {
     this.mustBeFree("notes")

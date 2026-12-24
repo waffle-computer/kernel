@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import {
   check,
   checkDisk,
+  FileType,
   Head,
   layoutOf,
   LossState,
@@ -13,6 +14,7 @@ import {
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
@@ -277,7 +279,8 @@ test("when only the record that tells of a gap has arrived, the next mount does 
   // The first flush has the last commit once more, the second one the mark of the new owner with the note.
   const left = third.after((step, write) => step === 1 && isRoot(write))
   expect(readRoot(left)![R.LOST_SEEN]).toBe(6)
-  expect(readRoot(left)![R.LOG_SAVED]).toBe(5)
+  // Not the last one that is left: that would hide the gap.
+  expect(readRoot(left)![R.LOG_SAVED]).toBe(6)
   for (let i = 1; i <= 3; i++) {
     const { store, disk } = volume(left)
     expect([disk.loss?.place.group, disk.loss?.seen]).toEqual([5, 6])
@@ -292,6 +295,83 @@ test("when only the record that tells of a gap has arrived, the next mount does 
     1,
     3,
   ])
+})
+
+/** A volume with a note that nobody has seen, and then a second gap, of which only a root record tells. */
+function secondGap(): Recorder {
+  const lost = new Recorder()
+  save(volume(lost).store, "/z", 1)
+  const file = new Recorder(lost.after((_, write) => isContents(write)))
+  const { store, disk } = volume(file)
+  save(store, "/a", 1)
+  for (let i = 0; i < 12; i++) save(store, "/x", 10 + i)
+  // The next tab writes the last commit once more. A little later, its root record says that this commit was saved.
+  const again = file.steps.length - 1
+  save(volume(file).store, "/x", 30)
+  const tells = (write: Write): boolean =>
+    isRoot(write) && new Int32Array(write.bytes.buffer)[R.LOG_SAVED] === disk.log.group
+  const first = file.steps.findIndex((writes) => writes.some(tells))
+  // The commit is missing in both places. Of the next tab only that record is there.
+  return new Recorder(
+    file.after((step, write) => step < again - 1 || (step === first && tells(write))),
+  )
+}
+
+test.each(["saves nothing", "asks for a sync"])(
+  "a second gap is still one for the next tab when the one that found it %s",
+  (what) => {
+    const file = secondGap()
+    const { store, disk } = volume(file)
+    expect(disk.volume.hasGap).toBe(true)
+    if (what === "asks for a sync") expect(store.sync()).toBe(0)
+    else disk.save()
+    expect(volume(file).disk.volume.hasGap).toBe(true)
+  },
+)
+
+test("after a second gap, a commit that never finished does not count, although a tab that ended early was there before it", () => {
+  const file = secondGap()
+  const first = volume(file)
+  expect(first.disk.volume.hasGap).toBe(true)
+  let flushes = 0
+  file.flush = () => {
+    if (++flushes === 2) throw new HandleLost("the tab has ended")
+    Recorder.prototype.flush.call(file)
+  }
+  put(first.store, "/c", 5)
+  first.store.sync()
+  file.flush = Recorder.prototype.flush
+  const { store } = volume(file)
+  expect(look(store, "/a")).toBe(1)
+  save(store, "/a", 2)
+  // The power goes in the flush of that commit. Of the commit only the log is there, and of the few flushes before it nothing.
+  const last = file.steps.length - 2
+  const after = file.after((step, write) => step < last - 4 || (step === last && isLog(write)))
+  expect(look(volume(after).store, "/a")).toBe(1)
+})
+
+test("a new volume opens after a power cut, also when its first tab ended before its first flush", () => {
+  const file = new Recorder()
+  file.flush = () => {
+    throw new HandleLost("the tab has ended")
+  }
+  volume(file).disk.commit()
+  file.flush = Recorder.prototype.flush
+  expect(readRoots(file)).toHaveLength(1)
+  const { store, disk } = volume(file)
+  disk.checkpointAt = 0
+  // Each save goes on with the tree on disk, so that the root record leads there as soon as it may.
+  for (let i = 1; disk.checkpoints < 2; i++) {
+    save(store, `/f${i}`, i)
+    while (disk.step());
+  }
+  // In each flush the power goes. Of it only the root record is there, and the flushes before it can be missing.
+  for (let last = 0; last < file.steps.length - 1; last++) {
+    const after = file.after(
+      (step, write) => step < last - APART || (step === last && isRoot(write)),
+    )
+    allRight(volume(after))
+  }
 })
 
 test("commits behind a gap are found also when the segment before them has nothing but the way there", () => {
@@ -638,4 +718,40 @@ test("a segment that the lost log had chosen, but not used, does not mix the new
   const { disk } = volume(left)
   expect(disk.loss?.later.groups.length).toBe(3)
   expect(disk.log.segments.some((segment) => disk.loss!.later.segments.has(segment))).toBe(false)
+})
+
+/** What is in every file of a directory and those below it, without the errors. */
+function contentsBelow(store: SharedStore, path: string): number[] {
+  const names: string[] = []
+  const h = store.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+  expect(h).toBeGreaterThan(0)
+  store.readdir(h, 0, (name, _ino, type) => {
+    names.push(type === FileType.DIR ? `${path}${name}/` : `${path}${name}`)
+    return true
+  })
+  store.close(h)
+  return names
+    .filter((name) => !name.endsWith("./"))
+    .flatMap((name) => (name.endsWith("/") ? contentsBelow(store, name) : look(store, name)))
+}
+
+test("the rescue shows every commit behind a gap, also those of a tab that went on before it and left no root record", () => {
+  const first = new Recorder()
+  const { store, disk } = volume(first)
+  save(store, "/f1", 1)
+  disk.checkpointAt = 1
+  while (disk.step());
+  disk.checkpointAt = Infinity
+  const missing = first.steps.length - 1
+  for (let i = 2; i <= 6; i++) save(store, `/f${i}`, i)
+  // The log of the second commit is missing. The next tab goes on as after the first one, when the directory had fewer names.
+  // The root record leads right behind that, so its log begins in the segment that the chunks of the old one lead to.
+  const file = new Recorder(first.after((step, write) => step !== missing || !isLog(write)))
+  const next = volume(file)
+  expect([next.disk.volume.hasGap, look(next.store, "/f3")]).toEqual([true, -Errno.NOENT])
+  for (let i = 1; i <= 3; i++) save(next.store, `/g${i}`, 10 + i)
+  const later = laterIn(file.after((_, write) => !isRoot(write)))!
+  const found = contentsBelow(later, "/").toSorted((a, b) => a - b)
+  expect(found).toEqual([3, 4, 5, 6, 11, 12, 13])
+  expect(check(later)).toEqual([])
 })

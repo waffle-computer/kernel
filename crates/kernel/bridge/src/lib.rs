@@ -16,6 +16,7 @@ mod descriptors;
 mod fifos;
 mod host;
 mod locks;
+mod names;
 mod paths;
 mod program;
 mod registers;

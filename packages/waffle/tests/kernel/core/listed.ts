@@ -14,7 +14,13 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  open: ["open a file", "make a file", "empty a file", "open both ends of a FIFO"],
+  open: [
+    "open a file",
+    "make a file",
+    "empty a file",
+    "empty a file of some pages",
+    "open both ends of a FIFO",
+  ],
   close: [
     "close one of two",
     "close the last",
@@ -32,6 +38,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read everything",
     "read of several steps in a thread",
     "read in a thread that has to wait",
+    "read in a thread that waits for the disk",
     "read that an epoll hears of",
     "read of a timer that is due",
     "read of a timer that has to wait",
@@ -42,6 +49,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
+    "write over several pages of a file",
   ],
   lock: [
     "flock",
@@ -58,6 +66,28 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "a handler ends a wait for bytes",
   ],
+  mkdir: ["mkdir", "mkdir with a long name, where others were"],
+  symlink: ["symlink", "symlink with a long text"],
+  link: ["link", "link into an empty directory"],
+  rename: [
+    "rename",
+    "rename of a directory into another",
+    "rename within a long path",
+    "rename onto another",
+    "rename onto one that somebody has open",
+    "rename onto an empty directory",
+  ],
+  remove: [
+    "unlink",
+    "unlink of a link",
+    "unlink of a long name",
+    "unlink of one of two names",
+    "unlink of a file that is open",
+    "unlink of a file whose bytes are not here",
+    "rmdir",
+    "rmdir where somebody works",
+  ],
+  reap: ["unlink of a file that takes several steps"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
   end: ["exit", "exit of the last that has a pipe", "end of a thread"],
@@ -75,6 +105,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",
+  left_at: "a number of the Worker's own",
+  go_on_from: "the same number",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

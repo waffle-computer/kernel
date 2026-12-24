@@ -5,9 +5,9 @@ use crate::calls::{Caller, begin};
 use crate::fifos;
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
-use crate::waits::{wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
-use abi::{Answer, Refusal, Reply, Small, Stop};
+use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
+use abi::layout::{Errno, FileKind, access, kept_rows, kernel};
+use abi::{Answer, Refusal, Small, Stop};
 use ground::bytes::Bytes;
 use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
@@ -15,12 +15,14 @@ use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe};
 use ground::tables::global;
+use ground::tables::processes::Process;
 use ground::undo::Notes;
 
 const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
-// Giving back the blocks of all empty pipes writes down four words for each.
-const _: () = assert!(store::UNDO_PAIRS > 4 * kernel::MOST_PIPES);
+// A write may give back the blocks of all empty pipes, which writes down four words for each. With what it changes itself that
+// has to fit beside the wakes.
+const _: () = assert!(MOST_BESIDE_WAKES >= 4 * kernel::MOST_PIPES + 1024);
 const _: () = assert!(STAGE_BYTES >= PIPE_BUF);
 
 /// How many bytes are in it.
@@ -106,13 +108,8 @@ pub fn read(
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
-#[unsafe(no_mangle)]
-pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
-}
 #[inline(always)]
-fn write_from_stage(
+pub fn write(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
@@ -257,7 +254,7 @@ impl Small for Ends {
 }
 #[inline(always)]
 fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
-    let new = free_pipe(me.quiet(), caller).ok_or(Errno::ENFILE)?;
+    let new = free_pipe(me.quiet(), caller.process).ok_or(Errno::ENFILE)?;
     let pipe = new.id();
     start(&mut me.notes(), new, 1, 1);
     let reads = new_file(me, caller, FileKind::PipeRead, pipe, access::READ)?;
@@ -289,8 +286,8 @@ fn after(pipe: PipeId) -> PipeId {
 }
 /// The last ones are for the page.
 #[inline(always)]
-pub fn free_pipe(quiet: Quiet, me: Caller) -> Option<Fresh<PipeId>> {
-    let kept = if me.process.is_page().get() {
+pub fn free_pipe(quiet: Quiet, process: &Process) -> Option<Fresh<PipeId>> {
+    let kept = if process.is_page().get() {
         0
     } else {
         kept_rows::PIPES as u32

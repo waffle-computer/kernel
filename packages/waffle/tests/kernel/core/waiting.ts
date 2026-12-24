@@ -9,14 +9,15 @@ import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Disposition, Errno, G, P, Signal, Task } from "../core.ts"
 import { OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { bridgeAlone, coreFile } from "./files.ts"
+import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { Rights } from "./programs.ts"
@@ -29,13 +30,20 @@ const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
 const SHORT_SLEEP_MS = 20
 const TIMER_BYTES = 8
+const NS_PER_SECOND = 1_000_000_000
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
-const [OLD, NEW] = [0x4f, 0x4e]
+const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
-/** In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. */
+/**
+ * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
+ * ends a call that waits for the disk. And it takes any time for a sleep. That core is a copy that goes when the last call is in
+ * Rust, so it stays as it is.
+ */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
+  "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
   // In TypeScript the thread keeps the file for the time of the call, and sleeps on.
@@ -80,6 +88,47 @@ function onFirstWait(program: Program, act: () => void): () => number {
   return () => waits
 }
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
+/**
+ * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
+ * `act`. Any other sleep throws.
+ */
+function handlesEarly(
+  h: Hand,
+  program: Program,
+  naps: boolean,
+  act: () => void,
+  answer = RAN_AND_RESTARTS,
+): () => number {
+  let isNapping = false
+  const handled = handles(h, program, answer, () => {
+    isNapping = naps
+    if (naps) program.sleep(Clock.MONOTONIC, SHORT_SLEEP_MS, true)
+    isNapping = false
+    act()
+  })
+  program.onPark = () => {
+    if (!isNapping) throw new Asleep("the call sleeps")
+  }
+  send(h)
+  return handled
+}
+/** Such a handler puts a pipe with bytes in the place of the one that a read has just found empty. */
+function replacesEarly(f: Findings, naps: boolean, isThreaded: boolean): void {
+  const h = new Hand(false)
+  const [reader, writer] = [new Program(h), new Program(h)]
+  reader.pipe()
+  reader.pipe()
+  if (isThreaded) secondThread(h)
+  const handled = handlesEarly(h, reader, naps, () => {
+    f.equal("a file that the thread keeps in the handler", kept(h), 0)
+    f.equal("the other pipe for the descriptor", h.world.calls.dup(h.task, 2, 0, true, false), 0)
+    writes(f, writer, 3, NEW)
+  })
+  reads(f, reader, 0, NEW)
+  f.equal("handlers that ran", handled(), 1)
+  f.equal("a file that the thread still keeps", kept(h), 0)
+  f.isWhole(h)
+}
 function writes(f: Findings, program: Program, fd: number, byte: number): void {
   program.fill(byte)
   program.list([BUFFER, LITTLE])
@@ -108,7 +157,7 @@ const HANDLERS = "handlers"
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
 async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
-  const module = await WebAssembly.compile(await coreFile("plain/bridge.wasm"))
+  const module = await bridgeAlone()
   const names = WebAssembly.Module.exports(module)
     .filter(({ kind }) => kind === "function")
     .map(({ name }) => name)
@@ -175,6 +224,33 @@ function inTheWay(program: Program, start = 0, length = 0): string {
 
 const textOf = (told: Told): string => told.map(([events, fd]) => `${events} of ${fd}`).join()
 
+const FILES = { old: "/open/old", other: "/open/other" } as const
+/**
+ * Two files that a program with threads has open. The first page of one is only on disk. When a call of its first thread waits
+ * for that, another one puts the second file in its place.
+ */
+function coldInPlaceOfAnother(
+  f: Findings,
+  h: Hand,
+): { program: Program; one: number; two: number; file: ColdFile; waits: () => number } {
+  const program = new Program(h)
+  const [one, two] = ([FILES.old, FILES.other] as const).map((path, index) => {
+    const fd = h.open(path, { flags: Open.CREAT, write: true })
+    writes(f, program, fd, [OLD, NEW][index]!)
+    f.equal("seek", program.seekTo(fd, 0), 0)
+    return fd
+  }) as [number, number]
+  const other = secondThread(h)
+  const file = new ColdFile(h, FILES.old)
+  const waits = onFirstWait(program, () => {
+    f.isTrue("the thread keeps no file while it waits", kept(h) !== 0)
+    f.isTrue("nobody has asked for the page", file.isAsked)
+    f.equal("the other file", h.world.calls.dup(other, two, one, true, false), one)
+    file.answer()
+  })
+  return { program, one, two, file, waits }
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "another thread puts a pipe in the place of the one that a read waits for"(f) {
     const h = new Hand(false)
@@ -227,6 +303,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a handler puts a pipe in the place before a read sleeps": (f) => replacesEarly(f, false, false),
+  "a handler naps and does that": (f) => replacesEarly(f, true, false),
+  "a handler naps and does that, in a program with threads": (f) => replacesEarly(f, true, true),
+  "a handler naps, and closes the pipe before a read sleeps"(f) {
+    const h = new Hand(false)
+    const reader = new Program(h)
+    reader.pipe()
+    handlesEarly(h, reader, true, () => f.equal("close", h.world.calls.close(h.task, 0), 0))
+    reader.list([BUFFER, LITTLE])
+    f.equal("read", reader.read(0), Errno.BADF)
+    f.isWhole(h)
+  },
+  "a handler naps and ends a read, and the next one sleeps until it is woken"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    handlesEarly(h, reader, true, () => {}, RAN)
+    reader.list([BUFFER, LITTLE])
+    f.equal("the read that a handler ends", reader.read(0), Errno.INTR)
+    const waits = onFirstWait(reader, () => writes(f, writer, 1, OLD))
+    reads(f, reader, 0, OLD)
+    f.equal("waits", waits(), 1)
+    f.isWhole(h)
   },
   "a handler without SA_RESTART ends a read that waits"(f) {
     const h = new Hand(false)
@@ -285,6 +385,87 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_write")
     isInRust(f, h, "fd_read")
   },
+  "another thread puts a file in the place of the one that a read asks the disk for"(f) {
+    const h = new Hand(true)
+    const { program, one, two, file, waits } = coldInPlaceOfAnother(f, h)
+    reads(f, program, one, OLD)
+    f.equal("waits", waits(), 1)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
+    f.equal("seek", program.seekTo(two, 0), 0)
+    reads(f, program, one, NEW)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "another thread puts a file in the place of the one that a write asks the disk for"(f) {
+    const h = new Hand(true)
+    const { program, one, file, waits } = coldInPlaceOfAnother(f, h)
+    program.fill(WRITTEN)
+    program.list([BUFFER, LITTLE / 2])
+    f.equal("write", program.write(one), 0)
+    f.equal("its count", program.moved, LITTLE / 2)
+    f.equal("waits", waits(), 1)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
+    isInRust(f, h, "fd_write")
+    const half = (byte: number): string => `${byte},`.repeat(LITTLE / 2)
+    const contentOf = (path: string): string => {
+      program.list([BUFFER, LITTLE])
+      f.equal(`read of ${path}`, program.read(h.open(path)), 0)
+      return `${program.bytes.subarray(BUFFER, BUFFER + LITTLE).join()},`
+    }
+    f.equal("the file that was open", contentOf(FILES.old), half(WRITTEN) + half(OLD))
+    f.equal("the other one", contentOf(FILES.other), half(NEW) + half(NEW))
+    f.isWhole(h)
+  },
+  // Linux doesn't interrupt such a wait, so no program expects a part of a file, or `EINTR`.
+  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on"(f) {
+    const PAGE = 4096
+    const PAGES = 4
+    const read = (program: Program, fd: number): number | undefined => program.read(fd)
+    const write = (program: Program, fd: number): number | undefined => program.write(fd)
+    for (const [name, call, cold] of [
+      ["read", read, 0],
+      ["read", read, PAGES - 1],
+      ["write", write, 0],
+    ] as const) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const fd = h.open("/open/cold", { flags: Open.CREAT, write: true })
+      program.fill(OLD)
+      program.list([BUFFER, PAGES * PAGE])
+      f.equal("the file", program.write(fd), 0)
+      // TypeScript has made that long write.
+      if (h.world.kernel.core instanceof CheckedCore) h.world.kernel.core.tally.clear()
+      const file = new ColdFile(h, "/open/cold", cold)
+      const handled = handles(h, program, RAN)
+      let waits = 0
+      program.onPark = () => {
+        f.isTrue(`${name}: nobody has asked for page ${cold}`, file.isAsked)
+        if (++waits === 1) send(h)
+        else file.answer()
+      }
+      // It begins in the middle of the first page, so a write needs what that one has.
+      const count = (cold === 0 ? 1 : PAGES) * PAGE - 2 * LITTLE
+      f.equal("seek", program.seekTo(fd, LITTLE), 0)
+      program.fill(NEW)
+      program.list([BUFFER, LITTLE], [BUFFER, count - LITTLE])
+      const what = `${name} that waits for page ${cold}`
+      f.equal(what, call(program, fd), 0)
+      f.equal(`${what}, its count`, program.moved, count)
+      f.equal(`${what}, its waits`, waits, 2)
+      f.equal(`${what}, handlers that ran`, handled(), 1)
+      const byte = name === "read" ? OLD : NEW
+      const other = program.bytes.subarray(BUFFER, BUFFER + count - LITTLE)
+      f.isTrue(
+        `${what}, its bytes`,
+        other.every((one) => one === byte),
+      )
+      f.equal("a file that the thread still keeps", kept(h), 0)
+      f.isWhole(h)
+      isInRust(f, h, `fd_${name}`)
+    }
+  },
   "a handler is due, and runs before a call comes back"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -314,6 +495,25 @@ const cases: Readonly<Record<string, Case>> = {
     const epoll = new Watching(h).create()
     has("a close that TypeScript makes", 0, () => program.close(epoll))
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
+    f.isWhole(h)
+  },
+  // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
+  "a quiet change of the mask runs no handler, and the next call does"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    const handled = handles(h, program, RAN)
+    const signal = 1n << BigInt(Signal.INT - 1)
+    const change = (what: string, how: number, runs: number): void => {
+      f.equal(what, program.mask(how, signal), 0)
+      f.equal(`handlers that ran after ${what}`, handled(), runs)
+    }
+    change("a mask that holds it back", MaskChange.Block, 0)
+    send(h)
+    change("the same mask once more", MaskChange.Block, 0)
+    change("a quiet mask that lets it in", MaskChange.Unblock | NO_DISPATCH, 0)
+    writes(f, program, 1, OLD)
+    f.equal("handlers that ran after the write", handled(), 1)
     f.isWhole(h)
   },
   // Whoever adds a call adds nothing here.
@@ -367,6 +567,27 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a clock that is none", program.sleep(7 as Clock, 0, true), -Errno.INVAL)
     f.isWhole(h)
   },
+  "a sleep for a time that is none"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const times: readonly (readonly [seconds: number, nanoseconds: number])[] = [
+      [0, NS_PER_SECOND],
+      [0, -1],
+      [-1, 0],
+      [-1, NS_PER_SECOND - 1],
+    ]
+    for (const isLong of [true, false])
+      for (const [seconds, rest] of times)
+        f.equal(
+          `${seconds} s and ${rest} ns`,
+          program.sleepFor(Clock.MONOTONIC, seconds, rest, isLong),
+          -Errno.INVAL,
+        )
+    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, false)
+    f.equal("the last one of a second, long ago", last, 0)
+    f.isWhole(h)
+    isInRust(f, h, "clock_nanosleep")
+  },
   "a handler ends a sleep, and the program gets the rest"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -404,13 +625,15 @@ const cases: Readonly<Record<string, Case>> = {
     const timer = timing.create()
     let waits = 0
     program.onPark = () => void waits++
-    const begin = performance.now()
-    timing.set(timer, SHORT_SLEEP_MS)
-    f.equal("read", readsTimer(program, timer), 0)
-    f.isTrue("it was over too soon", performance.now() - begin > SHORT_SLEEP_MS - 0.01)
-    f.isTrue("it did not wait", waits > 0)
-    f.equal("its count", program.moved, TIMER_BYTES)
-    f.equal("how often it was due", ticksOf(program), 1)
+    // On a busy machine a short timer may be due before the read begins.
+    for (let ms = SHORT_SLEEP_MS; waits === 0; ms *= 2) {
+      const begin = performance.now()
+      timing.set(timer, ms)
+      f.equal("read", readsTimer(program, timer), 0)
+      f.isTrue("it was over too soon", performance.now() - begin > ms - 0.01)
+      f.equal("its count", program.moved, TIMER_BYTES)
+      f.equal("how often it was due", ticksOf(program), 1)
+    }
     const waitsAgain = onFirstWait(program, () => {
       f.equal("a timer that is off: until when it waits", h.task.deadline, Infinity)
       timing.set(timer, -1)

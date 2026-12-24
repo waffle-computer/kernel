@@ -1,40 +1,11 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 import { Head, SharedStore } from "../core.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import type { Locks } from "../../../store/disk/web-locks.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
-/** Whoever asks waits for all who have asked before. */
-class PlayedLocks implements Locks {
-  private readonly last = new Map<string, Promise<unknown>>()
-  async request<T>(
-    name: string,
-    _: LockOptions,
-    use: (lock: Lock | null) => T,
-  ): Promise<Awaited<T>> {
-    const before = this.last.get(name)
-    const mine = Promise.withResolvers<void>()
-    this.last.set(name, mine.promise)
-    await before
-    try {
-      return await use({ name, mode: "exclusive" })
-    } finally {
-      mine.resolve()
-    }
-  }
-}
-
-/** Says nothing, unless a test speaks for it. */
-class PlayedWorker {
-  isEnded = false
-  onmessage: ((event: Pick<MessageEvent, "data">) => void) | null = null
-  postMessage(): void {}
-  terminate(): void {
-    this.isEnded = true
-  }
-}
 /** Those that the page has started for programs. */
 const workers: PlayedWorker[] = []
 class StartedWorker extends PlayedWorker {
@@ -47,11 +18,8 @@ useGlobalWorkerRestore(afterEach)
 let restore = (): void => {}
 beforeEach(() => {
   workers.length = 0
-  const fetches = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(async () => Response.json({ programs: [] }), { preconnect: () => {} }),
-  )
+  restore = playNoPrograms()
   swapGlobalWorker(StartedWorker)
-  restore = () => fetches.mockRestore()
 })
 afterEach(() => restore())
 
