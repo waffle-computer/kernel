@@ -1,8 +1,8 @@
 /** A large program that nobody vouches for is prepared in a Worker of its own. */
 import { expect, test } from "bun:test"
 import { AdmissionOffice } from "../../../kernel/worker/admission-office.ts"
-import { boot } from "../check.ts"
-import { testPrograms } from "../program-tests.ts"
+import { bootReleased } from "../check.ts"
+import { testReleased } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { large } from "./hog-programs.ts"
 
@@ -14,12 +14,12 @@ const start = (): Worker =>
   })
 const broken = (bytes: number): Uint8Array => large(bytes).fill(0xff, bytes >> 1)
 
-testPrograms(
+testReleased(
   "a large program runs, a broken one does not, and others have their turns meanwhile",
   async () => {
     const office = new AdmissionOffice(start)
     let sent = 0
-    const host = await boot(undefined, {
+    const host = await bootReleased({
       diagnostic: () => {},
       away: (source, checked) => {
         sent++

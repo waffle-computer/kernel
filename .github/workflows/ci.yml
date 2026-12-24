@@ -815,6 +815,12 @@ jobs:
           path: packages/waffle/.build/unit-test-timings.json
           key: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-${{ hashFiles('packages/waffle/tests/**/*.test.ts') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      # Without them the kernel's tests fail in CI. Elsewhere they are left out.
+      - name: Get the programs that the kernel's tests start
+        run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # A stalled run fails with its files in flight and thread stacks instead of hanging the job.
       - name: Run package tests
         env:
