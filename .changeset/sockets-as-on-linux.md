@@ -9,6 +9,7 @@ Threads that wait:
 - `shutdown` ends a `send` of another thread that waits for room, with `EPIPE`.
 - `shutdown` of a listener works. It ends an `accept` that waits, with `EINVAL`, and nobody can connect any more.
 - `poll` and `epoll` hear of every error and hang-up of a socket, also when they wait for nothing else.
+- `epoll` goes on telling of a connection when another one that it watches has ended.
 - A datagram that nobody takes ends the `recv` and the `poll` of other threads with `ECONNREFUSED`.
 - A second `listen` with a longer queue lets a `connect` in that waits.
 - A call keeps the time limit that its socket had when the call began.

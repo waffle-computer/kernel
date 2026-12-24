@@ -26,11 +26,11 @@ const KINDS = [
 ] as const
 
 /** The two ends of a new connection. */
-function ends(talker: Talker, domain: Domain): readonly [number, number] {
+function ends(talker: Talker, domain: Domain, at = HERE): readonly [number, number] {
   if (domain === Domain.UNIX) return talker.pair()
-  const listener = talker.listener(HERE)
+  const listener = talker.listener(at)
   const client = talker.socket()
-  talker.f.equal("connect", talker.connect(client, HERE), 0)
+  talker.f.equal("connect", talker.connect(client, at), 0)
   talker.f.equal("accept", talker.accept(listener), 0)
   return [client, talker.told]
 }
@@ -86,6 +86,24 @@ export const socketCases: Cases = {
     f.equal("what it tells first", watching.told(epoll).join(), "")
     f.equal("close", talker.program.close(there), 0)
     f.equal("what it tells then", watching.told(epoll).join(), `${errors},${one}`)
+    f.isWhole(h)
+  }),
+  ...ofBoth("a watch for room in a pipe that is gone leaves other watches alone", (f, domain) => {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const watching = new Watching(h)
+    const [one, there] = ends(talker, domain)
+    const epoll = watching.create()
+    watching.control(epoll, Ctl.ADD, one, Ready.Out | EpollBit.ET)
+    talker.must("shutdown", one, Shut.WRITE)
+    f.equal("close", talker.program.close(there), 0)
+    const [next, other] = ends(talker, domain, inet(5001))
+    fill(talker, next)
+    watching.control(epoll, Ctl.ADD, next, Ready.Out | EpollBit.ET)
+    watching.told(epoll)
+    f.equal("close of the first", talker.program.close(one), 0)
+    f.equal("receive", talker.receive(other, TOO_MUCH), 0)
+    f.equal("what the epoll tells", watching.told(epoll).join(), `${Ready.Out},${next}`)
     f.isWhole(h)
   }),
   ...ofBoth("a poll for errors hears that both sides have shut down", (f, domain) => {

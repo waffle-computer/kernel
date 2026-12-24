@@ -339,12 +339,15 @@ fn new_pipe(me: Locked, count: u32) -> Option<PipeId> {
 pub fn new_pipe_within(me: Locked) -> Option<PipeId> {
     new_pipe(me, PipeId::count() - kept_rows::PIPES as u32)
 }
+/// An `epoll` may still watch a socket for room in a pipe that both of its sides have left. The pipe isn't free until that watch is
+/// gone, or the watch would later take those with it that have come to the same list for another pipe.
 #[inline(always)]
 fn free_pipe(quiet: Quiet, count: u32) -> Option<Fresh<PipeId>> {
     let hint = global::pipe_hint().get().index();
+    let is_unwatched = |pipe: PipeId| pipe.row().write_wait().watch.get().is_none();
     (0..count)
         .map(|index| PipeId::at((hint + index) % count))
-        .find_map(|pipe| Fresh::of(quiet, pipe))
+        .find_map(|pipe| Fresh::of(quiet, pipe).filter(|_| is_unwatched(pipe)))
 }
 #[inline(always)]
 fn new_end(
