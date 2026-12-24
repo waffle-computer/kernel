@@ -121,6 +121,8 @@ export interface BlockingImport {
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate.ts`. */
   readonly signature?: string
+  /** The import has no result. */
+  readonly isVoid?: boolean
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
   /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
@@ -189,21 +191,24 @@ export function jspiEntrance(once = true): Entrance {
           Jspi.promising(run)(...args),
     }
   const { slot, start, dispatch, thread, again } = entrance()
-  const through = (enter: () => Promise<number>) => (run: unknown) => () => {
-    slot.set(0, run)
-    return enter()
-  }
-  const begin = Jspi.promising(thread)
-  const goOn = Jspi.promising(again)
+  /** The program is entered first thing. Its function would keep an ended program's memory if it stayed in the slot until the next one. */
+  const through =
+    (enter: (...args: number[]) => Promise<number>) =>
+    (run: unknown, ...args: readonly number[]) =>
+    () => {
+      slot.set(0, run)
+      try {
+        return enter(...args)
+      } finally {
+        slot.set(0, null)
+      }
+    }
+  const begin = through(Jspi.promising(thread))
+  const goOn = through(Jspi.promising(again))
   return {
     start: through(Jspi.promising(start)),
     dispatch: through(Jspi.promising(dispatch)),
-    thread:
-      (run, ...args) =>
-      () => {
-        slot.set(0, run)
-        return args.length === 2 ? begin(...args) : goOn(...args)
-      },
+    thread: (run, ...args) => (args.length === 2 ? begin : goOn)(run, ...args),
   }
 }
 
@@ -506,7 +511,7 @@ export function jspiPlacement<P>(
         const result = first
         waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
       }
-      return gate(signature, once, keep, waiter.wait)
+      return gate(signature, once, keep, waiter.wait, spec.isVoid)
     },
   }
 }

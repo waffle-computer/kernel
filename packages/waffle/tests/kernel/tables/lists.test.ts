@@ -5,6 +5,8 @@ import { KernelRows, ModuleRows, TerminalRow } from "../core.ts"
 
 const CORE = join(import.meta.dir, "../../../kernel/core-ts")
 const { LIST_WORDS } = KernelRows
+/** A cache line, in words. */
+const LINE_WORDS = 16
 /** The name of a field with a list says so. `NoChildWait` is a flag. */
 const IS_LIST = /(?<!^NoChild)Wait$|^Want(Reader|Writer)$/
 /** A call that is given the list at a field of a row. */
@@ -47,6 +49,12 @@ test("the test above knows each list by its name", async () => {
   used.delete("")
   expect(used.size).toBeGreaterThan(0)
   expect(Array.from(used).filter((name) => !IS_LIST.test(name))).toEqual([])
+})
+
+test("the row of a process has its cache lines for itself, and one for its wake word", () => {
+  const { P, PROC_BASE } = KernelRows
+  const places = [PROC_BASE, P.WORDS, P.Wake, P.Fds]
+  expect(places.filter((place) => place % LINE_WORDS !== 0)).toEqual([])
 })
 
 test("the doubles of a timer stand at even words in each row", () => {

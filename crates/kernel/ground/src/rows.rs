@@ -20,7 +20,7 @@ unsafe impl<T: Stored> Field for Hint<T> {}
 unsafe impl<T: Field, const COUNT: usize> Field for [T; COUNT] {}
 
 /// Makes the type of a row. `$at` is the module of `layout` with the places of the fields. Two fields may share a place, when a
-/// row of one kind has the first and a row of another kind the second.
+/// row of one kind has the first and a row of another kind the second. The length has to be a multiple of `$align`.
 macro_rules! row {
     ($(#[$about:meta])* $Row:ident at $at:ident, $bytes:expr, aligned $align:literal {
         $($(#[$what:meta])* $field:ident: $Type:ty = $PLACE:ident;)+
@@ -28,6 +28,8 @@ macro_rules! row {
         $(#[$about])*
         #[repr(C, align($align))]
         pub struct $Row([core::cell::UnsafeCell<u8>; $bytes as usize]);
+        // Else the rows would be further apart here than in TypeScript.
+        const _: () = assert!(size_of::<$Row>() == $bytes as usize);
         impl $Row {$(
             $(#[$what])*
             #[inline(always)]

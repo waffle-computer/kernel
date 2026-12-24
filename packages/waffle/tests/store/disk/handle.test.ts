@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -6,6 +6,7 @@ import {
   FileState,
   Head,
   InodeField,
+  LOAD_ROOM,
   LoadField,
   LoadState,
   layoutOf,
@@ -25,7 +26,9 @@ import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
+import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { mounted } from "../mounted.ts"
 
 /** Only a limit for a test that hangs. A full machine needs a minute for what takes 19 s otherwise. */
 const HANG_MS = 200_000
@@ -120,6 +123,10 @@ class AskingFile extends EndingFile {
   isBusy = false
   /** The page gets busy as soon as something is written. */
   isBusySoon = false
+  /** So many answers still come, and with the next question the page is busy. */
+  answers = Infinity
+  /** A flush takes so long. */
+  flushMs = 0
   /** The page was busy when it had to answer. In a browser this Worker would sleep now. */
   stuck = 0
   /** The file grew after a write, and not right after an answer. */
@@ -134,6 +141,10 @@ class AskingFile extends EndingFile {
     this.isBusy ||= this.isBusySoon
     return super.write(from, options)
   }
+  override flush(): void {
+    Bun.sleepSync(this.flushMs)
+    super.flush()
+  }
   override truncate(size: number): void {
     if (size > this.memory.getSize()) this.ask(size)
     super.truncate(size)
@@ -146,6 +157,7 @@ class AskingFile extends EndingFile {
     this.capacity = 2 ** Math.ceil(Math.log2(size + 1))
   }
   override async isCurrent(): Promise<boolean> {
+    this.isBusy ||= this.answers-- === 0
     if (this.isBusy) this.onAsked()
     while (this.isBusy) await Bun.sleep(1)
     this.isAnswered = true
@@ -192,13 +204,17 @@ async function opened(
 }
 interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> {
   readonly sizes?: Sizes
+  /** What a program does before the disk Worker's first turn. In its first pause it writes the last commit once more. */
+  readonly before?: (store: SharedStore) => void
 }
+/** After the disk's end nobody waits longer than this many steps. */
+const STEPS_MOST = 100_000
 /** Run a program and the disk Worker's loop by turns, until one of them ends. Tells how. */
 async function run(
   file: OpenFile,
   program: Program,
   checkpointAt = 1 << 30,
-  { sizes = SIZES, ...more }: RunOptions = {},
+  { sizes = SIZES, before, ...more }: RunOptions = {},
 ): Promise<string> {
   const at = layoutOf(sizes)
   const { disk, memory } = await opened(file, sizes)
@@ -206,7 +222,10 @@ async function run(
   const w = new Int32Array(memory)
   const locks: string[] = []
   const naps: number[] = []
-  const steps = program({ store: new SharedStore(memory, at, 1), disk, w, locks, naps })
+  const store = new SharedStore(memory, at, 1)
+  before?.(store)
+  const steps = program({ store, disk, w, locks, naps })
+  const end = performance.now() + HANG_MS
   const loop = runDisk({
     w,
     at,
@@ -215,6 +234,9 @@ async function run(
     file,
     sleep: (_, limitMs) => {
       naps.push(limitMs)
+      // The disk Worker's turns can follow each other without a pause in which a timer could end the test.
+      if (performance.now() > end)
+        throw new Error("the program waits for something that never comes")
       if (steps.next().done) throw new Error(FINISHED)
     },
     takeLock: async () => void locks.push("taken"),
@@ -225,11 +247,11 @@ async function run(
   if (how === FINISHED) return how
   // Whoever waited is told by now, whatever happened.
   try {
-    while (!steps.next().done);
+    for (let i = 0; i < STEPS_MOST; i++) if (steps.next().done) return how
   } catch (error) {
     throw new Error(`the program failed after the disk's end: ${how}`, { cause: error })
   }
-  return how
+  throw new Error(`the program still waits after the disk's end: ${how}`)
 }
 function* sync({ store }: System, expected = 0): Generator<void> {
   const ticket = store.askSync()
@@ -850,6 +872,370 @@ test("the file grows between two saves and not in one, also when what is free li
   expect(file.grown).toBeGreaterThan(10)
 })
 
+/**
+ * Change small files until the volume's file has to grow before the next save. The browser has just answered, or did so
+ * `answeredMs` ago, and the page is busy when it has to answer once more. It has time again after `BUSY_MS`, so that a test
+ * ends when nothing goes on.
+ */
+function* untilBusy(system: System, file: AskingFile, answeredMs = 0): Generator<void> {
+  const { store, disk, w } = system
+  store.loader = disk.loader
+  yield* sync(system)
+  for (let i = 0; !disk.isTight; i++) {
+    yield* sync(system)
+    put(store, `/${i}`, 1, 20)
+  }
+  file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
+  file.answers = answeredMs > 0 ? 0 : 1
+  if (answeredMs > 0) Bun.sleepSync(answeredMs)
+  else doubtFile(w)
+  while (!file.isBusy) yield
+}
+const BUSY_MS = 5000
+
+test("while the page has no time to let the file grow, programs go on with the room that is there", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const wasBusy: boolean[] = []
+  const how = await run(file, function* (system) {
+    const { store } = system
+    const { row } = yield* bad(system)
+    yield* untilBusy(system, file)
+    const size = file.memory.getSize()
+    yield* ask(system, row, 0)
+    for (let i = 1; i <= 8; i++) {
+      put(store, "/while busy", i, 4)
+      yield* sync(system)
+      wasBusy.push(file.isBusy)
+    }
+    expect(valueOf(afterCrash(file.memory), "/while busy", 4)).toBe(8)
+    file.isBusy = false
+    // Not until `isTight` says no: with nothing left to write, that can be so before the answer has come.
+    const latest = performance.now() + BUSY_MS
+    while (file.memory.getSize() === size && performance.now() < latest) yield
+    expect(file.memory.getSize()).toBeGreaterThan(size)
+  })
+  expect(how).toBe(FINISHED)
+  expect(wasBusy).toEqual(Array.from({ length: 8 }, () => true))
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
+/** Change something and ask for a sync. False if it has not been answered after a while, in which the page is busy. */
+function* isAnswered({ store, w }: System, change: () => void): Generator<void, boolean> {
+  change()
+  const want = store.askSync()
+  for (let i = 0; i < 100 && Atomics.load(w, Head.SYNC_DONE) !== want; i++) yield
+  return Atomics.load(w, Head.SYNC_DONE) === want
+}
+const LARGE = 20
+
+test("while the page has no time, only what surely fits into the file is saved, and nobody hears of a full disk", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    const size = file.memory.getSize()
+    let saved = 0
+    while (yield* isAnswered(system, () => put(store, `/more ${saved}`, saved + 1, LARGE))) saved++
+    expect(saved).toBeGreaterThan(0)
+    // Whoever asks for room could make the file grow too.
+    const load = Head.LOADS + LoadField.WORDS
+    w.set([0, LOAD_ROOM, 0], load + LoadField.INODE)
+    Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
+    for (let i = 0; i < 100; i++) yield
+    expect(w[load + LoadField.STATE]).toBe(LoadState.ASKED)
+    expect({ isBusy: file.isBusy, full: w[Head.FULL], size: file.memory.getSize() }).toEqual({
+      isBusy: true,
+      full: 0,
+      size,
+    })
+    file.isBusy = false
+    while (w[load + LoadField.STATE] === LoadState.ASKED) yield
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), `/more ${saved}`, LARGE)).toBe(saved + 1)
+  })
+  expect(how).toBe(FINISHED)
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
+test("while the page has no time, whoever may add nothing more waits for it, and hears of no full disk", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const program = function* (system: System): Generator<void> {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    for (let i = 0; w[Head.FULL] === 0; i++)
+      expect(yield* isAnswered(system, () => put(store, `/more ${i}`, 1, LARGE))).toBe(true)
+    // A program that finds this asks with a sync, and takes the disk for full when it finds the same after a few answers.
+    expect(yield* isAnswered(system, () => {})).toBe(false)
+    expect(file.isBusy).toBe(true)
+    file.isBusy = false
+    yield* sync(system)
+    expect(w[Head.FULL]).toBe(0)
+    put(store, "/after", 2, LARGE)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/after", LARGE)).toBe(2)
+  }
+  // So many pages that programs are stopped before a save has no room.
+  const how = await run(file, program, 1 << 30, { sizes: { ...SIZES, pages: 1024 } })
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
+test("a save that fails while the page has no time is made again before anybody hears of it", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store } = system
+    yield* untilBusy(system, file)
+    file.memory.isDiskFull = true
+    let writes = 0
+    const write = file.write.bind(file)
+    file.write = (from, options) => {
+      writes++
+      return write(from, options)
+    }
+    expect(yield* isAnswered(system, () => put(store, "/a", 1))).toBe(false)
+    // One try, which is for the root record and the contents.
+    expect(writes).toBeLessThan(4)
+    file.memory.isDiskFull = false
+    file.isBusy = false
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("when a flush fails while the page has no time, the disk Worker rests until then", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, disk, w } = system
+    yield* untilBusy(system, file)
+    const saves = spyOn(disk, "save")
+    file.flush = () => {
+      throw new DOMException("the disk is broken", "InvalidStateError")
+    }
+    put(store, "/a", 1)
+    const ticket = store.askSync()
+    while (w[Head.FAILED] === 0) yield
+    for (let i = 0; i < 20; i++) yield
+    expect(file.isBusy).toBe(true)
+    // The sync is still waiting, and no other save could help it.
+    expect(saves).toHaveBeenCalledTimes(1)
+    file.isBusy = false
+    while (Atomics.load(w, Head.SYNC_DONE) - ticket < 0) yield
+    expect(store.waitSync(ticket)).toBe(-Errno.IO)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("without an answer about the file for a second, no sync is said to be done", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    put(store, "/a", 1)
+    yield* sync(system)
+    expect(file.isBusy).toBe(true)
+    Bun.sleepSync(1001)
+    put(store, "/a", 2)
+    const want = store.askSync()
+    for (let i = 0; i < 20; i++) yield
+    expect(w[Head.SYNC_DONE]).not.toBe(want)
+    file.isBusy = false
+    while (w[Head.SYNC_DONE] !== want) yield
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
+test("a sync waits when the last question about the file that was answered is a second old, however new the open one is", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store } = system
+    yield* untilBusy(system, file, 1001)
+    expect(yield* isAnswered(system, () => put(store, "/a", 1))).toBe(false)
+    expect(file.isBusy).toBe(true)
+    file.isBusy = false
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+/** What happens before a sync, and how many questions about the file are answered after that. Then the page is busy. */
+const SLOW_SAVES: Record<string, (system: System, file: AskingFile) => Generator<void, number>> = {
+  "after an answer that is new when it begins": function* (system) {
+    yield* sync(system)
+    return 0
+  },
+  "after an answer that comes while it goes on": function* (system) {
+    yield* sync(system)
+    Bun.sleepSync(1001)
+    return 1
+  },
+  "while the page has no time to let the file grow": function* (system, file) {
+    yield* untilBusy(system, file)
+    return 0
+  },
+}
+for (const [when, begin] of Object.entries(SLOW_SAVES))
+  test(`nobody hears of a save that takes longer than a second, ${when}, before the browser has answered again`, async () => {
+    const file = new AskingFile(new MemoryFile())
+    const how = await run(file, function* (system) {
+      const answers = yield* begin(system, file)
+      file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
+      file.answers = answers
+      file.flushMs = 1001
+      expect(yield* isAnswered(system, () => put(system.store, "/a", 1))).toBe(false)
+      expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+      expect(file.isBusy).toBe(true)
+      file.flushMs = 0
+      file.isBusy = false
+      yield* sync(system)
+    })
+    expect(how).toBe(FINISHED)
+  })
+
+const REASONS_TO_ASK: Record<string, (system: System, file: AskingFile) => number> = {
+  "a save a second after the last answer": ({ store }) => {
+    Bun.sleepSync(1001)
+    put(store, "/a", 1)
+    store.askSync()
+    return 0
+  },
+  "a save that the disk refuses": ({ store }, file) => {
+    file.memory.isDiskFull = true
+    put(store, "/a", 1)
+    store.askSync()
+    return -Errno.NOSPC
+  },
+  "a sign that the site's data was cleared": ({ w }) => {
+    doubtFile(w)
+    return 0
+  },
+}
+for (const [reason, begin] of Object.entries(REASONS_TO_ASK))
+  test(`programs go on reading, and no sync is done, while the page has no time to answer after ${reason}`, async () => {
+    const file = new AskingFile(new MemoryFile())
+    const how = await run(file, function* (system) {
+      const { row } = yield* bad(system)
+      expect(system.disk.isTight).toBe(false)
+      let isAsked = false
+      file.onAsked = () => {
+        isAsked = true
+        setTimeout(() => (file.isBusy = false), BUSY_MS)
+      }
+      file.answers = 0
+      const errno = begin(system, file)
+      while (!isAsked) yield
+      yield* ask(system, row, 0)
+      expect(yield* isAnswered(system, () => {})).toBe(false)
+      expect(file.isBusy).toBe(true)
+      file.isBusy = false
+      yield* sync(system, errno)
+    })
+    expect(how).toBe(FINISHED)
+  })
+
+test("a file that ends while the page has no time is opened again, and nothing is lost", async () => {
+  let ends = false
+  const file = new AskingFile(new MemoryFile(), () => ends)
+  file.onReopen = () => void (ends = false)
+  const how = await run(file, function* (system) {
+    const { row } = yield* bad(system)
+    yield* untilBusy(system, file)
+    ends = true
+    // From here on nobody but this Worker's timers can go on.
+    setTimeout(() => (file.isBusy = false), 20)
+    yield* ask(system, row, 0)
+    put(system.store, "/a", 1)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
+  expect(file.reopened).toBe(1)
+})
+
+test("a file that was given up while the page had no time comes back, and nothing is lost", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    // Without a sign of a clear. After one the disk Worker sleeps in reach of the browser, and nothing here goes on meanwhile.
+    yield* untilBusy(system, file, 1)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    setTimeout(() => (file.isBusy = false), 20)
+    takeBack(w)
+    while (fileState(w) !== FileState.OPEN) yield
+    put(store, "/a", 1)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
+  expect(file.reopened).toBe(1)
+})
+
+/** So many pages that a volume from `endLost` has no room for all of them, and has for one. */
+const SIZES_AFTER_LOSS: Sizes = { ...SIZES, pages: 640 }
+/** A volume whose file lost its end in a crash, and with it only zeros. The first save makes it whole. `gone` large files are deleted. */
+function endLost(gone: number): MemoryFile {
+  const file = new MemoryFile()
+  const { store, disk } = mounted(file, { ...SIZES, pages: 1024 })
+  for (let i = 0; i < 14; i++) {
+    put(store, `/${i}`, 1, 240)
+    disk.save()
+  }
+  for (let i = 0; i < gone; i++) expect(store.unlink(ROOT_INO, `/${i}`)).toBe(0)
+  for (let i = 0; i < 12; i++) {
+    put(store, "/last", i, 1)
+    disk.save()
+  }
+  const { space } = disk
+  let end = file.getSize() / PAGE
+  while (!space.isUsed(end - 1) && !disk.ownSegments().has(Math.floor((end - 1) / 256))) end--
+  const left = file.crashed(() => false)
+  left.truncate(end * PAGE)
+  left.flush()
+  return left
+}
+/** With one page changed the file has to grow before the next save. That page fits into it as it is, but not what may come later. */
+function tightAfterLoss(): MemoryFile {
+  for (let gone = 3; gone < 14; gone++) {
+    const memory = endLost(gone)
+    const size = memory.getSize()
+    const { store, disk } = mounted(new MemoryFile(memory), SIZES_AFTER_LOSS)
+    if (size % SEGMENT === 0 || disk.isTight) continue
+    put(store, "/new", 2, 1)
+    if (disk.isTight && disk.space.isEnough(0, 1)) return memory
+  }
+  throw new Error("no such volume")
+}
+
+test("the first save after opening waits until the page has time, because it can make the file longer", async () => {
+  const file = new AskingFile(tightAfterLoss())
+  const size = file.memory.getSize()
+  const program: Program = function* (system) {
+    const { disk, w } = system
+    while (!file.isBusy) yield
+    expect(disk.isTight).toBe(true)
+    expect(disk.space.isEnough(0, 1)).toBe(true)
+    for (let i = 0; i < 100; i++) yield
+    expect(Atomics.load(w, Head.SYNC_DONE)).not.toBe(Atomics.load(w, Head.SYNC_WANT))
+    expect({ isBusy: file.isBusy, size: file.memory.getSize() }).toEqual({ isBusy: true, size })
+    file.isBusy = false
+    yield* sync(system)
+    expect(file.memory.getSize()).toBeGreaterThan(size)
+  }
+  const before = (store: SharedStore): void => {
+    file.onAsked = () => void setTimeout(() => (file.isBusy = false), BUSY_MS)
+    file.answers = 0
+    put(store, "/new", 2, 1)
+    store.askSync()
+  }
+  const how = await run(file, program, undefined, { sizes: SIZES_AFTER_LOSS, before })
+  expect(how).toBe(FINISHED)
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
 test("a full disk does not keep the file open when the browser cannot answer, and nobody is told that it is full", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = run(file, function* (system) {
@@ -1077,6 +1463,30 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
   })
   expect(how).toBe(FINISHED)
 })
+
+test.each(["before", "after"])(
+  "a sign of a clear %s the file was given up keeps this thread from sleeping until the file is wanted back",
+  async (when) => {
+    const file = new EndingFile(new MemoryFile())
+    const how = await run(file, function* ({ store, w, locks }) {
+      put(store, "/a", 1)
+      if (when === "before") doubtFile(w)
+      // It looks into it, and wants to look again soon.
+      yield
+      // The browser gets to this thread only when it doesn't sleep, and so does this timer.
+      setTimeout(() => takeBack(w), 20)
+      letGo(w)
+      if (when === "after") {
+        while (fileState(w) !== FileState.CLOSED) yield
+        doubtFile(w)
+      }
+      yield
+      expect(fileState(w)).toBe(FileState.OPEN)
+      expect(locks).toEqual(["given", "taken"])
+    })
+    expect(how).toBe(FINISHED)
+  },
+)
 
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {
   const file = new EndingFile(new MemoryFile())

@@ -4,6 +4,8 @@ import { bootWith } from "../check.ts"
 import type { PackedProgram } from "../../../kernel/worker/pack.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
+import { engine } from "../../../kernel/worker/program.ts"
+import { Doing } from "../core.ts"
 import { APART, type ForkList, packed } from "../packed.ts"
 import { RELEASE, SCRATCH } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
@@ -62,6 +64,26 @@ testReleased(
     expect(host.kernel.audit()).toEqual([])
   },
 )
+testReleased("without room for that copy the program ends, and the next one goes on", async () => {
+  const { host, asked, run } = await start(split, { foresees: false })
+  expect((await run("(echo a); :")).out).toBe("a\n")
+  const { doing } = engine
+  let refused = 0
+  engine.doing = (what) => {
+    // Only the second file is new to this instance.
+    if (what !== Doing.NewCompanion || asked.length < 2 || refused > 0) return doing(what)
+    refused++
+    throw new RangeError("Out of memory")
+  }
+  try {
+    const { out, status } = await run("x=$(echo b); echo got $x")
+    expect({ out, status, refused }).toEqual({ out: "", status: 137, refused: 1 })
+  } finally {
+    engine.doing = doing
+  }
+  expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
+  expect(host.kernel.audit()).toEqual([])
+})
 testReleased(
   "copies that come from another Worker just before the program unwinds are used",
   async () => {

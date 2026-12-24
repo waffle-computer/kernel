@@ -8,6 +8,7 @@ import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
+import { passAlarmOn } from "./alarms.ts"
 import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
@@ -41,6 +42,7 @@ import {
   KNOWN_BASE,
   KNOWN_WORDS,
   Knows,
+  LANES,
   LEAVING,
   M,
   MAIN_THREAD,
@@ -57,6 +59,7 @@ import {
   MAX_WORKERS,
   MEMORY_BASE,
   MemoryState,
+  NO_BIRTH,
   NONE,
   OWNER_WORDS,
   P,
@@ -101,8 +104,10 @@ function knowledgeFor(kind: Job): Knows {
 }
 /** The word with the bit of `module`, which is the number of a program in the image. */
 const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
-/** A process in the queue goes to a busy Worker after this time. It is longer than the start of a Worker takes. */
+/** A process in the queue goes to a busy Worker after this time when no other Worker is on its way. The page may be too busy to start one. */
 const PATIENCE_MS = 100
+/** So long it waits for one that is. Most browsers need less, but a start can also fail without a word. */
+const START_PATIENCE_MS = 1000
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 
@@ -559,11 +564,11 @@ export class Kernel {
    * Then its processes end and everybody looks again, because the dead Worker may have committed a
    * change and not told anyone.
    */
-  async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
+  async recover(worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
-    else await this.whenTaken(() => this.clearAfter(worker, undone))
+    else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)
     this.wakeEveryone()
     if (this.handles?.mayReap) await this.handles.reapLater()
     return { heldLock, undone }
@@ -620,8 +625,8 @@ export class Kernel {
    * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
    * else: it may have taken some from the list and ended before it woke them.
    */
-  async endDiskWaits(): Promise<void> {
-    await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
+  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
+    await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
 
@@ -1065,8 +1070,22 @@ export class Kernel {
    */
   get mayShare(): boolean {
     const slot = this.queuedJob()
-    if (slot === NONE || (this.room > 0 && this.queueTime(slot) <= PATIENCE_MS)) return false
+    if (slot === NONE || this.mayStillStart(this.queueTime(slot))) return false
     return this.leastActive((worker) => this.canStart(rowOf(slot), worker)) >= this.active(this.worker)
+  }
+  /** Whether a new Worker is likely to take a process that has `waited` in the queue for so long. */
+  private mayStillStart(waited: number): boolean {
+    if (this.room === 0) return false
+    if (waited <= PATIENCE_MS) return true
+    // Each takes one. Those that are too many share the Workers that there are.
+    return waited <= START_PATIENCE_MS && this.queued <= this.startingWorkers
+  }
+  /** How many Workers the page has begun to start that take no processes yet. */
+  private get startingWorkers(): number {
+    let starting = 0
+    for (let row = WORKER_BASE; row < WORKER_BASE + LANES * W.WORDS; row += W.WORDS)
+      if (this.words[row + W.State] === WorkerState.Off && this.words[row + W.Birth] !== NO_BIRTH) starting++
+    return starting
   }
   /** Whether a process that leaves this busy Worker could have a better place. Without the lock, so only a hint. */
   isWorthLeaving(module: number, kind: Job): boolean {
@@ -1172,7 +1191,7 @@ export class Kernel {
     // A Worker that was told to stop is `Dead`, and stays it.
     Atomics.compareExchange(this.words, row + W.State, from, idle ? WorkerState.Idle : WorkerState.Busy)
   }
-  /** The page: only this start of the Worker may touch the tables from now on. 0 is no start at all. */
+  /** The page: only this start of the Worker may touch the tables from now on, or none with `NO_BIRTH`. */
   allow(worker: number, birth: number): void {
     Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
   }
@@ -1849,6 +1868,7 @@ export class Kernel {
     const { words } = this
     const row = rowOf(slot)
     const home = words[row + P.Home]!
+    passAlarmOn(this, slot)
     this.set(rowOf(home) + P.CpuPast, words[rowOf(home) + P.CpuPast]! + words[row + P.Cpu]!)
     let before = home
     for (let next = this.nextThread(home); next !== slot; next = this.nextThread(next)) {
@@ -1900,6 +1920,7 @@ export class Kernel {
   private leaveFirst(row: number, status: number): void {
     this.set(row + P.FirstLeft, 1)
     this.set(row + P.Worker, NONE)
+    passAlarmOn(this, (row - PROC_BASE) / P.WORDS)
     if (status !== THREAD_OVER) return
     this.set(row + P.Thread, 0)
     this.set(row + P.Blocked, ALL_SIGNALS)
@@ -2248,7 +2269,8 @@ export class Kernel {
       if (words[row + M.State] !== MemoryState.None) continue
       words.fill(0, row + 1, row + M.WORDS)
       words[row + M.Maximum] = maximum
-      this.mark(row + M.Known, this.worker, true)
+      // The page has no bit: it runs no program, and its number would be that of the first Worker in `Lost`.
+      if (this.worker < MAX_WORKERS) this.mark(row + M.Known, this.worker, true)
       this.set(row + M.State, slot === NONE ? MemoryState.Free : MemoryState.Used)
       if (slot !== NONE) this.set(rowOf(slot) + P.Memory, memory + 1)
       return memory
@@ -2938,13 +2960,13 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  revive(worker: number): Promise<void> {
+  revive(worker: number, isPointless?: () => boolean): Promise<void> {
     return this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)
       for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
       this.mutex.admit(worker + 1)
-    })
+    }, Infinity, isPointless)
   }
 
   /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */

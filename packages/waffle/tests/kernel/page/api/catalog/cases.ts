@@ -99,7 +99,7 @@ async function builtProgram(name: string): Promise<Built> {
   const sha256 = await digestOf(bytes)
   return { url, bytes, receipt: receipts.find(({ output }) => output.sha256 === sha256)! }
 }
-async function prepared(name: string, more: object = {}): Promise<ProgramPackage> {
+export async function prepared(name: string, more: object = {}): Promise<ProgramPackage> {
   const { url, receipt } = await builtProgram(name)
   return {
     name,
@@ -483,6 +483,26 @@ const loadedCases: readonly PageCase[] = [
       } finally {
         globalThis.fetch = fetch
       }
+    },
+  },
+  {
+    name: "the end of a runtime with a package's own load that never ends",
+    right: ["stopped", true],
+    async got(place) {
+      let heard: AbortSignal | undefined
+      const source = (signal: AbortSignal): Promise<Uint8Array> => {
+        heard = signal
+        return new Promise(() => {})
+      }
+      const programs = [{ path: "/usr/bin/never", source }]
+      await installPrograms(place.runtime, [{ name: "never", programs }])
+      const run = place.sh("/usr/bin/never").then(
+        () => "over",
+        () => "stopped",
+      )
+      await until(() => heard !== undefined)
+      await place.runtime.dispose()
+      return [await run, heard?.aborted]
     },
   },
 ]

@@ -12,7 +12,7 @@ const DISK_WORKER = "/disk-worker.js"
 const PAUSES = new Set<Trouble>(PLACES)
 let trouble: Trouble | undefined
 /** To the disk Worker that was started last, see `Gate`. */
-let gate: MessagePort | undefined
+let gate: Gate | undefined
 let atGate = Promise.withResolvers<void>()
 /** The runtime names its disk Worker by its address. Here it gets one of this test, because the page has another beside it. */
 class TestWorker extends Worker {
@@ -22,8 +22,9 @@ class TestWorker extends Worker {
     super(isDisk ? own : address, { ...options, name: isDisk ? trouble : undefined })
     if (!isDisk || !trouble) return
     const { port1, port2 } = new MessageChannel()
-    this.postMessage({ gate: port2 } satisfies Gate, [port2])
-    gate = port1
+    const room = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+    this.postMessage({ gate: port2, room } satisfies Gate, [port2])
+    gate = { gate: port1, room }
     port1.onmessage = () => atGate.resolve()
     // A start that hears of the clear tries again with another Worker, which stops nowhere.
     if (PAUSES.has(trouble)) trouble = undefined
@@ -77,10 +78,11 @@ const ops = {
     runtime = started
     return told(() => started.filesystem.ready())
   },
-  /** Until the disk Worker has stopped where `start` was told. */
+  /** Until the disk Worker has stopped where `start` was told, or has saved the last words on a disk that was full. */
   reached: (): Promise<void> => atGate.promise,
   async go(): Promise<void> {
-    gate!.postMessage(undefined)
+    Atomics.store(gate!.room, 0, 1)
+    gate!.gate.postMessage(undefined)
   },
   async stop(): Promise<Told | null> {
     return told(() => runtime!.dispose())
@@ -101,9 +103,17 @@ const ops = {
     const { exit, stdout } = await runtime!.run(path, args)
     return `${new TextDecoder().decode(stdout.bytes)}${exit?.code === 0 ? "" : JSON.stringify(exit)}`
   },
+  async remove(path: string): Promise<void> {
+    await runtime!.filesystem.remove(path)
+  },
   /** Null when there is no such file. */
   async read(path: string): Promise<string | null> {
     return (await runtime!.filesystem.readText(path)) ?? null
+  },
+  /** The page has no time for anything. */
+  async busy(ms: number): Promise<void> {
+    const end = performance.now() + ms
+    while (performance.now() < end);
   },
   erase(volume: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong

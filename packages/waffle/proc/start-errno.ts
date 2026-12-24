@@ -10,6 +10,7 @@ export const failures = {
   ENOMEM: { code: 12, wasi: 48 },
   EAGAIN: { code: 11, wasi: 6 },
   EIO: { code: 5, wasi: 29 },
+  ETXTBSY: { code: 26, wasi: 74 },
 } as const
 export type StartFailure = keyof typeof failures
 

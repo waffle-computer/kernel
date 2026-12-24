@@ -18,6 +18,8 @@ export const MASK_WORDS = MOST_PROCS / 32
  */
 export const LIST_WORDS = MASK_WORDS + 1
 export const MAX_WORKERS = 64
+/** The number of the Worker that answers all lanes. It takes no processes. */
+export const LANES = MAX_WORKERS - 1
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
@@ -220,8 +222,17 @@ export enum P {
   App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 68,
-  /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
-  Fds = 80,
+  /** The alarm of the process, see `alarms.ts`: the thread that sees to it, as a row number plus one, or 0 if none is set. */
+  AlarmBy = 69,
+  /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
+  AlarmAt = 70,
+  AlarmEvery = 72,
+  /**
+   * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
+   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `AlarmEvery` and
+   * this is room for more fields.
+   */
+  Fds = 96,
   WORDS = Fds + MAX_FDS,
 }
 /** The number of a process's first thread. */
@@ -336,11 +347,13 @@ export enum T {
 }
 export const TERMIOS_WORDS = 15
 
+/** No start of a Worker, see `W.Birth`. */
+export const NO_BIRTH = 0
 export enum W {
   State = 0,
   Wake = 1,
   Used = 2,
-  /** Which start of this number may touch the tables, or 0 for none. */
+  /** Which start of this number may touch the tables, or `NO_BIRTH`. */
   Birth = 3,
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 4,
@@ -496,6 +509,7 @@ export enum Signal {
   KILL = 9,
   SEGV = 11,
   PIPE = 13,
+  ALRM = 14,
   CHLD = 17,
   CONT = 18,
   STOP = 19,

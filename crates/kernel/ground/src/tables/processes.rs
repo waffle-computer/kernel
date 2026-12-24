@@ -16,8 +16,8 @@ use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 const WORD: u32 = 4;
 
 row! {
-    /// A process, or a thread of one.
-    Process at proc, proc::WORDS, aligned 16 {
+    /// A process, or a thread of one. It fills whole cache lines, because its neighbours belong to other Workers.
+    Process at proc, proc::WORDS, aligned 64 {
         state: Word<ProcessState> = STATE;
         pid: Word<Pid> = PID;
         parent: Word<OrMinusOne<Slot>> = PARENT;
@@ -93,6 +93,8 @@ row! {
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
         is_page: Word<bool> = IS_PAGE;
+        /// The thread that sees to the alarm of this process, while one is set.
+        alarm_by: Word<OrZero<Slot>> = ALARM_BY;
         /// All descriptors from here on are free.
         fd_high: Word<u32> = FD_HIGH;
         fds: [Word<OrZero<Descriptor>>; Fd::MOST as usize] = FDS;

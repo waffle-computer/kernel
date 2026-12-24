@@ -10,6 +10,12 @@ export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
 export { holding } from "./core-ts/combined/holding.ts"
 export {
+  alarmOf,
+  type AlarmSetting,
+  readAlarm,
+  setAlarm,
+} from "./core-ts/combined/kernel/alarms.ts"
+export {
   Start,
   appCount,
   endApp,
@@ -48,11 +54,13 @@ export {
   HOME,
   I,
   Job,
+  LANES,
   LEAVING,
   MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
+  NO_BIRTH,
   NONE,
   P,
   PAGE_OWNER,
@@ -84,7 +92,7 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, type Reading, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -154,6 +162,7 @@ export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
 export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
 export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
+export { LockErrno, LockKind, LockMode, NO_END } from "./core-ts/terminals/kernel/locks.ts"
 export {
   INOTIFY_BASE,
   Inotify,
@@ -170,7 +179,8 @@ export {
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Master, type Terminals } from "./core-ts/terminals/kernel/tty.ts"
+export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
+export { Master, type Terminals, Y as TerminalRow } from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,

@@ -18,7 +18,15 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
-const GUESTS = BROUGHT.concat(guestOf(join(API, "commands/tree.c")))
+const GUESTS = BROUGHT.concat(
+  [
+    "commands/tree.c",
+    "network/dials.c",
+    "rooted/rival.c",
+    "streams/yes.c",
+    "terminals/glass.c",
+  ].map((file) => guestOf(join(API, file))),
+)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",

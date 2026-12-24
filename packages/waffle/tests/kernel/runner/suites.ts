@@ -4,6 +4,7 @@ import cPrograms from "../suites/c-programs.ts"
 import clocks from "../suites/clocks.ts"
 import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
+import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
 import forkTool from "../suites/fork-tool.ts"
@@ -53,6 +54,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   sleepers,
   compare,
   "page-calls": pageCalls,
+  costs,
   "page-life": pageLife,
   speed,
   "runner-check": runnerCheck,

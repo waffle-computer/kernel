@@ -56,10 +56,13 @@ type Options = Partial<
       readonly bell: BellOf
       /** How many pages of 4 KiB the files may take. */
       readonly pages: number
-      /** A host that also looks at what it does. */
-      readonly Host: typeof SuspendHost
       /** How many files there may be, because none can leave the memory without a disk. */
       readonly fileRows: number
+      /** With the disk of `LAB_DISK`, whatever that says. */
+      readonly disk: boolean
+      /** A Worker that differs from the real one, or its files. */
+      readonly Host: typeof SuspendHost
+      readonly Files: typeof Files
     }
 >
 
@@ -94,16 +97,28 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each, and its copies for `fork` are beside it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
-  fileOf: (id: string) => string,
+  fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
-  { away, bell, pages, fileRows, Host = SuspendHost, ...more }: Options = {},
+  {
+    away,
+    bell,
+    pages,
+    fileRows,
+    disk = Boolean(process.env.LAB_DISK),
+    Host = SuspendHost,
+    Files: OwnFiles = Files,
+    ...more
+  }: Options = {},
 ): Promise<SuspendHost> {
-  const openStore = process.env.LAB_DISK ? openNear : openInMemory
+  const openStore = disk ? openNear : openInMemory
   const image = new SystemImage(
-    await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
+    await loadImage(rows, async (id) => {
+      const file = fileOf(id)
+      return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
+    }),
   )
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
@@ -114,13 +129,15 @@ export async function bootWith(
   const core = await modulesFor(version, coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
-  const files = new Files(memory, at, 1)
+  const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
     const { id } = packedOf(module)
-    return readFile(join(dirname(fileOf(id)), forkFile(id, file)))
+    const from = fileOf(id)
+    if (typeof from !== "string") throw new Error(`nothing is beside ${id}, which is no file`)
+    return readFile(join(dirname(from), forkFile(id, file)))
   }
   addFeatures()
   const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
