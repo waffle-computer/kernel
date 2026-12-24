@@ -10,6 +10,8 @@ import type { TestRun } from "../runner/test-run.ts"
 
 const SIZES_MB = [1, 10, 40]
 const ROUNDS = 5
+/** Room for the largest of them twice, in pages of 4 KiB. */
+const DISK_PAGES = 24_576
 const LIMIT_MS = 5 * MINUTE_MS
 const PATH = "/sized/"
 const FILE = `${FOLDER}/sized`
@@ -78,7 +80,7 @@ const suite: Suite = {
       return new Response(sized(mb * 1e6, round))
     }
     const page = await KernelPage.open(run, { respond })
-    await page.boot()
+    await page.boot({ pages: DISK_PAGES })
     await page.call("echoStart")
     for (const { name, mb } of run.choose(
       SIZES_MB.map((size) => ({ name: `${size} MB`, mb: size })),
