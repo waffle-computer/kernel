@@ -17,11 +17,9 @@ const later: Record<string, () => unknown> = {
   network: () => runtime.network(),
   openTerminal: () => runtime.openTerminal(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
-  "filesystem.root": () => filesystem.root("/"),
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
-  runtimeAvailability: () => entry.runtimeAvailability(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
 }
@@ -32,18 +30,18 @@ test.each(Object.entries(later))("%s says that it is not built yet", async (name
   expect(error).toBeInstanceOf(NotBuiltYet)
   expect(String(error)).toBe(`Error: ${name} is not built yet`)
 })
+test("an option that would do nothing is refused at once", async () => {
+  expect(() => runtime.spawn("/bin/x", [], { terminal: true })).toThrow(NotBuiltYet)
+  // A page has one runtime at a time.
+  await runtime.dispose()
+  const refused: readonly RuntimeOptions[] = [
+    { workers: { media: "/media.js" } },
+    { memoryGroups: {} },
+  ]
+  for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
+})
 test("there is no runtime without a page yet", async () => {
   const host = entry.createRuntime()
   await expect(host.run("/bin/x")).rejects.toThrow(NotBuiltYet)
   await host.dispose()
-})
-test("an option that would do nothing is refused at once", () => {
-  const refused: readonly RuntimeOptions[] = [
-    { workers: {} },
-    { memoryGroups: {} },
-    { timezone: "UTC" },
-    { filesystem: { onBusy: "wait" } },
-  ]
-  for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
-  expect(() => runtime.spawn("/bin/x", [], { terminal: true })).toThrow(NotBuiltYet)
 })

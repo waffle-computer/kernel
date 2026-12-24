@@ -1,5 +1,6 @@
 /** Files whose names or contents come later, and watching files. */
-import { type WatchBatch, WatchBatchKind, PageWatches } from "../page-watch.ts"
+import type { PageWatches } from "../page-watch.ts"
+import { type WatchBatch, WatchBatchKind } from "../watch-batch.ts"
 import { tell } from "../own/callbacks.ts"
 import type {
   FilesystemWatchHandle,
@@ -15,9 +16,9 @@ const NO_ID = 0n
 
 export function lateFilesOf(page: Page): LateFilesApi {
   let watches: PageWatches | undefined
-  const watchesOf = ({ kernel, files, watches: theirs }: Started): PageWatches => {
+  const watchesOf = ({ openWatches }: Started): PageWatches => {
     if (watches) return watches
-    watches = new PageWatches(kernel, files, theirs()!)
+    watches = openWatches()
     page.ending.onClose(() => watches?.stop())
     return watches
   }
@@ -43,7 +44,8 @@ class Watch implements FilesystemWatchHandle {
     const { promise, resolve } = Promise.withResolvers<void>()
     this.closed = promise
     this.settle = resolve
-    page.ending.mustHaveFiles()
+    // A hook may use files, but the watches are closed before it runs.
+    page.ending.mustGoOn()
     page.ending.signal.addEventListener("abort", this.close, { once: true })
     void this.open(page, watchesOf, path)
   }

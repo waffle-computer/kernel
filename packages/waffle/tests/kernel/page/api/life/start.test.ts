@@ -1,0 +1,279 @@
+/** How a runtime starts: its stages, who waits for it, and what ends it before it is there. */
+import { afterEach, expect, spyOn, test } from "bun:test"
+import { getEventListeners } from "node:events"
+import type { Machine } from "../../../../../kernel/page/api/page.ts"
+import { readLife } from "../../../../../kernel/page/api/life/options.ts"
+import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
+import { live, type Surroundings } from "../../../../../kernel/page/api/life/run.ts"
+import {
+  createRuntime,
+  runtimeAvailability,
+  startWith,
+} from "../../../../../kernel/page/api/start.ts"
+import { bytes, declareSharedMemoryPlatform } from "../../../../../memory/platform.ts"
+import { SharedMemoryAdmissionError } from "../../../../../memory/reservations.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
+import { makeRuntime } from "../fake-worker.ts"
+import { startLater as begunLater } from "../start-later.ts"
+import { PAGE_OWNER } from "../../../core.ts"
+import { machineOf } from "./machine.ts"
+
+const NO_PROCESS = "no room for the page's process"
+
+const ends: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const end of ends.splice(0)) await end().catch(() => {})
+})
+const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+function make(options?: RuntimeOptions): ReturnType<typeof makeRuntime> {
+  const made = makeRuntime({}, options)
+  ends.push(() => made.runtime.dispose())
+  return made
+}
+/** Whoever has to start the system gives that up when nobody waits for it any more. */
+function startLater(options: RuntimeOptions = {}) {
+  const { runtime, life, resolve, reject } = begunLater(options)
+  ends.push(() => runtime.dispose())
+  const signal = life?.signal
+  signal?.addEventListener("abort", () => reject(signal.reason))
+  return { runtime, life: life!, resolve, reject }
+}
+
+test("files in memory open and are ready, and that is told before the first call is answered", async () => {
+  const stages: unknown[] = []
+  const { runtime } = make({ onStartupStage: (stage) => stages.push(stage) })
+  expect(stages).toEqual(["opening"])
+  await runtime.filesystem.ready()
+  expect(stages).toEqual(["opening", "ready"])
+})
+test("a start that fails says why, to each call and as its last stage", async () => {
+  const stages: unknown[][] = []
+  const { runtime, life, reject } = startLater({ onStartupStage: (...all) => stages.push(all) })
+  life.tellStage("lock-waiting")
+  const reason = new Error("no room")
+  reject(reason)
+  expect(await reasonOf(runtime.filesystem.ready())).toBe(reason)
+  expect(await reasonOf(runtime.filesystem.readFile("/x"))).toBe(reason)
+  life.tellStage("ready")
+  expect(stages).toEqual([
+    ["opening", undefined],
+    ["lock-waiting", undefined],
+    ["failed", reason],
+  ])
+  // The page knows about it, so the end has nothing to tell.
+  await runtime.dispose()
+  expect(runtimeAvailability().state).toBe("free")
+})
+/** One that has no process left for the page. */
+function crowdedMachine(stop: Machine["stop"]): Machine {
+  const machine = machineOf(stop)
+  while (machine.kernel.createHost(PAGE_OWNER) >= 0);
+  return machine
+}
+test("a start that fails half way ends what it had started, once", async () => {
+  let stops = 0
+  const { runtime, resolve } = startLater()
+  resolve(crowdedMachine(async () => ++stops > 0))
+  expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
+  await runtime.dispose()
+  expect(stops).toBe(1)
+})
+test.each([1, 2])(
+  "it says why, although its end failed too, and that is tried once more: %p times wrong",
+  async (failures) => {
+    const stuck = new Error("a Worker did not stop")
+    let stops = 0
+    const { runtime, resolve } = startLater()
+    resolve(
+      crowdedMachine(async () => {
+        if (++stops <= failures) throw stuck
+        return true
+      }),
+    )
+    expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
+    expect(await reasonOf(runtime.dispose())).toBe(failures === 1 ? undefined : stuck)
+    expect(stops).toBe(2)
+    expect(runtimeAvailability().state).toBe("free")
+  },
+)
+test("an observer that throws stops no start", async () => {
+  const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
+  const { runtime } = make({
+    onStartupStage: () => {
+      throw new Error("mine")
+    },
+  })
+  await runtime.filesystem.ready()
+  await Bun.sleep(0)
+  expect(report.mock.calls.map(String)).toEqual(["Error: mine", "Error: mine"])
+  report.mockRestore()
+})
+test("whoever stops waiting for the files gets their own reason, and the start goes on", async () => {
+  const { runtime, resolve } = startLater()
+  const stop = new AbortController()
+  const waiting = reasonOf(runtime.filesystem.ready(stop.signal))
+  const reason = new Error("closed the window")
+  stop.abort(reason)
+  expect(await waiting).toBe(reason)
+  expect(await reasonOf(runtime.filesystem.ready(stop.signal))).toBe(reason)
+  expect(getEventListeners(stop.signal, "abort")).toHaveLength(0)
+  resolve(machineOf())
+  const patient = new AbortController()
+  await runtime.filesystem.ready(patient.signal)
+  expect(getEventListeners(patient.signal, "abort")).toHaveLength(0)
+})
+test("the page's signal ends a start with its own reason, and nothing after it", async () => {
+  const stop = new AbortController()
+  const { runtime } = startLater({ workspaceOwnership: { signal: stop.signal } })
+  const reason = new Error("not now")
+  stop.abort(reason)
+  expect(await reasonOf(runtime.filesystem.ready())).toBe(reason)
+  await runtime.dispose()
+  const second = new AbortController()
+  const { runtime: next } = make({ workspaceOwnership: { signal: second.signal } })
+  await next.filesystem.ready()
+  expect(getEventListeners(second.signal, "abort")).toHaveLength(0)
+  second.abort(reason)
+  await next.filesystem.writeFile("/tmp/x", "still here")
+})
+test("a start with a signal that is over already begins nothing that lasts", async () => {
+  const reason = new Error("too late")
+  const { runtime, life } = startLater({
+    workspaceOwnership: { signal: AbortSignal.abort(reason) },
+  })
+  expect(life).toBeUndefined()
+  expect(await reasonOf(runtime.filesystem.ready())).toBe(reason)
+})
+test("the end of a runtime ends its start, and tells no more stages", async () => {
+  const stages: unknown[] = []
+  const { runtime } = startLater({ onStartupStage: (stage) => stages.push(stage) })
+  const waiting = reasonOf(runtime.filesystem.ready())
+  await runtime.dispose()
+  expect(String(await waiting)).toBe("Error: Runtime is disposed")
+  expect(stages).toEqual(["opening"])
+  expect(String(await reasonOf(runtime.filesystem.ready()))).toBe("Error: Runtime is disposed")
+})
+test("a loss of the volume is told once, and before the start that it ends is rejected", async () => {
+  const { runtime, life, reject } = startLater()
+  const order: unknown[] = []
+  runtime.filesystem.onOwnershipLost = ({ reason }) => order.push(reason)
+  const waiting = runtime.filesystem.ready().catch(() => order.push("rejected"))
+  expect(runtime.filesystem.ownershipLost).toBe(false)
+  life.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "cleared" })
+  life.ownership.lose({ reason: OwnerLossReason.Fault, message: "and then this" })
+  reject(new Error("cleared"))
+  await waiting
+  expect(order).toEqual(["storage-lost", "rejected"])
+  expect(runtime.filesystem.ownershipLost).toBe(true)
+})
+test("a runtime tells its time zone and its machine id at once", () => {
+  const machineId = "0123456789abcdef0123456789abcdef"
+  const { runtime } = startLater({ timezone: "Asia/Tokyo", filesystem: { machineId } })
+  expect(runtime.filesystem).toMatchObject({ timezone: "Asia/Tokyo", machineId })
+})
+
+test("the memory that the page may have is what it says", () => {
+  const sharedMemory = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(1000),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
+  const { life } = startLater({ sharedMemory })
+  expect(() => life.memory.add(1001)).toThrow(SharedMemoryAdmissionError)
+})
+test("wrong words about it throw, and nothing has begun", () => {
+  const stages: string[] = []
+  let listening = 0
+  const view: PageView = {
+    isHidden: () => false,
+    isStoppedWhenHidden: () => false,
+    listen: () => {
+      listening++
+      return () => void listening--
+    },
+  }
+  const { signal } = new AbortController()
+  const wrong: Record<string, unknown> = {
+    filesystem: { storage: "opfs" },
+    workspaceOwnership: { signal },
+    onStartupStage: (stage: string) => stages.push(stage),
+    sharedMemory: {},
+  }
+  expect(() => createRuntime(wrong, () => Promise.resolve(machineOf()), view)).toThrow(/memory/i)
+  expect(listening).toBe(0)
+  expect(getEventListeners(signal, "abort")).toHaveLength(0)
+  expect(stages).toEqual([])
+  expect(runtimeAvailability().state).toBe("free")
+})
+test("a server that never sends what starts the Workers ends the start, and names who has asked for it", async () => {
+  const runtime = createRuntime(
+    {},
+    startWith(() => new Promise(() => {}), { limitMs: 40 }),
+  )
+  ends.push(() => runtime.dispose())
+  expect(await reasonOf(runtime.filesystem.ready())).toMatchObject({
+    name: "RuntimeFileError",
+    url: new URL("../../../../../kernel/page/api/start.ts", import.meta.url).href,
+    reason: "unreachable",
+    cause: { message: "nothing came from the server for 0.04 s" },
+  })
+})
+test("a runtime ends while its page still loads what starts the Workers, and that starts nothing then", async () => {
+  const loading = Promise.withResolvers<Awaited<ReturnType<Parameters<typeof startWith>[0]>>>()
+  const runtime = createRuntime(
+    {},
+    startWith(() => loading.promise),
+  )
+  const waiting = reasonOf(runtime.filesystem.ready())
+  await runtime.dispose()
+  expect(String(await waiting)).toBe("Error: Runtime is disposed")
+  let starts = 0
+  loading.resolve({
+    startMachine: async () => {
+      starts++
+      return machineOf()
+    },
+  })
+  await Bun.sleep(1)
+  expect(starts).toBe(0)
+})
+/** A runtime whose Workers have started, and whose page still loads the rest of its code. */
+function beginWith(load: Surroundings["load"], startLimit?: Surroundings["startLimit"]) {
+  const seen = { stops: 0 }
+  const machine = machineOf(async () => (seen.stops++, true))
+  const { page, api } = live({}, readLife({}), {
+    start: () => Promise.resolve(machine),
+    view: undefined,
+    onError: () => {},
+    leavePage: () => {},
+    load,
+    startLimit,
+  })
+  return { api, seen, reason: reasonOf(page.started) }
+}
+test("nor does its end wait for the rest of that code, and the Workers end", async () => {
+  const { api, seen, reason } = beginWith(() => new Promise(() => {}))
+  await Bun.sleep(1)
+  await api.dispose()
+  expect(String(await reason)).toBe("Error: Runtime is disposed")
+  expect(seen.stops).toBe(1)
+})
+test("a server that never sends that code ends the start and the Workers, and names who has asked for it", async () => {
+  const { seen, reason } = beginWith(() => new Promise(() => {}), { limitMs: 40 })
+  expect(await reason).toMatchObject({
+    name: "RuntimeFileError",
+    url: new URL("../../../../../kernel/page/api/life/run.ts", import.meta.url).href,
+    reason: "unreachable",
+  })
+  expect(seen.stops).toBe(1)
+})
+test("a start says when that code can't be loaded, and the Workers end", async () => {
+  const { seen, reason } = beginWith(() => Promise.reject(new Error("no such file")))
+  expect(String(await reason)).toBe("Error: no such file")
+  expect(seen.stops).toBe(1)
+})

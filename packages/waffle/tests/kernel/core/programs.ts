@@ -16,6 +16,10 @@ const GUEST_PAGES = 2
 const [IOVS, OUT, QUESTIONS, ANSWERS, BUFFER] = [0, 256, 1024, 2048, 4096] as const
 /** Where the signals are that a call asks for, and a time that is over at once. */
 const [SIGNALS, NO_TIME] = [320, 328] as const
+/** The soft limit and the hard one: what they become, and what they were. */
+const [LIMIT, LIMIT_BEFORE] = [352, 368] as const
+/** No limit, as C writes it. */
+export const INFINITE = 0xffff_ffff_ffff_ffffn
 /** Where the texts of a call are. */
 const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
@@ -47,6 +51,7 @@ const WANTED = [
   [PROC, "setsid"],
   [PROC, "signal"],
   [PROC, "sigtimedwait"],
+  [PROC, "prlimit"],
   [PROC, "thread_kill"],
   [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
@@ -68,20 +73,23 @@ const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> 
   parkPlacement(calls as Calls<Task>, () => {
     throw new StillWaits(seat())
   })
+const newProgramMemory = (): WebAssembly.Memory =>
+  new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
+/** Worlds that can stop at each step make one call and end, so they share this. To make a memory takes longer than the call. */
+const forOneCall = newProgramMemory()
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
+  const memory = world.kernel.chaos ? forOneCall : newProgramMemory()
   const place: Place = makePlace(
-    {
-      wanted: WANTED.map(([module, name]) => ({ module, name })),
-      outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
-    },
+    { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,
     placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
+    memory,
   )
-  place.guest.bind(place.memory!)
+  place.guest.bind(memory)
   places.set(world, place)
   return place
 }
@@ -189,6 +197,24 @@ export function takeSignal(h: Hand, ...signals: readonly number[]): number {
   view.setBigInt64(NO_TIME, 0n, true)
   view.setBigInt64(NO_TIME + 8, 0n, true)
   return made(h, PROC, "sigtimedwait", SIGNALS, OUT, 0, NO_TIME)
+}
+/** The soft limit and the hard one of a process, or a negative errno. 0 stands for the caller. */
+export function limitsOf(h: Hand, resource: number, pid = 0): readonly bigint[] | number {
+  const { view } = placeOf(h.world).guest
+  const result = made(h, PROC, "prlimit", pid, resource, 0, LIMIT_BEFORE)
+  if (result < 0) return result
+  return [LIMIT_BEFORE, LIMIT_BEFORE + 8].map((at) => view.getBigUint64(at, true))
+}
+export function setLimits(
+  h: Hand,
+  resource: number,
+  [soft, hard]: readonly [bigint, bigint],
+  pid = 0,
+): number {
+  const { view } = placeOf(h.world).guest
+  view.setBigUint64(LIMIT, soft, true)
+  view.setBigUint64(LIMIT + 8, hard, true)
+  return made(h, PROC, "prlimit", pid, resource, LIMIT, 0)
 }
 export const threadKill = (h: Hand, thread: number, number: number): number =>
   made(h, PROC, "thread_kill", thread, number)

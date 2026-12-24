@@ -40,6 +40,8 @@ export const Step = {
   AGAIN: 8,
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
+  /** It takes a signal whose handler begins next, and then it never waits. */
+  HANDLES: 32,
 } as const
 /** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
 export const NEEDS_MORE = 1 << 30

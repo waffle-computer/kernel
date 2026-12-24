@@ -25,6 +25,7 @@ const WANTED = [
   [FS, "path_filestat_ext"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
+  [PROC, "claim_signal"],
   [PROC, "sigsuspend"],
   [PROC, "signal_pending"],
   [PROC, "sigtimedwait"],
@@ -203,6 +204,13 @@ export class Program {
     this.bytes.fill(0xff, INFO, INFO + INFO_BYTES)
     const [info, until] = [asksWho ? INFO : 0, time === undefined ? 0 : TIME]
     return this.call(PROC, "sigtimedwait", MASK, TAKEN, info, until)
+  }
+  /** The next signal whose handler is due, or 0. */
+  claimSignal(info = INFO): number | undefined {
+    this.bytes.fill(0xff, INFO, INFO + INFO_BYTES)
+    const signal = this.call(PROC, "claim_signal", info)
+    this.view.setInt32(TAKEN, signal ?? -1, true)
+    return signal
   }
   /** What it has told: the signal, its code, who sent it, and the status of that child. */
   get taken(): readonly number[] {

@@ -1,0 +1,75 @@
+import { join } from "node:path"
+import {
+  buildProgram,
+  type fc,
+  type Mutant,
+  type Suite,
+  type SuiteMutant,
+  type World,
+} from "../../engine.ts"
+import { LOCK_CHECKS } from "../suite.ts"
+import type { Finding, Referee, Search } from "./referee.ts"
+
+const STREAM = "search"
+
+export interface SearchMutant extends SuiteMutant {
+  /** Something else in the store that would make up for the first change. */
+  readonly also?: Mutant
+}
+export interface SearchOptions<Input> {
+  readonly name: string
+  /** The file in this directory that exports `play`. */
+  readonly program: string
+  readonly input: fc.Arbitrary<Input>
+  readonly checks: readonly string[]
+  readonly witnesses?: readonly string[]
+  readonly mutants?: readonly SearchMutant[]
+}
+
+const refereeOf = (world: World, checked: Set<string>): Referee => ({
+  checked: (check) => void checked.add(check),
+  pick: (count) => world.pick(STREAM, count),
+  note: (what) => world.note(what),
+  sometimes: (witness) => world.sometimes(witness),
+})
+function judge(world: World, checked: ReadonlySet<string>, found: Finding | undefined): void {
+  for (const check of checked) world.always(check, true, "")
+  if (found) world.always(found.check, false, found.cause, found.detail)
+}
+
+/**
+ * A search is one program that has the store and a file in memory. It plays an input from start to end and says what was
+ * wrong first. So a seed repeats it, and a failing input is made smaller, as with any other suite.
+ */
+export function searchSuite<Input>({
+  name,
+  program,
+  input,
+  checks,
+  witnesses = [],
+  mutants = [],
+}: SearchOptions<Input>): Suite<Input> {
+  return {
+    name,
+    input,
+    always: checks,
+    sometimes: witnesses,
+    delays: [0],
+    mutants,
+    async prepare(mutant) {
+      const entry = join(import.meta.dir, program)
+      const also = mutants.find(({ name }) => name === mutant?.name)?.also
+      const built = await buildProgram<Search<Input>>(entry, LOCK_CHECKS, mutant, also)
+      return {
+        fingerprint: built.fingerprint,
+        async run(world, input) {
+          const worker = world.spawn("search", built)
+          const checked = new Set<string>()
+          await world.call(worker, "play", ({ play }) =>
+            judge(world, checked, play(input, refereeOf(world, checked))),
+          )
+        },
+      }
+    },
+  }
+}

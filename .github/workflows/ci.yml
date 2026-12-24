@@ -173,6 +173,10 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
+              - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "lab/files/src/shared/**"
+              - "lab/isolation/**"
+              - "packages/waffle/tests/{kernel,sim,store}/**"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -501,6 +505,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
@@ -864,7 +869,7 @@ jobs:
           bun packages/waffle/tooling/test-stall/reporter.ts \
             ./tests --parallel=4 --timings=.build/unit-test-timings.json --update-timings
           bun run test:ci
-      - name: Test the simulator
+      - name: Simulate crashes from fixed seeds
         if: needs.artifacts.outputs.simulator == 'true'
         run: bun run test:sim
       - name: Type-check and test kernel tools and release scripts
@@ -1019,8 +1024,15 @@ jobs:
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
   browser-parallel:
-    name: Browser (Chromium and Firefox)
+    name: Browser (${{ matrix.name }})
     needs: artifacts
+    # One browser per runner: together they reached the time limit of the kernel's tests on a slow one.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { engine: chromium, name: Chromium }
+          - { engine: firefox, name: Firefox }
     # Playwright 1.65.2 browsers are proven on Ubuntu 24.04; move the pin deliberately with a green run.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -1072,25 +1084,25 @@ jobs:
       - name: Install Playwright browsers and system dependencies
         uses: ./.github/actions/playwright-browsers
         with:
-          browsers: chromium firefox
+          browsers: ${{ matrix.engine }}
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
       # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
-      - name: Test the kernel in Chromium and Firefox
+      - name: Test the kernel in one browser
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-        run: bun tests/kernel/run.ts change chromium,firefox new --side-by-side 2
-      - name: Run Chromium and Firefox browser matrix
+        run: bun tests/kernel/run.ts change ${{ matrix.engine }} new --side-by-side 2
+      - name: Run the browser matrix in one browser
         id: browser-tests
         if: needs.artifacts.outputs.browser == 'true'
         shell: bash
-        run: bun run test:browser 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"
+        run: bun run test:browser --engine ${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"
         env:
           WAFFLE_BROWSER_GROUP: parallel
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
       - name: Download the packed runtime archive
-        if: needs.artifacts.outputs.browser == 'true'
+        if: needs.artifacts.outputs.browser == 'true' && matrix.engine == 'chromium'
         uses: actions/download-artifact@v4
         with:
           name: waffle-runtime-tarball-${{ github.run_id }}
@@ -1098,7 +1110,7 @@ jobs:
       # The matrix above runs the repository's source. Packing rewrites it, so the audio suite
       # runs again on the package apps install.
       - name: Check the installed package in Chromium
-        if: needs.artifacts.outputs.browser == 'true'
+        if: needs.artifacts.outputs.browser == 'true' && matrix.engine == 'chromium'
         env:
           TMPDIR: ${{ runner.temp }}
           RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
@@ -1110,7 +1122,7 @@ jobs:
         if: failure() && needs.artifacts.outputs.browser == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: browser-protocol-parallel-${{ github.run_id }}-${{ github.run_attempt }}
+          name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-parallel-protocol.log
           retention-days: 7
       # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.

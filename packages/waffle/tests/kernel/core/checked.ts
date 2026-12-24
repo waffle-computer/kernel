@@ -52,6 +52,8 @@ export const CALLS = [
   "signal_pending",
   "thread-spawn",
   "sigtimedwait",
+  "claim_signal",
+  "prlimit",
   "poll_oneoff",
   "tty_ioctl",
   "tty_openpt",

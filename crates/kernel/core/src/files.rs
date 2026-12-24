@@ -13,8 +13,8 @@ use abi::layout::{
     store,
 };
 use ground::Cut;
-use ground::change;
-use ground::edit::{Edit, edit};
+use ground::change::commit_hot;
+use ground::edit::{Edit, edit_hot};
 use ground::free::{Free, Fresh};
 use ground::host;
 use ground::ids::{Fd, FileId, HandleId, InodeId, WorkerId};
@@ -114,7 +114,7 @@ pub fn open(
     } else {
         0.0
     };
-    let opened = edit(outside, me.worker, |edit| {
+    let opened = edit_hot(outside, me.worker, |edit| {
         // Another thread changes the directory where the path starts only with the lock.
         let question = given.by(me)?;
         let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
@@ -213,11 +213,11 @@ impl Opening {
         };
         let mut notes = edit.notes();
         let taking = handle.note(&mut notes);
-        let opened = notes.note(behind.inode());
-        let opens = notes.note(row.opens());
-        let file_kind = notes.note(to.row().kind());
-        let descriptor = notes.note(me.place(fd));
-        let high = notes.note(me.process.fd_high());
+        let opened = notes.note_hot(behind.inode());
+        let opens = notes.note_hot(row.opens());
+        let file_kind = notes.note_hot(to.row().kind());
+        let descriptor = notes.note_hot(me.place(fd));
+        let high = notes.note_hot(me.process.fd_high());
         let marked = notes.mark();
         taking.take(marked);
         let new = handle.fresh();
@@ -429,10 +429,10 @@ pub fn free_file(quiet: Quiet, me: Caller) -> Option<Fresh<FileId>> {
 /// How many descriptors the process may have.
 #[inline(always)]
 pub fn fd_limit(me: Caller) -> u32 {
-    match me.process.file_limit().get() {
-        0 => Fd::MOST,
-        limit => limit.min(Fd::MOST),
-    }
+    me.process
+        .file_limit()
+        .get()
+        .map_or(Fd::MOST, |limit| limit.min(Fd::MOST))
 }
 /// The first free descriptor from `from` on.
 #[inline(always)]
@@ -452,7 +452,7 @@ pub fn dup(
     exact: bool,
     closes_with_exec: bool,
 ) -> Result<Fd, Refusal> {
-    let copied = change::commit(
+    let copied = commit_hot(
         outside,
         me.worker,
         |quiet| {
@@ -463,9 +463,9 @@ pub fn dup(
             Ok((file, place, dropped.transpose()?))
         },
         |change, (file, place, dropped)| {
-            let refs = change.note(file.row().refs());
-            let descriptor = change.note(me.place(place));
-            let high = change.note(me.process.fd_high());
+            let refs = change.note_hot(file.row().refs());
+            let descriptor = change.note_hot(me.place(place));
+            let high = change.note_hot(me.process.fd_high());
             let marked = match dropped {
                 Some(dropped) => dropped.go(change.notes()),
                 None => change.mark(),
@@ -494,8 +494,13 @@ fn place_for_copy(
 ) -> Result<Fd, Errno> {
     let place = Fd::from_program(target).filter(|target| target.index() < fd_limit(me));
     if !exact {
-        let from = place.ok_or(Errno::EINVAL)?;
-        return free_descriptor(quiet, me, from.index()).ok_or(Errno::EMFILE);
+        // `dup` begins at 0 too. With a limit of 0 it has too many, and has asked for nothing wrong.
+        let from = if target == 0 {
+            0
+        } else {
+            place.ok_or(Errno::EINVAL)?.index()
+        };
+        return free_descriptor(quiet, me, from).ok_or(Errno::EMFILE);
     }
     let place = place.ok_or(Errno::EBADF)?;
     if target == fd {
@@ -524,12 +529,12 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> 
     const NOTHING: i32 = -1;
     let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
     let place = me.place(fd);
-    let closed = change::commit(
+    let closed = commit_hot(
         outside,
         me.worker,
         |quiet| Dropped::with_a_descriptor(quiet, place.get().ok_or(Errno::EBADF)?.file()),
         |change, dropped| {
-            let place = change.note(place);
+            let place = change.note_hot(place);
             dropped.go(change.notes()).put(place, None);
         },
     );
@@ -610,17 +615,17 @@ impl Dropped {
     #[inline(always)]
     pub fn go<'notes>(self, notes: &'notes mut Notes) -> Marked<'notes> {
         let row = self.file.row();
-        let refs = notes.note(row.refs());
+        let refs = notes.note_hot(row.refs());
         let Some((handle, inode)) = self.last else {
             let marked = notes.mark();
             marked.put(refs, refs.get() - 1);
             return marked;
         };
-        let kind = notes.note(row.kind());
-        let opened = notes.note(handle.row().inode());
-        let next = notes.note(handle.row().next());
-        let free = notes.note(head().handle_free());
-        let opens = notes.note(inode.row().opens());
+        let kind = notes.note_hot(row.kind());
+        let opened = notes.note_hot(handle.row().inode());
+        let next = notes.note_hot(handle.row().next());
+        let free = notes.note_hot(head().handle_free());
+        let opens = notes.note_hot(inode.row().opens());
         let marked = notes.mark();
         // It may have had none since the Worker that closed it was lost.
         marked.put(refs, 0);

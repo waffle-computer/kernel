@@ -2,7 +2,7 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Resource, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -39,6 +39,7 @@ import {
   P,
   PROC_BASE,
   ProcState,
+  QUEUE_BASE,
   Signal,
   Task,
   THREAD_OVER,
@@ -51,6 +52,7 @@ import {
   copyOf,
   differences,
   GONE,
+  keepProgram,
   LONG,
   newWorker,
   OTHER,
@@ -78,6 +80,7 @@ import {
   renumber,
   rmdir,
   setFlags,
+  setLimits,
   setpgid,
   setsid,
   signal,
@@ -102,6 +105,8 @@ class Stopped extends Error {}
 
 const TIMER_BYTES = 8
 const LONG_MS = 1e9
+/** How large a core dump may be: a limit that is only remembered. */
+const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
 
@@ -226,6 +231,13 @@ const single: Readonly<Record<string, Stop>> = {
       )
       h.world.kernel.end(one.slot, 0)
       wait(h)
+    },
+    call: (h) => h.world.kernel.fork(h.task.slot),
+  },
+  "fork with limits": {
+    prepare: (h) => {
+      setLimits(h, CORE, [1n, 2n])
+      setLimits(h, Resource.DESCRIPTORS, [3n, 4n])
     },
     call: (h) => h.world.kernel.fork(h.task.slot),
   },
@@ -765,9 +777,9 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "close the program that was read": {
     prepare: (h) => {
-      const { calls, kernel } = h.world
+      const { kernel } = h.world
       const { slot } = h.task
-      if (calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0) throw new Error("no program")
+      if (keepProgram(h.world, slot) !== 0) throw new Error("no program")
       kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
       kernel.setProc(slot, P.Uses, 0)
     },
@@ -821,6 +833,12 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
   },
   "another umask": { call: (h) => umask(h, 0o077) },
+  // Of these two the TypeScript core changes nothing in the tables, or not in one step.
+  "set a limit": { call: (h) => setLimits(h, CORE, [1n, 2n]), quiet: true },
+  "set the limit of descriptors": {
+    call: (h) => setLimits(h, Resource.DESCRIPTORS, [1n, 2n]),
+    quiet: true,
+  },
   "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
   "wait for a word until it is late": { call: (h) => waitAt(h, WORD, 0n), several: true },
   // The wait ends for a signal that the C library has put off.
@@ -1218,6 +1236,15 @@ const ends: Readonly<Record<string, End>> = {
     status: THREAD_OVER,
   },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
+  "leave with a signal whose handler has not begun": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      kernel.kill(h.task.pid, Signal.INT)
+      kernel.claimSignal(h.task.slot)
+      goesOn(h, h.task)
+    },
+  },
   ...TERMINAL_ENDS,
 }
 
@@ -1225,8 +1252,8 @@ const ends: Readonly<Record<string, End>> = {
 export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
 /**
- * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away.
- * Of a wait that has moved away, nobody asks the row.
+ * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away,
+ * nor when a process was last handed over. Of a wait that has moved away, nobody asks the row.
  */
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
@@ -1239,6 +1266,7 @@ function comparable(live: Tables): Tables {
       words[WORKER_BASE + worker * W.WORDS + field] = 0
   for (let number = 0; number < MAX_WORKERS; number++)
     copy.store[Head.RETIRED + number]! &= IS_RETIRED
+  words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
     G.Demand,
@@ -1357,7 +1385,9 @@ const FREES_LATER = [
   "rmdir where somebody works",
   "move a file to the number of another",
 ]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER))
+/** It sets the soft limit and then the hard one, without the lock. */
+const SETS_BOTH = ["set the limit of descriptors"]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH))
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
