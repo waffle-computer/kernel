@@ -1,5 +1,5 @@
 /** `runtime.filesystem.watch` as main has it: numbered events, everything below, and all of it heard before `sync` is over. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
@@ -12,6 +12,8 @@ import { fill, optionsFor } from "./reader.ts"
 afterEach(endAll)
 
 const BURST = 500
+/** The page looks at least four times a second. */
+const MOMENT_MS = 600
 
 type Batch = Parameters<NonNullable<FilesystemWatchOptions["onBatch"]>>[0]
 interface Heard {
@@ -166,4 +168,33 @@ test("many changes at once come in few batches, whole and in their order", async
   await filesystem.sync()
   expect(heard.names()).toEqual(wanted)
   expect(heard.batches.length).toBeLessThan(BURST / 20)
+})
+
+/** How many timers the page begins in a moment in which nothing happens. */
+async function timersOfRest(): Promise<number> {
+  // One that was begun before may still come to its end.
+  await Bun.sleep(MOMENT_MS)
+  const timers = spyOn(globalThis, "setTimeout")
+  await Bun.sleep(MOMENT_MS)
+  const { length } = timers.mock.calls
+  timers.mockRestore()
+  return length
+}
+test("a page looks for changes only as long as somebody watches", async () => {
+  const { filesystem } = await start()
+  await filesystem.mkdirp("/work/short")
+  const before = await timersOfRest()
+  const [first, last] = [await listen(filesystem, "/work"), await listen(filesystem, "/work")]
+  first.handle.close()
+  expect(await timersOfRest()).toBeGreaterThan(before)
+  last.handle.close()
+  expect(await timersOfRest()).toBe(before)
+
+  const short = await listen(filesystem, "/work/short")
+  await filesystem.writeFile("/work/short/more", "text")
+  await filesystem.sync()
+  expect(short.names()).toContain("rename more")
+  await filesystem.remove("/work/short")
+  await short.handle.closed
+  expect(await timersOfRest()).toBe(before)
 })

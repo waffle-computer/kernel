@@ -85,10 +85,17 @@ export class PageWatches {
   private async leave(number: number, watcher: Watcher): Promise<void> {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
-    this.watchers.delete(number)
+    this.forget(number)
     await this.files.patient(() =>
       this.kernel.update(() => this.watches.remove(this.inotify!, number)),
     )
+  }
+  /** With nobody left the page no longer looks. The next watch begins that again. */
+  private forget(number: number): void {
+    this.watchers.delete(number)
+    if (this.watchers.size > 0) return
+    this.lookout?.stop()
+    this.lookout = undefined
   }
 
   /** Settled when all that has happened before was handed over. */
@@ -146,7 +153,7 @@ export class PageWatches {
     if (!all) return
     if (mask & Bit.IGNORED) {
       this.deliver()
-      this.watchers.delete(number)
+      this.forget(number)
       for (const { onBatch } of all) tell(onBatch, { kind: WatchBatchKind.closed, events: [] })
       return
     }

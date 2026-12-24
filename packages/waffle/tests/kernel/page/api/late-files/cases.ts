@@ -9,15 +9,15 @@ import { count } from "../files/leftovers.ts"
 
 const LOOK_MS = 5
 /** A program that does nothing and ends well. No program of the system has these bytes. */
-const TOOL = Uint8Array.of(
-  ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
-  // One type without arguments, one function of it, and one page of memory.
-  ...[0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01],
-  // The exports `memory` and `_start`.
-  ...[0x07, 0x13, 0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00],
-  ...[0x06, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00],
-  // The function is empty.
-  ...[0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b],
+const TOOL = Uint8Array.fromHex(
+  "0061736d01000000" +
+    // One type without arguments, one function of it, and one page of memory.
+    "01040160000003020100" +
+    "0503010001" +
+    // The exports `memory` and `_start`.
+    "071302066d656d6f72790200065f73746172740000" +
+    // The function is empty.
+    "0a040102000b",
 )
 const LARGE = 3_000_001
 const TEXT = "brought later\n"
