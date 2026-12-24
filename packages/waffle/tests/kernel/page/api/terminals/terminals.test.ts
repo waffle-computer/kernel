@@ -315,10 +315,11 @@ test.each([
     await screen.until("x\b \b")
     const { terminals } = addedTo(worker)
     const flags = T.Termios + TermiosWord.LFLAG
-    terminals.put(0, flags, (terminals.get(0, flags) & ~Lflag.ICANON) | mode)
+    const others = terminals.get(0, flags) & ~Lflag.ICANON
+    worker.update(() => terminals.put(0, flags, others | mode))
     type(terminal, "typed\n")
     await screen.until("typed\r\n")
-    terminals.put(0, TerminalRow.InputOver, 1)
+    worker.update(() => terminals.put(0, TerminalRow.InputOver, 1))
     const { exit } = await runtime.run("/bin/reads", [], { terminal })
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
   })
