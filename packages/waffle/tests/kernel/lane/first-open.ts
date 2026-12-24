@@ -1,5 +1,4 @@
 /** A program behind a lane opens what is not in memory: a name that is only on disk, and files that the page brings late. */
-import { CASES } from "../../../../../lab/late/cases.ts"
 import { OPENED } from "../../programs/lane/cases.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { Site } from "../runner/sites.ts"
@@ -13,11 +12,12 @@ const LIMIT_MS = 20_000
 interface Checked {
   readonly bad: readonly (readonly [name: string, wrong: readonly string[]])[]
 }
-/** `path` leads to `programs`, all of which run behind a lane. */
+/** `path` leads to `programs`, all of which run behind a lane. `lateCases` are names of cases that the page has. */
 export async function openFirst(
   run: TestRun,
   programs: readonly string[],
   path: string,
+  lateCases: readonly string[],
 ): Promise<void> {
   let page!: KernelPage
   const first = `${path}/first`
@@ -36,7 +36,7 @@ export async function openFirst(
   }
   const chosen = run.choose(
     [{ name: "first: a FIFO whose name is only on disk", work: fifo }].concat(
-      CASES.map(([name]) => ({ name: `first: late: ${name}`, work: late(name) })),
+      lateCases.map((name) => ({ name: `first: late: ${name}`, work: late(name) })),
     ),
   )
   if (chosen.length === 0) return

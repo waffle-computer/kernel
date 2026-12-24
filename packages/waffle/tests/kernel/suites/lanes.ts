@@ -86,6 +86,10 @@ async function programsPart(): Promise<Part> {
   }
 }
 
+async function lateCases(): Promise<string[]> {
+  const { CASES } = await import("../../../../../lab/late/cases.ts")
+  return CASES.map(([name]) => name)
+}
 const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",
   engines: PAGES,
@@ -106,7 +110,7 @@ const suite: Suite = {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
-    if (part === FIRST) return openFirst(run, lanes, programsOf(AREA))
+    if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
     if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)
     const chosen = withNewLibrary(run, groups, needNewLibrary)
     await runInPage(run, named(part, chosen), async () => {
