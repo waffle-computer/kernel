@@ -67,7 +67,16 @@ fn read_within(
     if socket.shut().get().has(Shut::READ) {
         return Ok(0);
     }
-    let row = pipe.ok_or(Errno::ENOTCONN)?.row();
+    let Some(pipe) = pipe else {
+        let is_unix = socket.domain().is(Domain::Unix);
+        return Err(if is_unix {
+            Errno::EINVAL
+        } else {
+            Errno::ENOTCONN
+        }
+        .into());
+    };
+    let row = pipe.row();
     if row.writers().is(0) {
         return Ok(0);
     }

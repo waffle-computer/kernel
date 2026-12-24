@@ -240,7 +240,9 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
     } else {
         !row.peer_port().is(0)
     };
-    if !has_peer {
+    // A new local one may say already that it won't send or receive.
+    let may_be_early = row.domain().is(Domain::Unix) && row.state().is(SocketState::New);
+    if !has_peer && !may_be_early {
         return Err(Errno::ENOTCONN);
     }
     me.set(row.shut(), row.shut().get().and(how));

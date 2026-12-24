@@ -164,6 +164,22 @@ const cases: Cases = {
     f.equal("the one after that", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
     f.isWhole(h)
   },
+  "a call for another kind of socket says why it can't be"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [listener, local, lone] = [
+      talker.listener(HERE),
+      talker.listener(unix("\0local")),
+      talker.socket(Domain.UNIX),
+    ]
+    f.equal("connect of a listener", talker.connect(listener, HERE), NetErrno.ISCONN)
+    f.equal("receive of a listener", talker.receive(listener), NetErrno.NOTCONN)
+    f.equal("receive of a local listener", talker.receive(local), Errno.INVAL)
+    f.equal("listen without a name", talker.net("listen", lone, 1), Errno.INVAL)
+    f.equal("shutdown before a connection", talker.net("shutdown", lone, 1), 0)
+    f.isWhole(h)
+    isInRust(f, h, "listen", "shutdown", "connect")
+  },
 }
 
 /** On the core in TypeScript a case is right when it finds something. */

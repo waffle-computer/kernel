@@ -32,7 +32,7 @@ fn start_listening(me: Locked, row: &Socket, backlog: i32) -> Result<(), Errno> 
     }
     let is_unix = row.domain().is(Domain::Unix);
     if is_unix && row.name_length().is(0) {
-        return Err(Errno::EDESTADDRREQ);
+        return Err(Errno::EINVAL);
     }
     if !is_unix && row.port().is(0) {
         me.set(row.port(), free_port(me, SocketType::Stream));
@@ -103,6 +103,9 @@ impl Try {
             Some(SocketState::Connecting) => return Err(self.wait_for_answer(me, row)),
             Some(SocketState::Connected) => return Ok(hear_of_connection(me, row)?),
             Some(SocketState::Refused) => return Err(self.hear_of_refusal(me, row)),
+            Some(SocketState::Listening) if !address.is_unix() => {
+                return Err(Errno::EISCONN.into());
+            }
             _ => return Err(Errno::EINVAL.into()),
         }
         let listener = if address.is_local() {

@@ -498,7 +498,7 @@ const alone: readonly Case[] = [
       "the listener itself: receive ENOTCONN, send EPIPE, connect EISCONN",
       "a local one: receive EINVAL, send ENOTCONN, listen without a name: EINVAL, shutdown: 0, a wrong way: EINVAL",
     ),
-    fails: { new: "four of the reasons are others" },
+    fails: { typescript: "four of the reasons are others" },
   },
   {
     name: "a copied listener goes on until the last copy closes",
