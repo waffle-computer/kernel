@@ -59,6 +59,18 @@ function longFile(): { h: Hand; reader: Program; child: Program; fd: number } {
   child.by = childOf(h, h.task, WORKER)
   return { h, reader, child, fd }
 }
+/** The three times of a file that a change of its bytes sets. */
+function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; contents: bigint } {
+  const { words, at } = h.world
+  const row = at.base + at.inode + h.look(path).ino * InodeField.WORDS
+  const long = new BigInt64Array(words.buffer)
+  const time = (field: InodeField): bigint => long[(row + field) / 2]!
+  return {
+    modified: time(InodeField.MTIME),
+    changed: time(InodeField.CTIME),
+    contents: time(InodeField.CONTENTS),
+  }
+}
 /** What the last read has brought. */
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
   new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
@@ -66,32 +78,56 @@ const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
 const cases: Cases = {
   "an open that empties a file tells the time, also of one that was empty"(f) {
     const h = new Hand(true)
-    const { words, at } = h.world
-    const times = (path: string): readonly bigint[] => {
-      const row = at.base + at.inode + h.look(path).ino * InodeField.WORDS
-      const long = new BigInt64Array(words.buffer)
-      return [InodeField.MTIME, InodeField.CTIME].map((field) => long[(row + field) / 2]!)
-    }
     for (const [path, size] of [
       ["/open/empty", 0],
       ["/open/a", 4096],
     ] as const) {
       h.world.five.close(h.open(path, { flags: Open.CREAT, write: true }))
       f.equal(`${path}: its size`, h.look(path).size, size)
-      const before = times(path)
+      const before = timesOf(h, path)
       const changes = h.head(Head.CHANGES)
       clock.now += 60_000
       h.world.five.close(h.open(path, { flags: Open.TRUNC, write: true }))
-      const after = times(path)
-      f.isTrue(`${path}: when it was changed`, after[0]! > before[0]!)
-      f.isTrue(`${path}: when its inode was changed`, after[1]! > before[1]!)
+      const after = timesOf(h, path)
+      f.isTrue(`${path}: when it was changed`, after.modified > before.modified)
+      f.isTrue(`${path}: when its inode was changed`, after.changed > before.changed)
       f.isTrue(`${path}: the disk hears of it`, h.head(Head.CHANGES) > changes)
       f.equal(`${path}: its size afterwards`, h.look(path).size, 0)
     }
-    const before = times("/dev/null")
+    const before = timesOf(h, "/dev/null")
     clock.now += 60_000
     h.open("/dev/null", { flags: Open.TRUNC, write: true })
-    f.equal("a device keeps its time", times("/dev/null").join(), before.join())
+    const after = timesOf(h, "/dev/null")
+    f.equal("a device keeps its time", after.modified, before.modified)
+    f.equal("and the one of its inode", after.changed, before.changed)
+    f.isWhole(h)
+  },
+  // A prepared program is remembered by the time of its bytes, so new bytes may not get an old one.
+  "the time of a file's bytes goes on when somebody puts the clock back"(f) {
+    const h = new Hand(false)
+    const [HOUR, NS_PER_MS] = [3_600_000, 1_000_000n]
+    const fd = h.open("/open/a", { write: true })
+    f.equal("a write", fill(h, fd, 100), 0)
+    let last = timesOf(h, "/open/a")
+    clock.now -= HOUR
+    for (const [what, change] of [
+      ["a write", () => fill(h, fd, 100)],
+      ["a cut", () => resize(h, fd, 10)],
+      [
+        "an open that empties it",
+        () => h.world.five.close(h.open("/open/a", { flags: Open.TRUNC, write: true })),
+      ],
+    ] as const) {
+      f.equal(what, change(), 0)
+      const now = timesOf(h, "/open/a")
+      f.isTrue(`${what}: its bytes`, now.contents > last.contents)
+      f.isTrue(`${what}: its inode`, now.changed > last.changed)
+      f.equal(`${what}: what programs see`, now.modified, BigInt(clock.now) * NS_PER_MS)
+      last = now
+    }
+    h.open("/open/new", { flags: Open.CREAT, write: true })
+    f.isTrue("a new file", timesOf(h, "/open/new").contents > last.contents)
+    clock.now += HOUR
     f.isWhole(h)
   },
   "a new file has all bits of its mode that the mask leaves"(f) {
@@ -304,6 +340,30 @@ const cases: Cases = {
     rmdir(h, "/open/gone")
     f.equal("readdir afterwards", list(h, fd), 0)
     f.equal("bytes", moved(h), 0)
+    f.isWhole(h)
+  },
+  "no way leads up from a directory that is gone"(f) {
+    const h = new Hand(false)
+    const { calls } = h.world
+    const [ABOVE, HERE, MANY] = ["/open/above", "/open/above/here", 100]
+    mkdir(h, ABOVE)
+    mkdir(h, HERE)
+    const [{ ino }, own] = [h.look(ABOVE), h.look(HERE).ino]
+    f.equal("chdir", calls.chdir(h.task, HERE), 0)
+    f.equal("rmdir", rmdir(h, HERE), 0)
+    f.equal("up from what is gone", h.look("..").ino, ino)
+    f.equal("rmdir above", rmdir(h, ABOVE), 0)
+    // Until one of them has the row that the upper directory had.
+    const taken = Array.from({ length: MANY }, (_, i) => `/open/new${i}`).find((path) => {
+      mkdir(h, path)
+      mkdir(h, `${path}/inside`)
+      return h.look(path).ino === ino
+    })
+    f.isTrue("somebody else has its row", taken !== undefined)
+    f.equal("up from there", h.look("..").ino, own)
+    f.equal("and once more", h.look("../..").ino, own)
+    f.equal("a name of the other one", h.stat("../inside"), -Errno.NOENT)
+    f.equal("a new file", h.open("../new", { flags: Open.CREAT, write: true }), -Errno.NOENT)
     f.isWhole(h)
   },
   // An exception ended the program, or the link was made.
