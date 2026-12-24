@@ -17,6 +17,9 @@ import {
   Time,
   CombinedCalls,
   type Lifecycle,
+  type Around,
+  type CoreModules,
+  RustCore,
   type Files,
   Condemned,
   Errno,
@@ -104,6 +107,7 @@ const MANY_LOOKS = 100
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
 export const resumeJob = ({ companions }: Program): Job =>
   companions.length > 1 ? Job.ResumeWhole : Job.Resume
+const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
 
 /** What a file turned out to be, and that compiled unless it was already. */
@@ -139,6 +143,7 @@ export abstract class Host implements Lifecycle {
   readonly slots: Slots
   readonly shared: SharedImages
   private readonly budget: MemoryBudget
+  readonly core: RustCore | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   /** Those of the system image and those that the page vouches for, by number. */
@@ -159,6 +164,9 @@ export abstract class Host implements Lifecycle {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
     this.budget = new MemoryBudget(kernel, options.memory)
+    const { core, coreOf = usualCore } = options
+    this.core = core && coreOf(core, kernel)
+    kernel.core = this.core
     this.slots = new Slots(
       options.kept,
       options.checked ? (program) => this.untouched(program) : undefined,
@@ -382,7 +390,13 @@ export abstract class Host implements Lifecycle {
     try {
       this.compiled(
         program,
-        compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked),
+        compileNow(
+          program.id,
+          bytes.slice(),
+          this.options.admit,
+          this.options.checked,
+          this.core !== undefined,
+        ),
       )
       this.prepareFork(program)
     } catch (error) {
@@ -427,15 +441,16 @@ export abstract class Host implements Lifecycle {
   private make(program: Program): Image {
     return instantiate(
       program,
-      makePlace(program, this.calls, this.placement),
+      makePlace(program, this.calls, this.placement, this.core),
       this.entrance,
       (image, missing) => this.budget.grow(image, missing),
     )
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
-    const { seat, guest } = image.place
+    const { seat, guest, beside } = image.place
     seat.proc = p
+    beside?.enter(p.slot)
     p.isWatched = guest.isShared
     p.image = image
     if (seat.dispatch) return
@@ -504,7 +519,7 @@ export abstract class Host implements Lifecycle {
     this.shared.counts.made++
     return instantiate(
       program,
-      makePlace(program, this.calls, this.placement),
+      makePlace(program, this.calls, this.placement, this.core, memory.memory),
       this.entrance,
       memory,
     )
@@ -788,10 +803,20 @@ export abstract class Host implements Lifecycle {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
     this.canFork(program, program.companions.concat(companion))
-    const { id, module, first, again, shared, long, fork, companions, source } = program
+    const { id, module, first, again, shared, long, fork, outside, companions, source } = program
     if (id === NONE) return
-    const compiled = { id, module: module!, first, again, shared, long, fork, companions, source }
-    this.options.share?.(compiled)
+    this.options.share?.({
+      id,
+      module: module!,
+      first,
+      again,
+      shared,
+      long,
+      fork,
+      outside,
+      companions,
+      source,
+    })
   }
   protected noCompanion(program: Program, error: unknown): void {
     this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)

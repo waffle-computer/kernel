@@ -16,7 +16,10 @@ import {
   PAGE_OWNER,
   type KernelLayout,
   kernelLayout,
+  type BytesOf,
+  loadCore,
   newMemory,
+  wordsOf,
   type Sizes,
   MEMORY_PLACES,
 } from "../core.ts"
@@ -44,6 +47,8 @@ import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 
 export interface SystemOptions extends Sizes {
+  /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
+  readonly core?: BytesOf
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -217,11 +222,15 @@ export class System {
       path: `/usr/bin/${id}`,
       aliases: [],
     }))
-    const image = await loadImage(programs.concat(guests), (id) =>
-      bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
-    )
     const at = kernelLayout(options)
-    const memory = newMemory(at)
+    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+    const [image, core] = await Promise.all([
+      loadImage(programs.concat(guests), (id) =>
+        bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
+      ),
+      options.core && loadCore(options.core, at),
+    ])
+    const memory = core ? wordsOf(core) : newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined
     try {
@@ -230,7 +239,8 @@ export class System {
         ? { worker: LANES, words: new Int32Array(makeBell()) }
         : undefined
       const disk = await openFiles(memory, at, options, pageLock, bell)
-      system = new System(memory, at, image, options, pageLock, disk, bell)
+      const chosen = core ? { ...options, host: { ...options.host, core } } : options
+      system = new System(memory, at, image, chosen, pageLock, disk, bell)
       await system.openWithDisk()
     } catch (error) {
       await system?.stop()

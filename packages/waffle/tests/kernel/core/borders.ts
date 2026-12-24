@@ -1,0 +1,869 @@
+/**
+ * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
+ * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
+ */
+import { Worker } from "node:worker_threads"
+import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import {
+  COLD_MAP,
+  InodeField,
+  LoadField,
+  LoadState,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
+import { LANES } from "../../../kernel/lane/runners.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import {
+  Disposition,
+  Errno,
+  G,
+  Head,
+  I as Pipe,
+  IS_RETIRED,
+  Job,
+  ONE_TURN,
+  P,
+  PIPE_BASE,
+  ProcState,
+  Signal,
+  Task,
+  THREAD_OVER,
+  WOULD_BLOCK,
+} from "../core.ts"
+import { answering, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
+import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
+import { joinApp } from "./programs.ts"
+import { chooseCore } from "./version.ts"
+
+const PIPE_BYTES = 65536
+const PIPE_BUF = 4096
+/** More than one step of the module. */
+const LONG = 16384
+/** Fits into one step, but goes out in parts when the pipe has less room. */
+const PARTED = 6000
+const OWN = 0x41
+const FOREIGN = 0x53
+const GIB = 2 ** 30
+/** What a program's dispatcher answers after a handler with `SA_RESTART`. */
+const RAN_AND_RESTARTS = 1 | 2
+const chosen = coreNamed(process.env.LAB_CORE)
+const isRust = chosen !== Core.TYPESCRIPT
+
+const as = <T>(h: Hand, task: Task, act: () => T): T => {
+  const { proc } = h.world.seat
+  h.world.seat.proc = task
+  const result = act()
+  h.world.seat.proc = proc
+  return result
+}
+/** A pipe whose reader, another process of this Worker, sleeps on it. */
+function sleeping(
+  h: Hand,
+  count: number,
+): { program: Program; readers: readonly Task[]; sleep(): void } {
+  const program = new Program(h)
+  program.pipe()
+  const readers = Array.from({ length: count }, () => childOf(h, h.task, WORKER))
+  const theirs = new Program(h)
+  theirs.list([BUFFER, PIPE_BYTES])
+  const sleep = (): void => {
+    for (const reader of readers) as(h, reader, () => theirs.read(0))
+  }
+  sleep()
+  return { program, readers, sleep }
+}
+const processes = ({ world: { at, kernel } }: Hand): number =>
+  Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.State)).filter(
+    (state) => state !== ProcState.Free,
+  ).length
+const count = (bytes: Uint8Array, byte: number): number =>
+  bytes.reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
+
+/** Nobody waits here: a writer writes, a reader takes, and meanwhile another thread changes the length of the first piece. */
+async function whileItChanges(f: Findings, pieces: readonly Piece[]): Promise<void> {
+  const h = new Hand(false)
+  const memory = new WebAssembly.Memory({ initial: 4, maximum: 4, shared: true })
+  const writer = new Program(h, 4, memory)
+  const helper = new Program(h)
+  const [[, long]] = pieces as readonly [Piece]
+  /** A pipe over which bytes of somebody else went. */
+  const used = (): void => {
+    helper.pipe()
+    helper.fill(FOREIGN)
+    helper.list([BUFFER, PIPE_BYTES])
+    helper.write(1)
+    for (const fd of [0, 1]) h.world.five.close(fd)
+    helper.pipe()
+  }
+  writer.fill(OWN, long * 2)
+  writer.list(...pieces)
+  const source = `const { parentPort, workerData: { memory, long } } = require("node:worker_threads")
+    const words = new Int32Array(memory.buffer)
+    parentPort.postMessage(0)
+    for (;;) for (let i = 0; i < 1000; i++) { Atomics.store(words, 1, 1); Atomics.store(words, 1, long) }`
+  const changer = new Worker(source, { eval: true, workerData: { memory, long } })
+  await new Promise((resolve) => changer.once("message", resolve))
+  const begin = performance.now()
+  let [writes, whole, foreign, apart] = [0, 0, 0, 0]
+  while (performance.now() - begin < 3000) {
+    used()
+    for (let i = 0; i < 14; i++) {
+      writer.write(1)
+      const said = writer.moved
+      helper.list([BUFFER, PIPE_BYTES])
+      helper.read(0)
+      const came = helper.moved!
+      writes++
+      if (came >= long) whole++
+      if (said !== came) apart++
+      foreign += count(helper.bytes.subarray(BUFFER, BUFFER + came), FOREIGN)
+    }
+    for (const fd of [0, 1]) h.world.five.close(fd)
+  }
+  await changer.terminate()
+  f.isTrue(`the length changed in none of ${writes} writes`, whole > 0 && whole < writes)
+  f.equal(`foreign bytes in ${writes} writes`, foreign, 0)
+  f.equal(`writes of ${writes} that said another count`, apart, 0)
+  f.isWhole(h)
+}
+
+/** Another thread changes what 1 is before lock number `k` of one write of `bytes` to it, for each `k`. The pipe has `room`. */
+function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
+  // Until a round in which the write was over before its lock number `k`.
+  for (let k = 1, locks = k; locks >= k - 1 && k < 40; k++) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.pipe()
+    const there = PIPE_BYTES - room
+    writer.list([BUFFER, there])
+    writer.write(1)
+    // The reader is a process of its own, and keeps files of its own.
+    reader.by = childOf(h, h.task, WORKER)
+    thread(h, h.task, true)
+    h.task.threaded = true
+    const another = new Task(h.task.slot, h.task.pid)
+    writer.list([BUFFER, bytes])
+    locks = 0
+    let isIn = false
+    const outside = (act: () => void): void => {
+      if (isIn) return
+      isIn = true
+      act()
+      isIn = false
+    }
+    const come = (): void => {
+      files.meanwhile = come
+      outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+    }
+    files.meanwhile = come
+    const take = kernel.mutex.take.bind(kernel.mutex)
+    kernel.mutex.take = () => {
+      outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+      return take()
+    }
+    let drained = 0
+    const drain = (fd: number): number => {
+      reader.list([BUFFER, PIPE_BYTES])
+      return reader.read(fd) === 0 ? reader.moved! : 0
+    }
+    writer.onPark = () => outside(() => void (drained += drain(0)))
+    f.equal(`${bytes} bytes, lock ${k}: write`, writer.write(1), 0)
+    files.meanwhile = undefined
+    kernel.mutex.take = take
+    const first = drained + drain(0) - there
+    const second = drain(2)
+    f.isTrue(
+      `${bytes} bytes, lock ${k}: ${first} bytes in the one pipe and ${second} in the other`,
+      first === 0 || second === 0,
+    )
+    f.equal(`${bytes} bytes, lock ${k}: a kept file`, kernel.proc(h.task.slot, P.Uses), 0)
+  }
+}
+/**
+ * The parent reads much of a file, and in the middle a page of it is only on disk. While it waits, its child reads `theirs` bytes
+ * of the file at `path`, or without one of the same open file. Whatever the parent gets has to be one piece of the file.
+ */
+function readWhileOneWaits(f: Findings, theirs: number, path?: string): void {
+  const MUCH = 40_000
+  const h = new Hand(true)
+  const { words, at } = h.world
+  const [reader, child] = [new Program(h), new Program(h)]
+  const numbers = (program: Program, bytes: number): Uint32Array =>
+    new Uint32Array(program.view.buffer, BUFFER, bytes / Uint32Array.BYTES_PER_ELEMENT)
+  const fd = h.open("/open/long", { flags: Open.CREAT, write: true })
+  numbers(reader, MUCH).forEach((_, index, all) => void (all[index] = index))
+  reader.list([BUFFER, MUCH])
+  f.equal("the file gets", reader.write(fd) === 0 ? reader.moved : 0, MUCH)
+  reader.seekTo(fd, 0)
+  const from = path === undefined ? fd : h.open(path)
+  child.by = childOf(h, h.task, WORKER)
+  const w = words.subarray(at.base)
+  const page = at.inode + h.look("/open/long").ino * InodeField.WORDS + InodeField.DIRECT + 2
+  const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
+  const kept = w[page]!
+  w[page] = COLD_MAP
+  let parks = 0
+  reader.onPark = () => {
+    parks++
+    w[page] = kept
+    w[question + LoadField.STATE] = LoadState.DONE
+    child.list([BUFFER, theirs])
+    f.equal("the read of the child", child.read(from), 0)
+  }
+  reader.fill(0xff, MUCH)
+  f.equal("read", reader.read(fd), 0)
+  f.equal("waits", parks, 1)
+  const got = numbers(reader, reader.moved!)
+  const jump = got.findIndex((value, index) => value !== got[0]! + index)
+  f.equal(`where the ${reader.moved} bytes have a gap`, jump, -1)
+  // Somebody else's position is none of its business.
+  if (path !== undefined) f.equal("its count", reader.moved, MUCH)
+  f.isWhole(h)
+}
+
+const cases: Readonly<Record<string, Case>> = {
+  "a length of 2 GiB and more"(f) {
+    const lengths = [2 * GIB, 2 * GIB + 1, 4 * GIB - Errno.PIPE, 4 * GIB + WOULD_BLOCK]
+    for (const bytes of lengths) {
+      const h = new Hand(false)
+      const program = new Program(h, 65536)
+      const all = [Math.min(BUFFER, 4 * GIB - bytes), bytes] as const
+      program.pipe()
+      program.list([BUFFER, 5])
+      program.write(1)
+      program.list(all)
+      f.equal(`read of ${bytes}`, program.read(0), 0)
+      f.equal(`read of ${bytes}, its count`, program.moved, 5)
+      program.list(all)
+      f.equal(`write of ${bytes}`, program.write(1), undefined)
+      f.isWhole(h)
+      // Another Worker can go on.
+      h.other.kernel.mutex.mayPark = false
+      f.isTrue("another Worker forks", h.other.kernel.fork(h.world.tasks[1]!.slot) >= 0)
+    }
+  },
+  "the list of pieces changes while a write waits"(f) {
+    const others: readonly Piece[] = [
+      [BUFFER, 1],
+      [2 ** 32 - 16, 4000],
+    ]
+    for (const other of others) {
+      const h = new Hand(false)
+      const writer = new Program(h)
+      const reader = new Program(h)
+      h.as(1)
+      writer.pipe()
+      writer.fill(FOREIGN)
+      writer.list([BUFFER, PIPE_BYTES])
+      writer.write(1)
+      for (const fd of [0, 1]) h.world.five.close(fd)
+      h.as(0)
+      writer.pipe()
+      writer.fill(OWN)
+      writer.list([BUFFER, 62_000])
+      writer.write(1)
+      writer.list([BUFFER, 4000])
+      reader.list([BUFFER, 62_000])
+      writer.onPark = () => {
+        reader.read(0)
+        writer.list(other)
+      }
+      const answer = writer.write(1)
+      const said = answer === 0 ? writer.moved : 0
+      reader.list([BUFFER, 5000])
+      const came = reader.read(0) === 0 ? reader.moved! : 0
+      f.equal("what the write says and what comes", said, came)
+      f.equal("foreign bytes", count(reader.bytes.subarray(BUFFER, BUFFER + came), FOREIGN), 0)
+      f.isWhole(h)
+    }
+  },
+  "the second piece leaves the memory while the first waits"(f) {
+    const h = new Hand(false)
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.list([BUFFER, PIPE_BYTES])
+    writer.write(1)
+    writer.list([BUFFER, 8000], [BUFFER, 8000])
+    reader.list([BUFFER, PIPE_BYTES])
+    writer.onPark = () => {
+      reader.read(0)
+      writer.list([BUFFER, 8000], [2 ** 32 - 16, 8000])
+    }
+    const answer = writer.write(1)
+    const said = answer === 0 ? writer.moved : 0
+    f.equal("what the write says and what comes", said, reader.read(0) === 0 ? reader.moved : 0)
+    f.isWhole(h)
+  },
+  "another thread changes a length all the time": (f) => whileItChanges(f, [[BUFFER, 4000]]),
+  "another thread changes the first of two lengths": (f) =>
+    whileItChanges(f, [
+      [BUFFER, 4000],
+      [BUFFER, 50],
+    ]),
+
+  "what follows a wake throws"(f) {
+    for (const readers of [1, 2]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const { program, readers: all } = sleeping(h, readers)
+      const heard = new Set<number>()
+      let fails = 1
+      kernel.onWake = (slot) => {
+        if (fails-- > 0) throw new RangeError("Maximum call stack size exceeded.")
+        heard.add(slot)
+      }
+      program.list([BUFFER, 5])
+      try {
+        program.write(1)
+      } catch {}
+      program.write(1)
+      f.equal(
+        `readers of ${readers} that heard of it`,
+        all.filter(({ slot }) => heard.has(slot)).length,
+        readers,
+      )
+      f.isWhole(h)
+    }
+  },
+  "a stack that is full"(f) {
+    const h = new Hand(false)
+    const { kernel, words } = h.world
+    const { program, readers, sleep } = sleeping(h, 1)
+    const [{ slot }] = readers as readonly [Task]
+    const list = PIPE_BASE + Pipe.ReadWait + (slot >>> 5)
+    const isAsleep = (): boolean => (words[list]! & (1 << (slot & 31))) !== 0
+    const waiting = new Map<number, { wake(): void }>()
+    let heard = 0
+    // As deep as what a page does then.
+    const resumed = (): void => {
+      kernel.setActive(1)
+      kernel.setIdle(false)
+    }
+    const wake = (): void => {
+      if (kernel.isStopped(slot)) return
+      resumed()
+      performance.now()
+      heard++
+    }
+    const woken = (at: number): void => waiting.get(at)?.wake()
+    kernel.onWake = (at) => woken(at)
+    waiting.set(slot, { wake })
+    program.list([BUFFER, 5])
+    const write = program.rawWrite
+    let [isDone, threw] = [false, false]
+    // From the deepest frame up, each one tries to write, until the reader is off the list.
+    const dive = (): void => {
+      try {
+        dive()
+      } catch {}
+      if (isDone) return
+      threw = true
+      try {
+        write(1)
+        threw = false
+      } catch {}
+      if (!isAsleep()) isDone = true
+    }
+    // Frames of different sizes, so that the stack ends at different places of the call.
+    const starts = Array.from({ length: 64 }, (_, size) => {
+      const names = Array.from({ length: size + 1 }, (_, index) => `a${index}`)
+      const source = `let ${names.map((name, index) => `${name} = ${index}`).join()}; go(); return ${names.join("+")}`
+      return new Function("go", source) as (go: () => void) => number
+    })
+    let [rounds, cut, lost] = [0, 0, 0]
+    const begin = performance.now()
+    while (performance.now() - begin < 10_000 && rounds < 1000) {
+      program.place.seat.proc = h.task
+      program.place.beside?.enter(h.task.slot)
+      for (let i = 0; i < 5 && !isAsleep(); i++) sleep()
+      if (!isAsleep()) throw new Error("the reader does not sleep")
+      ;[heard, isDone] = [0, false]
+      starts[rounds++ % starts.length]!(dive)
+      if (!isDone) continue
+      if (threw) cut++
+      // The writer goes on as usual.
+      write(1)
+      kernel.update(() => {})
+      if (heard === 0) lost++
+    }
+    f.isTrue(
+      `no write of ${rounds} was cut off after it had taken the reader off the list`,
+      cut > 0,
+    )
+    f.equal(`readers of ${cut} that nobody woke`, lost, 0)
+    f.isWhole(h)
+  },
+
+  "an update is through, and the stack is too full to give the lock back"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot, pid } = h.task
+    const { mutex } = kernel
+    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    let heard = 0
+    kernel.onWake = () => void heard++
+    // Once at the end of the update, and once more when that is cleaned up.
+    let cuts = 2
+    const drop = mutex.drop.bind(mutex)
+    mutex.drop = () => {
+      if (cuts === 0) return drop()
+      cuts--
+      throw new RangeError("the stack is full")
+    }
+    let threw = false
+    try {
+      kernel.kill(pid, Signal.INT)
+    } catch {
+      threw = true
+    }
+    f.isTrue("the update did not throw", threw)
+    f.isTrue("the lock was given back", mutex.held())
+    f.isTrue("the signal does not wait", kernel.deliverable(slot))
+    kernel.update(() => {})
+    f.equal("wakes after the next update", heard, 1)
+    f.isWhole(h)
+  },
+  "a child ends while its parent turns into another program"(f) {
+    for (const signal of [Signal.STOP, Signal.TSTP]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const parent = h.task
+      const child = childOf(h, parent)
+      thread(h, parent, true)
+      kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+      kernel.replace(parent.slot, {
+        kind: Job.Exec,
+        module: 0,
+        from: 0,
+        arena: 0,
+        value: 0,
+      } as never)
+      kernel.kill(parent.pid, signal)
+      kernel.end(child.slot, 0)
+      f.isWhole(h)
+    }
+  },
+  "SIGHUP for a process whose only thread has not begun"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const me = childOf(h, h.task)
+    const [one, two] = [childOf(h, me), childOf(h, me)]
+    h.world.tasks.push(me, one, two)
+    h.world.seat.proc = one
+    f.isTrue("the file opens", h.open("/open/a") >= 0)
+    h.unlink("/open/a")
+    f.equal("a group of its own", kernel.setpgid(me.slot, one.slot, one.pid), 0)
+    f.equal("the other one in it", kernel.setpgid(me.slot, two.slot, one.pid), 0)
+    thread(h, one, false)
+    kernel.end(one.slot, THREAD_OVER)
+    kernel.kill(two.pid, Signal.STOP)
+    f.isWhole(h)
+    kernel.end(me.slot, 0)
+    f.isWhole(h)
+  },
+  "fork of a thread that was told to end"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    kernel.setProc(h.task.slot, P.Kill, Signal.KILL)
+    const before = processes(h)
+    f.equal("fork", kernel.fork(h.task.slot), -Errno.AGAIN)
+    f.equal("processes", processes(h), before)
+    f.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
+  },
+  "waitid that does not ask for ended children"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const child = childOf(h, h.task)
+    h.world.kernel.end(child.slot, 0)
+    f.equal("only a zombie", program.waitid(WaitId.ALL, 0, WaitOption.STOPPED), -Errno.CHILD)
+    childOf(h, h.task)
+    f.equal("a living one too", program.waitid(WaitId.ALL, 0, WaitOption.STOPPED), undefined)
+    f.equal("asked for", program.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    f.isWhole(h)
+  },
+  "a list of which the pipe has room for a part"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    f.equal("non-blocking", h.world.calls.setFlags(h.task, 1, FdFlag.NONBLOCK), 0)
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("the pipe gets full", program.write(1) === 0 ? program.moved : 0, PIPE_BYTES)
+    const room = 65
+    program.list([BUFFER, room])
+    f.equal("a reader makes room", program.read(0) === 0 ? program.moved : 0, room)
+    // The second piece alone would have to fit, but the list as a whole is longer than `PIPE_BUF`.
+    program.list([BUFFER, 64], [BUFFER, 100], [BUFFER, 5000])
+    f.equal("write", program.write(1), 0)
+    f.equal("its count", program.moved, room)
+    f.isWhole(h)
+  },
+  "a handler runs while a part of a write is out"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    program.pipe()
+    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    let handled = 0
+    program.place.seat.dispatch = () => {
+      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      handled++
+      return RAN_AND_RESTARTS
+    }
+    let waits = 0
+    program.onPark = () => {
+      if (++waits > 1) throw new Asleep("it waits again")
+      kernel.kill(h.task.pid, Signal.INT)
+    }
+    program.list([BUFFER, PIPE_BYTES + 5000])
+    f.equal("write", program.write(1), 0)
+    f.equal("its count", program.moved, PIPE_BYTES)
+    f.equal("handlers that ran", handled, 1)
+    f.isWhole(h)
+  },
+
+  "somebody has the lock when a read comes"(f) {
+    const h = new Hand(false)
+    const { kernel, words, at } = h.world
+    const program = new Program(h)
+    const fd = h.open("/home/u/file")
+    // The position is shared from now on, so each read takes the lock.
+    kernel.fork(h.task.slot)
+    program.list([BUFFER, 100], [BUFFER + 100, 100])
+    const lock = at.base + Head.LOCK
+    words[lock] = OTHER + 1
+    // JavaScript waits for the lock there, and meanwhile the other one gives it back.
+    const update = kernel.update.bind(kernel)
+    let waits = 0
+    kernel.update = (change) => {
+      words[lock] = 0
+      waits++
+      return update(change)
+    }
+    f.equal("read", program.read(fd), 0)
+    f.equal("its count", program.moved, 200)
+    f.equal("waits for the lock", waits, 1)
+    f.isWhole(h)
+  },
+  "a call that had to wait for the lock has its turn before that counts"(f) {
+    const h = new Hand(false)
+    const { kernel, words, at } = h.world
+    const program = new Program(h)
+    program.pipe()
+    program.list([BUFFER, 5])
+    const fromBase = [Head.LOCK, Head.TURNS, Head.RETIRED + OTHER + 1] as const
+    const [lock, turns, retired] = fromBase.map((word) => at.base + word) as [
+      number,
+      number,
+      number,
+    ]
+    // Who has the lock was told to stop. JavaScript finds that out only after it has tried to get the lock like any other.
+    words[lock] = OTHER + 1
+    words[retired]! |= IS_RETIRED
+    const [update, before] = [kernel.update.bind(kernel), words[turns]!]
+    let waits = 0
+    kernel.update = (change) => {
+      const result = update(change)
+      waits++
+      f.equal("turns while it waits", words[turns]! - before, 0)
+      return result
+    }
+    f.equal("write", program.write(1), 0)
+    f.equal("waits for the lock", waits, 1)
+    f.equal("turns after it", words[turns]! - before, ONE_TURN)
+    f.equal("read", program.read(0), 0)
+    f.equal("turns after a call that did not wait", words[turns]! - before, ONE_TURN)
+    words[retired]! &= ~IS_RETIRED
+    f.isWhole(h)
+  },
+  "somebody has the lock when a long read goes on"(f) {
+    const h = new Hand(false)
+    const { files, kernel, words, at } = h.world
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.list([BUFFER, LONG])
+    f.equal("write", writer.write(1), 0)
+    const lock = at.base + Head.LOCK
+    let locks = 0
+    const come = (): void => {
+      files.meanwhile = ++locks < 2 ? come : undefined
+      if (locks === 2) words[lock] = OTHER + 1
+    }
+    files.meanwhile = come
+    const update = kernel.update.bind(kernel)
+    let waits = 0
+    kernel.update = (change) => {
+      words[lock] = 0
+      waits++
+      return update(change)
+    }
+    reader.list([BUFFER, LONG])
+    f.equal("read", reader.read(0), 0)
+    f.equal("its count", reader.moved, LONG)
+    f.equal("waits for the lock", waits, 1)
+    f.isWhole(h)
+  },
+  "another thread changes the descriptor before each lock of a long write": (f) =>
+    changeBeforeEachLock(f, LONG, 9000),
+  "another thread changes the descriptor before each lock of a write that fits into one step"(f) {
+    for (const bytes of [PIPE_BUF + 1, PARTED, AREA.STAGE_BYTES])
+      changeBeforeEachLock(f, bytes, 3000)
+  },
+  "a long write that threw leaves a file, and the next one goes to another pipe"(f) {
+    const h = new Hand(false)
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.pipe()
+    thread(h, h.task, true)
+    h.task.threaded = true
+    writer.list([BUFFER, LONG])
+    const { set } = Uint8Array.prototype
+    let sets = 0
+    Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
+      const isSecond = args[0].length >= PIPE_BUF && ++sets === 2
+      if (isSecond) throw new RangeError("Maximum call stack size exceeded.")
+      return set.apply(this, args)
+    }
+    let threw = false
+    try {
+      writer.write(1)
+    } catch (error) {
+      threw = error instanceof RangeError
+    }
+    Uint8Array.prototype.set = set
+    f.isTrue("it threw", threw)
+    f.equal("the next write, to the other pipe", writer.write(3), 0)
+    f.equal("its count", writer.moved, LONG)
+    reader.list([BUFFER, PIPE_BYTES])
+    f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
+    f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+    f.isWhole(h)
+  },
+  "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
+    for (const jumps of [false, true]) {
+      const h = new Hand(false)
+      const { files, kernel } = h.world
+      const [writer, reader] = [new Program(h), new Program(h)]
+      writer.pipe()
+      writer.pipe()
+      thread(h, h.task, true)
+      h.task.threaded = true
+      const { slot } = h.task
+      kernel.dispose(slot, Signal.PIPE, Disposition.Handle, false)
+      writer.list([BUFFER, LONG])
+      let locks = 0
+      const come = (): void => {
+        files.meanwhile = ++locks < 2 ? come : undefined
+        if (locks === 2) h.other.close(h.task, 0)
+      }
+      files.meanwhile = come
+      let handled = 0
+      const writeMuch = (): void => {
+        writer.list([BUFFER, LONG])
+        f.equal("a write to the other pipe", writer.write(3), 0)
+        f.equal("its count", writer.moved, LONG)
+      }
+      writer.place.seat.dispatch = () => {
+        handled++
+        kernel.setProc(slot, P.Pending, 0)
+        kernel.setProc(slot, P.Shared, 0)
+        f.equal("a file that the thread keeps in the handler", kernel.proc(slot, P.Uses), 0)
+        if (jumps) throw new Error("siglongjmp")
+        writeMuch()
+        return 1
+      }
+      try {
+        writer.write(1)
+      } catch (error) {
+        f.equal("it jumps", (error as Error).message, "siglongjmp")
+      }
+      files.meanwhile = undefined
+      if (jumps) writeMuch()
+      f.equal("handlers that ran", handled, 1)
+      reader.list([BUFFER, PIPE_BYTES])
+      f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
+      f.isWhole(h)
+    }
+  },
+  "another thread changes the descriptor between two steps"(f) {
+    const h = new Hand(false)
+    const { files } = h.world
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.pipe()
+    thread(h, h.task, true)
+    writer.list([BUFFER, 5000], [BUFFER, 5000])
+    let locks = 0
+    const count = (): void => {
+      files.meanwhile = ++locks < 2 ? count : undefined
+      if (locks === 2) h.other.dup(h.task, 3, 1, true, false)
+    }
+    files.meanwhile = count
+    f.equal("write", writer.write(1), 0)
+    files.meanwhile = undefined
+    f.equal("the descriptor changed", locks, 2)
+    reader.list([BUFFER, PIPE_BYTES])
+    f.equal("the pipe behind 0", reader.read(0) === 0 ? reader.moved : 0, 10_000)
+    f.equal("the pipe behind 2", reader.read(2), undefined)
+    f.isWhole(h)
+  },
+  "stat sees what somebody else has changed in a file"(f) {
+    const h = new Hand(false)
+    const MODES = 0o777
+    const before = h.look("/open/a").mode & MODES
+    h.chmod("/open/a", before ^ 0o100)
+    f.equal("its permissions", h.look("/open/a").mode & MODES, before ^ 0o100)
+    f.equal("once more", h.look("/open/a").mode & MODES, before ^ 0o100)
+    f.isWhole(h)
+  },
+  "a read asks the disk for a page that is not here"(f) {
+    const h = new Hand(true)
+    const { words, at, files } = h.world
+    const reader = new Program(h)
+    const fd = h.open("/etc/passwd")
+    const { ino } = h.look("/etc/passwd")
+    const w = words.subarray(at.base)
+    const page = at.inode + ino * InodeField.WORDS + InodeField.DIRECT
+    const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
+    const kept = w[page]!
+    w[page] = COLD_MAP
+    let parks = 0
+    reader.onPark = () => {
+      parks++
+      f.equal("the question", w[question + LoadField.STATE], LoadState.ASKED)
+      f.equal("its first page", w[question + LoadField.FIRST], 0)
+      f.equal("the lock meanwhile", files.lock.holder, 0)
+      w[page] = kept
+      w[question + LoadField.STATE] = LoadState.DONE
+    }
+    reader.list([BUFFER, PIPE_BUF])
+    f.equal("read", reader.read(fd), 0)
+    f.equal("its bytes", reader.moved, 100)
+    f.equal("waits", parks, 1)
+    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.isWhole(h)
+  },
+  "a child reads on in the same open file while a long read waits for the disk"(f) {
+    for (const theirs of [AREA.STAGE_BYTES, 400]) readWhileOneWaits(f, theirs)
+  },
+  "another process reads a file of its own while a long read waits for the disk": (f) =>
+    readWhileOneWaits(f, 100, "/etc/passwd"),
+  "somebody may be sending a signal while a program blocks it"(f) {
+    const h = new Hand(false)
+    const { kernel, tasks } = h.world
+    const { words, at } = h.world
+    const lock = at.base + Head.LOCK
+    const INT = 1n << BigInt(Signal.INT)
+    const { slot } = h.task
+    let looks = 0
+    // Somebody takes the lock when the module has stored the new mask and is about to look, and gives it back right after.
+    const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+      if (kernel.proc(slot, P.Blocked) === 0) return
+      looks++
+      if (looks === 1) words[lock] = OTHER + 1
+      if (looks === 2) words[lock] = 0
+    })
+    h.with(doomed)
+    f.equal("the old mask", h.mask(0, INT), 0n)
+    f.isTrue("nobody came in between", looks > 1)
+    f.equal("the mask", h.mask(0, 0n), INT)
+    f.isWhole(h)
+  },
+  "a program without the tables hears of what it waits for"(f) {
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const bell = { worker: LANES, words: new Int32Array(makeBell()) }
+    h.with(newWorker(kernel.memory, at, WORKER, tasks, undefined, idle, bell))
+    const program = new Program(h)
+    program.pipe()
+    // The Worker that answers for the first one sleeps on the bell.
+    const [there, elsewhere] = [childOf(h, h.task, LANES), childOf(h, h.task, OTHER)]
+    const child = childOf(h, there)
+    const readBy = (task: Task): void => {
+      const reader = new Program(h)
+      reader.list([BUFFER, PIPE_BYTES])
+      as(h, task, () => reader.read(0))
+    }
+    const ringsOf = (act: () => void): number => {
+      const before = bell.words[Bell.Rings]!
+      act()
+      return bell.words[Bell.Rings]! - before
+    }
+    const write = (): void => {
+      program.list([BUFFER, 5])
+      f.equal("write", program.write(1), 0)
+    }
+    readBy(there)
+    f.equal("rings when bytes come", ringsOf(write), 1)
+    f.equal(
+      "rings when its child ends",
+      ringsOf(() => h.world.kernel.end(child.slot, 0)),
+      1,
+    )
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("what came is taken", program.read(0), 0)
+    readBy(elsewhere)
+    f.equal("rings for a program of another Worker", ringsOf(write), 0)
+    f.isWhole(h)
+  },
+  "the next number is that of an app whose first process is gone"(f) {
+    const h = new Hand(false)
+    const { words } = h.world
+    const app = 4711
+    joinApp(h, { app })
+    words[G.NextPid] = app
+    words[G.PidsAgain] = 1
+    f.equal("the number of a child", childOf(h, h.task).pid, app + 1)
+    f.isWhole(h)
+  },
+  "whoever has started an app hears when its last process ends"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [owner, first] = [childOf(h, h.task), childOf(h, h.task)]
+    joinApp(h, { task: first, owner: owner.slot })
+    const last = childOf(h, first)
+    const before = kernel.proc(owner.slot, P.Wake)
+    const heard = (): boolean => kernel.proc(owner.slot, P.Wake) !== before
+    kernel.end(first.slot, 0)
+    f.equal("heard of the first", heard(), false)
+    kernel.end(last.slot, 0)
+    f.equal("heard of the last", heard(), true)
+    f.isWhole(h)
+  },
+}
+
+/** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
+const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
+  "waitid that does not ask for ended children",
+  "a list of which the pipe has room for a part",
+  "a handler runs while a part of a write is out",
+])
+/** These look between two steps of the module, which only the build for tests lets them do. */
+const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "somebody may be sending a signal while a program blocks it",
+  "somebody has the lock when a long read goes on",
+  "a SIGPIPE handler of a process with threads writes much to another pipe",
+  "another thread changes the descriptor between two steps",
+])
+const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "somebody may be sending a signal while a program blocks it",
+  "somebody has the lock when a long read goes on",
+  "a long write that threw leaves a file, and the next one goes to another pipe",
+  "a SIGPIPE handler of a process with threads writes much to another pipe",
+  "somebody has the lock when a read comes",
+  "a call that had to wait for the lock has its turn before that counts",
+  "another thread changes the descriptor between two steps",
+])
+
+stopClock()
+await chooseCore(chosen, coreFile)
+const isLeftOut = (name: string): boolean =>
+  (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
+  (NEEDS_STEPS.has(name) && !answering.isStepped)
+await runCases(cases, isLeftOut)
