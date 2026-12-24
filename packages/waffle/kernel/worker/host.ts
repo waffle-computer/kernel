@@ -221,12 +221,17 @@ export abstract class Host implements Lifecycle {
   }
   private programIn(key: string): Program {
     const known = this.others.get(key)
-    if (known) return known.same ?? known
+    if (known) return known.same ?? this.reviewed(known)
     const program = new Program(key, NONE)
     this.others.set(key, program)
     const [oldest] = this.others
     if (oldest && this.others.size > MOST_OTHERS && isSettled(oldest[1]))
       this.others.delete(oldest[0])
+    return program
+  }
+  /** A stranger that was refused may be one of those by now that the page vouches for. A saved workspace can have a copy of a program that the page installs later. */
+  private reviewed(program: Program): Program {
+    if (program.failure && this.image.vouched.count > program.vouched) program.failure = 0
     return program
   }
   /** What to compile for a file with these bytes. A copy of a program of the image is that program, which needs no check. */
@@ -351,6 +356,8 @@ export abstract class Host implements Lifecycle {
     if (program.id !== NONE) return program
     const { image } = this
     const index = image.indexOf(source)
+    // Before the look, so that one that comes meanwhile counts as new.
+    program.vouched = image.vouched.count
     const number = index === NONE ? await image.vouched.numberOf(source) : index
     return number === NONE ? program : this.programOf(number)
   }

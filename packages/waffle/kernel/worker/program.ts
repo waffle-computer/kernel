@@ -84,6 +84,8 @@ export class Program {
   long = false
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
+  /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
+  vouched = 0
   /** Set while it is compiled, or while its companion is made. Ends that when nobody waits for it any more. */
   work: AbortController | undefined
   /** The stack pointer of an instance that has not run. */

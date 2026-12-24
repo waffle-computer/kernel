@@ -40,6 +40,10 @@ export class Vouched {
     Atomics.store(words, COUNT, count + 1)
     return true
   }
+  /** How many there are. It only grows, so a Worker need not look for a stranger again before it has. */
+  get count(): number {
+    return Atomics.load(this.words, COUNT)
+  }
   /** The number of the program that has exactly these bytes, or `NONE`. Hashing takes a while, and most bytes show by their number that they are none. */
   async numberOf(bytes: Uint8Array): Promise<number> {
     const isPossible = this.rows.some((at) => this.words[at + SIZE] === bytes.length)
@@ -53,9 +57,6 @@ export class Vouched {
         isSameSource(source, words.subarray(at + SOURCE, at + ROW_WORDS)),
     )
     return index < 0 ? NONE : this.first + index
-  }
-  private get count(): number {
-    return Atomics.load(this.words, COUNT)
   }
   private get rows(): readonly number[] {
     return Array.from({ length: this.count }, (_, index) => rowAt(index))

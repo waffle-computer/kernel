@@ -23,7 +23,7 @@ import {
   wasmOf,
   World,
 } from "./world.ts"
-import { NONE } from "../../../core.ts"
+import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 
 afterEach(endWorlds)
@@ -365,6 +365,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   const changed = structuredClone(good)
   const wrong: Record<string, unknown> = {
     other: await receiptFor(bytesOf("others")),
+    flipped: await receiptFor(WASM.map((byte, at) => (at === WASM.length - 1 ? byte ^ 1 : byte))),
     old: { ...good, revision: WAFFLIFY_REVISION - 1 },
     more: { ...good, more: true },
     self: Object.assign(structuredClone(good), { self: good }),
@@ -382,6 +383,13 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   }
   const code = failureOf(installPrograms(world.runtime, [one("code", { prepared: () => 1 })]))
   expect(await code).toBeInstanceOf(TypeError)
+})
+test("a program with a receipt is refused when the kernel can know no more", async () => {
+  const world = new World({ "/bin/late": tell })
+  await installPrograms(world.runtime, [one("late", { prepared: await receiptFor(WASM) })])
+  for (let number = 1; number <= MAX_PROGRAMS; number++)
+    world.image.vouched.add(new Int32Array(SOURCE_WORDS).fill(number), 1)
+  expect(await world.exit("/bin/late")).toMatchObject({ error: "ENOEXEC" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
   const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
