@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { releaseCacheKey, releaseDownload as downloadRelease } from "./ci-release-download.ts"
-import { selectNodeRelease } from "./ci-bootstrap-tools.ts"
+import { selectNodeRelease, setupTools } from "./ci-bootstrap-tools.ts"
 
 const url = "https://github.com/owner/project/releases/download/v1/input.tgz"
 const api = "https://api.github.com/repos/owner/project/releases/tags/v1"
@@ -441,6 +441,107 @@ test("bootstrap exposes bunx and can provision the same Bun version twice", asyn
       expect(bunx.status, bunx.stderr).toBe(0)
       expect(bunx.stdout.trim()).toBe("1.4.4")
     }
+  })
+})
+
+const manifestUrl =
+  "https://raw.githubusercontent.com/actions/node-versions/main/versions-manifest.json"
+const nodeUrl =
+  "https://github.com/actions/node-versions/releases/download/24.1.0-1/node-24.1.0-linux-x64.tar.gz"
+const bunUrl = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip"
+const nodeReleases = [
+  {
+    version: "24.1.0",
+    stable: true,
+    files: [{ platform: "linux", arch: "x64", download_url: nodeUrl }],
+  },
+]
+/** Archives with programs that only say their version. */
+async function toolArchives(root: string): Promise<{ node: Uint8Array; bun: Uint8Array }> {
+  const fixture = join(root, "fixture")
+  await mkdir(join(fixture, "node/bin"), { recursive: true })
+  await mkdir(join(fixture, "bun-linux-x64"), { recursive: true })
+  const mode = 0o755
+  await writeFile(join(fixture, "node/bin/node"), "#!/bin/sh\necho v24.1.0\n", { mode })
+  await writeFile(join(fixture, "bun-linux-x64/bun"), "#!/bin/sh\necho 1.4.4\n", { mode })
+  const cwd = fixture
+  expect(spawnSync("tar", ["-czf", "node.tar.gz", "node"], { cwd }).status).toBe(0)
+  expect(spawnSync("zip", ["-q", "bun.zip", "bun-linux-x64/bun"], { cwd }).status).toBe(0)
+  return {
+    node: await readFile(join(fixture, "node.tar.gz")),
+    bun: await readFile(join(fixture, "bun.zip")),
+  }
+}
+const lost = (): TypeError => new TypeError("terminated", { cause: new Error("other side closed") })
+/** The first bytes of an archive, and then the connection breaks. */
+const cutOff = (bytes: Uint8Array): Response => {
+  let isFirst = true
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!isFirst) return controller.error(lost())
+        isFirst = false
+        controller.enqueue(bytes.slice(0, 20))
+      },
+    }),
+  )
+}
+/** Sets the tools up with these answers, one after the other for each URL. Says what was asked for and how long it paused. */
+async function setUpWith(root: string, answers: Readonly<Record<string, (() => Response)[]>>) {
+  const asked: string[] = []
+  const pauses: number[] = []
+  const download = async (input: string): Promise<Response> => {
+    asked.push(input)
+    return answers[input]!.shift()!()
+  }
+  const sleep = async (milliseconds: number): Promise<void> => {
+    pauses.push(milliseconds)
+  }
+  const paths = setupTools(join(root, "tools"), "1.4.4", "24", { download, sleep })
+  const problem = await paths.then(
+    () => undefined,
+    (error: unknown) => String(error),
+  )
+  return { asked, pauses, problem }
+}
+const status = (code: number) => (): Response => new Response(null, { status: code })
+const fails = (error: Error) => (): Response => {
+  throw error
+}
+
+test("bootstrap asks again when a server is busy or a connection breaks", async () => {
+  await scratch(async (root) => {
+    const { node, bun } = await toolArchives(root)
+    const result = await setUpWith(root, {
+      [manifestUrl]: [status(503), status(429), () => Response.json(nodeReleases)],
+      [nodeUrl]: [() => cutOff(node), () => new Response(node)],
+      [bunUrl]: [fails(lost()), status(502), () => new Response(bun)],
+    })
+    expect(result).toEqual({
+      asked: [manifestUrl, manifestUrl, manifestUrl, nodeUrl, nodeUrl, bunUrl, bunUrl, bunUrl],
+      pauses: [1000, 2000, 1000, 1000, 2000],
+      problem: undefined,
+    })
+  })
+})
+
+test("bootstrap gives up after a few bad answers", async () => {
+  await scratch(async (root) => {
+    const result = await setUpWith(root, {
+      [manifestUrl]: [status(503), status(503), status(503)],
+    })
+    expect(result.asked).toHaveLength(3)
+    expect(result.problem).toBe("Error: Node manifest failed: HTTP 503")
+  })
+})
+
+test.each([
+  ["a missing file", status(404), "Error: Node manifest failed: HTTP 404"],
+  ["a wrong checksum", fails(new Error("SHA-256 mismatch")), "Error: SHA-256 mismatch"],
+])("bootstrap doesn't ask again after %s", async (_, answer, problem) => {
+  await scratch(async (root) => {
+    const result = await setUpWith(root, { [manifestUrl]: [answer] })
+    expect(result).toEqual({ asked: [manifestUrl], pauses: [], problem })
   })
 })
 
