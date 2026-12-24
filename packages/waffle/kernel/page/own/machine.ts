@@ -62,12 +62,15 @@ async function boot(
   }
 }
 /**
- * What the disk Worker keeps of the files in memory, so that they get as much as the budget says. A part of the cache is for
- * them in any case.
+ * What a disk Worker keeps of the files in memory, so that they get as much as the budget says. Beside a saved volume, a part
+ * of the cache is for them in any case.
  */
-function placesOf({ mounts: { budgetBytes } }: LifePlan): Pick<SystemOptions, "memoryPlaces"> {
+function placesOf({
+  volume,
+  mounts: { budgetBytes },
+}: LifePlan): Pick<SystemOptions, "memoryPlaces"> {
   if (budgetBytes === undefined) return {}
-  const cached = Math.floor(kernelLayout().pages * MEMORY_SHARE)
+  const cached = volume === undefined ? 0 : Math.floor(kernelLayout().pages * MEMORY_SHARE)
   return { memoryPlaces: Math.max(0, Math.floor(budgetBytes / PAGE) - cached) }
 }
 /** What a program may ask about the page. A volume that has no room for it is still of use, so that ends no start. */

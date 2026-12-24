@@ -33,8 +33,8 @@ import type { PageFiles } from "../../page-files.ts"
 import type { MountInfo, MountType } from "../../types/mounts.ts"
 import { fromStore } from "../files/paths.ts"
 import { ROOT } from "../files/rights.ts"
-import { failure, must, Steps } from "../files/steps.ts"
-import type { Tree } from "../files/tree.ts"
+import { failure, must, type Steps } from "../files/steps.ts"
+import { Tree } from "../files/tree.ts"
 import { End, Links, Walk } from "../rooted/walk.ts"
 
 interface Mounted {
@@ -50,19 +50,21 @@ const TOP = "/"
 
 export class Mounts {
   private readonly all: Mounted[] = []
-  private readonly steps: Steps
+  private readonly files: PageFiles
+  private readonly tree: Tree
   private readonly volumes: Volumes
   private lastId = 0
   /** The change that runs. Each looks at what the one before it has left. */
   private running: Promise<unknown> = Promise.resolve()
 
   constructor(
-    private readonly files: PageFiles,
-    private readonly tree: Tree,
+    private readonly steps: Steps,
     /** What the files of one file system in memory may take at the most. */
     private readonly budgetBytes = Infinity,
   ) {
-    this.steps = new Steps(files)
+    const { files } = steps
+    this.files = files
+    this.tree = new Tree(files, steps)
     this.volumes = new Volumes(files)
     const type = files.isDurable ? MountKind.Saved : MountKind.Memory
     this.enter({ type, volume: FIRST_VOLUME, root: ROOT_INO, place: TOP })

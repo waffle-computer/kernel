@@ -3,8 +3,7 @@
  * The kernel has mounted `/proc` and `/dev` by then.
  */
 import { MountKind, type MountPlan, type SystemKind } from "../../api/mounts/options.ts"
-import type { PageFiles } from "../../page-files.ts"
-import { failure } from "../files/steps.ts"
+import type { Steps } from "../files/steps.ts"
 import type { Mounts } from "./mounts.ts"
 
 /** Everybody may make files in it, and take away only their own. */
@@ -14,7 +13,7 @@ const SHARED_MEMORY = "/dev/shm"
 const SYSTEM_KINDS: readonly SystemKind[] = [MountKind.Processes, MountKind.Devices]
 
 interface Place {
-  readonly files: PageFiles
+  readonly steps: Steps
   readonly mounts: Mounts
 }
 /** `onError` hears of what is missing in the usual places. A start ends only when it can't have what it was asked for. */
@@ -49,9 +48,9 @@ async function layOutUsual(all: Place, onError: (error: unknown) => void): Promi
   await attempt(() => mountGiven(all, SHARED_MEMORY, SHARED_MODE))
 }
 /** Programs may write in it, so its directory is theirs. */
-async function mountGiven({ files, mounts }: Place, place: string, mode: number): Promise<void> {
-  const errno = await files.patient(() => files.withoutRoom(() => files.giveDir(place)))
-  if (errno < 0) throw failure(-errno, place)
+async function mountGiven({ steps, mounts }: Place, place: string, mode: number): Promise<void> {
+  const { files } = steps
+  await steps.step(place, () => files.withoutRoom(() => files.giveDir(place)))
   const type = MountKind.Memory
   await mounts.mount({ type, place, isMade: false, mode, maxBytes: undefined })
 }

@@ -4,6 +4,7 @@ import { PageWatches } from "../page-watch.ts"
 import { unlessAborted } from "./aborts.ts"
 import { layOut } from "./mounts/layout.ts"
 import { Mounts } from "./mounts/mounts.ts"
+import { StartSteps } from "./mounts/start-steps.ts"
 import { Notices } from "./notices.ts"
 import { PageProcess } from "./process.ts"
 import { PageStore } from "./store.ts"
@@ -17,9 +18,14 @@ export async function furnished(
   const { kernel, files, image, watches } = machine
   const { plan, signal } = life
   const store = new PageStore(files)
-  const mounts = new Mounts(files, store.tree, plan.mounts.budgetBytes)
-  // Before the page's process, which has something of `/dev` open.
-  await unlessAborted(layOut({ files, mounts }, plan.mounts, onError), signal)
+  const steps = new StartSteps(files, signal)
+  const mounts = new Mounts(steps, plan.mounts.budgetBytes)
+  // Nobody has to hear of what the end of the runtime cuts short.
+  const onMissing = (error: unknown): void => {
+    if (!signal.aborted) onError(error)
+  }
+  // Before the page's process, so that nobody has anything open yet.
+  await unlessAborted(layOut({ steps, mounts }, plan.mounts, onMissing), signal)
   const notices = new Notices(kernel.words)
   try {
     const opening = PageProcess.open(kernel, files, image, notices, life)

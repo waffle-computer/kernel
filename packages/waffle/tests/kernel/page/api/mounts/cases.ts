@@ -50,6 +50,21 @@ export const mountCases: readonly PageCase[] = [
     },
   },
   {
+    name: "nobody takes the time zones away, which are no mount of the page",
+    right: [false, true, ["2"], "TZif"],
+    async got(place) {
+      const { filesystem, mounts } = place.runtime
+      await filesystem.ready()
+      const own = mounts.list()
+      const isListed = own.some(({ at }) => decoder.decode(at).startsWith("/usr"))
+      const known = new Set(own.map(({ id }) => id))
+      const ids = Array.from({ length: 20 }, (_, at) => `mnt-${at}`).filter((id) => !known.has(id))
+      const answers = await Promise.all(ids.map((id) => errnoOf(mounts.unmount(id))))
+      const { out } = await place.sh("head -c 4 /usr/share/zoneinfo/Asia/Tokyo")
+      return [isListed, ids.length > 0, Array.from(new Set(answers.map(String))), out]
+    },
+  },
+  {
     name: "what is saved comes back, and files in memory do not",
     right: ["/ diskfs", "kept", "none"],
     async got({ runtime }) {
@@ -88,18 +103,14 @@ export const mountCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a directory that is held open costs one file, until it is released",
-    right: [1, {}],
-    async got(place) {
-      const { filesystem } = place.runtime
-      let more = 0
-      const left = await place.left(async () => {
-        const before = place.counts().files
-        const { release } = await filesystem.directoryHandle("/run")
-        more = place.counts().files - before
-        release()
-      })
-      return [more, left]
+    name: "a directory that is held open keeps its mount, until it is released",
+    right: [16, "none"],
+    async got({ runtime: { filesystem, mounts } }) {
+      const { id } = await mounts.mount({ at: "/held", type: "tmpfs", createMountPoint: true })
+      const lease = await filesystem.directoryHandle("/held")
+      const held = await errnoOf(mounts.unmount(id))
+      lease.release()
+      return [held, await errnoOf(mounts.unmount(id))]
     },
   },
 ]
