@@ -96,14 +96,15 @@ const wordsOf = (job: JobRequest): JobWords => [
   job.arena,
   job.from,
 ]
-interface Versioned {
+/** What the module offers that takes no lock, so it always has an answer. */
+interface AtOnce {
   version(): number
+  file_over(caller: number): void
 }
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number, now: number): number
-  file_over(caller: number): void
   forget_child(caller: number): number
   spawn_thread(caller: number, program: number, argument: number, now: number): number
   hold_threads(caller: number): number
@@ -163,7 +164,7 @@ export class RustCore {
       ...sim,
     }).exports
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if ((this.kernel as unknown as Versioned).version() !== TABLES_VERSION)
+    if (this.atOnce.version() !== TABLES_VERSION)
       throw new Error("the kernel's module was built for other tables")
   }
   protected now(): number {
@@ -186,6 +187,9 @@ export class RustCore {
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
+  }
+  private get atOnce(): AtOnce {
+    return this.kernel as unknown as AtOnce
   }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -311,7 +315,7 @@ export class RustCore {
   }
   /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
   fileOver(slot: number): void {
-    this.calls.file_over(this.caller(slot))
+    this.atOnce.file_over(this.caller(slot))
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the
