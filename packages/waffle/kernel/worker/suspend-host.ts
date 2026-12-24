@@ -436,6 +436,15 @@ export class SuspendHost extends Host {
     this.load(program, source)
     return this.waitFor(p, program)
   }
+  protected override compilesLater({ length }: Uint8Array): boolean {
+    return length > AT_ONCE_BYTES
+  }
+  /** What `p` has become runs here. Undefined while that is still compiled. */
+  private launchNext(p: Task, program: Program): Image | undefined {
+    if (program.module) return this.launch(p)
+    const bytes = this.image.bytesOf(program.id)
+    return this.compileFor(p, program, { handle: 0, bytes, at: bytes.length })
+  }
   protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
     this.resumed()
     void this.startLater(p, program, file)
@@ -598,7 +607,7 @@ export class SuspendHost extends Host {
     const { p, lender } = this.vacate(image)
     if (lender) this.resumed()
     // What it became runs first, on a stack of its own, and its parent goes on when that waits or ends.
-    const next = p.next && this.launch(p)
+    const next = p.next && this.launchNext(p, p.next)
     if (next) this.enter(next)
     else this.suspended()
     if (!lender || !this.computing.has(p) || !this.mayBeThrough(p))
