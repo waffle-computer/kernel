@@ -32,9 +32,9 @@ const REFUSED_WITHIN_MS = 10_000
  * the disk ends. Then it needs two programs whose names only the disk could bring back.
  */
 const CROWD = [
-  'i=0; all=; while [ $i -lt 40 ]; do all="$all /crowd/$i"; i=$((i+1)); done; mkdir -p $all',
+  'i=0; all=; while [ $i -lt 40 ]; do all="$all crowd/$i"; i=$((i+1)); done; mkdir -p $all',
   "for d in $all; do i=0; while [ $i -lt 150 ]; do echo >$d/$i; i=$((i+1)); done; done; echo filled",
-  "while echo >/crowd/again; do :; done; echo refused; files record later 1; echo more | cat",
+  "while echo >crowd/again; do :; done; echo refused; files record later 1; echo more | cat",
 ].join("; ")
 const FILLED_WITHIN_MS = 40_000
 const LOOK_MS = 20
