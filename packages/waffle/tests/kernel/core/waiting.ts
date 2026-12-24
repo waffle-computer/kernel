@@ -18,7 +18,8 @@ import type { Waits } from "../../../kernel/core/waits.ts"
 import { LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FIRST_VOLUME, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, Head, P, Task, WaitResult } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
@@ -162,6 +163,18 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   const { taken, missed } = kernel.core.tally.calls[name]!
   f.equal(`${name}, calls in TypeScript`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
+}
+const SAVED = "/open/saved"
+/** Opens a new file. A write to it is over when the disk has the bytes. */
+function opensSaving({ task, world: { calls } }: Hand, flag: number, path = SAVED): number {
+  return calls.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
+}
+/** What the disk Worker says to all who have asked so far. */
+function answersSaves(f: Findings, { world: { files } }: Hand, errno = 0): void {
+  const wanted = Atomics.load(files.w, Head.SYNC_WANT)
+  f.isTrue("nobody asked the disk", wanted !== Atomics.load(files.w, Head.SYNC_DONE))
+  Atomics.store(files.w, Head.SYNC_ERRNO, errno)
+  Atomics.store(files.w, Head.SYNC_DONE, wanted)
 }
 /** Where threads wait for each other. */
 const [OUTER, INNER] = [64, 128] as const
@@ -594,24 +607,65 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("fd_sync", program.sync(fd), 0)
     f.isWhole(h)
   },
-  "a write to a file with O_SYNC waits for the disk"(f) {
-    for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC]) {
-      const h = new Hand(true)
-      const program = new Program(h)
-      const { files, calls } = h.world
-      const [path, mode] = ["/open/saved", 0o644]
-      const fd = calls.open(h.task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, mode)
-      const waits = onFirstWait(program, () => {
-        const wanted = Atomics.load(files.w, Head.SYNC_WANT)
-        f.isTrue("nobody asked the disk", wanted !== Atomics.load(files.w, Head.SYNC_DONE))
-        Atomics.store(files.w, Head.SYNC_DONE, wanted)
-      })
-      program.list([BUFFER, LITTLE])
-      f.equal(`write with flag ${flag}`, program.write(fd), 0)
-      f.equal(`write with flag ${flag}, its count`, program.moved, LITTLE)
-      f.equal(`write with flag ${flag}, its waits`, waits(), 1)
-      f.isWhole(h)
+  "a write to a file with O_SYNC waits once for the disk, however long it is"(f) {
+    const [PIECES_OF_THE_STAGE, STEPS] = [20_000, 150_000]
+    for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC])
+      for (const bytes of [LITTLE, PIECES_OF_THE_STAGE, STEPS])
+        for (const place of [undefined, 0]) {
+          const h = new Hand(true)
+          const program = new Program(h, 4)
+          const fd = opensSaving(h, flag)
+          const waits = onFirstWait(program, () => answersSaves(f, h))
+          program.list([BUFFER, bytes])
+          const what = `${bytes} bytes with flag ${flag}, ${place ?? "at the position"}`
+          const errno = place === undefined ? program.write(fd) : program.writeAt(fd, place)
+          f.equal(what, errno, 0)
+          f.equal(`${what}, the count`, program.moved, bytes)
+          f.equal(`${what}, the waits`, waits(), 1)
+          f.isWhole(h)
+          isInRust(f, h, place === undefined ? "fd_write" : "fd_pwrite")
+        }
+  },
+  "a write with O_SYNC says why its bytes are not saved, and the next one is a new one"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    const fd = opensSaving(h, FdFlag.SYNC)
+    const handled = handles(h, program, RAN)
+    let [waits, errno] = [0, 0]
+    program.onPark = () => {
+      // The handler runs, and the call waits on.
+      if (++waits === 1) return send(h)
+      answersSaves(f, h, errno)
     }
+    program.list([BUFFER, LITTLE])
+    for (errno of [Errno.IO, Errno.NOSPC, 0]) {
+      waits = 0
+      f.equal(`the disk says ${errno}`, program.write(fd), errno)
+      f.equal(`the disk says ${errno}, the count`, program.moved, errno === 0 ? LITTLE : undefined)
+      f.equal(`the disk says ${errno}, the waits`, waits, 2)
+    }
+    f.equal("handlers that ran", handled(), 3)
+    // As on Linux, the file has what could not be saved.
+    f.equal("its size", h.look(SAVED).size, 3 * LITTLE)
+    f.isWhole(h)
+    isInRust(f, h, "fd_write")
+  },
+  "a write with O_SYNC of nothing, or to a file in memory, does not wait"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    program.onPark = () => f.isTrue("a write waits", false)
+    const [fd, plain] = [opensSaving(h, FdFlag.SYNC), h.open("/open/a", { write: true })]
+    program.list([BUFFER, LITTLE])
+    f.equal("a file without the flag", program.write(plain), 0)
+    program.list([BUFFER, 0])
+    f.equal("nothing", program.write(fd), 0)
+    f.equal("nothing, the count", program.moved, 0)
+    f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
+    const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
+    program.list([BUFFER, LITTLE])
+    f.equal("a file in memory", program.write(inMemory), 0)
+    f.equal("a file in memory, the count", program.moved, LITTLE)
+    f.isWhole(h)
   },
   "a handler is due, and runs before a call comes back"(f) {
     const h = new Hand(false)

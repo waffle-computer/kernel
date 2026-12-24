@@ -5,11 +5,12 @@
 //! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
 //! this module, the import that was there before goes on behind what is moved already.
 use crate::program::{Pieces, Span};
+use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host, once_free, once_free_long};
-use abi::Reply;
 use abi::layout::{Errno, area, kernel as limits, step, wire};
+use abi::{Reply, TO_SAVE};
 
 mod kernel {
     use abi::{Answer, LongAnswer, Reply};
@@ -57,6 +58,8 @@ fn tries_for(is_long: bool) -> Tries {
 struct Moved {
     bytes: u32,
     end: Here<()>,
+    /// The program hears of the bytes only once the disk has them.
+    has_to_save: bool,
 }
 impl Moved {
     #[inline(always)]
@@ -81,7 +84,11 @@ fn settle(
         tries.hand_over(bytes, fd);
         return elsewhere(call, 0, 0, make);
     };
-    let errno = if bytes > 0 {
+    // The handlers that `finish` runs make calls of their own.
+    drop(tries);
+    let errno = if moved.has_to_save {
+        errno_of_saving()
+    } else if bytes > 0 {
         wire::SUCCESS
     } else {
         errno_of(end)
@@ -89,8 +96,6 @@ fn settle(
     if errno == wire::SUCCESS {
         out.put_word::<0>(bytes);
     }
-    // The handlers that `finish` runs make calls of their own.
-    drop(tries);
     finish(call, 0, errno)
 }
 /// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at, so that is
@@ -233,7 +238,12 @@ fn read_pieces(
         }
         tries.has_done_a_part(done);
     };
-    (Moved { bytes: done, end }, taken)
+    let moved = Moved {
+        bytes: done,
+        end,
+        has_to_save: false,
+    };
+    (moved, taken)
 }
 /// What a first step has taken that has moved `moved` bytes. Nothing when the others have no places in a file.
 #[inline(always)]
@@ -305,7 +315,7 @@ fn write_long(
     mut pieces: Pieces,
     mut total: u32,
 ) -> (Moved, Option<Taken>) {
-    let mut done = 0;
+    let (mut done, mut has_to_save) = (0, false);
     let mut taken = None;
     let end = loop {
         let wanted = total - done;
@@ -328,6 +338,8 @@ fn write_long(
             // Another thread has changed the list.
             break if done == 0 { None } else { Some(Ok(())) };
         }
+        has_to_save |= gone & TO_SAVE != 0;
+        let gone = gone & !TO_SAVE;
         if gone == 0 {
             // While it waited for the disk, the pages went to others.
             continue;
@@ -352,7 +364,12 @@ fn write_long(
         }
         tries.goes_on(done);
     };
-    (Moved { bytes: done, end }, taken)
+    let moved = Moved {
+        bytes: done,
+        end,
+        has_to_save,
+    };
+    (moved, taken)
 }
 /// The second half of a step. The bytes stay in the pages while it waits for the lock.
 #[inline(always)]
@@ -374,7 +391,7 @@ fn write_pieces(
     total: u32,
     step: impl Fn(u32, u32, u32) -> Reply,
 ) -> Moved {
-    let mut done = 0;
+    let (mut done, mut has_to_save) = (0, false);
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
@@ -399,6 +416,8 @@ fn write_pieces(
             Tried::Failed(failure) => break Some(Err(failure)),
             Tried::NotHere => break None,
         };
+        has_to_save |= gone & TO_SAVE != 0;
+        let gone = gone & !TO_SAVE;
         if gone == staged {
             pieces = ahead;
         } else {
@@ -410,5 +429,9 @@ fn write_pieces(
         }
         tries.has_done_a_part(done);
     };
-    Moved { bytes: done, end }
+    Moved {
+        bytes: done,
+        end,
+        has_to_save,
+    }
 }

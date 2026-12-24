@@ -1,10 +1,10 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
-//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write needs several
-//! steps, and TypeScript makes those.
+//! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write is in
+//! `long_writes`, unless there are too few pages for it.
 use crate::calls::{Behind, Caller, Given, begin, with_paths};
 use crate::files::find;
 use crate::held::{Step, keep, opened};
-use crate::inodes::{Times, lacks_room, no_room, touch_file};
+use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
 use crate::names::unwatched;
 use crate::needs::Need;
@@ -15,7 +15,7 @@ use crate::pages::{
 use crate::pipes;
 use crate::stat::Head64;
 use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
-use abi::{Answer, Numbered, Refusal, Reply, Stop};
+use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
@@ -28,7 +28,7 @@ use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
-/// that is below 0. With `O_APPEND` it is always the end, as on Linux.
+/// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -99,21 +99,33 @@ fn write_file(
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
     let written = edit(outside, me.worker, |edit| {
-        let (handle, inode) = file_of(me, fd, step)?;
+        let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
-        write_from(edit, handle, inode, spot, from, ms)
+        let count = write_from(edit, target.handle, target.inode, spot, from, ms)?;
+        Ok(count | target.to_save())
     });
     written.map_err(|halt| stop_of(halt, outside, me, fd, step))
 }
-/// The file of the store that a descriptor can write.
+/// A file of the store that a descriptor can write.
+pub struct Target {
+    file: &'static File,
+    pub handle: &'static Handle,
+    pub inode: InodeId,
+}
+impl Target {
+    /// What goes beside the count of a write. A file that is only in memory has nothing to wait for.
+    #[inline(always)]
+    pub fn to_save(&self) -> u32 {
+        let has_to = self.file.flags().get().saves() && is_kept(self.inode.row().volume().get());
+        if has_to { TO_SAVE } else { 0 }
+    }
+}
 #[inline(always)]
-pub fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId), Refusal> {
+pub fn target_of(me: Caller, fd: i32, step: Step) -> Result<Target, Refusal> {
     let row = opened(me, fd, step)?.row();
-    let flags = row.flags().get();
-    // Whoever watches files wants to hear of this. And nothing here waits for the disk.
+    // Whoever watches files wants to hear of this.
     let is_usual = row.kind().is(FileKind::Regular)
-        && flags.may_write()
-        && !flags.saves()
+        && row.flags().get().may_write()
         && head().watched().get() & told::WRITTEN == 0;
     if !is_usual {
         return Err(Refusal::NotHere);
@@ -123,7 +135,11 @@ pub fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, Inod
     if inode.is_computed() || !inode.row().mode().get().is(FileType::File) {
         return Err(Refusal::NotHere);
     }
-    Ok((handle, inode))
+    Ok(Target {
+        file: row,
+        handle,
+        inode,
+    })
 }
 /// With `O_APPEND` at the end. The position moves in the same change.
 #[inline(always)]
@@ -309,7 +325,7 @@ fn resize_open(
         }
         let file = opened(me, fd, step)?;
         can_resize(file.row())?;
-        let (_, inode) = file_of(me, fd, step)?;
+        let inode = target_of(me, fd, step)?.inode;
         let left = resize(edit, inode, size_of_file(size)?, ms)?;
         keep(*edit, me, file, step);
         Ok(left)

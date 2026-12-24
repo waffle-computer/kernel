@@ -357,6 +357,9 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
     }
 }
 
+/// Beside the count of a write: the program hears of these bytes only once the disk has them, as `O_SYNC` and `O_DSYNC` want it.
+pub const TO_SAVE: u32 = 1 << 31;
+
 /// Bytes cross between two modules in registers, so many at a time.
 pub const REGISTERS: u32 = 64;
 /// Beside the length of a path that has all of its bytes on the stage. Then those in registers mean nothing. The part beside the

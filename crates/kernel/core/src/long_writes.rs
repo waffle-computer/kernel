@@ -16,7 +16,7 @@ use crate::pages::{
     pages_left,
 };
 use crate::reads::NO_FILE;
-use crate::writes::{Spot, clear_past_end, file_of, fitting};
+use crate::writes::{Spot, Target, clear_past_end, fitting, target_of};
 use abi::layout::{Errno, FileKind, open_flag, page_state, store};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
@@ -56,7 +56,7 @@ fn take(
     give_back(outside, me.worker)?;
     let taken = edit(outside, me.worker, |edit| {
         let file = opened(me, fd, step)?;
-        let (handle, inode) = file_of(me, fd, step)?;
+        let Target { handle, inode, .. } = target_of(me, fd, step)?;
         let volume = inode.row().volume().get();
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
@@ -131,7 +131,7 @@ fn start_of(handle: &Handle, inode: InodeId, spot: Spot) -> f64 {
 }
 
 /// Puts the pages into the file, with as many bytes as JavaScript has copied. The arguments are those of [`take_pages`], and the
-/// answer is how many bytes the file has got. It is 0 when there are no pages any more: a wait for the disk gives them back, and the
+/// answer is how many bytes the file has got, with [`TO_SAVE`](abi::TO_SAVE) beside them as for `write`. It is 0 when there are no pages any more: a wait for the disk gives them back, and the
 /// step begins anew. For a write of several steps [`rest`](crate::reads::rest) says how many bytes there are after this one.
 #[unsafe(no_mangle)]
 pub extern "C" fn write_pages(caller: u32, fd: i32, place: f64, wanted: u32, how: u32) -> Reply {
@@ -155,7 +155,7 @@ fn write(
             let Some(first) = first_held(*edit) else {
                 return Ok(Written::All(0));
             };
-            let (handle, inode) = file_of(me, fd, step)?;
+            let target = target_of(me, fd, step)?;
             let write = Write {
                 spot,
                 wanted,
@@ -164,7 +164,9 @@ fn write(
                 most,
                 ms,
             };
-            write.into_file(edit, me, handle, inode, first)
+            let Target { handle, inode, .. } = target;
+            let written = write.into_file(edit, me, handle, inode, first)?;
+            Ok(written.beside(target.to_save()))
         });
         match written {
             Ok(Written::All(count)) => return Ok(count),
@@ -198,6 +200,15 @@ enum Written {
     All(u32),
     /// Nothing yet: the bytes have to begin at this place of a page first.
     Elsewhere(u32),
+}
+impl Written {
+    #[inline(always)]
+    fn beside(self, to_save: u32) -> Written {
+        match self {
+            Written::All(count) if count > 0 => Written::All(count | to_save),
+            written => written,
+        }
+    }
 }
 /// Why the change has been taken back.
 #[derive(Clone, Copy)]
