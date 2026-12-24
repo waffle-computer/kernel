@@ -15,9 +15,9 @@ use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
 use crate::held::{Step, opened};
 use crate::pipes::{End, Ends, close_end, held, new_pipe_within};
-use crate::waits::{give_up_after, wait_if_it_may, wake_waiters};
+use crate::waits::{MOST_BESIDE_WAKES, give_up_after, wait_if_it_may, wake_waiters};
+use abi::layout::socket_flag;
 use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType, access, fd_flag, kernel};
-use abi::layout::{socket_flag, store};
 use abi::times::{Handled, Limit, Milliseconds};
 use abi::{Answer, Numbered, Refusal, Small, Stop};
 use ground::free::Fresh;
@@ -30,8 +30,9 @@ use ground::tables::sockets::{Marks, Shut, Socket};
 use ground::word::Word;
 
 // The end of a listener ends all connections that wait for it, and each writes down up to so many words. Two pipes belong to one.
+// All of that has to fit beside the wakes.
 const WORDS_TO_END: i32 = 16;
-const _: () = assert!(store::UNDO_PAIRS >= WORDS_TO_END * kernel::MOST_PIPES / 2);
+const _: () = assert!(MOST_BESIDE_WAKES >= WORDS_TO_END * kernel::MOST_PIPES / 2);
 
 /// How many bytes a call has put onto the stage for the program.
 #[derive(Clone, Copy)]
