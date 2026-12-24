@@ -252,6 +252,8 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const list = program.room(LIST_BYTES)
   // Others go on from the position of a file, and rely on its size.
   const [sought, sized] = [opened("/open/file"), opened("/open/sized", Open.CREAT, READ_WRITE)]
+  const soughtByThreads = opened("/open/file", 0, READ, threaded)
+  const outOfThreads = threaded.room(STAT_BYTES)
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
     "stat, a relative name": stat("open/file"),
@@ -265,6 +267,16 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     lseek: { calls: [program.call("fd_seek", sought, 100n, Whence.SET, out)] },
     "list 100 names": { calls: [program.call("fd_readdir", many, list, LIST_BYTES, 0n, out)] },
     "pread 64 bytes": { calls: [program.call("fd_pread", file, program.piece(64), 1, 100n, out)] },
+    // These take the lock when another thread could close the file meanwhile.
+    "fstat with two threads": {
+      calls: [threaded.call("fd_filestat_ext", fileOfThreads, outOfThreads, STAT_BYTES)],
+    },
+    "lseek with two threads": {
+      calls: [threaded.call("fd_seek", soughtByThreads, 100n, Whence.SET, outOfThreads)],
+    },
+    "pread 64 bytes with two threads": {
+      calls: [threaded.call("fd_pread", fileOfThreads, threaded.piece(64), 1, 100n, outOfThreads)],
+    },
     "pwrite 64 bytes": {
       calls: [program.call("fd_pwrite", written, program.piece(64), 1, 100n, out)],
     },
