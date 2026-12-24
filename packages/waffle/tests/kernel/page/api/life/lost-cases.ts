@@ -16,6 +16,12 @@ const SOON_MS = 5_000
 const LOOP = ["-c", "while :; do :; done"]
 /** Runs until the file is there. */
 const WAIT = ["-c", `until test -e ${GO}; do :; done; echo through`]
+/** Each of its threads writes its letter to a file until the program ends. */
+const TICKING = "/usr/bin/ticking-threads"
+const LETTERS = ["a", "b", "c", "d"]
+const LETTERS_FILE = "/tmp/letters"
+/** Long enough for a thread that goes on to write some. */
+const TICKS_MS = 100
 
 /** What the name of a Worker ends with that ends as soon as it can take programs. */
 const SHORT_LIVED = " ends at once"
@@ -93,6 +99,43 @@ async function inTime<T>(work: Promise<T>): Promise<T | "runs"> {
 }
 const endOf = (command: ReturnType<typeof spawn>): Promise<unknown> =>
   inTime(command.result.then(({ exit }) => exit?.status))
+const pair = (runtime: Runtime) => [spawn(runtime, WAIT), spawn(runtime, WAIT)]
+/** Afterwards there are two Workers that have nothing to do. */
+async function warmTwo(runtime: Runtime, { ready }: Breakable): Promise<void> {
+  const both = pair(runtime)
+  await until(() => ready() >= 2)
+  await sh(runtime, `echo >${GO}`)
+  for (const { result } of both) await result
+  await sh(runtime, `rm ${GO}`)
+}
+const lettersIn = async (runtime: Runtime): Promise<string> =>
+  textOf((await runtime.filesystem.readFile(LETTERS_FILE)) ?? new Uint8Array())
+/** Its first thread and the four others are in several Workers, and `victim` is one of them. */
+const lossOfThreads = (name: string, victim: number): PageCase => ({
+  name: `when ${name} Worker of a program with threads ends by itself, its run ends and no thread goes on`,
+  right: [KILLED, true, "next\n", [lost(victim)], {}],
+  async got(place) {
+    await place.runtime.dispose()
+    const said: unknown[] = []
+    const left = await leftBy(() =>
+      withBreakable(async (runtime, breakable) => {
+        await warmTwo(runtime, breakable)
+        const run = runtime.run(TICKING, [LETTERS_FILE], { env: ENV })
+        await until(async () => {
+          const letters = await lettersIn(runtime)
+          return LETTERS.every((letter) => letters.includes(letter))
+        })
+        breakable.tell(victim, Order.Close)
+        said.push(await inTime(run.then(({ exit }) => exit?.status)))
+        const before = await lettersIn(runtime)
+        await sleep(TICKS_MS)
+        said.push((await lettersIn(runtime)) === before)
+        said.push(await inTime(sh(runtime, "echo next")), breakable.failures)
+      }),
+    )
+    return said.concat(left)
+  },
+})
 
 export const lostCases: readonly PageCase[] = [
   {
@@ -143,15 +186,11 @@ export const lostCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const said: unknown[] = []
       const left = await leftBy(() =>
-        withBreakable(async (runtime, { failures, ready, tell }) => {
-          const pair = () => [spawn(runtime, WAIT), spawn(runtime, WAIT)]
-          const before = pair()
-          await until(async () => ready() >= 2)
-          await sh(runtime, `echo >${GO}`)
-          for (const { result } of before) await result
-          await sh(runtime, `rm ${GO}`)
-          // Both Workers have nothing to do now, so each takes one.
-          const both = pair()
+        withBreakable(async (runtime, breakable) => {
+          const { failures, tell } = breakable
+          await warmTwo(runtime, breakable)
+          // Each of them takes one.
+          const both = pair(runtime)
           await sleep(100)
           tell(1, Order.Close)
           const [end, lostOne] = await Promise.race(
@@ -165,6 +204,8 @@ export const lostCases: readonly PageCase[] = [
       return said.concat(left)
     },
   },
+  lossOfThreads("the first", 0),
+  lossOfThreads("another", 1),
   {
     name: "when a Worker ends by itself while its programs write, their files stay whole and are saved",
     right: [KILLED, "whole\n", "whole\n", [lost(0)]],
