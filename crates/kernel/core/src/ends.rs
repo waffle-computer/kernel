@@ -179,8 +179,13 @@ pub fn drop_file(me: Locked, file: FileId) {
 pub fn close_orphan(me: Locked, file: FileId) {
     match Behind::of(file.row().kind().get()) {
         Behind::Store => drop_stored(me, file),
-        behind => close_file(me, file, behind),
+        behind => close_apart(me, file, behind),
     }
+}
+// Not inlined, because the compiler would make one store of the last ones of both arms, and that one would have no line of its own.
+#[inline(never)]
+fn close_apart(me: Locked, file: FileId, behind: Behind) {
+    close_file(me, file, behind);
 }
 #[inline(always)]
 fn close_file(me: Locked, file: FileId, behind: Behind) {
