@@ -945,6 +945,8 @@ export abstract class Host implements Lifecycle {
     )
     p.entry = undefined
     p.threaded = false
+    // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
+    p.alarm = alarmOf(this.kernel, p.slot)
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE

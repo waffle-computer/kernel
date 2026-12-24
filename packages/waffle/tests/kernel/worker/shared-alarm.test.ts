@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import {
   type AlarmSetting,
   P,
+  ProcState,
   Signal,
   THREAD_OVER,
   alarmOf,
@@ -12,6 +13,7 @@ import {
 } from "../core.ts"
 import {
   ORDERS,
+  PROGRAM,
   type Scene,
   type Thread,
   Who,
@@ -99,6 +101,24 @@ test("one that rings again and again stays set", () => {
   expect(ringOnceDue(first)).toBeGreaterThan(performance.now() + LONG_MS / 2)
   expect(read(second).every).toBe(LONG_MS)
 })
+/** How far a time may be off, because the shared clock counts from 1970. */
+const ROUNDING_DIGITS = 2
+test("one that rings late keeps its beat, and what it has missed doesn't follow", () => {
+  // In the middle between two of them.
+  const LATE_MS = 5.5
+  for (const every of [1, 2, 10]) {
+    const { first } = scene()
+    mask(first, ALRM)
+    set(first, SOON_MS, every)
+    const due = at(first)
+    while (performance.now() < due + LATE_MS);
+    const rung = performance.now()
+    const beats = (ringAlarm(first.kernel, first.slot) - due) / every
+    expect(beats).toBeCloseTo(Math.round(beats), ROUNDING_DIGITS)
+    expect(due + beats * every).toBeGreaterThan(rung)
+    expect(beats).toBeLessThanOrEqual((performance.now() - due) / every + 1)
+  }
+})
 test("one that is due and hasn't rung yet is still set", () => {
   const { first, second } = scene()
   set(first, SOON_MS)
@@ -126,6 +146,19 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
     endsAlone(all, order[1]!, order.slice(2))
     expect(all.page.audit()).toEqual([])
   }
+})
+
+test("one that still waits for a Worker doesn't get it while another one runs", () => {
+  const all = scene()
+  const { first, second, third, page } = all
+  for (const { kernel } of [second, third]) kernel.setIdle(false)
+  expect(first.kernel.spawnThread(first.slot, PROGRAM, 0)).toBeGreaterThan(0)
+  // The newest thread comes first in the list.
+  const newest = first.kernel.nextThread(first.slot)
+  expect(page.proc(newest, P.State)).toBe(ProcState.Ready)
+  set(first, LONG_MS)
+  first.kernel.end(first.slot, THREAD_OVER)
+  expect(keepers(all)).toHaveLength(1)
 })
 
 test("it goes on with the next program, whoever has set it, calls exec and leaves last", () => {

@@ -6,7 +6,7 @@
  */
 import { ofShared, sharedNow } from "./clock.ts"
 import type { Kernel } from "./kernel.ts"
-import { NONE, P, PROC_BASE, Signal } from "./layout.ts"
+import { NONE, P, PROC_BASE, ProcState, Signal } from "./layout.ts"
 
 const NOBODY = 0
 /** One that is due and hasn't rung yet is still set, and 0 would say that it isn't. The least that a `timeval` can say. */
@@ -61,15 +61,19 @@ export function setAlarm(kernel: Kernel, slot: number, { left, every }: AlarmSet
     setDouble(kernel, row + P.AlarmEvery, every)
   })
 }
+/** Counted from when it was last due, so that it keeps its beat however late it rings. What it has missed meanwhile doesn't follow. */
+const nextDue = (due: number, every: number, now: number): number =>
+  due + every * (Math.floor((now - due) / every) + 1)
 /** For the thread that sees to it, once it is due. Answers when that thread has to ring the next time, or Infinity. */
 export function ringAlarm(kernel: Kernel, slot: number): number {
   kernel.update(() => {
     const row = processOf(kernel, slot)
     const now = sharedNow()
+    const due = double(kernel, row + P.AlarmAt)
     // Another thread may have set it anew meanwhile.
-    if (kernel.words[row + P.AlarmBy] !== slot + 1 || double(kernel, row + P.AlarmAt) > now) return
+    if (kernel.words[row + P.AlarmBy] !== slot + 1 || due > now) return
     const every = double(kernel, row + P.AlarmEvery)
-    if (every > 0) setDouble(kernel, row + P.AlarmAt, now + every)
+    if (every > 0) setDouble(kernel, row + P.AlarmAt, nextDue(due, every, now))
     else kernel.set(row + P.AlarmBy, NOBODY)
     kernel.sendLocked(kernel.homeOf(slot), Signal.ALRM)
   })
@@ -84,11 +88,16 @@ export function passAlarmOn(kernel: Kernel, slot: number): void {
   kernel.set(row + P.AlarmBy, next + 1)
   kernel.wakes.push(rowOf(next) + P.Wake)
 }
+/** One that runs, if there is any: a thread that still waits for a Worker would see to it only once it has one. */
 function successorOf(kernel: Kernel, slot: number, home: number): number {
   const { words } = kernel
   const firstLeft = words[rowOf(home) + P.FirstLeft] !== 0
-  for (let other = firstLeft ? kernel.nextThread(home) : home; other !== NONE; other = kernel.nextThread(other))
-    if (other !== slot) return other
-  // It was the last one, so the process ends or goes on with its next program, in this row.
-  return home
+  // If it was the last one, the process ends or goes on with its next program, in this row.
+  let next = home
+  for (let other = firstLeft ? kernel.nextThread(home) : home; other !== NONE; other = kernel.nextThread(other)) {
+    if (other === slot) continue
+    if (words[rowOf(other) + P.State] === ProcState.Running) return other
+    next = other
+  }
+  return next
 }
