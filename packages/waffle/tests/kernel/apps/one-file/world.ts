@@ -116,6 +116,8 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
       askTurn: (turn) => void setImmediate(turn),
       compile: compileChecked,
       companion: () => Promise.reject(new Error("nobody forks")),
+      // Both Workers have the same page.
+      want: (question) => files.questions.tell?.(question),
     }).open()
   await files.patient(() => files.makeDirs("/work/x"))
   for (const [name, bytes] of STARTERS) await files.put(`/work/${name}`, bytes, RUNNABLE)
