@@ -228,7 +228,8 @@ entries are fine. The runtime checks execute permission and mount policy on each
 On first use of a file revision it hashes the leased bytes and selects the receipt by
 `output.sha256`. Links and byte-identical copies work without path registration. Unknown
 bytes go through ordinary admission. A matching receipt that fails validation stops the
-launch with `ENOEXEC`. Registering a command separately grants no trust to files.
+launch with `ENOEXEC`. Once a registered command with a receipt has loaded, files with the same bytes
+are trusted too.
 
 The receipt records:
 

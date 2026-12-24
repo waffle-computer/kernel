@@ -38,7 +38,7 @@ A page may own only one live runtime at a time. You called `createRuntime()` aga
 
 ## `Program name must be an absolute canonical file path`
 
-`registerProgram("tool", ...)` rejects bare names and relative paths. Pass an absolute canonical path such as `/usr/bin/tool`, and write a regular executable file at that path with `runtime.filesystem.writeFile(path, marker, { mode: 0o755 })` before spawning. If you use `runtime.programs.onDemand(...)` or `installPrograms(...)`, Waffle creates the executable marker file automatically.
+`registerProgram("tool", ...)` rejects bare names and relative paths. Pass an absolute canonical path such as `/usr/bin/tool`. Don't write a file there first: `registerProgram`, `runtime.programs.onDemand(...)` and `installPrograms(...)` make the executable file themselves, and one that is already there is a `ProgramConflictError`.
 
 ## A spawn ends with `start-failed`
 
