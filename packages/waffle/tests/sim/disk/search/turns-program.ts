@@ -46,8 +46,10 @@ interface Tab extends Mounted {
   hasAsked: boolean
   /** Since this tab was here last, somebody else has changed a byte of a root record. */
   isTouched: boolean
-  /** Since then, somebody else has saved something. */
+  /** Somebody else has saved something that this tab has not seen. */
   isOvertaken: boolean
+  /** Each file as it was when the tab opened the volume, or when it saved something. */
+  seen: ReadonlyMap<string, number>
 }
 
 const fails = (check: string, cause: string, detail = ""): never => {
@@ -68,6 +70,8 @@ function valueOf(store: SharedStore, path: string): number {
     fails(TurnCheck.SAVED, "a file has bytes of two writes", path)
   return into[0]!
 }
+const valuesOf = (store: SharedStore): ReadonlyMap<string, number> =>
+  new Map(PATHS.map((path) => [path, valueOf(store, path)]))
 
 /**
  * Tabs take turns with one volume. The disk takes any part of a root record, ends open files and loses its power. What a
@@ -76,7 +80,7 @@ function valueOf(store: SharedStore, path: string): number {
 class Turns {
   private readonly file: SharedFile
   private readonly tabs: (Tab | undefined)[] = Array.from({ length: TABS }, () => undefined)
-  private readonly saved = new Map<string, number>(PATHS.map((path) => [path, NOT_THERE]))
+  private saved: ReadonlyMap<string, number> = new Map(PATHS.map((path) => [path, NOT_THERE]))
   /** A sync has been answered in this volume, or a page that was left has heard that all is saved. */
   private hasSaved = false
   /** What tabs that are gone had written and never saved. It may be there. */
@@ -159,6 +163,7 @@ class Turns {
       hasAsked: false,
       isTouched: false,
       isOvertaken: false,
+      seen: valuesOf(store),
     }
     store.onSync = () => this.commit(tab)
     if (this.input.isGrowing) disk.checkpointAt = 0
@@ -261,10 +266,15 @@ class Turns {
   private keep(tab: Tab): void {
     this.look(tab)
     this.hasSaved = true
-    const others = this.tabs.filter((one) => one && one !== tab)
-    if (tab.unsaved.size > 0) for (const one of others) one!.isOvertaken = true
     this.file.disarm()
-    for (const path of PATHS) this.saved.set(path, valueOf(tab.store, path))
+    const saved = valuesOf(tab.store)
+    // What this tab wrote can have been on the disk for long, so that others have opened the volume with it.
+    const hasMissed = ({ seen }: Tab): boolean =>
+      PATHS.some((path) => seen.get(path) !== saved.get(path))
+    const others = this.tabs.filter((one) => one !== undefined && one !== tab)
+    if (tab.unsaved.size > 0) for (const one of others.filter(hasMissed)) one.isOvertaken = true
+    this.saved = saved
+    tab.seen = saved
     tab.unsaved.clear()
     this.loose.clear()
   }

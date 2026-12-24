@@ -36,7 +36,7 @@ export function save(store: SharedStore, path: string, value: number): void {
   if (errno !== 0) throw new Error(`${path} is not saved: ${errno}`)
 }
 /** No file is filled with that. */
-export const MIXED = 0
+const MIXED = 0
 /** What fills a file of one page, or the error. */
 export function look(store: SharedStore, path: string): number {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
