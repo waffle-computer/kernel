@@ -32,7 +32,7 @@ mod slow {
 
 #[inline(always)]
 fn seek(fd: i32, offset: i64, whence: i32, out: u32) -> Here<()> {
-    turns(0)?;
+    turns(0);
     let out = Span::of(out, size_of::<u64>() as u32)?;
     let position = once_free_long(|| kernel::seek(caller(), fd, offset, whence))?;
     Some(position.map(|position| out.put_long::<0>(position)))
@@ -57,7 +57,8 @@ const MORE: u32 = 1;
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_filestat_set_size")]
 pub extern "C" fn fd_filestat_set_size(fd: i32, size: i64) -> Done {
     const CALL: Call = Call::SetSizeOpen;
-    match turns(0).and_then(|()| resize_open(fd, size)) {
+    turns(0);
+    match resize_open(fd, size) {
         Some(resized) => finish(CALL, 0, errno_of(resized)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_set_size(fd, size)),
     }
@@ -67,7 +68,8 @@ fn resize_open(fd: i32, size: i64) -> Here<()> {
     let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
     loop {
         match tries.after(kernel::truncate(caller(), fd, size, tries.how())) {
-            Tried::Done(MORE) => tries.goes_on(),
+            // It moves no bytes.
+            Tried::Done(MORE) => tries.goes_on(0),
             Tried::Done(_) => return Some(Ok(())),
             Tried::Again => {}
             Tried::Failed(failure) => return Some(Err(failure)),

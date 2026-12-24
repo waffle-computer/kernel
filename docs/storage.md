@@ -24,15 +24,15 @@ such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/ru
 codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
 `runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
-| Error                                             | Meaning                                                                                                                                                                                                                                                       |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                               |
-| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                           |
-| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically.            |
-| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh. [A first start that stops](#a-first-start-that-stops) does not cause it. |
-| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                                       |
-| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                              |
-| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                                         |
+| Error                                             | Meaning                                                                                                                                                                                                                                            |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                    |
+| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                |
+| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically. |
+| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or was in use and has lost both its root records. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh. [A first start that stops](#a-first-start-that-stops) does not cause it.           |
+| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                            |
+| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                   |
+| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                              |
 
 If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
 reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
@@ -103,23 +103,27 @@ removes it.
 
 ## A first start that stops
 
-The first start of a named root formats its volume. A crash, or storage that is full, can stop that
-halfway. With full storage that start fails with `ENOSPC`, or with `EIO` if there is no room for its
-first record either. The next start formats the volume again, so the site works as soon as there is
-room. Nothing is lost, since the volume never held anything.
+A named root is one file in OPFS. Its first save writes a root record at the start of the file, and two
+such records take turns from then on. A crash, or storage that is full, can stop a start before that. The
+next start begins anew, so the site works as soon as there is room. Nothing is lost, since the volume
+never held anything.
 
-A volume whose format finished is never formatted again, whatever happens to its superblocks. `meta`
-tells the two apart. A format first writes a marker there, and replaces it once the superblock is on
-disk, before the volume takes its first change (see [the volume format](vfs.md)). A start treats the
-volume as new only in these cases:
+After a power cut, the last few saves can be missing from the disk, also those that `fsync` has
+confirmed: some browsers don't say in which order a disk writes them. For a volume that was saved no more
+than four times in its life, those can be the ones with both records. What counts is the number of saves,
+not how old the volume is or how often it was opened. A start without a record looks at the rest of the
+file:
 
-| `meta` holds                                                                         | Extent files |
-| ------------------------------------------------------------------------------------ | ------------ |
-| The whole marker, an empty second slot, and a first slot that is no valid superblock | Any          |
-| Two empty slots, and nothing or only a part of the marker                            | None         |
+| The file has                                           | The start                                                       |
+| ------------------------------------------------------ | --------------------------------------------------------------- |
+| No record or a part of the first one, and nothing else | Begins anew                                                     |
+| No record, and only the first four saves of a volume   | Begins anew, and tells the page that all that was saved is gone |
+| No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
+| A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 
-In every other case without a valid superblock it fails with `CORRUPT_DISK`. Only a start formats:
-`workspaces.list()`, `open()`, `remove()`, a read-only mount and `eraseCorrupt()` never do.
+So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
+is never begun anew. When only its records are gone, the contents of its files are still in there, but a
+rescue needs a whole record too, so there is no call yet that gets them out.
 
 ## Erase a corrupt named root
 
@@ -215,26 +219,20 @@ Both occupied states offer `snapshot.released(signal?)`. Capture the snapshot be
 to release a resource when that particular owner leaves, even if a later stop attempt succeeds.
 Aborting either wait rejects it with the signal's reason and leaves shutdown running.
 
-## Diskfs capacity
+## Room on the disk
 
-On a persistent workspace, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` report the whole Diskfs
-volume in 4 KiB blocks. A bind mount of a subdirectory reports the same counts and device number.
-Check `ST_RDONLY` on the mount you use. A read-only bind can show room for growth even though
-writes through it fail with `EROFS`.
+For a file in a saved volume, `statfs`, `fstatfs`, `statvfs` and `fstatvfs` count in blocks of 4 KiB:
 
-- `f_blocks` is the configured capacity, 2 GiB by default. File data and filesystem records share
-  it. The two superblock slots and the separate OPFS reserve file sit outside this budget.
-- `f_bfree` counts unused capacity and reusable blocks. Pending writes already take space.
-  Blocks set aside for metadata stay in use. Deleted data can still belong to an open file, an
-  older revision or a recovery root. Space returns when the allocator can reuse it.
-- `f_bavail` is how many of those blocks ordinary growth can use while leaving room for commits,
-  recovery and operations such as deletes. A write can need extra blocks to update file records.
-  A volume opened directly for reading skips crash recovery and counts the allocations on disk
-  with the recovery work known to that view.
+- `f_blocks` is how large the volume can get: the length of its file, and what the browser says it would
+  still let the site store. The runtime asks for that when it opens the volume. Once the browser has
+  refused more, `f_blocks` is the length of the file. While the browser has not said anything, it is 4 GiB.
+- `f_bfree` counts the blocks that nothing uses. Unsaved writes take theirs at once. The blocks of a
+  deleted file come back with the commit that saves its end.
+- `f_bavail` is what programs can still fill. It leaves out what the volume keeps for deletions, for its
+  own records and for pages that are changed in memory. Writes fail with `ENOSPC` when it is used up.
 
-Reading the counts does not save changes or check the browser's storage quota. Even with room
-left in the volume, a write or sync can fail with `ENOSPC`. A retryable quota or I/O error leaves
-pending writes charged and does not by itself set `f_bavail` to zero or make the mount read-only.
+The browser's answer is an estimate, and other storage of the site counts too. So a write or a sync can
+fail with `ENOSPC` before `f_bavail` is 0, and the counts are smaller after that.
 
 ## When storage is full
 
@@ -354,10 +352,14 @@ a workspace mount under way, even one waiting for another owner's lock, and a wo
 requested while parked waits until storage is back. Unmounting a workspace during a park or a return
 does not affect the others. The kernel stops trying when the page becomes visible, when the runtime
 is disposed or loses its workspaces, or when there is nothing it can park. One workspace whose
-storage failed stops the park for all of them, including a detached one still in use. While storage
-is full, the page keeps its storage and its locks and tries again about once a second, so another
-owner waits until the writes are saved. Closing the handles takes tens of milliseconds each in
-Firefox, so a workspace with many open files parks more slowly there.
+storage failed stops the park for all of them, including a detached one still in use. Closing the
+handles takes tens of milliseconds each in Firefox, so a workspace with many open files parks more
+slowly there.
+
+A full disk does not stop a park. The page tries to save once more and then gives its storage up, so
+that another owner never waits for room. What could not be saved stays in the page's memory, and is saved
+when the page has its storage back. It is lost when another owner has written to the workspace by then,
+or when the page ends first. The next page in the same tab is told of that.
 
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the

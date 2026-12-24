@@ -35,10 +35,13 @@ function differencesNow(sides: readonly [Side, Side]): string[] {
  * Makes the call on the second side, and looks whether that version answered it itself. Otherwise the first version would be
  * compared with itself, and nobody would know. A call that has to wait has not been answered, so nothing is said about it.
  */
-function callAndCheck(side: Side, { notInRust }: Case): { answer: string; bad: string[] } {
+async function callAndCheck(
+  side: Side,
+  { notInRust }: Case,
+): Promise<{ answer: string; bad: string[] }> {
   const { name, answered } = side.version
   const before = answered?.()
-  const answer = String(side.call())
+  const answer = String(await side.call())
   if (!answered || answer === Ended.WAITS) return { answer, bad: [] }
   const isOwn = answered() !== before
   if (isOwn === !notInRust) return { answer, bad: [] }
@@ -48,11 +51,11 @@ function callAndCheck(side: Side, { notInRust }: Case): { answer: string; bad: s
   return { answer, bad: [`${name} ${what}`] }
 }
 /** The call as it is, on both. */
-function compareWhole(sides: readonly [Side, Side], tried: Case): string[] {
+async function compareWhole(sides: readonly [Side, Side], tried: Case): Promise<string[]> {
   const before = differencesNow(sides)
   if (before.length > 0) return ["the preparations differ already"].concat(before)
-  const expected = String(sides[0].call())
-  const { answer, bad } = callAndCheck(sides[1], tried)
+  const expected = String(await sides[0].call())
+  const { answer, bad } = await callAndCheck(sides[1], tried)
   const isSame = answer === expected
   return bad.concat(
     isSame ? [] : [`the answers are ${expected} and ${answer}`],
@@ -61,13 +64,13 @@ function compareWhole(sides: readonly [Side, Side], tried: Case): string[] {
 }
 
 /** Makes the call up to one of its steps, where its Worker ends. False when it was over before. */
-function endAt(side: Side, step: number): boolean {
+async function endAt(side: Side, step: number): Promise<boolean> {
   const { live } = side
   let left = step
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so they are kept.
   let relic: Tables | undefined
   try {
-    side.callStepped(() => {
+    await side.callStepped(() => {
       if (left-- > 0) return
       relic ??= copyOf(live)
       throw new Stopped()
@@ -91,7 +94,7 @@ async function stopEverywhere(side: Side, look: (step: number) => boolean): Prom
   if (!look(NOT_BEGUN)) return 0
   for (let step = 0; ; step++) {
     restore(side.live, before)
-    const isOver = !endAt(side, step)
+    const isOver = !(await endAt(side, step))
     await side.mend()
     if (!look(step) || isOver) return step
   }
@@ -157,7 +160,7 @@ export async function compareCase(
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
     const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
-    const whole = compareWhole(sides(), tried)
+    const whole = await compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
     if (isShared && !tried.needsThreads) continue
     const { text, bad } = await compareStops(sides(), tried)

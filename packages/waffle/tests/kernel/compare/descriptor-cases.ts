@@ -101,6 +101,10 @@ const FLAGS: Cases = {
     prepare: (p) => pipe(p),
     call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.read(0, 10)].join(),
   },
+  "a file that saves each write still does with other flags": {
+    prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.SYNC }),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), flagsOf(p, 0)].join(),
+  },
   "flags that there are not": { prepare: (p) => pipe(p), call: (p) => setFlags(p, 0, 0xfa) },
   "set flags of one that is not open": { call: (p) => setFlags(p, NOBODY_HAS, FdFlag.APPEND) },
 }
@@ -160,6 +164,16 @@ function somebodyLocks(p: Program): void {
   if (new Locks(kernel).change(child.slot, file, all, false) !== 0) throw new Error("no lock")
 }
 const ENDS: Cases = {
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (p) => {
+      awaited(p)
+      open(p, "/etc")
+      for (const fd of [1, 2]) p.kernel.useFile(p.task.slot, fd)
+      for (const fd of [1, 2]) close(p, fd)
+    },
+    call: (p) => p.kernel.releaseFiles(p.task.slot),
+  },
   "close the end of a pipe that somebody waits for": {
     isInPieces: true,
     prepare: awaited,

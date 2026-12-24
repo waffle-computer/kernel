@@ -370,7 +370,7 @@ const cases: readonly ScriptCase[] = [
       'statvfs("/work", &found): ok',
       "read-only: 0",
     ),
-    fails: { new: "no time zones are there, and fstatfs is ENOSYS" },
+    fails: { new: "no time zones are there" },
   },
   {
     name: "all threads have one mask, and a child has a copy",

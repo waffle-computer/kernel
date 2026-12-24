@@ -6,6 +6,7 @@
  * `p.call` takes the name of any import of `lane/shapes.ts` and its arguments, see `Given`. Nobody says what is right, because
  * the first version tells. Every case runs as it is, with a shared memory, with a disk, and with a stop at each step.
  */
+import { BURIAL_CASES } from "./burial-cases.ts"
 import type { Case } from "./case.ts"
 import { ATTRIBUTE_CASES } from "./attribute-cases.ts"
 import { DESCRIPTOR_CASES } from "./descriptor-cases.ts"
@@ -20,6 +21,7 @@ import { SYSTEM_CASES } from "./system-cases.ts"
 export const CASES: ReadonlyMap<string, Case> = new Map(
   [
     ATTRIBUTE_CASES,
+    BURIAL_CASES,
     DESCRIPTOR_CASES,
     FILE_CASES,
     FOLDER_CASES,

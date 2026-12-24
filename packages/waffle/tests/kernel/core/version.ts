@@ -68,17 +68,18 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
       step,
     )
 }
-/** The five calls never wait in Rust, and there is no program here whose signal handlers could run. */
+/** The five calls never wait in Rust, and there is no program here whose signal handlers could run. Each world adds its pause. */
 const never = (): never => {
   throw new Error("nothing here waits")
 }
-const NO_WAITS: Waits = {
+const NO_WAITS: Omit<Waits, "pause"> = {
   wait: never,
   wait_once: never,
   wait_on: never,
   called: (() => 0) as WebAssembly.ImportValue,
   now: never,
-  origin: never,
+  of_shared: never,
+  of_wall: never,
   wait_for_lock: never,
   let_go: never,
   broken_pipe: never,
@@ -148,12 +149,17 @@ function besideWorld(
       SIGNATURES[name],
       slow[name] as WebAssembly.ImportValue,
     )
-  const beside = core.beside(
-    guest.memory,
-    imports,
-    new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
-    { ...NO_WAITS, wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue },
-  )
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
+  // Changes of the signal mask come to one now and then. Nobody else could run here meanwhile.
+  const pause = (): number => {
+    budget.value = ENDLESS
+    return 0
+  }
+  const beside = core.beside(guest.memory, imports, budget, {
+    ...NO_WAITS,
+    pause: pause as WebAssembly.ImportValue,
+    wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
+  })
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {

@@ -1,6 +1,6 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
 import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
-import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import {
   DentryField,
   HandleField,
@@ -18,7 +18,9 @@ const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * 
 const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.bytes, ALIGNED)
 export const newTables = (at: KernelLayout): WebAssembly.Memory => {
   const pages = Math.ceil((areasOf(at) + AREA.COUNT * AREA.BYTES) / PAGE)
-  return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+  const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+  begin(tables.buffer as unknown as SharedArrayBuffer)
+  return tables
 }
 /** The bytes that belong to one Worker's module. */
 export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array =>

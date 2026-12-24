@@ -10,7 +10,7 @@ const NAME = "waffle"
 export const startMachine: StartMachine = async ({ filesystem = {} }, onError, supplier) => {
   const { storage, name = NAME } = filesystem
   const volume = storage === SAVED ? name : undefined
-  const system = await System.boot({ volume, onNeedsReload: onError, supplier })
+  const system = await System.boot({ volume, onError, onNeedsReload: onError, supplier })
   const { kernel, files } = system
   return {
     kernel,

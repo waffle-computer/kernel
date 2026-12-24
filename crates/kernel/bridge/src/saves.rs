@@ -31,7 +31,7 @@ mod slow {
 /// Asks the disk Worker, and waits until it is done.
 #[inline(always)]
 fn save(ask: impl Fn() -> LongAnswer) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     match once_free_long(ask)? {
         Ok(0) => Some(Ok(0)),
         Ok(ticket) => {

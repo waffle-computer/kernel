@@ -197,6 +197,14 @@ export const FILE_CASES: Cases = {
     call: (p) => close(p, 0),
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
+  "close the last while somebody watches": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+    },
+    call: (p) => close(p, 0),
+  },
   "close the last of an unlinked file": {
     notInRust: true,
     prepare: (p) => {

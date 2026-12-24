@@ -91,15 +91,17 @@ export enum Head {
   MARKED = 334,
   /** Goes up by `ONE_TURN` whenever somebody has the lock who had to wait for it. With `PAGE_WAITS`, a page has asked for it. */
   TURNS = 335,
+  /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
+  DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
-  MOUNTS = 336,
+  MOUNTS = 352,
   /**
    * A word per Worker that runs programs: the first of the pages that it has taken for a long write and that no file has yet, or 0.
    * The others follow by `PageField.AGAIN`.
    */
-  HELD = 464,
+  HELD = 480,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
-  LOADS = 528,
+  LOADS = 544,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }

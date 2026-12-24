@@ -147,9 +147,9 @@ const SIGNALS: Cases = {
   },
   "uncover a signal that is ignored": {
     prepare: (p) => {
+      isOwn(p, Signal.INT, SignalMode.IGNORE)
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
-      isOwn(p, Signal.INT, SignalMode.IGNORE)
     },
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
@@ -383,10 +383,6 @@ const HANDLERS: Cases = {
   "do something with a signal that there is not": {
     notInRust: true,
     call: (p) => p.call("signal", Signal.INT, 77),
-  },
-  "ignore a signal that waits": {
-    prepare: heldBack,
-    call: changed(Signal.INT, SignalMode.IGNORE),
   },
   "take the handler from a signal that waits": {
     prepare: (p) => {

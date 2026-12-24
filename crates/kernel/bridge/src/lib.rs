@@ -77,7 +77,7 @@ fn until_free<T>(call: impl Fn() -> Result<T, RefusalOf<Failure>>) -> Here<T> {
 /// A call with one path.
 #[inline(always)]
 fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
-    turns::turns(bytes)?;
+    turns::turns(bytes);
     let path = Path::of(path, bytes)?;
     once_free(|| {
         path.send();

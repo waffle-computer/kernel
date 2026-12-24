@@ -19,7 +19,7 @@ import {
   startFor,
 } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { joinApp, pipe } from "./programs.ts"
+import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
@@ -65,6 +65,14 @@ const MASKS: Readonly<Record<string, Stop>> = {
   "a signal to handle": {
     prepare: isSignaled,
     call: (h) => h.world.kernel.claimSignal(h.task.slot),
+  },
+  "take a signal that waits": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.changeMask(h.task.slot, MaskChange.Block, HELD)
+      kernel.kill(h.task.pid, Signal.INT)
+    },
+    call: (h) => takeSignal(h, Signal.INT),
   },
   "give a signal back": {
     prepare: goesOn,

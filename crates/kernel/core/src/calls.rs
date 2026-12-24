@@ -112,7 +112,7 @@ pub fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
     }
 }
 #[inline(always)]
-fn worker_of(caller: u32) -> WorkerId {
+pub fn worker_of(caller: u32) -> WorkerId {
     WorkerId::at(caller >> caller::SLOT_BITS)
 }
 /// What is behind an open file, and so what its end does.
@@ -387,11 +387,23 @@ pub fn uncovers(me: Caller, mask: SignalSet) -> bool {
 #[inline(never)]
 fn is_due(thread: &'static Process) -> bool {
     let process = thread.home().get().row();
+    must_stop(thread, process) || !handled_next(thread, process).is_empty()
+}
+/// The signals whose handlers are due, or will be when the process goes on after a stop.
+#[inline(always)]
+pub fn due(me: Caller) -> SignalSet {
+    handled_next(me.thread, me.process)
+}
+#[inline(always)]
+fn handled_next(thread: &Process, process: &Process) -> SignalSet {
     let waiting = thread.pending().load().and(process.shared().load());
     let caught = waiting.within(process.caught().get());
-    let has_handler = !caught.without(thread.blocked().get()).is_empty();
     let takes_some = thread.critical().is(0) && process.after().is(Job::None);
-    must_stop(thread, process) || has_handler && takes_some
+    if takes_some {
+        caught.without(thread.blocked().get())
+    } else {
+        SignalSet::NONE
+    }
 }
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {

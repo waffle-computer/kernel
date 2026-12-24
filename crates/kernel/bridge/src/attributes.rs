@@ -98,14 +98,13 @@ pub extern "C" fn path_filestat_get(
     out: u32,
 ) -> Done {
     const CALL: Call = Call::StatShort;
-    let answer = turns(bytes)
-        .and_then(|()| Path::of(path, bytes))
-        .and_then(|path| {
-            told::<SHORT_STAT_BYTES>(out, || {
-                path.send();
-                registers::stat(directory, flags & wire::FOLLOW, path)
-            })
-        });
+    turns(bytes);
+    let answer = Path::of(path, bytes).and_then(|path| {
+        told::<SHORT_STAT_BYTES>(out, || {
+            path.send();
+            registers::stat(directory, flags & wire::FOLLOW, path)
+        })
+    });
     match answer {
         Some(answer) => finish(CALL, bytes, errno_of(answer)),
         None => elsewhere(CALL, path, bytes, || {
@@ -116,7 +115,8 @@ pub extern "C" fn path_filestat_get(
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_filestat_get")]
 pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
     const CALL: Call = Call::StatOpenShort;
-    let answer = turns(0).and_then(|()| told::<SHORT_STAT_BYTES>(out, || registers::fstat(fd)));
+    turns(0);
+    let answer = told::<SHORT_STAT_BYTES>(out, || registers::fstat(fd));
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_get(fd, out)),
@@ -129,7 +129,8 @@ pub extern "C" fn fd_filestat_ext(fd: i32, out: u32, size: u32) -> Done {
     if size != BYTES {
         return finish(CALL, 0, Errno::EINVAL as i32);
     }
-    let answer = turns(0).and_then(|()| told::<BYTES>(out, || registers::fstat(fd)));
+    turns(0);
+    let answer = told::<BYTES>(out, || registers::fstat(fd));
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_ext(fd, out, size)),
@@ -161,7 +162,8 @@ pub extern "C" fn path_filestat_set_mode(
 #[unsafe(export_name = "runtime_fs.fd_filestat_set_mode")]
 pub extern "C" fn fd_filestat_set_mode(fd: i32, mode: i32) -> Done {
     const CALL: Call = Call::SetModeOpen;
-    match turns(0).and_then(|()| once_free(|| kernel::chmod_open(caller(), fd, mode))) {
+    turns(0);
+    match once_free(|| kernel::chmod_open(caller(), fd, mode)) {
         Some(set) => finish(CALL, 0, errno_of(set)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_set_mode(fd, mode)),
     }
@@ -172,8 +174,8 @@ pub extern "C" fn fd_filestat_set_mode(fd: i32, mode: i32) -> Done {
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_filestat_set_times")]
 pub extern "C" fn fd_filestat_set_times(fd: i32, accessed: i64, modified: i64, which: i32) -> Done {
     const CALL: Call = Call::SetTimesOpen;
-    let set = turns(0)
-        .and_then(|()| once_free(|| kernel::set_times(caller(), fd, which, accessed, modified)));
+    turns(0);
+    let set = once_free(|| kernel::set_times(caller(), fd, which, accessed, modified));
     match set {
         Some(set) => finish(CALL, 0, errno_of(set)),
         None => elsewhere(CALL, 0, 0, || {

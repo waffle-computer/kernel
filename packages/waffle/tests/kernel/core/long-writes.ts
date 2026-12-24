@@ -17,7 +17,7 @@ import {
   PageField,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { DIRECT_PAGES as DIRECT, Errno, Head } from "../core.ts"
+import { Change, DIRECT_PAGES as DIRECT, Errno, Head } from "../core.ts"
 import {
   AT_CWD,
   copyOf,
@@ -414,18 +414,48 @@ const cases: Cases = {
         team.compare(`${way}, ${what}`)
       }
   },
-  "a longer write goes on in TypeScript when the program had its turn"(f) {
+  "a longer write goes on in TypeScript when somebody begins to watch files"(f) {
     const LENGTH = 2 * STEP + 3000
     for (const way of [Way.POSITION, Way.PLACE, Way.END]) {
       const team = new Team(f, new Hand(false))
-      const { one } = team
+      const { h, one } = team
       team.byOne(long(Way.POSITION, 100, 0, OLD))
       const write = long(way, LENGTH, 50)
-      const isInTheMiddle = inTheMiddleOf(
-        () => team.write(one, write),
-        () => void (one.budget.value = 2),
-      )
+      const watch = (): void => void (h.world.files.w[Head.WATCHED] = Change.WRITTEN)
+      const isInTheMiddle = inTheMiddleOf(() => team.write(one, write), watch, 2)
       f.isTrue(`${way}: its first step is in Rust`, isInTheMiddle)
+      h.world.files.w[Head.WATCHED] = 0
+      team.expect(write)
+      team.compare(way)
+    }
+  },
+  "others have their turn between two steps of a longer write"(f) {
+    const [LENGTH, STEPS, A_TURN] = [2 * STEP + 3000, 3, 256]
+    for (const way of [Way.POSITION, Way.PLACE, Way.END]) {
+      const team = new Team(f, new Hand(false))
+      const { h, one, look } = team
+      team.byOne(long(Way.POSITION, 100, 0, OLD))
+      const other = new Program(h, MEMORY)
+      other.by = childOf(h, h.task, WORKER)
+      other.list([BUFFER, STEP])
+      let looks = 0
+      h.world.calls.tick = () => {
+        looks++
+        for (const program of [one, other]) program.budget.value = A_TURN
+        // Its Worker writes down where this goes on in the same words as for the write.
+        f.equal(`${way}: a long read of another program`, other.read(look), 0)
+        return 0
+      }
+      one.budget.value = 2
+      const write = long(way, LENGTH, 50)
+      const isInRust = inTheMiddleOf(
+        () => team.write(one, write),
+        () => {},
+        STEPS,
+      )
+      f.isTrue(`${way}: all its steps are in Rust`, isInRust)
+      f.equal(`${way}: looks at the clock`, looks, 1)
+      f.isTrue(`${way}: the other one has read`, (other.moved ?? 0) > 0)
       team.expect(write)
       team.compare(way)
     }

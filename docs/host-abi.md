@@ -23,7 +23,7 @@ and `runtime_net` lists with the imports that the kernel answers. The graphics, 
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
-- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
+- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -35,7 +35,7 @@ The kernel does not have these imports yet. A call of one answers `ENOSYS`, nega
 and the sections below that describe them say how they will behave.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `children_cpu_time`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
-- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `fd_statfs`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
+- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
 - Not built yet in `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 
 `__waffle_wait32` and `__waffle_wait64` stand in a prepared program for the instructions
@@ -286,10 +286,10 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
-The first `fork` in a page downloads `wafflify.wasm`. If that fails or takes longer than 45
-seconds, `fork_reserve` returns `-EIO` (`-29`), as [a spawn does](#process-admission) when a file
-it needs cannot be fetched, and the page gets [the
-reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
+The first `fork` in a page of a program that came without its rewind code downloads
+`wafflify.wasm`. If that fails or takes longer than 45 seconds, `fork_reserve` returns `-EIO`
+(`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and the page
+gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
 because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for memory, and
 other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN` would also
 make a shell such as Bash wait and fork again for a file that may not exist.
@@ -396,37 +396,27 @@ no process, without changing the output. Invalid output spans return `EFAULT` (2
 clock reports a resolution of one microsecond. Poll clock subscriptions accept only 0 and 1;
 other clocks produce events with `EINVAL`.
 
-MONOTONIC counts nanoseconds since the runtime booted, from the same zero in every process.
-The page records the boot instant and sends it in each runtime Worker's start message: guest
-images and their threads, the process owner and the filesystem kernel. The kernel's clock is the
+MONOTONIC counts nanoseconds from the same zero in every process. The page's clock is the
 reference. Browsers do not promise that two Workers' `performance.timeOrigin` values agree:
 Chromium and WebKit work each one out from separate wall-clock and monotonic readings, so a Worker
 paused between them stays off by the pause, and a wall clock that was set moves every later
-Worker. Once a guest Worker may start, and before it instantiates the module, whose start section is
-guest code too, it therefore asks the kernel for the time over its filesystem lane. Its own readings
-before and after the request bound how far off it can be. It corrects its clock when the answer
-falls outside them, or when the bounds are tight enough to say where between them the kernel's clock
-is. One quick answer is normally enough. The process owner does the same when it connects to the
-kernel, and serves no timer request until it has finished. Every later read is local to the Worker.
+Worker. A Worker therefore asks the page for the time once, when it starts and before any program
+runs in it. Its own readings before and after the answer bound how far off it can be. The page then
+stays with the Worker for a moment, so that further questions take microseconds, until the bounds are
+at most 25 microseconds apart. Every later read is local to the Worker.
 
-A reading is never negative and never decreases within a Worker. A guest started four seconds
-after boot reads at least four seconds, as `/proc/uptime` does. A Worker stops asking once it is
-within 100 microseconds of the kernel, coarse browser timers included, so a reading taken after
-another process's pipe write is below the writer's by 200 microseconds at most. A kernel too busy to
-answer quickly does not hold up a launch for long: 5 ms after its first answer, the Worker waits
-for the answer under way and keeps the best bounds it has. It then moves its clock only as far as
-those bounds prove it is off, so the comparison never takes a clock further from the kernel's. What
-remains is at most the width of the bounds plus 80 microseconds. The Worker keeps the result for
-every program it runs later, because `exec` continues the same process. The process owner goes on
-for 100 ms. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An
-absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or
-`timerfd_settime` names the same instant in every process. Without a runtime, a realm counts from
-its own time origin.
+A reading never decreases within a Worker. One taken after another process's pipe write is below the
+writer's by 200 microseconds at most, coarse browser timers included. When the page or the computer is
+too busy to answer quickly, the Worker comes back for up to 64 visits in all and then keeps the best
+bounds it has. It sets its clock to the middle of the bounds. wasi-libc maps `CLOCK_BOOTTIME` to
+MONOTONIC. An absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep` or
+`timerfd_settime` names the same instant in every process.
 
-REALTIME moves with that correction, so two processes agree on it too. When a new Worker finds its
-origin 100 ms or more away from the kernel's, the wall clock was set since boot, or kept running
-while the machine slept. The Worker then keeps the browser's newer wall time for REALTIME and
-corrects MONOTONIC alone.
+REALTIME starts from the same reading, so two processes agree on it too, and then follows the
+computer's clock. When that is set, or ran on while the machine slept, programs see it at most 10
+milliseconds later, and MONOTONIC stays as it is. A deadline on REALTIME is converted when the wait
+begins, so a clock that is set afterwards does not move it. Only `poll_oneoff` converts it again, each
+time something wakes it before its time.
 
 ### CPU time
 
@@ -1029,10 +1019,11 @@ are zero for this import. `fd_kind` on success reports the source's kind.
 For regular files, the new description retains the same inode, even after unlink, starts
 at offset zero, and owns its flags independently of the source description. `TRUNC` resizes
 the inode to zero, `APPEND` selects EOF for each write, and fdstat retains `NONBLOCK`.
-`path_open`, `fd_fdstat_set_flags`, and `runtime_proc.fd_reopen` return `ENOTSUP`
-(58) for `DSYNC`, `RSYNC`, or `SYNC` before changing files or descriptors.
-Explicit `fd_sync` and `fd_datasync` still invoke the backend barrier. `CREAT` or `EXCL` returns `EINVAL` (28),
-`DIRECTORY` returns `ENOTDIR` (54), and unknown flag bits return `EINVAL`.
+`path_open` takes `DSYNC`, `RSYNC` and `SYNC`: with any of them, `fd_write` and `fd_pwrite` to a
+regular file return when the bytes are saved, or with the error that kept them from being saved. The
+file has the bytes in both cases, and no signal ends that wait. As on Linux, `fd_fdstat_set_flags`
+leaves these three as they are. `CREAT` or `EXCL` returns `EINVAL` (28), `DIRECTORY` returns `ENOTDIR`
+(54), and unknown flag bits return `EINVAL`.
 
 A regular-file reopen is a fresh open of the inode, and the filesystem's open decides its
 [access](permissions.md) as Linux's `may_open` does: from the caller's uid and groups, the inode's
@@ -1350,9 +1341,9 @@ own table.
 `runtime_proc.spawn` also accepts:
 
 - `fileActions` (requires `exactDescriptors: true`): ordered `posix_spawn` actions (`open` with
-  wasi-libc POSIX `O_*` flags and optional `mode`, rejecting `O_DSYNC`/`O_RSYNC` as `-ENOTSUP`,
-  `close`, `dup2` clearing `FD_CLOEXEC` even when `oldFd === newFd`, `chdir`, `fchdir`, and
-  `closefrom`). Actions run on a reversible staged successor context; any failure leaves the
+  wasi-libc POSIX `O_*` flags and optional `mode`, `close`, `dup2` clearing `FD_CLOEXEC` even when
+  `oldFd === newFd`, `chdir`, `fchdir`, and `closefrom`). Actions run on a reversible staged
+  successor context; any failure leaves the
   parent's working directory, descriptors, and advisory locks untouched. At each `open`, `chdir`,
   and `fchdir` action in action order, the staged table must still hold a live root (`/`) preopen
   pointing at the filesystem root (closing it in an earlier action revokes subsequent path actions
@@ -3539,54 +3530,42 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 `struct statfs`, 88 little-endian bytes, and requires `buf_len == 88`; any other length returns
 `EINVAL` without writing any destination byte. A span outside guest memory returns `EFAULT`.
 
-| Offset | Field       | Meaning                                                                                   |
-| ------ | ----------- | ----------------------------------------------------------------------------------------- |
-| 0      | `f_type`    | The filesystem's magic number (below)                                                     |
-| 4      | `f_bsize`   | Block size in bytes                                                                       |
-| 8      | `f_blocks`  | u64 total blocks                                                                          |
-| 16     | `f_bfree`   | u64 free blocks                                                                           |
-| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                                                |
-| 32     | `f_files`   | u64 total inodes                                                                          |
-| 40     | `f_ffree`   | u64 free inodes                                                                           |
-| 48     | `f_fsid`    | Two u32 words: the low and high halves of the device number the filesystem's files report |
-| 56     | `f_namelen` | Longest file name, 255                                                                    |
-| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                                         |
-| 64     | `f_flags`   | `ST_VALID` (`0x20`) and the mount's `ST_RDONLY` (1), `ST_NODEV` (4) and `ST_NOEXEC` (8)   |
-| 68     | spare       | Zero, with the padding to 88 bytes                                                        |
+| Offset | Field       | Meaning                                                                  |
+| ------ | ----------- | ------------------------------------------------------------------------ |
+| 0      | `f_type`    | The filesystem's magic number (below)                                    |
+| 4      | `f_bsize`   | Block size in bytes                                                      |
+| 8      | `f_blocks`  | u64 total blocks                                                         |
+| 16     | `f_bfree`   | u64 free blocks                                                          |
+| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                               |
+| 32     | `f_files`   | u64 total inodes, always 0: the kernel keeps no count of them            |
+| 40     | `f_ffree`   | u64 free inodes, always 0 too                                            |
+| 48     | `f_fsid`    | Two u32 words, always 0                                                  |
+| 56     | `f_namelen` | Longest file name, 255                                                   |
+| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                        |
+| 64     | `f_flags`   | `ST_VALID` (`0x20`) alone, also for a volume that programs can only read |
+| 68     | spare       | Zero, with the padding to 88 bytes                                       |
 
-The filesystem that holds the inode answers, through its driver's `statfs` hook, and the mount
-supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_flags` do:
+The volume that holds the inode answers:
 
-- tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
-  budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
-- Diskfs reports `0x46464157` (the bytes `WAFF`) and the
-  [volume's virtual capacity](storage.md#diskfs-capacity) in 4096-byte blocks.
-  Both inode counts are zero because there is no fixed inode pool.
-- procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
-- devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
-  every node beneath it, with zero counts and `ST_RDONLY`;
-- a host mount reports the host filesystem's own answer;
-- a filesystem without the hook answers `ENOSYS`.
+- a volume in memory reports `TMPFS_MAGIC` (`0x01021994`) and its limit in 4096-byte blocks. `/dev` is
+  one, and so are the names in `/dev/pts`, where Linux says devpts;
+- a saved volume reports `0x46464157` (the bytes `WAFF`) and
+  [its room](storage.md#room-on-the-disk) in 4096-byte blocks;
+- `/proc` reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts.
 
 `path_statfs` takes `path_filestat_ext`'s arguments. `lookupflags` bit 0 follows a final symbolic
 link; any other bit returns `EINVAL`. `dirfd` must hold `RIGHT_PATH_FILESTAT_GET`. A followed
 descriptor name such as `/proc/self/fd/N` or `/dev/fd/N` reports what `fd_statfs` reports for
-descriptor N. A name the runtime makes, such as a synthetic `/etc` file, answers `ENOSYS` whether
-or not the final link is followed, as its descriptor does. A lazily provided path is materialized
-before the kernel answers, as for `path_filestat_ext`.
+descriptor N. A lazily provided path is materialized before the kernel answers, as for
+`path_filestat_ext`.
 
 `fd_statfs` requires `RIGHT_FD_FILESTAT_GET`. A file or directory reports its filesystem as
 `path_statfs` does. A descriptor with no inode reports the pseudo filesystem Linux gives its kind,
-with zero counts, zero `f_fsid` and only `ST_VALID`: a pipe `PIPEFS_MAGIC` (`0x50495045`), a
+with zero counts: a pipe `PIPEFS_MAGIC` (`0x50495045`), a
 socket `SOCKFS_MAGIC` (`0x534f434b`), and an event, timer, signal or epoll descriptor
 `ANON_INODE_FS_MAGIC` (`0x09041934`). A FIFO opened by name reports the filesystem that holds the
-FIFO. A terminal reports the devfs path it came from: a pseudoterminal slave devpts, a master or
-`/dev/tty` descriptor `/dev`. The null device reports `/dev`. A synthetic `/etc` file and a host
-stream answer `ENOSYS`.
-
-Both use the filesystem kernel's `STATFS_AT` request. It takes the directory descriptor and the
-path, or the descriptor alone with `StatFlagBit.EMPTY_PATH`, and returns the 88-byte record in the
-payload.
+FIFO. An open terminal, of either side, reports `DEVPTS_SUPER_MAGIC` (`0x1cd1`) with zero counts. The
+null device reports `/dev`.
 
 `sysinfo` is Linux's `sysinfo(2)`. It writes Linux's 32-bit `struct sysinfo`, 64 little-endian
 bytes, and requires `buf_len == 64`, with the same `EINVAL` and `EFAULT` rules. It reads the

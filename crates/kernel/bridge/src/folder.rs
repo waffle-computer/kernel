@@ -34,7 +34,8 @@ pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
 #[unsafe(export_name = "runtime_fs.fchdir")]
 pub extern "C" fn fchdir(fd: i32) -> Done {
     const CALL: Call = Call::GoToOpen;
-    match turns(0).and_then(|()| once_free(|| kernel::fchdir(caller(), fd))) {
+    turns(0);
+    match once_free(|| kernel::fchdir(caller(), fd)) {
         Some(gone) => finish(CALL, 0, errno_of(gone)),
         None => elsewhere(CALL, 0, 0, || slow::fchdir(fd)),
     }

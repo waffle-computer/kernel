@@ -2,10 +2,10 @@
 import type { JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
-import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
+import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller, Claimed } from "./shared-numbers.ts"
+import { Answer, Caller, Claimed, TakenOver } from "./shared-numbers.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -50,6 +50,8 @@ export interface KernelExports {
   reserve(caller: number, bytes: number): number
   release_blocks(caller: number, first: number, bytes: number): number
   prepare_exec(caller: number): number
+  close_program(caller: number): number
+  let_go(caller: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
@@ -81,6 +83,29 @@ export interface KernelExports {
   reboot(caller: number, command: number): number
   force_stop(caller: number): number
   end_everybody(caller: number): number
+  condemn(caller: number, gone: number, now: number): number
+  take_over(caller: number, gone: number): number
+  bury(caller: number, gone: number, now: number): number
+  revive(caller: number, gone: number): number
+  end_disk_waits(caller: number): number
+}
+/** These need no lock, so they always do what they are asked for. */
+export interface WithoutLock {
+  count_memory(caller: number, pages: number): undefined
+  reserve_memory(caller: number, pages: number, most: number): number
+  set_memory_pages(memory: number, pages: number): undefined
+  grow_memory(memory: number, from: number, to: number): number
+  begin_starving(caller: number): undefined
+  end_starving(caller: number): undefined
+  be_ready(caller: number): undefined
+  set_idle(caller: number, isIdle: number): undefined
+  set_load(caller: number, processes: number): undefined
+  set_active(caller: number, processes: number): undefined
+  set_spare(caller: number, isNeeded: number): undefined
+  set_running(caller: number, runs: number): undefined
+  demand_worker(): undefined
+  set_room(workers: number): undefined
+  allow(worker: number, birth: number): undefined
 }
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
@@ -115,6 +140,15 @@ export abstract class HostCalls {
       this.around.awaitLock()
     }
   }
+  /** Makes a call that takes no lock. */
+  protected withoutLock<Name extends keyof WithoutLock>(
+    name: Name,
+    ...given: Parameters<WithoutLock[Name]>
+  ): number | undefined {
+    const calls = this.kernel as unknown as WithoutLock
+    const call: (...given: number[]) => number | undefined = calls[name]
+    return call(...given)
+  }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
   fork(slot: number): number | undefined {
     return this.call("fork", this.caller(slot), sharedNow())
@@ -126,9 +160,35 @@ export abstract class HostCalls {
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }
+  /** Tells the Worker `gone` to stop, and ends its programs. `undefined` when TypeScript has to do it. */
+  condemn(gone: number): true | undefined {
+    return this.call("condemn", this.caller(0), gone, sharedNow()) === undefined ? undefined : true
+  }
+  /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
+  takeOver(gone: number): number | undefined {
+    const settled = this.calls.take_over(this.caller(0), gone)
+    return settled === TakenOver.NOT_THEIRS ? undefined : settled
+  }
+  /** The same once nobody has the lock because of it: others get what it had. `undefined` when TypeScript has to do it. */
+  bury(gone: number): true | undefined {
+    return this.call("bury", this.caller(0), gone, sharedNow()) === undefined ? undefined : true
+  }
+  revive(gone: number): true | undefined {
+    return this.call("revive", this.caller(0), gone) === undefined ? undefined : true
+  }
+  endDiskWaits(): true | undefined {
+    return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
+  }
   /** `undefined` when TypeScript has to do it. */
   prepareExec(slot: number): true | undefined {
     return this.call("prepare_exec", this.caller(slot)) === undefined ? undefined : true
+  }
+  closeProgram(slot: number): true | undefined {
+    return this.call("close_program", this.caller(slot)) === undefined ? undefined : true
+  }
+  /** The call of this thread is over, and its open files are not used any more. */
+  releaseFiles(slot: number): true | undefined {
+    return this.call("let_go", this.caller(slot)) === undefined ? undefined : true
   }
 
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
@@ -307,8 +367,70 @@ export abstract class HostCalls {
     return this.call("end_everybody", this.caller(0))
   }
 
-  // Memories of programs
+  // What a Worker says about itself, and what the page tells it. None of these takes the lock.
 
+  beReady(): true {
+    this.withoutLock("be_ready", this.caller(0))
+    return true
+  }
+  setIdle(isIdle: boolean): true {
+    this.withoutLock("set_idle", this.caller(0), Number(isIdle))
+    return true
+  }
+  setLoad(processes: number): true {
+    this.withoutLock("set_load", this.caller(0), processes)
+    return true
+  }
+  setActive(processes: number): true {
+    this.withoutLock("set_active", this.caller(0), processes)
+    return true
+  }
+  setSpare(isNeeded: boolean): true {
+    this.withoutLock("set_spare", this.caller(0), Number(isNeeded))
+    return true
+  }
+  setRunning(slot: number, runs: boolean): true {
+    this.withoutLock("set_running", this.caller(slot), Number(runs))
+    return true
+  }
+  demandWorker(): true {
+    this.withoutLock("demand_worker")
+    return true
+  }
+  setRoom(workers: number): true {
+    this.withoutLock("set_room", workers)
+    return true
+  }
+  allow(worker: number, birth: number): true {
+    this.withoutLock("allow", worker, birth)
+    return true
+  }
+
+  // Memories of programs. The first six take no lock.
+
+  countMemory(pages: number): true {
+    this.withoutLock("count_memory", this.caller(0), pages)
+    return true
+  }
+  reserveMemory(pages: number, most: number): boolean {
+    return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0
+  }
+  setMemoryPages(memory: number, pages: number): true {
+    this.withoutLock("set_memory_pages", memory, pages)
+    return true
+  }
+  /** Whether it was as large as `from`, and is as large as `to` now. */
+  growMemory(memory: number, from: number, to: number): boolean {
+    return this.withoutLock("grow_memory", memory, from, to) !== 0
+  }
+  beginStarving(): true {
+    this.withoutLock("begin_starving", this.caller(0))
+    return true
+  }
+  endStarving(): true {
+    this.withoutLock("end_starving", this.caller(0))
+    return true
+  }
   releaseMemory(slot: number): true {
     return this.do("release_memory", this.caller(slot))
   }

@@ -7,7 +7,7 @@ import {
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
-import { isSaved } from "./disk-state.ts"
+import { isSaved, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { mountRow } from "./mounts.ts"
@@ -1207,6 +1207,11 @@ export class SharedStore implements Store {
   async reapLater(): Promise<void> {
     while (this.mayReap) await this.lock.whenTaken(() => this.reapLocked())
   }
+  /** The same once a Worker is lost. It may have removed the last name or handle of a file and not got to the file itself. */
+  async reapLeft(): Promise<void> {
+    if (load(this.w, Head.DYING) !== 0) this.mayReap = true
+    await this.reapLater()
+  }
   /** One step of it by a caller that has the lock already, and gives it back. */
   private reapLocked(): void {
     this.reapStep()
@@ -2126,6 +2131,11 @@ export class SharedStore implements Store {
     this.released = word
     this.set(word, this.w[h + H.FLOCK] === LockKind.EXCLUSIVE ? 0 : this.w[word]! - 1)
     this.set(h + H.FLOCK, 0)
+  }
+
+  /** What `statfs` says of a volume. */
+  room(volume: number, out: Room): void {
+    roomOf(this.w, this.at, volume, out)
   }
 
   sync(): number {

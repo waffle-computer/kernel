@@ -6,7 +6,7 @@ import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
+import { Change, Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -81,6 +81,8 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
   }
 }
 /** What the last read has brought. */
+/** Somebody wants to hear of every read from now on. TypeScript tells it, so a call goes on there. */
+const watchReads = (h: Hand): void => void (h.world.files.w[Head.WATCHED] = Change.READ)
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
   new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
 
@@ -586,8 +588,7 @@ const cases: Cases = {
       f.equal("the child reads", child.read(fd), 0)
       f.equal("from there on", numbersOf(child)[0], (WANTED + parks * THEIRS) / WORD)
       parks++
-      // The next step is over when it is time to look at the clock, and the call goes on in TypeScript.
-      reader.budget.value = 0
+      watchReads(h)
     }
     reader.list([BUFFER, WANTED])
     f.equal("read", reader.read(fd), 0)
@@ -607,7 +608,7 @@ const cases: Cases = {
       let parks = 0
       reader.onPark = () => {
         pages[parks++]!.answer()
-        reader.budget.value = 0
+        watchReads(h)
         if (parks < waits.length) return
         const { calls } = h.world
         const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))
