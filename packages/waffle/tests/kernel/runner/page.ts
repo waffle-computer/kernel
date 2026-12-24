@@ -19,6 +19,7 @@ const ISOLATED = {
 }
 const PAGE = "<!doctype html><link rel=icon href=data:,><script type=module src=/page.js></script>"
 const JAVASCRIPT = "text/javascript"
+const CONTENT_TYPE = "content-type"
 const WASM = "application/wasm"
 const TYPES: Readonly<Record<string, string>> = {
   js: JAVASCRIPT,
@@ -209,11 +210,12 @@ const isolated = (
   body: BodyInit | null,
   type: string,
   { status, headers }: ResponseInit = {},
-): Response =>
-  new Response(body, {
-    status,
-    headers: { ...ISOLATED, ...Object.fromEntries(new Headers(headers)), "content-type": type },
-  })
+): Response => {
+  const all = new Headers(headers)
+  for (const [name, value] of Object.entries(ISOLATED)) all.set(name, value)
+  if (!all.has(CONTENT_TYPE)) all.set(CONTENT_TYPE, type)
+  return new Response(body, { status, headers: all })
+}
 
 async function findFile(site: string, path: string, plan: Plan) {
   const program = /^\/programs\/([\w.-]+)$/.exec(path)?.[1]

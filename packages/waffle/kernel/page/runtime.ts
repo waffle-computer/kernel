@@ -10,8 +10,11 @@ import { takeBack } from "../../store/disk/disk-hold.ts"
 import { KeptLock } from "../../store/disk/web-locks.ts"
 import { leaveVolume } from "./leave.ts"
 import type { Care } from "./care.ts"
+import { errorOf, SavesLost } from "./disk-errors.ts"
+import { Busy, type Patience } from "./disk-messages.ts"
 import type { DiskSetup, FromDisk } from "./start-disk.ts"
 import { addMarks, mark, type Mark, marks } from "../worker/marks.ts"
+import { tellClock } from "../worker/page-clock.ts"
 import type { PackedProgram } from "../worker/programs.ts"
 import type { FromWorker, ToWorker, Warmth, WorkerSetup } from "../worker/start-worker.ts"
 
@@ -37,6 +40,10 @@ export interface StartOptions {
   readonly stay?: boolean
   /** What to do when the first command is over. */
   readonly warm?: Warmth
+  /** How long to wait for whoever has the volume. Without it, as long as a page that is loaded again needs to be gone. */
+  readonly patience?: Patience
+  /** Hears of what no command can answer with: the disk has lost something that was saved. */
+  readonly onError?: (error: Error) => void
 }
 export interface Result {
   readonly out: string
@@ -51,6 +58,7 @@ interface Waiting {
 }
 /** Says that a page has used this volume since the site's data was last cleared. */
 const usedKey = (volume: string): string => `led:${volume}`
+const RELOAD: Patience = { onBusy: Busy.Error, reloadGraceMs: 5_000, handoffTimeoutMs: 20_000 }
 const FIRST = 0
 const DASH = "dash"
 const loadCare = (): Promise<Pick<typeof import("./care.ts"), "Care">> => import("./care.ts")
@@ -169,6 +177,7 @@ export class Runtime {
       at,
     } = this
     const worker = new Worker(`${base}worker.js`, { type: "module" })
+    tellClock(worker)
     const setup: WorkerSetup = {
       memory,
       at,
@@ -190,19 +199,21 @@ export class Runtime {
   /** Settled when the volume's file is open, which on a first visit is after the shell runs. */
   readonly saves = Promise.withResolvers<void>()
   private isOpen = false
+  /** Why there are no files, and so no command can run. */
+  private noFiles: Error | undefined
   private giveUpWhenLeft(): void {
     const w = new Int32Array(this.memory, this.at.base * Int32Array.BYTES_PER_ELEMENT)
-    addEventListener("pagehide", () => {
-      if (this.isOpen) leaveVolume(w)
+    addEventListener("pagehide", ({ isTrusted }) => {
+      if (isTrusted && this.isOpen) leaveVolume(w)
     })
     // Somebody went back to a page that the browser had kept.
     addEventListener("pageshow", (event) => {
-      if ((event as PageTransitionEvent).persisted) takeBack(w)
+      if (event.isTrusted && (event as PageTransitionEvent).persisted) takeBack(w)
     })
   }
   private startDisk(name: string, ready: MessagePort[]): Worker {
     const {
-      options: { programs, base },
+      options: { programs, base, patience = RELOAD },
       memory,
       at,
       run,
@@ -214,6 +225,7 @@ export class Runtime {
       name,
       pageLock: run,
       life: run,
+      patience,
       isNew: localStorage.getItem(usedKey(name)) === null,
       programs,
       ready,
@@ -222,16 +234,20 @@ export class Runtime {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => {
       // Also when that failed because the volume was there already. Then the next page opens it as it is.
       localStorage.setItem(usedKey(name), "")
-      if ("opened" in data) {
-        this.isOpen = true
-        this.saves.resolve()
-        return
-      }
+      if ("opened" in data) return this.useDisk(data.lostSince)
       worker.terminate()
-      this.fail(new Error(data.error))
+      const error = errorOf(data.trouble)
+      if (!this.isOpen) this.noFiles = error
+      this.fail(error)
     }
     worker.onerror = ({ message }) => this.fail(new Error(`disk Worker: ${message}`))
     return worker
+  }
+  private useDisk(lostSince: number | undefined): void {
+    const { onError = console.error } = this.options
+    this.isOpen = true
+    this.saves.resolve()
+    if (lostSince !== undefined) onError(new SavesLost(lostSince))
   }
   private fail(error: Error): void {
     this.saves.reject(error)
@@ -273,6 +289,7 @@ export class Runtime {
   }
   /** Run the shell. `onText` gets everything printed so far, on every change. */
   sh(args: readonly string[], cwd?: string, onText?: (text: string) => void): Promise<Result> {
+    if (this.noFiles) return Promise.reject(this.noFiles)
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { resolve, reject, onText, text: "" })
@@ -281,6 +298,7 @@ export class Runtime {
   }
   /** Something that the Worker's entry adds, see `ops` in `worker.ts`. `passed` are the ports in the plan. */
   call<T>(op: string, plan: unknown, worker = FIRST, passed: Transferable[] = []): Promise<T> {
+    if (this.noFiles) return Promise.reject(this.noFiles)
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.answers.set(id, resolve as (value: unknown) => void)

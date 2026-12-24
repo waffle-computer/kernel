@@ -11,7 +11,7 @@ const FOR_SUBSTITUTION: Readonly<Record<Program, string>> = { dash: "14", bash: 
 const OTHER: Readonly<Record<Program, Program>> = { dash: Program.Bash, bash: Program.Dash }
 const SAYS_SO: Readonly<Record<Program, string>> = {
   dash: "Cannot fork",
-  bash: "Resource temporarily unavailable",
+  bash: "I/O error",
 }
 const Killed = { Term: 143, Kill: 137 } as const
 const LATER_MS = 300

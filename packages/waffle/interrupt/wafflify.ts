@@ -158,9 +158,23 @@ function synthesizeCompanionModule(
   }
 }
 
+/** Throws a `RuntimeFileError` when the file is some other module. */
+export function checkCompanionDriver(file: DriverFile): void {
+  // The driver takes no memory without a maximum. To begin it needs no more than this.
+  const memory = new WebAssembly.Memory({
+    initial: WAFFLIFY_INITIAL_PAGES,
+    maximum: WAFFLIFY_INITIAL_PAGES,
+  })
+  instantiateDriver(file, memory, COMPANION_FUNCTIONS)
+}
+
+/** Companion synthesis with a file that is already here. */
+export const synthesizerOf =
+  (file: DriverFile) =>
+  (source: Uint8Array, maximumPages: WasmPages = wafflifyCompanionPages(source)) =>
+    synthesizeCompanionModule(file, source, maximumPages)
+
 /** Load the companion build, the only one a page needs, for on-demand synthesis. */
 export async function loadWafflifyCompanion(url = new URL("./wafflify.wasm", import.meta.url)) {
-  const file = await compileDriver(url)
-  return (source: Uint8Array, maximumPages: WasmPages = wafflifyCompanionPages(source)) =>
-    synthesizeCompanionModule(file, source, maximumPages)
+  return synthesizerOf(await compileDriver(url))
 }

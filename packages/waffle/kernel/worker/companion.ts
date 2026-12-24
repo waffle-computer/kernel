@@ -1,19 +1,7 @@
 /** Where a Worker gets the second module of a program, which its forked processes go on in. */
-import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
-import { companionOf, fetchCopies, forkInside, isPacked, type Synthesize } from "./compile.ts"
+import { companionOf, fetchCopies, forkInside, isPacked } from "./compile.ts"
+import { forkTool } from "./fork-tool.ts"
 
-let synthesizer: Promise<Synthesize> | undefined
-async function loadSynthesizer(): Promise<Synthesize> {
-  const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
-  return (source) => synthesize(source).bytes
-}
-/** The tool that makes such modules. It is large, so it is loaded when somebody needs it. */
-export const synthesized = (): Promise<Synthesize> =>
-  (synthesizer ??= loadSynthesizer().catch((error: unknown) => {
-    // The next fork asks for it again.
-    synthesizer = undefined
-    throw error
-  }))
 /** It comes with a program that the build has prepared, and is made here for any other one. */
 export async function companion(
   source: Uint8Array<ArrayBuffer>,
@@ -24,5 +12,5 @@ export async function companion(
   const inside = forkInside(module)
   if (inside) return WebAssembly.compile(inside)
   if (isPacked(source)) return fetchCopies(module, file, (name) => `/programs/${name}`, signal)
-  return WebAssembly.compile(companionOf(source, await synthesized()))
+  return WebAssembly.compile(companionOf(source, await forkTool(signal)))
 }
