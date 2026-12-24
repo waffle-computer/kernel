@@ -16,7 +16,8 @@ export type ProgramDefinition = {
   readonly onLoad?: (state: ProgramLoadState) => void
 } & (
   | {
-      readonly adapter: string
+      /** Without one it is a program like any other. */
+      readonly adapter?: string
       readonly source: Uint8Array | (() => Uint8Array | Promise<Uint8Array>)
       /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
        * loader checks the bytes against it and compiles them without the interrupt rewrite. */
@@ -24,7 +25,7 @@ export type ProgramDefinition = {
       readonly script?: never
     }
   | {
-      readonly adapter: string
+      readonly adapter?: string
       readonly script: { readonly interpreter: string; readonly prepare: () => Promise<void> }
       readonly source?: never
       readonly prepared?: never

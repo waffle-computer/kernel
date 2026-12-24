@@ -7,17 +7,28 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod apps;
 mod calls;
 mod create;
+mod descriptors;
 mod ends;
 mod entries;
+mod exec;
 mod fifos;
 mod files;
+mod first;
+mod futexes;
+mod groups;
+mod handlers;
 mod held;
 mod inodes;
+mod jobs;
+mod kill;
 mod leaf;
 mod loads;
 mod locks;
+mod masks;
+mod memories;
 mod names;
 mod pages;
 mod path;
@@ -26,6 +37,7 @@ mod processes;
 mod reads;
 mod signals;
 mod stat;
+mod threads;
 mod timers;
 mod waits;
 mod writes;

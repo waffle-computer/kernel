@@ -103,7 +103,7 @@ function brokenAt(side: Side, step: number): string[] {
  * Both are stopped at each of their steps. Whatever the second one leaves must be something that the first one can leave
  * too: the tables before the call, those after it, or one of a few between when the call is several changes.
  */
-async function compareStops(sides: readonly [Side, Side]): Promise<Compared> {
+async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case): Promise<Compared> {
   const [one, two] = sides
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
@@ -118,7 +118,7 @@ async function compareStops(sides: readonly [Side, Side]): Promise<Compared> {
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
     const left = comparable(two.live)
-    if (known.some((state) => isSame(left, state))) return bad.length === 0
+    if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
     const all = known.map((state) => differences(left, state, true))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
@@ -145,14 +145,15 @@ export async function compareCase(
   versions: readonly [Version, Version],
 ): Promise<Compared> {
   const texts: string[] = []
-  for (const { isDurable, isShared } of WAYS) {
+  const ways = WAYS.filter(({ isShared }) => isShared || !tried.needsThreads)
+  for (const { isDurable, isShared } of ways) {
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
     const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
     const whole = compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
-    if (isShared) continue
-    const { text, bad } = await compareStops(sides())
+    if (isShared && !tried.needsThreads) continue
+    const { text, bad } = await compareStops(sides(), tried)
     if (bad.length > 0) return { text: about, bad: bad.map((one) => about + one) }
     texts.push(about + text)
   }

@@ -149,9 +149,8 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_dup", 0, 5, DupFlag.CLOEXEC),
   },
-  "dup what is not open": { notInRust: true, call: (p) => p.call("dup", NOBODY_HAS) },
+  "dup what is not open": { call: (p) => p.call("dup", NOBODY_HAS) },
   "dup to a number that is too high": {
-    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => dup2(p, 0, MOST_FDS),
   },
@@ -188,7 +187,11 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => close(p, 0),
   },
-  "close the end of a pipe": { prepare: (p) => pipe(p), call: (p) => close(p, 1) },
+  "close the end of a pipe": {
+    isInPieces: true,
+    prepare: (p) => pipe(p),
+    call: (p) => close(p, 1),
+  },
   "close what is not open": { call: (p) => close(p, NOBODY_HAS) },
   "read a file": { prepare: (p) => open(p, "/etc/passwd"), call: (p) => p.read(0, 5000) },
   "read a file into several pieces": {

@@ -1,11 +1,10 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
-//! changed: full tables, terminals, files whose bytes are elsewhere, and files that somebody watches or has locked.
+//! changed: terminals, files whose bytes are elsewhere, and files that somebody watches.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
-use crate::ends::{can_drop, drop_file};
+use crate::ends::{can_close, put_descriptor};
 use crate::fifos;
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
-use crate::locks;
 use crate::path::*;
 use crate::stat::Question;
 use crate::writes::{empty, is_long};
@@ -464,19 +463,11 @@ pub fn dup(
         outside,
         me.worker,
         |quiet| {
-            let file = me.descriptor(fd).ok_or(Refusal::NotHere)?.file();
-            let target = Fd::from_program(target).filter(|target| target.index() < fd_limit(me));
-            let target = target.ok_or(Refusal::NotHere)?;
-            let place = if exact {
-                Some(target)
-            } else {
-                free_descriptor(quiet, me, target.index())
-            };
-            let place = place.filter(|&place| Fd::from_program(fd) != Some(place));
-            let place = place.ok_or(Refusal::NotHere)?;
+            let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file();
+            let place = place_for_copy(quiet, me, fd, target, exact)?;
             let old = me.place(place).get();
-            let dropped = old.map(|old| Dropped::of(quiet, old.file())).transpose()?;
-            Ok((file, place, dropped))
+            let dropped = old.map(|old| Dropped::with_a_descriptor(quiet, old.file()));
+            Ok((file, place, dropped.transpose()?))
         },
         |change, (file, place, dropped)| {
             let refs = change.note(file.row().refs());
@@ -495,70 +486,89 @@ pub fn dup(
             place
         },
     );
-    let (Some(from), Some(to)) = (Fd::from_program(fd), Fd::from_program(target)) else {
-        return copied;
-    };
-    let closes_one = exact && from != to && to.index() < fd_limit(me);
-    if !closes_one || !matches!(copied, Err(Refusal::NotHere)) {
-        return copied;
+    match copied {
+        Err(Refusal::NotHere) => dup_over(outside, me, fd, target, closes_with_exec),
+        _ => copied,
     }
-    let place = me.place(to);
-    replace(
-        outside,
-        me.worker,
-        me.process,
-        place,
-        Some(from),
-        closes_with_exec,
-    )
-    .map(|()| to)
+}
+#[inline(always)]
+fn place_for_copy(
+    quiet: Quiet,
+    me: Caller,
+    fd: i32,
+    target: i32,
+    exact: bool,
+) -> Result<Fd, Errno> {
+    let place = Fd::from_program(target).filter(|target| target.index() < fd_limit(me));
+    if !exact {
+        let from = place.ok_or(Errno::EINVAL)?;
+        return free_descriptor(quiet, me, from.index()).ok_or(Errno::EMFILE);
+    }
+    let place = place.ok_or(Errno::EBADF)?;
+    if target == fd {
+        return Err(Errno::EINVAL);
+    }
+    Ok(place)
+}
+/// Onto a descriptor whose file takes more to close than `Dropped`. `dup` has looked at the numbers, but another thread may have
+/// closed the file since then.
+#[inline(always)]
+fn dup_over(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    target: i32,
+    closes_with_exec: bool,
+) -> Result<Fd, Refusal> {
+    let to = Fd::from_program(target).ok_or(Refusal::NotHere)?;
+    replace(outside, me.worker, me.process, to, fd, closes_with_exec)?;
+    Ok(to)
 }
 
 #[inline(always)]
 pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> {
-    let place = me.place(Fd::from_program(fd).ok_or(Errno::EBADF)?);
+    /// No descriptor has this number, so nothing comes to the place.
+    const NOTHING: i32 = -1;
+    let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
+    let place = me.place(fd);
     let closed = change::commit(
         outside,
         me.worker,
-        |quiet| Dropped::of(quiet, place.get().ok_or(Errno::EBADF)?.file()),
+        |quiet| Dropped::with_a_descriptor(quiet, place.get().ok_or(Errno::EBADF)?.file()),
         |change, dropped| {
             let place = change.note(place);
             dropped.go(change.notes()).put(place, None);
         },
     );
     match closed {
-        Err(Refusal::NotHere) => replace(outside, me.worker, me.process, place, None, false),
+        Err(Refusal::NotHere) => replace(outside, me.worker, me.process, fd, NOTHING, false),
         _ => closed,
     }
 }
-/// A descriptor closes, or becomes a copy of another one, and what it stood for wakes others or gives up locks with that.
+/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`.
 #[inline(never)]
 fn replace(
     outside: &mut Outside,
     worker: WorkerId,
     process: &'static Process,
-    place: &'static Word<OrZero<Descriptor>>,
-    copied: Option<Fd>,
+    place: Fd,
+    from: i32,
     closes_with_exec: bool,
 ) -> Result<(), Refusal> {
+    let descriptor = |fd: Fd| process.fds().at(fd.index());
     lock::with(outside, worker, |locked| {
-        let old = place.get().ok_or(Refusal::NotHere)?.file();
-        if !can_drop(locked.quiet(), Some(old)) {
+        let old = descriptor(place).get().ok_or(Refusal::NotHere)?.file();
+        if !can_close(locked.quiet(), process, Some(old)) {
             return Err(Refusal::NotHere);
         }
-        let new = match copied {
+        let next = match Fd::from_program(from) {
             None => None,
             Some(from) => {
-                let from = process.fds().at(from.index()).get();
-                let file = from.ok_or(Refusal::NotHere)?.file();
-                // Both may be the same file.
-                locked.add(file.row().refs(), 1);
+                let file = descriptor(from).get().ok_or(Refusal::NotHere)?.file();
                 Some(Descriptor::new(file, closes_with_exec))
             }
         };
-        locked.set(place, new);
-        locks::descriptor_closed(locked, process.pid().get(), old);
-        drop_file(locked, old);
+        put_descriptor(locked, process, descriptor(place), next);
         Ok(())
     })
 }
@@ -570,19 +580,19 @@ pub struct Dropped {
     last: Option<(HandleId, InodeId)>,
 }
 impl Dropped {
-    /// `NotHere` for what takes more than this: the last one of a pipe or a terminal may have to wake others, a lock on the file
-    /// may let others in, an unlinked file has pages to free, and one without a name in memory goes back to the disk Worker.
+    /// With a descriptor that closes a process gives up all locks that it has on the file, so while there are any, that is not for
+    /// here.
     #[inline(always)]
-    pub fn of(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
-        // Any descriptor that closes gives up all locks that its process has on the file.
+    fn with_a_descriptor(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         if !global::locks().is(0) {
             return Err(Refusal::NotHere);
         }
-        Dropped::without_locks(quiet, file)
+        Dropped::of(quiet, file)
     }
-    /// The same when whoever asks looks after the locks.
+    /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, a lock on the file may let
+    /// others in, an unlinked file has pages to free, and one without a name in memory goes back to the disk Worker.
     #[inline(always)]
-    pub fn without_locks(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
+    pub fn of(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
         if row.refs().get() > 1 {
             return Ok(Dropped { file, last: None });

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -220829113;
+pub const VERSION: i32 = 864887355;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -103,6 +103,7 @@ pub mod proc {
     pub const PAGES: u32 = 264;
     pub const APP: u32 = 268;
     pub const AFTER_MASK: u32 = 272;
+    pub const CLOSING: u32 = 276;
     pub const FDS: u32 = 320;
     pub const WORDS: u32 = 4416;
 }
@@ -242,6 +243,11 @@ crate::numbered! { Over
     Init = 4,
     Stopped = 5,
 }
+pub mod reboot_command {
+    pub const AUTOBOOT: u32 = 19088743;
+    pub const HALT_SYSTEM: u32 = 3454992675;
+    pub const POWER_OFF: u32 = 1126301404;
+}
 crate::numbered! { FileKind
     Free = 0,
     PipeRead = 1,
@@ -317,6 +323,7 @@ pub mod kernel {
     pub const FILE_PATH_ONLY: i32 = 4096;
     pub const FIRST_ADDED_KIND: i32 = 16;
     pub const FIRST_PID: i32 = 2;
+    pub const FIRST_UMASK: i32 = 18;
     pub const HOME: i32 = 0;
     pub const KEPT_BLOCKS: i32 = 24;
     pub const KNOWN_BASE: i32 = 119593;
@@ -359,6 +366,7 @@ pub mod kernel {
     pub const WORD_BYTES: i32 = 4;
     pub const WORKER_BASE: i32 = 108649;
     pub const WOULD_BLOCK: i32 = -65536;
+    pub const EVERYBODY: i32 = -1;
     pub const INIT_PID: i32 = 1;
     pub const LANES: i32 = 63;
     pub const MODULE_TAG: i32 = 2113;
@@ -1128,16 +1136,22 @@ pub mod signal_mode {
     pub const CRITICAL_EXIT_DISPATCH: i32 = 8;
     pub const ABORT: i32 = 9;
     pub const MASK: i32 = 255;
+    pub const NO_CHILD_STOP: i32 = 256;
+    pub const NO_CHILD_WAIT: i32 = 512;
 }
 pub mod wire {
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
     pub const FT_FILE: i32 = 4;
+    pub const FT_SOCKET: i32 = 6;
     pub const FT_SYMLINK: i32 = 7;
     pub const FT_UNKNOWN: i32 = 0;
     pub const MOST_PIECES: i32 = 1024;
     pub const PATH_MAX: i32 = 4096;
+    pub const RIGHTS_OF_POSITION: i32 = 36;
+    pub const RIGHTS_REST: i32 = 1073725373;
     pub const RIGHT_READ: i32 = 2;
+    pub const RIGHT_READDIR: i32 = 16384;
     pub const RIGHT_WRITE: i32 = 64;
     pub const SUCCESS: i32 = 0;
     pub const TIMER_ABSTIME: i32 = 1;
@@ -1168,6 +1182,19 @@ pub mod step {
     pub const MORE: u32 = 4;
     pub const AGAIN: u32 = 8;
     pub const LATE: u32 = 16;
+}
+pub mod job_for {
+    pub const ANYBODY: i32 = -1;
+    pub const IDLE: i32 = -2;
+}
+pub mod claimed {
+    pub const SIGNAL: u32 = 63;
+    pub const FROM_THREAD: u32 = 64;
+}
+pub mod wait_how {
+    pub const RETURNS: i32 = 1;
+    pub const KEEPS: i32 = 2;
+    pub const EVENTS_SHIFT: i32 = 8;
 }
 pub mod area {
     pub const STAGE: u32 = 64;

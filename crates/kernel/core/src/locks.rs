@@ -494,7 +494,8 @@ fn kept_by_ended(_: Quiet, file: FileId) -> u32 {
         if row.held_by().is(None) {
             continue;
         }
-        count += row.uses().is(Some(file)) as u32 + row.uses_too().is(Some(file)) as u32;
+        let kept = [row.uses(), row.uses_too(), row.closing()];
+        count += kept.iter().filter(|word| word.is(Some(file))).count() as u32;
         if row.state().is(ProcessState::Running) {
             continue;
         }

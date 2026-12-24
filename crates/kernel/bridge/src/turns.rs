@@ -154,9 +154,34 @@ pub enum Call {
     Rename = 16,
     Symlink = 17,
     Unlink = 18,
-    Flock = 19,
-    Lock = 20,
-    MakeFifo = 21,
+    Kill = 19,
+    KillGroup = 20,
+    Probe = 21,
+    Pid = 22,
+    Parent = 23,
+    Group = 24,
+    Session = 25,
+    SetGroup = 26,
+    NewSession = 27,
+    Signal = 28,
+    ThreadId = 29,
+    ThreadIdOf = 30,
+    ThreadKill = 31,
+    ThreadExit = 32,
+    #[cfg(feature = "shared")]
+    WaitForWord = 33,
+    #[cfg(feature = "shared")]
+    WaitForLong = 34,
+    #[cfg(feature = "shared")]
+    Wake = 35,
+    CloseWithExec = 36,
+    FdStat = 37,
+    SetFlags = 38,
+    Renumber = 39,
+    Umask = 40,
+    Flock = 41,
+    Lock = 42,
+    MakeFifo = 43,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

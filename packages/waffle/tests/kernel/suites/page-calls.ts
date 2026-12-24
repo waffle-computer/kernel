@@ -1,7 +1,7 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
-import { guestOf, pathOf } from "../runner/guests.ts"
+import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -9,9 +9,16 @@ import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-const GUESTS = ["commands/tree"].map((path) =>
-  guestOf(join(import.meta.dir, "../page/api", `${path}.c`)),
-)
+const API = join(import.meta.dir, "../page/api")
+const tool = guestOf(join(API, "catalog/tool.c"))
+/** The page brings these itself, as it would programs from somewhere else. All but the first are prepared, and have a receipt. */
+const BROUGHT: readonly Guest[] = [
+  { ...tool, isUnprepared: true },
+  { ...tool, name: "prepared" },
+  guestOf(join(API, "catalog/forks.c")),
+  guestOf(join(API, "catalog/counting-threads.c")),
+].map((guest) => ({ ...guest, isApart: true }))
+const GUESTS = BROUGHT.concat(guestOf(join(API, "commands/tree.c")))
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",

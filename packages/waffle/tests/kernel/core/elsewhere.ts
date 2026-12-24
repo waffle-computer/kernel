@@ -9,7 +9,7 @@ import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { Errno, P, Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { atEachStep } from "./between.ts"
-import { thread } from "./findings.ts"
+import { thread } from "./relatives.ts"
 import { bytesOf, read } from "./programs.ts"
 
 const [OLD, NEXT, FOREIGN] = ["/open/old", "/open/next", "/open/foreign"] as const
