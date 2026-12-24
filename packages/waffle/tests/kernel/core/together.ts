@@ -615,6 +615,27 @@ function watchStep(dice: Dice, fd: number, through: Through): Step {
     }
   }
 }
+/** A program chooses what a signal does, or which ones wait. */
+function signalStep(dice: Dice, side: Side, through: Through): Step {
+  const [signal, how, noWait, noStop] = [
+    dice.of(SIGNALS),
+    dice.of(
+      [Disposition.Default, Disposition.Ignore].concat(
+        side.habits.hasHandlers ? [Disposition.Handle, Disposition.Handle] : [],
+      ),
+    ),
+    dice.rarely(6),
+    dice.rarely(6),
+  ] as const
+  const change = dice.of([MaskChange.Block, MaskChange.Unblock])
+  if (dice.rarely(3))
+    return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
+      kernel.changeMask(slot, change, 1 << signal),
+    )
+  return through(`dispose ${signal} ${how} ${noWait} ${noStop}`, ({ kernel }, { slot }) =>
+    kernel.dispose(slot, signal, how, noWait, noStop),
+  )
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -744,26 +765,8 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
         calls.kill(task, target, signal),
       )
     }
-    case 22: {
-      const [signal, how, noWait, noStop] = [
-        dice.of(SIGNALS),
-        dice.of(
-          [Disposition.Default, Disposition.Ignore].concat(
-            side.habits.hasHandlers ? [Disposition.Handle, Disposition.Handle] : [],
-          ),
-        ),
-        dice.rarely(6),
-        dice.rarely(6),
-      ] as const
-      const change = dice.of([MaskChange.Block, MaskChange.Unblock])
-      if (dice.rarely(3))
-        return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
-          kernel.changeMask(slot, change, 1 << signal),
-        )
-      return through(`dispose ${signal} ${how} ${noWait} ${noStop}`, ({ kernel }, { slot }) =>
-        kernel.dispose(slot, signal, how, noWait, noStop),
-      )
-    }
+    case 22:
+      return signalStep(dice, side, through)
     case 23: {
       const target = dice.of(Array.from(side.runners.keys()))
       const group = dice.of([0, task.pid, pidOf(dice.of(Array.from(side.runners.values())))])
