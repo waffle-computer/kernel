@@ -409,6 +409,8 @@ pub extern "C" fn truncate_at(
             let question = given.by(edit.quiet(), me)?;
             let inode = match find_node(edit.quiet(), question)? {
                 Node::Stored(inode) => inode,
+                // It leads to a pipe, or to something else without a size.
+                Node::Computed(link) if proc::is_link(link) => return Err(Errno::EINVAL.into()),
                 Node::Computed(file) => {
                     proc::may_open(edit.quiet(), question.who.uid, file, open_flag::WRITE)?;
                     size_of_file(size)?;

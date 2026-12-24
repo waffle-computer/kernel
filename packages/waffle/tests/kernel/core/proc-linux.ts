@@ -266,6 +266,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("both ends", says[0], says[1])
     f.isWhole(look.h)
   },
+  "truncate needs a file, and first a size that a file can have"(f) {
+    const look = new Look(f)
+    const { program } = look
+    f.equal("pipe", program.pipe(), 0)
+    const end = program.view.getInt32(OUT + 4, true)
+    f.equal("a pipe", program.truncate(`/proc/self/fd/${end}`, 0), Errno.INVAL)
+    f.equal("a directory", program.truncate("/proc/self", 0), Errno.ISDIR)
+    f.equal("a file that takes a name", program.truncate("/proc/self/comm", 0), 0)
+    for (const path of ["/proc/self", "/proc/none", "/open", "/none"])
+      f.equal(`less than nothing of ${path}`, program.truncate(path, -1), Errno.INVAL)
+    f.isWhole(look.h)
+  },
   "the links of files without a name say what they are"(f) {
     const look = new Look(f)
     f.equal("pipe", look.program.pipe(), 0)

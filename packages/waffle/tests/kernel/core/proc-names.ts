@@ -218,6 +218,8 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     args.at(-1) !== (SetTime.ATIME_NOW | SetTime.MTIME_NOW) &&
     errnoOf(got) === Errno.PERM &&
     errnoOf(want) === Errno.ACCES,
+  "the size of a pipe": ({ name, paths = [] }, { got }) =>
+    name === "path_truncate" && IS_OPEN_FILE.test(paths[0]!) && errnoOf(got) === Errno.INVAL,
   // As for a file of `/proc`. Here nobody can do that, and Linux lets the owner.
   "the mode of a pipe": ({ name, paths = [] }, { got, want }) =>
     name === "path_filestat_set_mode" &&
