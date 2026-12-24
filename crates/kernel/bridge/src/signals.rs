@@ -73,7 +73,7 @@ pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
 fn change(how: i32, set: u32, old: u32) -> Option<()> {
     /// No change: the kernel only tells the mask.
     const READ_ONLY: i32 = -1;
-    mask_turns()?;
+    mask_turns();
     let (change, bits) = if set == 0 {
         (READ_ONLY, 0)
     } else {
@@ -104,7 +104,7 @@ pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
 #[inline(always)]
 fn handle(signal: i32, mode: i32) -> Here<u32> {
     const CALLER: i32 = 0;
-    turns(0)?;
+    turns(0);
     let signal = in_tables(signal)?;
     match mode & signal_mode::MASK {
         signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => {

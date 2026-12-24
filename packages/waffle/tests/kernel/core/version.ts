@@ -82,6 +82,7 @@ const NO_WAITS: Waits = {
   let_go: never,
   broken_pipe: never,
   progress: never,
+  pause: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */

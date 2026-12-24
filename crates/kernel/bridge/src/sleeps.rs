@@ -50,7 +50,7 @@ fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
     let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
         return Some(Err(Errno::EINVAL.into()));
     };
-    turns(0)?;
+    turns(0);
     let left = Span::of(left, TIME_BYTES)?.unless_at_zero();
     let begin = if is_absolute {
         -host::origin()

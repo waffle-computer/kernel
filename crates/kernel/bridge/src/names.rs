@@ -64,7 +64,7 @@ mod slow {
 /// A call with one path.
 #[inline(always)]
 fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
-    turns(bytes)?;
+    turns(bytes);
     let path = Path::of(path, bytes)?;
     once_free(|| {
         path.send();
@@ -80,7 +80,7 @@ fn with_both(
     other_bytes: u32,
     call: impl Fn(Path, Path) -> Answer,
 ) -> Here<u32> {
-    turns(bytes.checked_add(other_bytes)?)?;
+    turns(bytes.checked_add(other_bytes)?);
     let path = Path::of(path, bytes)?;
     let other = Path::of(other, other_bytes)?;
     once_free(|| {

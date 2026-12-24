@@ -18,7 +18,8 @@ export type Waits = Readonly<
     | "wait_for_lock"
     | "let_go"
     | "broken_pipe"
-    | "progress",
+    | "progress"
+    | "pause",
     WebAssembly.ImportValue
   >
 >
@@ -81,5 +82,6 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       // Last, so that an exception before it leaves no half of this.
       seat.progress = bytes
     }) as WebAssembly.ImportValue,
+    pause: placement.pause(seat),
   }
 }

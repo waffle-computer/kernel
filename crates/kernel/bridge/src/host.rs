@@ -20,6 +20,9 @@ unsafe extern "C" {
     /// Wait until the lock was free once, and repair what an earlier call left. It does not return to a Worker that was told
     /// to stop.
     pub safe fn wait_for_lock();
+    /// So many bytes are moved. Look at the clock when the budget is used up, and let others run when it is their turn. It does
+    /// not return to a program that has ended.
+    pub safe fn pause(bytes: u32) -> i32;
     /// The kernel's module cannot let go of the open file that this call kept.
     pub safe fn let_go();
     #[link_name = "broken_pipe"]

@@ -44,8 +44,10 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
   "an exception ends a wait, and the next one is for another word",
+  "every call looks at the clock when its turn is over, and goes on",
+  "a program that calls for more than one turn stays in Rust",
 ])
-/** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
+/** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
 
 const WAIT = "__waffle_wait32"
@@ -187,6 +189,11 @@ function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
   isInRust(f, h, WAIT)
 }
 const HANDLERS = "handlers"
+const CLOCK = "pause"
+/** The mask has a budget of its own. */
+const MASK = "runtime_proc.signal_mask"
+/** So many changes of the mask, or calls of others, are one turn of a program. */
+const A_TURN = 256
 /** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
@@ -574,13 +581,58 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isTrue("there are no calls", Object.keys(offered).length > 0)
     send(h)
-    const mask = offered["runtime_proc.signal_mask"]!
+    const mask = offered[MASK]!
     f.equal(
       "a mask for which none may run",
       mask(BUDGETS[0], NO_DISPATCH).includes(HANDLERS),
       false,
     )
     f.isWhole(h)
+  },
+  // Nothing to add here either.
+  async "every call looks at the clock when its turn is over, and goes on"(f) {
+    const offered = await besideAlone(new Hand(false))
+    for (const [name, call] of Object.entries(offered)) {
+      if (name === MASK) continue
+      const [inTurn, after] = BUDGETS.map((budget) => call(budget).join())
+      f.equal(name, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
+    }
+    const mask = offered[MASK]!
+    const said = Array.from({ length: 2 * A_TURN }, () => mask(BUDGETS[0]).join())
+    f.equal(
+      "what changes of the mask say",
+      said.filter((what) => what !== "").join(),
+      "pause,pause",
+    )
+  },
+  "a program that calls for more than one turn stays in Rust"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { budget } = program
+    let looks = 0
+    h.world.calls.tick = () => {
+      looks++
+      budget.value = A_TURN
+      return 0
+    }
+    budget.value = 0
+    program.pipe()
+    for (let calls = 0; calls < 3 * A_TURN; calls += 2) {
+      writes(f, program, 1, OLD)
+      reads(f, program, 0, OLD)
+    }
+    f.equal("looks at the clock", looks, 4)
+    // The bytes that a call moves count too, so this one is over its turn in the middle.
+    const fd = h.open(FILES.old, { flags: Open.CREAT, write: true })
+    budget.value = 2
+    program.fill(NEW)
+    program.list([BUFFER, PIPE_BYTES], [BUFFER, PIPE_BYTES])
+    f.equal("a long write", program.write(fd), 0)
+    f.equal("its count", program.moved, 2 * PIPE_BYTES)
+    f.equal("looks at the clock after it", looks, 5)
+    f.isWhole(h)
+    isInRust(f, h, "fd_write")
+    isInRust(f, h, "fd_read")
   },
   "a thread waits for a word until another one wakes it"(f) {
     const h = new Hand(false)
