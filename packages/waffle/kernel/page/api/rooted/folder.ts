@@ -1,5 +1,5 @@
 /** `RootedFilesystem`, as the page hands it out. */
-import { OpenFlag } from "../../../core.ts"
+import { OpenFlag, type StoreStat } from "../../../core.ts"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import type { Folder } from "../../own/rooted/folder.ts"
 import { OpenedFile, openIn } from "../../own/rooted/opened.ts"
@@ -20,7 +20,7 @@ import {
   versionOf,
   wrong,
 } from "./input.ts"
-import { durabilityOf, identityOf, pendingOrder } from "./pending-input.ts"
+import { identityOf, mustLast, pendingOrder } from "./pending-input.ts"
 import { type OpenParts, openFileOf, readerOf } from "./open-file.ts"
 import { type PublishingParts, publishingOf, reconciled } from "./publishing.ts"
 import { kindOf, pathStat, syncResult } from "./views.ts"
@@ -31,6 +31,8 @@ export interface Shared extends PublishingParts, OpenParts, FillParts {
   readonly tellWatchers: () => Promise<void>
   /** Whose folder is whose. */
   readonly folders: WeakMap<RootedFilesystem, Folder>
+  /** Whether only `fillPending` can bring its contents. */
+  readonly isPending: (stat: StoreStat) => boolean
 }
 
 const isStale = (error: unknown): boolean => isVfsErrnoError(error) && error.errno === Errno.ESTALE
@@ -180,7 +182,7 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
         const seen = identityOf(file)
         const stage = shared.stages.get(given)
         if (!stage) throw wrong("Not a stage of this runtime")
-        const isDurable = durabilityOf(durability) === "durable"
+        const isDurable = mustLast(durability)
         await stage.during(() => fillPending(shared, folder, seen, stage, isDurable))
         // It is used up.
         await session.close(stage)

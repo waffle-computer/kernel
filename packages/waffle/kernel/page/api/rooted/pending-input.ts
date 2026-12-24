@@ -2,7 +2,7 @@
 import { wordsOf } from "../../../late/source.ts"
 import type { PendingOrder } from "../../own/rooted/pending.ts"
 import type { PendingIdentity, PendingOptions } from "../../types/pending.ts"
-import type { Durability } from "../../types/rooted.ts"
+import { Durability } from "../../types/rooted.ts"
 import { modeOf, wrong } from "./input.ts"
 
 const SHA256 = /^[0-9a-f]{64}$/
@@ -21,7 +21,9 @@ export function identityOf({ ino, version }: PendingIdentity): PendingIdentity {
     return { ino, version: { file, content } }
   throw wrong("Not a file that a call has answered with")
 }
-export function durabilityOf(durability: Durability): Durability {
-  if (durability === "visible" || durability === "durable") return durability
+/** Whether the caller waits until the disk has it. */
+export function mustLast(durability: Durability): boolean {
+  if (durability === Durability.DURABLE) return true
+  if (durability === Durability.VISIBLE) return false
   throw wrong(`Unknown durability: ${String(durability)}`)
 }
