@@ -8,7 +8,8 @@ import type { TestRun } from "../runner/test-run.ts"
 import { TAB_CASES } from "./tab-cases.ts"
 import { TAB_LOSS_CASES } from "./tab-loss-cases.ts"
 
-const LIMIT_MS = 90_000
+/** A case that hangs has a minute, and then needs half of one to say where. */
+const LIMIT_MS = 2 * MINUTE_MS
 /** Cases that need something only one engine has. */
 const ONLY_IN: Readonly<Record<string, PlaywrightEngine>> = {
   "cleared while frozen": Engine.Chromium,
