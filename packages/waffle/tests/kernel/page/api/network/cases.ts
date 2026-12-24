@@ -49,9 +49,7 @@ async function echo(client: Client): Promise<void> {
 }
 /** The page is the one who can reach the network: a program asks for an address, and gets what is there. */
 async function download(client: Client): Promise<void> {
-  const parts: Uint8Array[] = []
-  for await (const bytes of client.all()) parts.push(bytes)
-  const { body } = await fetch(textOf(await new Response(new Blob(parts as BlobPart[])).bytes()))
+  const { body } = await fetch(await client.text())
   const reader = body!.getReader()
   for (let next = await reader.read(); !next.done; next = await reader.read())
     await client.sendAll(next.value)
@@ -99,7 +97,7 @@ export const networkCases: readonly PageCase[] = [
     async got(place) {
       const listener = await listen(place)
       new Service(listener.port, async (client) => {
-        for await (const _ of client.all());
+        await client.text()
         await listener.close()
       })
       const ask = async (): Promise<unknown> => {

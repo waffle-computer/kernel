@@ -19,11 +19,11 @@ import {
   type PeerCredentials,
   type RuntimeLocalListener,
 } from "../../../../../kernel/page/types/network.ts"
-import { newStat, ROOT_INO } from "../../../core.ts"
-import type { FileRuntime } from "../files/file-runtime.ts"
+import { Kernel, newStat, PAGE_OWNER, ROOT_INO } from "../../../core.ts"
+import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
-import { Client, Service, type Wish } from "./service.ts"
+import { type Client, Service, type Wish } from "./service.ts"
 
 afterEach(endAll)
 
@@ -36,13 +36,17 @@ const PATTERN = 251
 const MODE_BITS = 0o777
 /** Long enough for whatever would come. */
 const MOMENT_MS = 30
+/** Whatever takes longer never ends. Without programs to end, a runtime waits for the lock twice for one second. */
+const HANG_MS = 10_000
 
 interface World extends FileRuntime {
   readonly program: Program
   listen(bind?: Partial<LocalBind>): Promise<RuntimeLocalListener>
 }
 async function world(): Promise<World> {
-  const all = await start()
+  return worldOn(await start())
+}
+async function worldOn(all: FileRuntime): Promise<World> {
   await all.filesystem.mkdirp(FOLDER)
   await all.filesystem.chmod(FOLDER, MODE_BITS)
   const listen = async (bind: Partial<LocalBind> = {}): Promise<RuntimeLocalListener> => {
@@ -68,8 +72,10 @@ interface Met {
   readonly client: Client
   readonly who: PeerCredentials
 }
-async function pair(): Promise<World & Met & { readonly listener: RuntimeLocalListener }> {
-  const all = await world()
+async function pair(
+  given?: World,
+): Promise<World & Met & { readonly listener: RuntimeLocalListener }> {
+  const all = given ?? (await world())
   const listener = await all.listen()
   return { ...all, listener, ...(await meet(listener, all.program)) }
 }
@@ -333,3 +339,17 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   expect(processes(all)).toBe(1)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
+test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {
+  const options = { filesystem: { shutdownTimeoutMs: MOMENT_MS } }
+  const all = await fileRuntime({ options })
+  const { runtime, listener, client, memory, at } = await pair(await worldOn(all))
+  const receive = client.receive()
+  expect(await isWaiting(receive)).toBe(true)
+  new Kernel(memory, at, PAGE_OWNER + 3).mutex.take()
+  const [send, close] = [client.send(bytesOf("x")), listener.close().catch(() => {})]
+  // That programs could not be ended because of the lock is what this says then, and right.
+  const end = runtime.dispose().catch(() => "ended")
+  expect(await Promise.race([end, Bun.sleep(HANG_MS)])).toBe("ended")
+  await close
+  for (const asked of [receive, send]) expect(await asked).toMatchObject({ errno: ECANCELED })
+}, 30_000)

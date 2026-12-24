@@ -3,20 +3,9 @@
  * may be in another Worker. Nothing is read from a program before the service asks for it, and a `send` is answered once
  * there was room, so neither side can fill the page's memory.
  */
-import {
-  EAGAIN,
-  EBADF,
-  ECANCELED,
-  EINVAL,
-  EIO,
-  ENOTSUP,
-} from "../../../../core/control/errno.ts"
+import { EAGAIN, EBADF, ECANCELED, EINVAL, EIO, ENOTSUP } from "../../../../core/control/errno.ts"
 import { type Connection, type Outside, SocketError } from "../../../sockets/outside.ts"
-import {
-  LocalOp,
-  type LocalSocketEvent,
-  type LocalSocketRequest,
-} from "../../types/network.ts"
+import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
 import { reportLater } from "../callbacks.ts"
 
 /** The most that one request may bring or take. */
@@ -92,8 +81,7 @@ export class LocalService {
     if (!("client" in request)) return this.reply(id, ENOTSUP)
     const client = this.clients.get(request.client)
     if (!client) return this.reply(id, EBADF)
-    if (request.op === LocalOp.Close)
-      return void this.dismiss(client).then(() => this.reply(id, 0))
+    if (request.op === LocalOp.Close) return void this.dismiss(client).then(() => this.reply(id, 0))
     if (client.asked.has(request.op)) return this.reply(id, EAGAIN)
     const wrong = request.op === LocalOp.Send ? wrongSend(request) : wrongReceive(request)
     if (wrong !== 0) return this.reply(id, wrong)
@@ -113,10 +101,7 @@ export class LocalService {
 
   private reply(id: number, errno: number, answer: Answer = {}): void {
     // The bytes are the page's own copy already, so they need no other one.
-    this.post(
-      { ...answer, op: LocalOp.Reply, id, errno },
-      answer.data ? [answer.data.buffer] : [],
-    )
+    this.post({ ...answer, op: LocalOp.Reply, id, errno }, answer.data ? [answer.data.buffer] : [])
   }
   private post(event: LocalSocketEvent, moved: Transferable[] = []): void {
     this.channel.port1.postMessage(event, moved)
