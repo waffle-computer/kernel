@@ -17,7 +17,7 @@ const REQUESTS = 500
 const FIRST = 64
 /** Outside the memory, or with its first bytes only. */
 const BAD_PLACES = [0, 2 * PAGE, 2 * PAGE - 1, 2 * PAGE - 3, 0xffffffff, 0xfffffffc, 0x7fffffff]
-const KINDS = [
+const KINDS: readonly number[] = [
   FileActionKind.CLOSE,
   FileActionKind.DUP2,
   FileActionKind.OPEN,
