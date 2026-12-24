@@ -93,71 +93,73 @@ pub fn can_all_end(quiet: Quiet) -> bool {
 fn can_end(process: &Process) -> bool {
     can_anybody_end() && process.held_by().is(None) && closing_of(process) != Closing::NotHere
 }
-/// What it means to close all files of a process.
+/// What it means that somebody lets go of open files.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Closing {
     /// One of them is for TypeScript.
     NotHere,
     Quiet,
-    /// A terminal may be hung up.
+    /// A terminal may be hung up, and that sends signals.
     HangsUp,
 }
+/// The same for all files of a process.
 fn closing_of(process: &Process) -> Closing {
-    if !is_ours(process.cwd().get()) || !is_ours(process.program().get()) {
+    if closing(process.cwd().get()) == Closing::NotHere
+        || closing(process.program().get()) == Closing::NotHere
+    {
         return Closing::NotHere;
     }
-    let mut closing = closing_with(process.closing().get(), Closing::Quiet);
+    let mut all = closing(process.closing().get());
+    if all == Closing::NotHere {
+        return all;
+    }
     for fd in 0..process.fd_high().get() {
-        let file = process.fds().at(fd).get().map(Descriptor::file);
-        closing = closing_with(file, closing);
+        match closing(process.fds().at(fd).get().map(Descriptor::file)) {
+            Closing::NotHere => return Closing::NotHere,
+            Closing::Quiet => {}
+            Closing::HangsUp => all = Closing::HangsUp,
+        }
     }
-    closing
+    all
 }
-/// The same with one more file.
+/// The same for one, whoever else has it. There is nothing against closing none.
 #[inline(always)]
-fn closing_with(file: Option<FileId>, others: Closing) -> Closing {
-    if !is_ours(file) {
-        return Closing::NotHere;
-    }
-    if others == Closing::Quiet && file.is_some_and(is_master) {
-        return Closing::HangsUp;
-    }
-    others
-}
-#[inline(always)]
-fn is_master(file: FileId) -> bool {
-    file.row().kind().is(FileKind::Master)
-}
-/// Whether an open file can close here, whoever else has it. There is nothing against closing none. A terminal that is hung up
-/// sends signals.
-#[inline(always)]
-pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
-    is_ours(file) && (!file.is_some_and(is_master) || can_all_end(quiet))
-}
-/// The same, but for what a hang-up does to others.
-#[inline(always)]
-fn is_ours(file: Option<FileId>) -> bool {
+fn closing(file: Option<FileId>) -> Closing {
     let Some(file) = file else {
-        return true;
+        return Closing::Quiet;
     };
     let row = file.row();
     // Whoever lets go of a file may give up locks on it, and that is not for here.
     if !row.watches().is(0) || global::locks().get() {
-        return false;
+        return Closing::NotHere;
     }
     match Behind::of(row.kind().get()) {
-        Behind::Pipe(_) | Behind::Terminal | Behind::Tty | Behind::Master => return true,
+        Behind::Pipe(_) | Behind::Terminal | Behind::Tty => return Closing::Quiet,
+        Behind::Master => return Closing::HangsUp,
         Behind::Store => {}
         Behind::Event | Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Elsewhere => {
-            return false;
+            return Closing::NotHere;
         }
     }
     let Some(handle) = row.handle().get() else {
-        return false;
+        return Closing::NotHere;
     };
-    let inode = handle.row().inode().get();
-    inode.is_some_and(|inode| !inode.is_computed() && !is_leaving(inode.row()))
-        && handle.row().flock().is(0)
+    let Some(inode) = handle.row().inode().get() else {
+        return Closing::NotHere;
+    };
+    if inode.is_computed() || is_leaving(inode.row()) || !handle.row().flock().is(0) {
+        return Closing::NotHere;
+    }
+    Closing::Quiet
+}
+/// Whether an open file can close here.
+#[inline(always)]
+pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
+    match closing(file) {
+        Closing::NotHere => false,
+        Closing::Quiet => true,
+        Closing::HangsUp => can_all_end(quiet),
+    }
 }
 /// One less has an open file. The last one closes it. `can_drop` has said that this is possible here.
 #[inline(never)]
