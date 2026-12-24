@@ -17,6 +17,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
   Errno,
+  G,
   Head,
   I as Pipe,
   Job,
@@ -33,6 +34,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
+import { joinApp } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
@@ -688,6 +690,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what came is taken", program.read(0), 0)
     readBy(elsewhere)
     f.equal("rings for a program of another Worker", ringsOf(write), 0)
+    f.isWhole(h)
+  },
+  "the next number is that of an app whose first process is gone"(f) {
+    const h = new Hand(false)
+    const { words } = h.world
+    const app = 4711
+    joinApp(h, { app })
+    words[G.NextPid] = app
+    words[G.PidsAgain] = 1
+    f.equal("the number of a child", childOf(h, h.task).pid, app + 1)
+    f.isWhole(h)
+  },
+  "whoever has started an app hears when its last process ends"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [owner, first] = [childOf(h, h.task), childOf(h, h.task)]
+    joinApp(h, { task: first, owner: owner.slot })
+    const last = childOf(h, first)
+    const before = kernel.proc(owner.slot, P.Wake)
+    const heard = (): boolean => kernel.proc(owner.slot, P.Wake) !== before
+    kernel.end(first.slot, 0)
+    f.equal("heard of the first", heard(), false)
+    kernel.end(last.slot, 0)
+    f.equal("heard of the last", heard(), true)
     f.isWhole(h)
   },
 }

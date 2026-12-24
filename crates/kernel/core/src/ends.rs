@@ -299,9 +299,24 @@ fn end_process(me: Locked, slot: Slot, status: Status) {
         }
         me.savepoint();
     }
+    leave_app(me, row);
     tell_parent_of_end(me, slot);
     if global::first().is(Some(slot)) && global::over().is(Over::No) {
         end_system(me, status);
+    }
+}
+/// One that has ended and waits for its parent to ask belongs to no app any more. The last one makes room for another app, and
+/// whoever has started it hears that.
+fn leave_app(me: Locked, row: &Process) {
+    let Some(app) = row.app().get() else {
+        return;
+    };
+    let app = app.row();
+    me.set(row.app(), None);
+    me.add(app.left(), -1);
+    if app.left().is(0) {
+        me.set(app.first(), Pid(0));
+        me.wake(app.owner().get());
     }
 }
 /// Lets go of the open file that a word names, if it names one.

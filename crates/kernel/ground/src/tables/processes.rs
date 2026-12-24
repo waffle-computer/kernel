@@ -9,7 +9,7 @@ use crate::abi::stored::Stored;
 use crate::abi::stored_as;
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{Fd, FileId, MemoryId, Slot, TerminalId, WorkerId};
+use crate::ids::{AppId, Fd, FileId, MemoryId, Slot, TerminalId, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 
@@ -89,6 +89,8 @@ row! {
         program: Word<OrZero<FileId>> = PROGRAM;
         /// The Worker that was told to stop and may still write here.
         held_by: Word<OrZero<WorkerId>> = HELD_BY;
+        /// The command or app that it belongs to.
+        app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
         is_page: Word<bool> = IS_PAGE;
         /// All descriptors from here on are free.
