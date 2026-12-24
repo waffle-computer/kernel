@@ -1,8 +1,15 @@
 /** A program plants links where the page works, or changes the way while the page is at it. What belongs to the system stays as it is. */
 import { afterEach, expect, test } from "bun:test"
-import { LockTaken } from "../../../../../kernel/core-ts/files/src/shared/lock.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { type Files, newStat, OpenFlag, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import {
+  type Files,
+  LockTaken,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+  StoreErrno,
+  USER,
+} from "../../../core.ts"
 import { errnoOf, fileRuntime, type FileRuntime } from "./file-runtime.ts"
 
 type Filesystem = FileRuntime["filesystem"]

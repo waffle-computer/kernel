@@ -186,7 +186,7 @@ export class Contents {
     old: Uint8Array,
     seen: StoreStat,
   ): Promise<void> {
-    const { files, steps } = this
+    const { files } = this
     const { length } = bytes
     if (seen.size <= STEP) {
       const cut = (): number => files.truncate(handle, length)
@@ -277,7 +277,7 @@ export class Contents {
     to: number,
     seen?: StoreStat,
   ): Promise<void> {
-    const { files, steps } = this
+    const { files } = this
     let condition = seen
     for (let at = from; at < to; condition = undefined) {
       const part = bytes.subarray(at, Math.min(to, at + STEP))

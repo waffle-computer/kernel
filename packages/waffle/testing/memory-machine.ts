@@ -106,7 +106,6 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number): Machine {
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
-    prepare: () => Promise.resolve(),
     stop: () => {
       disk?.stop()
       return Promise.resolve(true)

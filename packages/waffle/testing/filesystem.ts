@@ -42,9 +42,9 @@ async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Star
     isOnDisk,
     maxBytes ?? (isOnDisk ? SOME_DISK_BYTES : DEFAULT_MAX_BYTES),
   )
-  const { kernel, files, image, prepare } = machine
+  const { kernel, files, image } = machine
   const notices = new Notices(kernel.words)
-  const process = await PageProcess.open(kernel, files, image, notices, prepare)
+  const process = await PageProcess.open(kernel, files, image, notices)
   return { ...machine, notices, process, store: new PageStore(files) }
 }
 async function stop({ process, notices, stop: stopDisk }: Started): Promise<void> {

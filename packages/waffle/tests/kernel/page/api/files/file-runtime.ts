@@ -18,7 +18,7 @@ import {
   PAGE_OWNER,
   SharedStore,
 } from "../../../core.ts"
-import { MemoryFile } from "../../../../store/memory-file.ts"
+import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
