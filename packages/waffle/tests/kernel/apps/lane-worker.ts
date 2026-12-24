@@ -2,7 +2,7 @@
 import "../../../kernel/core-install.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type { ToLaneWorker } from "../../../kernel/lane/messages.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
 import { type BellOf, Files, Kernel, type KernelLayout } from "../core.ts"
