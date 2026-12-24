@@ -17,23 +17,28 @@ const [CTRL_C, CTRL_Q, CTRL_S] = ["\x03", "\x11", "\x13"]
 const SHOW_CURSOR = "\x1b[?25h"
 /** So much is kept of a terminal that no other tab has shown. */
 const KEPT_BYTES = 64 * 1024
-/** 150 KB, and 2 MB. 6 digits and a line end each. */
-const SOME = "seq 100000 118000"
+/** 150 KB, and 2 MB. 6 digits and a line end each. After an empty line, what is kept begins in the middle of a number. */
+const SOME = "seq 100000 118000; echo"
 const MUCH = "seq 100000 400000"
 const END_OF_MUCH = "400000\r\n"
 const SIZE = "term size 0"
 /** Says the next one too. */
 const NEXT_SIZE = "term size 1"
 
+/** As a person does: Enter comes when the rest is on the screen. By then the terminal has the size of whoever types. */
+async function enter(tab: Tab, line: string): Promise<void> {
+  await tab.call("typeText", line)
+  await tab.call("sees", line)
+  await tab.call("typeText", "\n")
+}
 let commands = 0
 /** What a command prints. A mark of its own tells it from those that the other tab has typed. */
 async function command(tab: Tab, line: string): Promise<string> {
-  const typed = `=$((${++commands}))=`
+  await enter(tab, `${line}; echo =$((${++commands}))=`)
   const mark = `=${commands}=\r\n`
-  await tab.call("typeText", `${line}; echo ${typed}\n`)
   const seen = await tab.call("sees", mark)
   await tab.call("sees", PROMPT)
-  return seen.slice(seen.indexOf(typed) + typed.length, -mark.length).trim()
+  return seen.slice(0, -mark.length).trim()
 }
 /** Two tabs and a shell of the first one, shown in both. */
 async function twoTabs(bench: Bench, isPhone = false): Promise<readonly [Tab, Tab]> {
@@ -104,7 +109,7 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     async work(bench) {
       const a = await bench.leader("a")
       await a.call("openShell")
-      await a.call("typeText", "kilo /work/note\n")
+      await enter(a, "kilo /work/note")
       await a.call("sees", "HELP")
       await a.call("typeText", "from the first")
       await a.call("sees", "first")
@@ -128,9 +133,8 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     async work(bench) {
       const [a, b] = await twoTabs(bench)
       await b.call("resize", 100, 30)
-      // The size counts from the first key on, and the program starts after the last one.
       const said = [await command(a, SIZE), await command(b, SIZE), await command(a, SIZE)]
-      await b.call("typeText", `${NEXT_SIZE}\n`)
+      await enter(b, NEXT_SIZE)
       await a.call("sees", "size 30 100\r\n")
       await b.close()
       await a.call("sees", "size 24 80\r\n")
@@ -143,7 +147,7 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     async work(bench) {
       const [a, b] = await twoTabs(bench)
       await b.call("resize", 100, 30)
-      await b.call("typeText", `${NEXT_SIZE}\n`)
+      await enter(b, NEXT_SIZE)
       await a.call("sees", "size 30 100\r\n")
       const tools = await bench.site.context.newCDPSession(b.page)
       // It never answers.
@@ -156,7 +160,7 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     name: "Ctrl-C in the second tab ends a program of the first one that prints without a pause",
     async work(bench) {
       const [a, b] = await twoTabs(bench)
-      await a.call("typeText", "while :; do echo 0123456789012345678901234567890123456789; done\n")
+      await enter(a, "while :; do echo 0123456789012345678901234567890123456789; done")
       await b.call("sees", "0123456789\r\n")
       await Bun.sleep(NOTHING_MS)
       await b.call("typeText", CTRL_C)
