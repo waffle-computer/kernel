@@ -709,6 +709,7 @@ const single: Readonly<Record<string, Stop>> = {
   "move a file to the number of another": {
     prepare: (h) => void [h.open("/etc"), h.open("/open/a")],
     call: (h) => renumber(h, 0, 1),
+    several: true,
   },
   "close the end of a pipe that a thread waits for": {
     prepare: readsInVain,
