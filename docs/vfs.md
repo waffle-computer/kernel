@@ -50,7 +50,7 @@ Without the option `mounts`, a runtime starts with these file systems beside its
 | `/dev`     | `devfs`  | Devices                                       |
 | `/dev/shm` | `tmpfs`  | Mode `01777`                                  |
 
-A `tmpfs` is only in memory, also when the root is saved. If a saved file has the name of one of these directories, the
+A `tmpfs` is only in memory, also when the root is saved. A volume from an older version can have a `/tmp` of its own: the mount hides it and doesn't delete it. If a saved file has the name of one of these directories, the
 runtime starts without that mount, and `onError` hears of it.
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
