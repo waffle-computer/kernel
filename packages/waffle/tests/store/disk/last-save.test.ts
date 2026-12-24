@@ -20,6 +20,7 @@ import { mounted } from "../mounted.ts"
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
 const LIMIT = 16 << 20
 const OLD_PAGES = 40
+const DELETED = 16
 const DISK = 9
 const FINISHED = "the program has finished"
 
@@ -52,7 +53,7 @@ interface Seen {
   /** From when the file was given up until it was closed. The page waits as long. */
   lastFlushes: number
   lastQuestions: number
-  /** How often a program wanted to know from the disk whether there is room. */
+  /** How often a program wanted to know from the disk whether there is room, while the file was closed. */
   asked: number
 }
 /**
@@ -92,7 +93,7 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   }
   // Whoever asks the disk Worker for room waits until the file is back. Here that counts as not written.
   store.onSync = () => {
-    seen.asked++
+    if (fileState(w) === FileState.CLOSED) seen.asked++
     return -Errno.NOSPC
   }
   function* sync(): Generator<void, number> {
@@ -103,12 +104,14 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   function* program(): Generator<void> {
     expect(yield* sync()).toBe(0)
     put(store, "/new", SIZES.pages)
+    // Its blocks are free only some flushes later, and the last save doesn't wait for that.
+    expect(store.unlink(ROOT_INO, `/old${DELETED}`)).toBe(0)
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield
     whileClosed?.(store)
     takeBack(w)
     while (fileState(w) !== FileState.OPEN) yield
-    for (let i = 0; i < 16; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+    for (let i = 0; i < DELETED; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
     expect(yield* sync()).toBe(0)
   }
   const steps = program()
@@ -129,10 +132,12 @@ async function deletedAfter({ duringLastFlush, whileClosed }: Course): Promise<S
   await expect(loop).rejects.toThrow(FINISHED)
   return seen
 }
-/** Whatever a program is told is written. */
+/** Until no more is taken. */
 function addAll(store: SharedStore): void {
   for (let i = 0; put(store, `/more${i}`, 20) === 20; i++);
 }
+/** That needs no more room in memory, but new blocks on the disk. */
+const writeAgain = (store: SharedStore): void => void put(store, "/new", SIZES.pages)
 
 test("a deletion can be saved after programs have written while the file was closed", async () => {
   const { lastFlushes, lastQuestions, asked } = await deletedAfter({ whileClosed: addAll })
@@ -142,6 +147,6 @@ test("a deletion can be saved after programs have written while the file was clo
 })
 
 test("a deletion can be saved after a program has written during the last flush before", async () => {
-  const { lastFlushes } = await deletedAfter({ duringLastFlush: addAll })
+  const { lastFlushes } = await deletedAfter({ duringLastFlush: writeAgain })
   expect(lastFlushes).toBe(1)
 })
