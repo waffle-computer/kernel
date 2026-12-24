@@ -42,6 +42,17 @@ impl Entry {
     }
 }
 
+/// One word more, behind `count` others. Answers how many they are then.
+#[inline(never)]
+fn write_down(count: u32, place: u32) -> u32 {
+    if count >= MOST {
+        crate::trap();
+    }
+    let entry = entry(count);
+    entry.place.put(place / WORD);
+    entry.before.put(entry.word().get());
+    count + 1
+}
 /// Words that are written down, and how many. `mark` makes the count known, and from then on they are put back.
 pub struct Notes<'held> {
     count: u32,
@@ -72,6 +83,16 @@ impl<'held> Notes<'held> {
     /// Writes down what a word says, or both words of a time.
     #[inline(always)]
     pub fn note<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
+        let first = word.place();
+        self.count = write_down(self.count, first);
+        if size_of::<Word<T>>() as u32 > WORD {
+            self.count = write_down(self.count, first + WORD);
+        }
+        Noted(word)
+    }
+    /// [`Notes::note`] with all of it in the caller, for a call that is hot.
+    #[inline(always)]
+    pub fn note_hot<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
         let first = word.place() / WORD;
         for place in first..first + size_of::<Word<T>>() as u32 / WORD {
             if self.count >= MOST {

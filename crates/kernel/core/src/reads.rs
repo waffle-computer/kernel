@@ -27,11 +27,12 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    read_to_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
 }
 #[inline(always)]
 fn read_to_stage(
     outside: &mut Outside,
+    caller: u32,
     me: Caller,
     fd: i32,
     bytes: u32,
@@ -41,7 +42,7 @@ fn read_to_stage(
     let row = file.row();
     match row.kind().get() {
         Some(FileKind::Regular | FileKind::Device) => {}
-        Some(FileKind::Timer) => return timers::read(outside, me, fd, bytes, step),
+        Some(FileKind::Timer) => return timers::read(outside, caller, fd, bytes, step).unpack(),
         _ => return pipes::read(outside, me, fd, bytes, step),
     }
     // Whoever watches files wants to hear of reads.
@@ -197,7 +198,7 @@ fn step_shared(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Halt> {
-    lock::with(outside, me.worker, |locked: Locked| {
+    lock::with_hot(outside, me.worker, |locked: Locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         let last = me.area().position();
@@ -215,7 +216,7 @@ fn step_shared(
         let count = reader.copy(me.area().stage(), bytes)?;
         keep(locked, me, file, step);
         let position = reader.position.get() + count as f64;
-        locked.set(reader.position, position);
+        locked.set_hot(reader.position, position);
         last.put(position);
         Ok(count)
     })

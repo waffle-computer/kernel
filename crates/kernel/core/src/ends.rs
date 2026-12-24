@@ -129,7 +129,7 @@ pub fn drop_file(me: Locked, file: FileId) {
     if let Behind::Store = behind {
         return drop_stored(me, file);
     }
-    me.add(row.refs(), -1);
+    me.add_hot(row.refs(), -1);
     if row.refs().is(0) {
         close_file(me, file, behind);
     }
@@ -144,7 +144,7 @@ pub fn close_orphan(me: Locked, file: FileId) {
 #[inline(always)]
 fn close_file(me: Locked, file: FileId, behind: Behind) {
     let row = file.row();
-    me.set(row.kind(), FileKind::Free);
+    me.set_hot(row.kind(), FileKind::Free);
     me.fill(global::file_hint(), file);
     match behind {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
@@ -422,7 +422,7 @@ pub fn let_go(me: Locked, slot: Slot, now: Moment) {
 /// Lets go of the open file that a word names, if it names one.
 pub fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
     if let Some(file) = word.get() {
-        me.set(word, None);
+        me.set_hot(word, None);
         drop_file(me, file);
     }
 }

@@ -257,7 +257,7 @@ fn take_page(
     if is_in_memory {
         count_pages(edit, volume, 1);
         if is_map {
-            edit.add(first_mount_maps(), 1);
+            edit.add_hot(first_mount_maps(), 1);
         }
         // Before the cache is full, so that whoever writes need not wait.
         if head().pages_left().get() < (page_count() >> 2) as i32 {
@@ -266,9 +266,9 @@ fn take_page(
     }
     let row = page.row();
     let mut notes = edit.notes();
-    let of = notes.note(row.inode());
-    let index = notes.note(row.index());
-    let place = notes.note(row.place());
+    let of = notes.note_hot(row.inode());
+    let index = notes.note_hot(row.index());
+    let place = notes.note_hot(row.place());
     let marked = notes.mark();
     marked.put(of, Some(inode));
     marked.put(index, name);
@@ -293,16 +293,16 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
 }
 #[inline(always)]
 fn count_pages(edit: Edit, volume: i32, more: i32) {
-    edit.add(mount(volume).pages(), more);
-    edit.add(mount(store::FIRST_VOLUME).pages(), more);
+    edit.add_hot(mount(volume).pages(), more);
+    edit.add_hot(mount(store::FIRST_VOLUME).pages(), more);
 }
 /// An unsaved page that was replaced or cut off. It is still on the list for the disk and stays there. Without this, a program
 /// that writes the same pages over and over would fill the cache with pages that nobody has any more.
 #[inline(always)]
 fn page_again(edit: Edit) -> Option<PageId> {
     let page = head().page_again().get()?;
-    edit.set(head().page_again(), page.row().again().get());
-    edit.set(page.row().state(), page_state::DIRTY);
+    edit.set_hot(head().page_again(), page.row().again().get());
+    edit.set_hot(page.row().state(), page_state::DIRTY);
     Some(page)
 }
 #[inline(always)]
@@ -313,8 +313,8 @@ fn fresh_page(edit: Edit, volume: i32, spared: Spared) -> Result<PageId, Refusal
     }
     let page = Free::<PageId>::find(edit.quiet()).ok_or(no_room())?;
     let page = page.take(*edit).id();
-    edit.add(head().pages_left(), -1);
-    edit.set(page.row().state(), 0);
+    edit.add_hot(head().pages_left(), -1);
+    edit.set_hot(page.row().state(), 0);
     let taken = edit.worker().area().taken();
     taken.put(taken.get() + 1);
     Ok(page)
@@ -385,7 +385,7 @@ fn find_page_to_write(
         Place::In(old) => page.bytes().take(old.bytes()),
         Place::Hole | Place::OnDisk => page.bytes().clear(),
     }
-    edit.set(word, Place::In(page));
+    edit.set_hot(word, Place::In(page));
     if extent.is_alone && matches!(old, Place::In(_)) {
         mark_used(page);
     }
@@ -408,11 +408,11 @@ fn dirty_page(edit: Edit, page: PageId) {
     if state & page_state::DIRTY != 0 {
         return;
     }
-    edit.set(row.state(), state | page_state::DIRTY);
-    edit.set(row.place(), 0);
-    edit.set(row.next_dirty(), head().dirty_pages().get());
-    edit.set(head().dirty_pages(), page.word());
-    edit.add(head().dirty_page_count(), 1);
+    edit.set_hot(row.state(), state | page_state::DIRTY);
+    edit.set_hot(row.place(), 0);
+    edit.set_hot(row.next_dirty(), head().dirty_pages().get());
+    edit.set_hot(head().dirty_pages(), page.word());
+    edit.add_hot(head().dirty_page_count(), 1);
 }
 /// No file has it any more. One that the disk Worker is at stays on its list.
 #[inline(never)]
@@ -420,11 +420,11 @@ pub fn free_page(edit: Edit, page: PageId) {
     let row = page.row();
     let state = row.state().get();
     if state != 0 {
-        edit.set(row.state(), state | page_state::DROPPED);
+        edit.set_hot(row.state(), state | page_state::DROPPED);
     }
     if state & page_state::DIRTY != 0 {
-        edit.set(row.again(), head().page_again().get());
-        edit.set(head().page_again(), Some(page));
+        edit.set_hot(row.again(), head().page_again().get());
+        edit.set_hot(head().page_again(), Some(page));
     }
     if state != 0 {
         return;
@@ -436,14 +436,14 @@ pub fn free_page(edit: Edit, page: PageId) {
     if volume != store::FIRST_VOLUME {
         count_pages(edit, volume, -1);
         if row.index().get() < 0 {
-            edit.add(first_mount_maps(), -1);
+            edit.add_hot(first_mount_maps(), -1);
         }
     }
     let mut notes = edit.notes();
-    let place = notes.note(row.place());
-    let next = notes.note(row.next());
-    let free = notes.note(head().page_free());
-    let left = notes.note(head().pages_left());
+    let place = notes.note_hot(row.place());
+    let next = notes.note_hot(row.next());
+    let free = notes.note_hot(head().page_free());
+    let left = notes.note_hot(head().pages_left());
     let marked = notes.mark();
     marked.put(place, 0);
     marked.put(next, free.get());

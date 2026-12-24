@@ -13,7 +13,6 @@
 
 mod children;
 mod descriptors;
-#[cfg(feature = "shared")]
 mod futexes;
 mod groups;
 mod host;
