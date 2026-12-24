@@ -14,7 +14,7 @@ import {
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/lane-number.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
