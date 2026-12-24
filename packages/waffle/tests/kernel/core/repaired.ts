@@ -321,6 +321,11 @@ const cases: Cases = {
     f.equal("the limit", String(limitsOf(h, Resource.DESCRIPTORS)), "0,9")
     f.equal("another file", h.open("/etc"), -Errno.MFILE)
     f.equal("a copy", h.world.five.dup(0, 0, 0), -Errno.MFILE)
+    f.equal(
+      "a copy from the first number that is too high",
+      h.world.five.dup(0, 1, 0),
+      -Errno.INVAL,
+    )
     f.equal("more", setLimits(h, Resource.DESCRIPTORS, [2n, 9n]), 0)
     f.equal("a copy then", h.world.five.dup(0, 0, 0), 1)
     f.isWhole(h)

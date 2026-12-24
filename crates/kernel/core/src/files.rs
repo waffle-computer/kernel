@@ -460,8 +460,13 @@ fn place_for_copy(
 ) -> Result<Fd, Errno> {
     let place = Fd::from_program(target).filter(|target| target.index() < fd_limit(me));
     if !exact {
-        let from = place.ok_or(Errno::EINVAL)?;
-        return free_descriptor(quiet, me, from.index()).ok_or(Errno::EMFILE);
+        // `dup` begins at 0 too. With a limit of 0 it has too many, and has asked for nothing wrong.
+        let from = if target == 0 {
+            0
+        } else {
+            place.ok_or(Errno::EINVAL)?.index()
+        };
+        return free_descriptor(quiet, me, from).ok_or(Errno::EMFILE);
     }
     let place = place.ok_or(Errno::EBADF)?;
     if target == fd {
