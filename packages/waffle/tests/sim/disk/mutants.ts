@@ -513,6 +513,7 @@ export const orderMutants: readonly SuiteMutant[] = [
     replace: "  }\n  markLost(",
     caughtBy: OrderCheck.LATER,
   },
+  // A rescue that writes `lost+found` over a name is not here: no power cut leads there since the first save waits, so `order.test.ts` has it.
   {
     // A rescue could then take two files for one.
     name: "file-numbers-come-back-after-a-gap",
