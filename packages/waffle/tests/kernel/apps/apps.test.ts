@@ -153,16 +153,12 @@ test.each<[string, () => number, number]>([
     },
     Errno.AGAIN,
   ],
-  [
-    "arguments that nothing has room for",
-    () => start({ argv: ["x".repeat(1 << 27)] }),
-    Errno.NOMEM,
-  ],
+  ["arguments that nothing has room for", () => startWith(2 * at.blocks), Errno.NOMEM],
   [
     "arguments that nothing has room for, while no row is free either",
     () => {
       many(100, () => start())
-      return start({ argv: ["x".repeat(1 << 27)] })
+      return startWith(2 * at.blocks)
     },
     Errno.NOMEM,
   ],
