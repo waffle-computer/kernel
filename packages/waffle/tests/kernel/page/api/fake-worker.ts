@@ -103,7 +103,7 @@ class FakeWorker {
       hasBegun(kernel, slot)
       const program = this.programOf(slot, found, linesOf(request.environ))
       const path = found[0]!
-      kernel.commands.runs(slot, path, encoder.encode(`${found.join("\0")}\0`))
+      kernel.runs(slot, { path, args: encoder.encode(`${found.join("\0")}\0`), name: path })
       this.started.push(path)
       return exited(await this.programs[path]!(program))
     })
