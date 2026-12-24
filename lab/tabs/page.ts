@@ -1,6 +1,7 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { playDisk } from "../faults/hold-disk.ts"
 import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import {
   failForGood,
@@ -15,6 +16,7 @@ const LAST_WORKER = MAX_WORKERS
 let tab: Tab | undefined
 const began: Promise<string>[] = []
 const openedAt = Date.now()
+let holdDisk: (() => void) | undefined
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
   async open(volume: string, options: TabOptions = {}) {
@@ -103,6 +105,14 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async unsaved() {
     const { w } = tab!.system!.files
     return { isSaved: isSaved(w), errno: w[Head.SYNC_ERRNO]!, full: w[Head.FULL]! }
+  },
+  /** Before this tab opens: `holdDisk` can stop its disk. */
+  async playDisk() {
+    holdDisk = playDisk()
+  },
+  /** From here on nothing gets to the disk any more. */
+  async holdDisk() {
+    holdDisk!()
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {

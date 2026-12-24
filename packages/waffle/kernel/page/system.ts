@@ -24,6 +24,7 @@ import {
   MEMORY_PLACES,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
+import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
@@ -201,6 +202,8 @@ export class System {
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.files = new Files(memory, at, PAGE_OWNER + 1)
+    // The page changes files that programs watch, and closes what an ended Worker had open.
+    watchesFor(this.kernel, this.files)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(

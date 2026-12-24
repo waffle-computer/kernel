@@ -3,27 +3,24 @@
  * starts belong to that row, and it learns of both by the row's wake word. All that the page's groups do with processes goes
  * through here, because the core behind it may not stay TypeScript: numbers and bytes go in and out, no functions.
  */
-import { block, environment, pack, packState } from "../../worker/hand-over.ts"
-import { interpreterOf } from "../../abi/exec-request.ts"
+import { packStart, type StartRequest } from "../../worker/start-request.ts"
 import {
   Access,
+  appCount,
   CombinedCalls,
+  endApp,
   endEverybody,
   Errno,
-  exited,
   F,
   FD_PREOPEN,
   type Files,
-  Job,
   type Kernel,
   type Lifecycle,
-  newStat,
   NONE,
-  OpenFlag,
   P,
   PROC_BASE,
   ROOT_INO,
-  Task,
+  startFor,
   type UnderLock,
   USER,
   WaitFor,
@@ -32,16 +29,8 @@ import {
 import type { SystemImage } from "../../late/system-image.ts"
 import type { Notices } from "./notices.ts"
 
-/** Descriptors 0 to 2 are free for programs, 3 is the root directory, and the page has its own ones from here on. */
+/** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
-const FIRST_OWN = 8
-/** Status of a program that could not start, as in a shell. */
-const CANNOT_START = 126
-/** The first line of a script is looked for in so many bytes. */
-const SCRIPT_LINE = 256
-/** So many scripts may name each other as their interpreters. */
-const MAX_SCRIPTS = 5
-const WASM = [0, 0x61, 0x73, 0x6d]
 const EMPTY = new Uint8Array(0)
 /** Whoever has the lock for longer never gives it back. */
 const LOCK_LIMIT_MS = 1_000
@@ -50,34 +39,40 @@ export class KernelError extends Error {
   constructor(
     readonly errno: number,
     what: string,
+    cause?: unknown,
   ) {
-    super(`${what}: errno ${errno}`)
+    super(`${what}: errno ${errno}`, { cause })
   }
 }
 
-export interface StartPlan {
-  readonly path: string
-  readonly argv: readonly string[]
-  readonly env: Readonly<Record<string, string>>
-  readonly cwd: string
-  /** Descriptors of the page that the program gets as 0, 1 and 2, or `NONE` for one that is closed. */
-  readonly descriptors: readonly [number, number, number]
-}
+export type StartPlan = Omit<StartRequest, "uid" | "gid">
+/** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
   readonly pid: number
-  /** Its status word, see `exitOf`. It never settles when the runtime ends first. */
+  /** Its status word, see `exitOf`. */
   readonly over: Promise<number>
+  /** Settled when nobody of its tree is left. */
+  readonly left: Promise<unknown>
+  /** For its process group, as a terminal does it. Nothing happens when that has ended. */
+  signal(signal: number): Promise<void>
+  /** For everybody in its tree. */
+  endTree(signal: number): Promise<void>
 }
 
-/** What runs in the end: the program itself, or the interpreter that a script names. */
-interface Runnable {
-  readonly path: string
-  readonly argv: readonly string[]
-  /** Its number in the system image, or `NONE` for any other file. */
-  readonly module: number
+/** What the page still has to hear of a program. */
+class Child {
+  readonly over = Promise.withResolvers<number>()
+  readonly left = Promise.withResolvers<void>()
+  constructor() {
+    // Not everybody waits for the end.
+    this.over.promise.catch(() => {})
+    this.left.promise.catch(() => {})
+  }
+  giveUp(error: Error): void {
+    this.over.reject(error)
+    this.left.reject(error)
+  }
 }
-/** Has a Worker compile this program of the system image. Settled when all Workers can start it. */
-export type Prepare = (module: number) => Promise<unknown>
 
 /** The page runs no program, so nothing asks for these. */
 const NO_PROGRAM: Lifecycle = {
@@ -97,7 +92,10 @@ export class PageProcess {
   private readonly wakeAt: number
   private readonly leave: () => void
   private waiting: (() => void)[] = []
-  private readonly programs = new Map<number, (status: number) => void>()
+  /** By their numbers. The first process of each has not ended. */
+  private readonly programs = new Map<number, Child>()
+  /** Their first process has ended, and others of the tree have not. */
+  private readonly remaining = new Map<number, Child>()
   private readonly ended = new Int32Array(2)
   private isCollecting = false
   /** Something has changed since the last look for programs that are over. */
@@ -107,10 +105,9 @@ export class PageProcess {
   private constructor(
     private readonly kernel: Kernel,
     private readonly files: Files,
-    private readonly image: SystemImage,
+    image: SystemImage,
     private readonly slot: number,
     private readonly notices: Notices,
-    private readonly prepare: Prepare,
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.words = kernel.words
@@ -123,11 +120,10 @@ export class PageProcess {
     files: Files,
     image: SystemImage,
     notices: Notices,
-    prepare: Prepare,
   ): Promise<PageProcess> {
     const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    const process = new PageProcess(kernel, files, image, slot, notices, prepare)
+    const process = new PageProcess(kernel, files, image, slot, notices)
     await process.change(() => {
       kernel.set(rowOf(slot) + P.Uid, USER)
       kernel.set(rowOf(slot) + P.Gid, USER)
@@ -146,12 +142,16 @@ export class PageProcess {
     must(await open("/", FD_PREOPEN), "/")
     for (let fd = 0; fd < STANDARD; fd++) await this.close(fd)
   }
-  /** Its row may belong to another process from then on. The programs that it started are told nothing. */
+  /** Its row may belong to another process from then on. */
   async stop(): Promise<void> {
     if (this.isStopped) return
     this.isStopped = true
     this.leave()
     this.goOn()
+    for (const children of [this.programs, this.remaining]) {
+      for (const child of children.values()) child.giveUp(isOver())
+      children.clear()
+    }
     const { kernel, slot } = this
     // When somebody keeps the lock, the system ends without this too.
     await kernel.whenTaken(() => kernel.end(slot, 0), LOCK_LIMIT_MS)
@@ -159,112 +159,30 @@ export class PageProcess {
 
   // Programs
 
-  /** Throws a `KernelError` when the program can't start. */
-  async start(plan: StartPlan): Promise<Program> {
-    const { kernel, slot } = this
-    const program = await this.runnable(plan.path, plan.argv)
-    if (program.module !== NONE) await this.prepare(program.module)
-    const child = must(await this.change(() => kernel.fork(slot)), "no room for another process")
-    try {
-      await this.furnish(child, program, plan)
-      return await this.launch(child, program, plan)
-    } catch (error) {
-      await this.giveUp(child)
-      throw error
-    }
-  }
-  /** What the core will do in one step one day: all that the program finds when it begins. */
-  private async furnish(child: number, { path, module }: Runnable, plan: StartPlan): Promise<void> {
-    const { kernel, calls } = this
-    // A group of its own, so that a signal reaches what it starts too.
-    await this.change(() => kernel.set(rowOf(child) + P.Group, kernel.proc(child, P.Pid)))
-    must(await this.act(child, () => calls.enter(child, ROOT_INO, plan.cwd)), plan.cwd)
-    for (const [target, fd] of plan.descriptors.entries())
-      if (fd !== NONE)
-        must(await this.change(() => kernel.dup(child, fd, target, true, false)), path)
-    await this.change(() => kernel.prepareExec(child))
-    if (module !== NONE) return
-    must(await this.act(child, () => calls.openProgram(child, ROOT_INO, path)), path)
-  }
-  /** Hands it to a Worker, which compiles the program if it isn't one of the image. */
-  private async launch(
-    child: number,
-    { path, argv, module }: Runnable,
-    { env }: StartPlan,
-  ): Promise<Program> {
-    const { kernel } = this
-    const pid = kernel.proc(child, P.Pid)
-    const names = block(argv)
-    const state = packState(new Task(child, pid))
-    const given = pack(names, block(environment(env)))
-    const bytes = state.length + given.length
-    const first = await this.change(() => kernel.reserve(child, bytes))
-    if (first === NONE) throw new KernelError(Errno.AGAIN, path)
-    const data = kernel.data(first, bytes)
-    data.set(state)
-    data.set(given, state.length)
-    kernel.commands.runs(child, path, names.bytes)
-    const { promise: over, resolve } = Promise.withResolvers<number>()
-    this.programs.set(pid, resolve)
-    const job = { kind: Job.Exec, value: 0, arena: 0, from: 0, module, block: first, bytes }
-    await this.change(() => kernel.dispatchJob(child, job, true))
-    return { pid, over }
-  }
-  /** Nobody ever waits for this one. */
-  private async giveUp(child: number): Promise<void> {
-    if (this.isStopped) return
-    await this.change(() => this.kernel.forgetChild(child))
-    await this.change(() => this.kernel.end(child, exited(CANNOT_START)))
-  }
-  /** The program itself, or the interpreter that a script names, with the arguments that it gets then. */
-  private async runnable(path: string, argv: readonly string[]): Promise<Runnable> {
-    for (let scripts = 0; scripts <= MAX_SCRIPTS; scripts++) {
-      const head = await this.headOf(path)
-      if (typeof head === "number") return { path, argv, module: head }
-      if (WASM.every((byte, at) => head[at] === byte)) return { path, argv, module: NONE }
-      const names = interpreterOf(head)
-      if (!names) throw new KernelError(Errno.NOEXEC, path)
-      argv = names.concat(path, argv.slice(1))
-      path = names[0]!
-    }
-    throw new KernelError(Errno.LOOP, path)
-  }
-  /** The first bytes of a file that may be run, or the number of a program of the system image. */
-  private async headOf(path: string): Promise<Uint8Array | number> {
-    const { files, image } = this
-    const stat = newStat()
-    let module = NONE
-    const handle = await files.patient(() => {
-      files.actFor(USER, USER)
-      const errno = files.stat(ROOT_INO, path, true, stat)
-      if (errno < 0) return errno
-      if (!files.mayRun(stat.row)) return -Errno.ACCES
-      module = stat.aux === 0 ? NONE : image.find(stat.source)
-      if (module !== NONE) return 0
-      // Whoever may run a file need not be allowed to read it.
-      files.actFor(0, 0)
-      return files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
+  /** Nothing when `signal` was aborted before. What the program itself lacks is in its status, see `exitOf`. */
+  async start(plan: StartPlan, signal: AbortSignal): Promise<Program | undefined> {
+    const { kernel, slot, programs } = this
+    const request = packStart({ ...plan, uid: USER, gid: USER })
+    const child = new Child()
+    const pid = await this.change(() => {
+      if (signal.aborted) return 0
+      const pid = startFor(kernel, slot, request)
+      if (pid > 0) programs.set(pid, child)
+      return pid
     })
-    must(handle, path)
-    return module === NONE ? this.readHead(handle, path) : module
-  }
-  /** Reads and closes in a step of its own each. What comes after the open in one step would open the file again when it has to wait. */
-  private async readHead(handle: number, path: string): Promise<Uint8Array> {
-    const { files } = this
-    const head = new Uint8Array(SCRIPT_LINE)
-    try {
-      return head.subarray(0, must(await files.patient(() => files.read(handle, head, 0)), path))
-    } finally {
-      await files.patient(() => files.close(handle))
+    if (must(pid, plan.path) === 0) return undefined
+    return {
+      pid,
+      over: child.over.promise,
+      left: child.left.promise,
+      signal: (number) => this.tell(pid, () => kernel.killGroup(pid, number)),
+      endTree: (number) => this.tell(pid, () => endApp(kernel, pid, number)),
     }
   }
-  /** 0, or why not. A program that is over already is none. */
-  signal(pid: number, signal: number): Promise<number> {
-    return this.change(() => this.kernel.kill(pid, signal))
-  }
-  /** The same for the program and all that it has started, but for those that made a group of their own. */
-  signalGroup(pid: number, signal: number): Promise<number> {
-    return this.change(() => this.kernel.killGroup(pid, signal))
+  /** Its number may belong to another program when nobody of its tree is left. */
+  private tell(pid: number, work: UnderLock<unknown>): Promise<void> {
+    const isThere = (): boolean => this.programs.has(pid) || this.remaining.has(pid)
+    return this.unlessOver(() => (isThere() ? work() : undefined))
   }
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
@@ -280,17 +198,7 @@ export class PageProcess {
     const { kernel, slot } = this
     const pair = await this.change(() => kernel.pipe(slot, true))
     if (typeof pair === "number") throw new KernelError(-pair, "no pipe")
-    return [await this.moveUp(pair[0]), await this.moveUp(pair[1])]
-  }
-  private async moveUp(fd: number): Promise<number> {
-    const { kernel, slot } = this
-    if (fd >= FIRST_OWN) return fd
-    const own = must(
-      await this.change(() => kernel.dup(slot, fd, FIRST_OWN, false, true)),
-      "no pipe",
-    )
-    await this.close(fd)
-    return own
+    return pair
   }
   /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
   async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
@@ -325,9 +233,13 @@ export class PageProcess {
   /** `work` makes one change of the kernel's tables. */
   private change<T>(work: UnderLock<T>): Promise<T> {
     return this.kernel.whenTaken(() => {
-      if (this.isStopped) throw new KernelError(Errno.SRCH, "the page's process is over")
+      if (this.isStopped) throw isOver()
       return work()
     })
+  }
+  /** The same for a change that nobody needs any more when the runtime has ended. */
+  private async unlessOver(work: UnderLock<unknown>): Promise<void> {
+    await this.kernel.whenTaken(() => (this.isStopped ? undefined : work()))
   }
   /** The same with the files, for the process in `slot`. */
   private act(slot: number, work: () => number): Promise<number> {
@@ -351,7 +263,7 @@ export class PageProcess {
   }
   private look(): void {
     this.goOn()
-    if (this.programs.size === 0) return
+    if (this.programs.size + this.remaining.size === 0) return
     this.mustCollect = true
     if (this.isCollecting) return
     this.collect().catch((error: unknown) => {
@@ -359,30 +271,41 @@ export class PageProcess {
       if (!this.isStopped) throw error
     })
   }
-  /** Takes the programs that are over out of the tables. */
+  /** Takes the programs that are over out of the tables, and looks whose tree is gone. */
   private async collect(): Promise<void> {
     this.isCollecting = true
     try {
       while (this.mustCollect && !this.isStopped) {
         this.mustCollect = false
         while (await this.collectOne());
+        for (const [app, child] of this.remaining) await this.askWhoIsLeft(app, child)
       }
     } finally {
       this.isCollecting = false
     }
   }
   private async collectOne(): Promise<boolean> {
-    const { kernel, slot, ended, programs } = this
+    const { kernel, slot, ended, programs, remaining } = this
     if (this.isStopped) return false
     const errno = await this.change(() => kernel.wait(slot, WaitFor.Any, 0, true, ended))
     if (errno !== 0 || ended[0] === 0) return false
-    programs.get(ended[0]!)?.(ended[1]!)
-    programs.delete(ended[0]!)
+    const [pid, status] = ended as unknown as readonly [number, number]
+    const child = programs.get(pid)
+    programs.delete(pid)
     this.notices.sooner()
+    if (!child) return true
+    remaining.set(pid, child)
+    child.over.resolve(status)
     return true
+  }
+  private async askWhoIsLeft(app: number, { left }: Child): Promise<void> {
+    if (this.isStopped || (await this.change(() => appCount(this.kernel, app))) > 0) return
+    this.remaining.delete(app)
+    left.resolve()
   }
 }
 
+const isOver = (): KernelError => new KernelError(Errno.SRCH, "the page's process is over")
 const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {
