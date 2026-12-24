@@ -104,6 +104,7 @@ test("a lock belongs to all duplicates, and the last one that is closed drops it
     expect(await errnoOf(other.lock(request))).toBe(Errno.EAGAIN)
     await twin.close()
     await other.lock(request)
+    await endAll()
   }
 })
 test("programs and the page wait for each other's locks", async () => {

@@ -1,6 +1,6 @@
 /** All that the page has open below its folders. When the runtime ends, none of it stays open, and later calls say so. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import type { Files } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import { Saving } from "../files/saving.ts"
 import { Steps } from "../files/steps.ts"
 
@@ -16,13 +16,10 @@ export class Session {
   private readonly closing = new Set<Promise<void>>()
   private isOver = false
 
-  constructor(readonly files: Files) {
+  constructor(readonly files: PageFiles) {
     this.steps = new Steps(files)
     // Every save is part of a call that was let in, so one that runs when the runtime ends can still save what it has done.
-    this.saving = new Saving(files, {
-      admit: (work) => work(),
-      mustGoOn: () => this.steps.mustGoOn(),
-    })
+    this.saving = new Saving(files, { admit: (work) => work() })
   }
 
   /** A call of the page. The end of the runtime waits for it. */

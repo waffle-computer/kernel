@@ -50,8 +50,8 @@ test("they are listed, looked up and moved as they are", async () => {
   expect(await filesystem.readText("/round/\uFFFD")).toBe("2")
 })
 test("links whose names look alike have their own numbers and targets", async () => {
+  const { filesystem } = start()
   for (const names of PAIRS) {
-    const { filesystem } = start()
     await filesystem.mkdirp("/dir")
     const root = await filesystem.root("/dir")
     for (const name of names) await root.symlink(`${name}-target`, name)

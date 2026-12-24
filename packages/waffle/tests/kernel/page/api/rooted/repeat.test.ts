@@ -11,6 +11,7 @@ import { MemoryFile } from "../../../../store/memory-file.ts"
 import { StoreErrno } from "../../../core.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import {
+  afterCrash,
   bytesOf,
   durable,
   endAll,
@@ -60,7 +61,7 @@ for (const [what, ask] of Object.entries(ASKS))
         expect(waiting(all)).toEqual([])
         if (again === Durability.VISIBLE && !isSaved) return
         // The next page knows too, whatever happens to this one.
-        const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
+        const next = await afterCrash(file)
         const outcome = await (await next.filesystem.root("/")).reconcile(operation)
         expect(outcome).toMatchObject({ status: "committed", receipt: { version: first.version } })
       })
@@ -166,7 +167,7 @@ test("a record that cannot be taken back does not say that all went well", async
   files.unlink = unlink
   file.isDiskFull = false
   await root.sync()
-  const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
+  const next = await afterCrash(file)
   const again = await next.filesystem.root("/")
   expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
   expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
@@ -183,7 +184,7 @@ test("a durable repeat that finds no room can be tried again with its stage", as
   file.isDiskFull = false
   expect((await again()).version).toEqual(first.version)
   expect(waiting(all)).toEqual([])
-  const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
+  const next = await afterCrash(file)
   expect(await read(await next.filesystem.root("/"), "a")).toBe(BODY)
 })
 test("a stage gets its first answer again, although a program has written to its file since", async () => {

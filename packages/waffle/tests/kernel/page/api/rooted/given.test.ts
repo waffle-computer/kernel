@@ -71,12 +71,13 @@ test("each option is looked at once", async () => {
   expect(await errnoOf(root.replaceFile("a", bytesOf("2"), failing))).toBe(error)
 })
 test("what makes no sense is refused before anything changes", async () => {
+  const other = await stageOf(await top(), "x")
+  await endAll()
   const root = await top()
   const shared = new Uint8Array(new SharedArrayBuffer(4))
   const ok = bytesOf("x")
   const mode = (bits: unknown) => ({ ...visible(`mode ${String(bits)}`), mode: bits as number })
   const stage = await stageOf(root, "x")
-  const other = await stageOf(await top(), "x")
   const before = await names(root, ".")
   const { version } = await root.stat(".")
   // Some of them only a page without types can ask for.

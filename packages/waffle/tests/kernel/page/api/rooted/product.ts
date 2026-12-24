@@ -11,7 +11,8 @@ import {
   ROOT_INO,
   Volumes,
 } from "../../../core.ts"
-import { fileRuntime, type FileRuntime, type Wanted } from "../files/file-runtime.ts"
+import { MemoryFile } from "../../../../store/memory-file.ts"
+import { Disk, fileRuntime, type FileRuntime, type Wanted } from "../files/file-runtime.ts"
 
 export const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
 export const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
@@ -29,6 +30,12 @@ export async function start(wanted: Wanted = {}): Promise<FileRuntime> {
   made.push(all)
   await all.filesystem.ready()
   return all
+}
+/** The next page, after this one was gone in the middle of its work. It finds what the disk had by then. */
+export async function afterCrash(file: MemoryFile): Promise<FileRuntime> {
+  const left = new MemoryFile(file.crashed(() => false))
+  await endAll()
+  return start({ disk: Disk.CALM, file: left })
 }
 /** What only root can do. */
 export async function asRoot(files: Files, work: () => number): Promise<void> {

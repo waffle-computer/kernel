@@ -81,6 +81,8 @@ async function look(
   file: MemoryFile,
   { after, prepare, ask }: Case,
 ): Promise<"committed" | "not-committed"> {
+  // The one before it is gone.
+  await endAll()
   const all = await start({ disk: Disk.CALM, file })
   const root = await all.filesystem.root(prepare ? "/work" : "/system")
   const folder = prepare ? await all.filesystem.root("/work/dir") : root
@@ -115,7 +117,7 @@ for (const [what, one] of Object.entries(CASES))
     const count = file.states.length
     if (!one.isDurable) await root.sync()
     const outcomes: string[] = []
-    for (const state of file.states) outcomes.push(await look(new MemoryFile(state), one))
+    for (const state of file.states.splice(0)) outcomes.push(await look(new MemoryFile(state), one))
     // Once it got through, it stays so, and a durable one has got through when its caller hears of it.
     expect(outcomes.toSorted().toReversed()).toEqual(outcomes)
     expect(outcomes[0]).toBe("not-committed")
@@ -135,7 +137,8 @@ test("requests one after another each have their own answer after a crash", asyn
   for (const id of ids) await root.replaceFile("a", bytesOf(id), visible(id))
   await root.sync()
   const seen = new Set<string>()
-  for (const state of file.states) {
+  for (const state of file.states.splice(0)) {
+    await endAll()
     const next = await start({ disk: Disk.CALM, file: new MemoryFile(state) })
     const again = await next.filesystem.root("/")
     const done: string[] = []

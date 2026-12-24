@@ -11,6 +11,12 @@ export interface Printed {
 const LIMIT_BYTES = 1 << 20
 const decoder = new TextDecoder()
 let runtime: Runtime | undefined
+/** What the runtime has told the app outside of any call. */
+let heard: string[] = []
+function hear(error: unknown): void {
+  console.error(error)
+  heard.push(String(error))
+}
 const current = (): Runtime => runtime!
 let holdDisk: (() => void) | undefined
 
@@ -18,7 +24,8 @@ const ops = {
   /** A new runtime, once the last one has ended. Answers why it can't start, with the code of the error. */
   async start(options: RuntimeOptions): Promise<string | undefined> {
     await runtime?.dispose()
-    runtime = createRuntime(options)
+    heard = []
+    runtime = createRuntime({ ...options, onError: hear })
     try {
       await runtime.filesystem.ready()
     } catch (error) {
@@ -47,6 +54,7 @@ const ops = {
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),
+  heard: (): readonly string[] => heard,
   /** Answers what the app hears when not everything went well. */
   stop: (): Promise<string | undefined> =>
     current()
