@@ -38,6 +38,7 @@ export interface Waited {
 export interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number, now: number): number
+  give_pages_back(caller: number): number
   forget_child(caller: number): number
   spawn_thread(caller: number, program: number, argument: number, now: number): number
   hold_threads(caller: number): number
@@ -120,6 +121,8 @@ export abstract class HostCalls {
   }
   /** Whether the process goes on with another program that nobody is there to start, or `undefined` when TypeScript has to do it. */
   end(slot: number, status: number): boolean | undefined {
+    // An exception may have ended the program in the middle of a long write.
+    this.call("give_pages_back", this.caller(slot))
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
   }

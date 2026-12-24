@@ -215,12 +215,18 @@ export function adopt(
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
-const READ = "fd_read"
-const READS_ON = { module: "wasi_snapshot_preview1", name: "fd_pread" }
-/** A long read of a file that Rust has begun goes on with this one in TypeScript, also in a program that never asks for it. */
-function withReads(wanted: readonly GuestImport[]): readonly GuestImport[] {
+/**
+ * A long read or write of a file that Rust has begun goes on with the second one in TypeScript, also in a program that never asks
+ * for that.
+ */
+const GOES_ON = [
+  ["fd_read", "fd_pread"],
+  ["fd_write", "fd_pwrite"],
+] as const
+function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
   const has = (which: string): boolean => wanted.some(({ name }) => name === which)
-  return has(READ) && !has(READS_ON.name) ? wanted.concat(READS_ON) : wanted
+  const missing = GOES_ON.filter(([first, second]) => has(first) && !has(second))
+  return wanted.concat(missing.map(([, name]) => ({ module: "wasi_snapshot_preview1", name })))
 }
 /** `shared` is the memory of a program with threads. Without `core` TypeScript answers all calls. */
 export function makePlace(
@@ -235,7 +241,7 @@ export function makePlace(
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  const wanted = core ? withReads(program.wanted) : program.wanted
+  const wanted = core ? withPlaces(program.wanted) : program.wanted
   const imports = makeGuestImports(wanted, seat, guest, calls, placement)
   const memory = shared ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =

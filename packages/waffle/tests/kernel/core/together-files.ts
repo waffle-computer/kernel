@@ -8,6 +8,7 @@ import { AT_CWD, LONG, type World } from "../world.ts"
 import {
   BUFFER,
   type Dice,
+  FILE_WRITE,
   GUEST_PAGES,
   type Habits,
   IOVS,
@@ -232,7 +233,8 @@ const stat: Make = (now) => {
 /** What a call says of bytes in the program's memory, and how it puts them there. */
 function pieceFrom({ dice, index }: Now, isWritten: boolean): readonly [length: number, Fill] {
   const at = BUFFER + dice.below(9)
-  const length = Math.min(dice.of(LENGTHS), GUEST_PAGES * PAGE - at)
+  const most = isWritten ? FILE_WRITE : GUEST_PAGES * PAGE - at
+  const length = Math.min(dice.of(LENGTHS), most)
   const fill: Fill = (bytes, view) => {
     view.setUint32(IOVS, at, true)
     view.setUint32(IOVS + 4, length, true)

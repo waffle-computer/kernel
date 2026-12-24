@@ -60,8 +60,15 @@ const TAKEN = AT_END + 4
 const TAKEN_SINCE = TAKEN + 4
 /** How many bytes behind its first step a long read has taken, which begin at `POSITION`. */
 const REST = TAKEN_SINCE + 4
+/**
+ * For the pages that this Worker has taken for a long write: where the bytes of the program begin in the first one, how many
+ * JavaScript has copied, and the page where it goes on. Only the kernel writes the first word, and nobody but JavaScript counts.
+ */
+const HELD_FROM = REST + 4
+const COPIED = HELD_FROM + 4
+const COPY_TO = COPIED + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = Math.ceil((REST + 4) / 8) * 8
+const LOOK_AT = Math.ceil((COPY_TO + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
@@ -87,6 +94,9 @@ export const AREA = {
   TAKEN,
   TAKEN_SINCE,
   REST,
+  HELD_FROM,
+  COPIED,
+  COPY_TO,
   LOOK_AT,
   LIMIT,
   ASIDE,

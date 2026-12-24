@@ -1627,6 +1627,7 @@ jobs:
         run: |
           bun packages/waffle/tests/kernel/core/borders.ts
           bun packages/waffle/tests/kernel/core/file-rules.ts
+          bun packages/waffle/tests/kernel/core/long-writes.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/times.ts
@@ -1639,6 +1640,7 @@ jobs:
           mkdir "$LAB_REACHED"
           bun packages/waffle/tests/kernel/core/borders.ts
           bun packages/waffle/tests/kernel/core/file-rules.ts
+          bun packages/waffle/tests/kernel/core/long-writes.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/second-module.ts

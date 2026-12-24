@@ -5,6 +5,7 @@
 import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { FILE_ACCESS, LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
@@ -112,6 +113,8 @@ import { epollsOf, Watching } from "./watching.ts"
 class Stopped extends Error {}
 
 const TIMER_BYTES = 8
+/** More than goes over the stage. */
+const LONG_WRITE = 20_000
 const LONG_MS = 1e9
 /** Where a thread waits. */
 const WORD = 64
@@ -186,6 +189,15 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
+}
+/** The two calls of the Rust module that a program doesn't make by itself. */
+interface Halves {
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  give_pages_back(caller: number): number
+}
+function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
+  const core = world.kernel.core as RustCore | undefined
+  if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
@@ -681,6 +693,40 @@ const single: Readonly<Record<string, Stop>> = {
   pwrite: {
     prepare: (h) => void openAt(h, "/home/u/file", 0),
     call: (h) => fillAt(h, 0, 1000, 8192),
+  },
+  // First it takes pages, and then it puts them into the file.
+  "long write": {
+    prepare: (h) => void openAt(h, "/home/u/file", 100),
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  "long write in a thread": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 5000)
+      thread(h, true)
+    },
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  // It begins in the first page of the map, and has one page more than it needs.
+  "long write at the end of a full file": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      resize(h, 0, FIRST_MAPPED - 100)
+      h.world.five.close(0)
+      h.open("/open/a", { write: true, appends: true })
+    },
+    call: (h) => fill(h, 0, LONG_WRITE),
+    several: true,
+  },
+  // TypeScript takes no pages before it has the bytes.
+  "what an exception has left of a long write": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      inRust(h, ({ take_pages }, caller) => take_pages(caller, 0, 0, LONG_WRITE, 0))
+    },
+    call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
+    quiet: true,
   },
   "ftruncate to less": {
     prepare: (h) => void openAt(h, "/home/u/file", 0),

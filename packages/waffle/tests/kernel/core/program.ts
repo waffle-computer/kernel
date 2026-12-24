@@ -13,7 +13,7 @@ const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const FS = "runtime_fs"
 const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
-/** Without `fd_pread`, which `makePlace` has to give to a program that reads. */
+/** Without `fd_pread` and `fd_pwrite`, which `makePlace` has to give to a program that reads and writes. */
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -166,6 +166,9 @@ export class Program {
   }
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
+  }
+  writeAt(fd: number, position: number): number | undefined {
+    return this.call(WASI, "fd_pwrite", fd, LIST, this.pieces, BigInt(position), OUT)
   }
   sync(fd: number): number | undefined {
     return this.call(WASI, "fd_sync", fd)

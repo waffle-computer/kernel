@@ -175,6 +175,7 @@ mod stage {
     unsafe extern "C" {
         pub safe fn fill(from: u32, offset: u32, bytes: u32);
         pub safe fn empty(offset: u32, to: u32, bytes: u32);
+        pub safe fn pour(from: u32, bytes: u32);
     }
 }
 mod kernel {
@@ -376,6 +377,12 @@ impl Pieces {
     #[inline(always)]
     pub fn gather(&mut self, most: u32) -> u32 {
         self.walk(most, put)
+    }
+    /// Puts the next `most` bytes into the pages that the kernel has taken for this Worker, behind those that are there already.
+    /// Answers how many there were.
+    #[inline(always)]
+    pub fn pour(&mut self, most: u32) -> u32 {
+        self.walk(most, |_, part| stage::pour(part.at, part.bytes))
     }
     /// Puts the first `most` bytes of the stage where the list says. Answers how many had a place.
     #[inline(always)]

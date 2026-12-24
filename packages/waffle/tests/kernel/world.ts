@@ -417,6 +417,13 @@ export function unusedPages({ at, store }: Tables): Set<number> {
     if (wordOf(page, PageField.STATE) & PageState.DROPPED) add(page)
   return unused
 }
+/** A page says which one follows it on the list of those to take again, also when it isn't on that list any more. */
+export function clearOldLinks({ at, store }: Tables): void {
+  const linkOf = (page: number): number => at.pageTable + page * PageField.WORDS + PageField.AGAIN
+  const listed = new Set<number>()
+  for (let page = store[Head.PAGE_AGAIN]!; page !== 0; page = store[linkOf(page)]!) listed.add(page)
+  for (let page = 1; page < at.pages; page++) if (!listed.has(page)) store[linkOf(page)] = 0
+}
 /**
  * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
  * the list was empty that is the next one after all that were ever used, and it is the last of the list from then on.

@@ -74,6 +74,9 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   seek: ["seek", "seek in a file that others have"],
   leave_position: ["read that finds no place for its end"],
   read_at: ["pread", "pread of several steps in a thread"],
+  take_pages: ["long write", "long write in a thread"],
+  write_pages: ["long write", "long write in a thread", "long write at the end of a full file"],
+  give_pages_back: ["what an exception has left of a long write"],
   truncate: [
     "ftruncate to less",
     "ftruncate to more",

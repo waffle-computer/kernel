@@ -18,6 +18,7 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -53,6 +54,7 @@ import {
   broken,
   clearBehindEnds,
   clearFreeHandles,
+  clearOldLinks,
   clock,
   copyOf,
   differences,
@@ -535,6 +537,7 @@ export class Side {
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
     clearFreeHandles(tables)
+    clearOldLinks(tables)
     // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
     const changes = tables.store[Head.CHANGES]!
     tables.store[Head.CHANGES] = Number(changes !== this.changes)
@@ -571,6 +574,8 @@ const SIGNALS = [
 const LENGTHS = [
   0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
+/** So much goes into a file in one change with both cores. Rust makes one change of a longer write too, see `long-writes.ts`. */
+export const FILE_WRITE = AREA.STAGE_BYTES
 const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
 /** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
 const [NO_TIME, LONG_TIME] = [0, 1_000_000] as const
@@ -651,7 +656,8 @@ function piecesToWrite(
   isFile: boolean,
   isAlone: boolean,
 ): Pieces {
-  const count = hasThreads || isFile ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+  if (isFile) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), FILE_WRITE)])
+  const count = hasThreads ? 1 : dice.of([1, 1, 1, 2, 3, 0])
   const most = hasHandlers || !isAlone ? PIPE_BUF : Infinity
   if (count === 1) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), most)])
   let left: number = PIPE_BUF

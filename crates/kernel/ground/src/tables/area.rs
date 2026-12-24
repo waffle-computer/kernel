@@ -7,7 +7,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{InodeId, PageId, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -36,6 +36,11 @@ row! {
         /// `NO_FILE` for what has no places.
         position: Own<f64> = POSITION;
         rest: Own<u32> = REST;
+        /// Where the bytes of a long write begin in the first of its pages, how many JavaScript has copied there, and the page
+        /// where it goes on.
+        held_from: Own<u32> = HELD_FROM;
+        copied: Own<u32> = COPIED;
+        copy_to: Own<OrZero<PageId>> = COPY_TO;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.

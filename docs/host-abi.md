@@ -4152,6 +4152,20 @@ length of the vectors, including zero for an empty write. Both calls check the s
 memory ranges as `fd_read` and `fd_write`. The position stays zero across duplicates and
 sibling threads.
 
+### Long writes
+
+A write to a file is one change for everybody else. Whoever reads, writes or cuts the file
+meanwhile comes before all of it or after it, as on Linux. This holds for up to a sixteenth of the
+page cache, and for at most 4 MiB. A longer write goes in steps of that size, and so does one for
+which too few pages are free:
+
+- The position of the open file is behind all of the bytes after the first step, so two programs
+  that share it never write to the same place.
+- With `O_APPEND` each step goes to the end that the file has then. The bytes of two such writes
+  can mix, a step at a time. On Linux they don't.
+- When somebody cuts the file between two steps, the bytes behind the new end are lost, and the
+  call still answers the full count. It is as if the cut had come after the write.
+
 ## Advisory file locks
 
 `runtime_fs` exposes inode-keyed advisory file locks matching Linux (`fs/locks.c`) and gVisor

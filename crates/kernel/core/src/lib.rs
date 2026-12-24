@@ -27,6 +27,7 @@ mod kill;
 mod leaf;
 mod listing;
 mod loads;
+mod long_writes;
 mod masks;
 mod memories;
 mod names;

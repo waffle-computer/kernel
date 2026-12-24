@@ -93,8 +93,13 @@ export enum Head {
   TURNS = 335,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 336,
+  /**
+   * A word per Worker that runs programs: the first of the pages that it has taken for a long write and that no file has yet, or 0.
+   * The others follow by `PageField.AGAIN`.
+   */
+  HELD = 464,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
-  LOADS = 464,
+  LOADS = 528,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
@@ -294,7 +299,7 @@ export enum PageField {
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
   USED = 5,
-  /** Next page of the list `PAGE_AGAIN`. */
+  /** Next page of the list `PAGE_AGAIN`, or of one that begins in `Head.HELD`. */
   AGAIN = 6, WORDS = 8,
 }
 export enum PageState {
@@ -304,6 +309,8 @@ export enum PageState {
   FROZEN = 2,
   /** No longer in use, but still on the dirty list or frozen. */
   DROPPED = 4,
+  /** A Worker has it for a long write and copies bytes into it without the lock. No file has it yet, but it may still be on the dirty list. */
+  HELD = 8,
 }
 
 /** The lock word: who has it, and this bit when somebody may be asleep on it. */
@@ -341,6 +348,8 @@ export const BUCKET_NAMES = 64
 export const STEP_PAGES = 256
 /** Pages that one step of a long write fills. Copying them takes about as long as freeing `STEP_PAGES`. */
 export const WRITE_PAGES = 64
+/** The same where the bytes are copied before the lock is taken. Up to so many pages a write is one change. */
+export const LONG_WRITE_PAGES = 1024
 /** After copying so many bytes under the lock, whoever waits for it goes first. */
 export const LONG_COPY = 1 << 16
 /** Places in its map that one step looks at, when most of them are holes. */

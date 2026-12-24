@@ -78,7 +78,8 @@ const list = (p: Program, room: number, cookie: number = 0, fd = 0): Answer =>
 /** A file of so many bytes that the caller can read and write. */
 function file(p: Program, bytes: number, how: { fdflags?: number } = {}): void {
   open(p, "/open/file", { ...CREATE, ...how })
-  p.write(0, bytes)
+  // Of more bytes at once the versions take the pages in another order.
+  for (let left = bytes; left > 0; left -= PAGE) p.write(0, Math.min(left, PAGE))
 }
 /** Of an entry in a list, without its name. */
 const ENTRY = 24

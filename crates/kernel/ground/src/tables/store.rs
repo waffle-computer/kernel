@@ -8,7 +8,7 @@ use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
+use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot, WorkerId};
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -217,7 +217,7 @@ row! {
         place: Word<i32> = PLACE;
         /// How often it was used, for the disk Worker, which chooses the pages that leave memory.
         used: Hint<i32> = USED;
-        /// The next one that can be taken again, see `Head::page_again`.
+        /// The next one that can be taken again, see `Head::page_again`, or that the same Worker holds.
         again: Word<OrZero<PageId>> = AGAIN;
     }
 }
@@ -322,6 +322,8 @@ row! {
         commits: Word<i32> = COMMITS;
         /// How many pages of files in memory it still keeps although nobody needs them.
         places_lost: Word<i32> = PLACES_LOST;
+        /// The first page that each Worker has taken for a long write, see `held_pages`.
+        held: [Word<OrZero<PageId>>; WorkerId::MOST as usize] = HELD;
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;

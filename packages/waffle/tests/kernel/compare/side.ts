@@ -17,6 +17,7 @@ import {
   answering,
   broken,
   clearFreeHandles,
+  clearOldLinks,
   clock,
   copyOf,
   makeWorld,
@@ -67,6 +68,7 @@ export function comparable(live: Tables): Tables {
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
   clearFreeHandles(tables)
+  clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
   return tables
 }

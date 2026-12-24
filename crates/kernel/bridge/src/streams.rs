@@ -23,6 +23,8 @@ mod kernel {
         pub safe fn rest_at(caller: u32) -> f64;
         pub safe fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer;
         pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
+        pub safe fn take_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
+        pub safe fn write_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -56,6 +58,12 @@ fn tries_for(is_long: bool) -> Tries {
 struct Moved {
     bytes: u32,
     end: Here<()>,
+}
+impl Moved {
+    #[inline(always)]
+    fn has_begun(&self) -> bool {
+        self.bytes > 0 || self.end.is_some()
+    }
 }
 /// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
 /// already.
@@ -116,23 +124,38 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let Some(taken) = taken else {
         return settle(Call::Read, fd, out_there, tries, moved, make);
     };
+    settle_taken(Call::Read, fd, out_there, tries, moved, taken, |at| {
+        slow::fd_pread(fd, pieces, count, at, out)
+    })
+}
+/// As [`settle`]. The import that goes on is told where.
+#[inline(always)]
+fn settle_taken(
+    call: Call,
+    fd: i32,
+    out: Span,
+    tries: Tries,
+    moved: Moved,
+    taken: Taken,
+    make: impl FnOnce(i64) -> i32,
+) -> Done {
     if moved.end.is_some() {
         taken.end(fd, moved.bytes, tries.how());
     }
-    settle(Call::Read, fd, out_there, tries, moved, || {
-        let errno = slow::fd_pread(fd, pieces, count, taken.at as i64, out);
-        taken.end(fd, out_there.word::<0>(), 0);
+    settle(call, fd, out, tries, moved, || {
+        let errno = make(taken.at as i64);
+        taken.end(fd, out.word::<0>(), 0);
         errno
     })
 }
-/// What the first step of a long read of a file has taken for the whole call. The position of the file is behind it.
+/// What the first step of a long read or write of a file has taken for the whole call. The position of the file is behind it.
 #[derive(Clone, Copy)]
 struct Taken {
     at: f64,
     bytes: u32,
 }
 impl Taken {
-    /// The read is over, after so many bytes.
+    /// The call is over, after so many bytes.
     #[inline(always)]
     fn end(self, fd: i32, bytes: u32, how: u32) {
         if bytes == self.bytes {
@@ -217,13 +240,13 @@ fn read_pieces(
     };
     (Moved { bytes: done, end }, taken)
 }
-/// What a first step has taken that has brought `came` bytes. Nothing when it was no file that it read.
+/// What a first step has taken that has moved `moved` bytes. Nothing when the others have no places in a file.
 #[inline(always)]
-fn taken_with(came: u32) -> Option<Taken> {
+fn taken_with(moved: u32) -> Option<Taken> {
     let rest = once_free_long(|| kernel::rest(caller()))?.ok()?;
     Some(Taken {
-        at: kernel::rest_at(caller()) - came as f64,
-        bytes: came + rest as u32,
+        at: kernel::rest_at(caller()) - moved as f64,
+        bytes: moved + rest as u32,
     })
 }
 
@@ -236,6 +259,17 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         None => return elsewhere(Call::Write, 0, 0, make),
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE);
+    if total > area::STAGE_BYTES {
+        let (moved, taken) = write_long(&mut tries, fd, None, list, total);
+        if let Some(taken) = taken {
+            return settle_taken(Call::Write, fd, out_there, tries, moved, taken, |at| {
+                slow::fd_pwrite(fd, pieces, count, at, out)
+            });
+        }
+        if moved.has_begun() {
+            return settle(Call::Write, fd, out_there, tries, moved, make);
+        }
+    }
     let moved = write_pieces(&mut tries, list, total, |_, wanted, how| {
         kernel::write(caller(), fd, AT_POSITION, wanted, how)
     });
@@ -251,6 +285,12 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
     };
     let mut tries = tries_at_place(total);
     let from = position as f64;
+    if total > area::STAGE_BYTES {
+        let (moved, _) = write_long(&mut tries, fd, Some(from), list, total);
+        if moved.has_begun() {
+            return settle(Call::WriteAt, fd, out_there, tries, moved, make);
+        }
+    }
     let moved = write_pieces(&mut tries, list, total, |done, wanted, how| {
         kernel::write(caller(), fd, from + done as f64, wanted, how)
     });
@@ -259,6 +299,81 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
 /// Says to the kernel that the bytes go where the position of the open file is.
 const AT_POSITION: f64 = -1.0;
 
+/// More bytes than the stage holds, into a file. The kernel takes pages, JavaScript copies the bytes into them while nobody has the
+/// lock, and the kernel puts all of them into the file at once. Whoever writes at the position of the open file moves that in the
+/// first step for all of them. Has not begun when it is no file, or when there are too few pages.
+#[inline(always)]
+fn write_long(
+    tries: &mut Tries,
+    fd: i32,
+    mut place: Option<f64>,
+    mut pieces: Pieces,
+    mut total: u32,
+) -> (Moved, Option<Taken>) {
+    let mut done = 0;
+    let mut taken = None;
+    let end = loop {
+        let wanted = total - done;
+        let at = place.map_or(AT_POSITION, |from| from + done as f64);
+        let room = match tries.after(kernel::take_pages(caller(), fd, at, wanted, tries.how())) {
+            Tried::Done(room) => room,
+            Tried::Again => continue,
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
+        };
+        let mut ahead = pieces;
+        let poured = ahead.pour(room);
+        let gone = match put_into_file(tries, fd, at, wanted) {
+            Tried::Done(gone) => gone,
+            Tried::Again => continue,
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
+        };
+        if poured == 0 {
+            // Another thread has changed the list.
+            break if done == 0 { None } else { Some(Ok(())) };
+        }
+        if gone == 0 {
+            // While it waited for the disk, the pages went to others.
+            continue;
+        }
+        if gone == poured {
+            pieces = ahead;
+        } else {
+            pieces.skip(gone);
+        }
+        let is_first = done == 0 && place.is_none();
+        if is_first
+            && gone < total
+            && let Some(all) = taken_with(gone)
+        {
+            place = Some(all.at);
+            total = all.bytes;
+            taken = Some(all);
+        }
+        done += gone;
+        if done == total {
+            break Some(Ok(()));
+        }
+        tries.goes_on();
+        if turns_after(done).is_none() {
+            break None;
+        }
+    };
+    (Moved { bytes: done, end }, taken)
+}
+/// The second half of a step. The bytes stay in the pages while it waits for the lock.
+#[inline(always)]
+fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
+    loop {
+        // The first half has kept the open file.
+        let how = tries.how() | step::AGAIN;
+        let tried = tries.after(kernel::write_pages(caller(), fd, at, wanted, how));
+        if !matches!(tried, Tried::Again) {
+            return tried;
+        }
+    }
+}
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
 fn write_pieces(

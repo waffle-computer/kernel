@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -324894189;
+pub const VERSION: i32 = 1791667574;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -436,7 +436,8 @@ pub mod head {
     pub const MARKED: u32 = 1336;
     pub const TURNS: u32 = 1340;
     pub const MOUNTS: u32 = 1344;
-    pub const LOADS: u32 = 1856;
+    pub const HELD: u32 = 1856;
+    pub const LOADS: u32 = 2112;
 }
 pub mod inode {
     pub const MODE: u32 = 0;
@@ -539,6 +540,7 @@ pub mod page_state {
     pub const DIRTY: i32 = 1;
     pub const FROZEN: i32 = 2;
     pub const DROPPED: i32 = 4;
+    pub const HELD: i32 = 8;
 }
 pub mod map_page {
     pub const FIRST: i32 = -1;
@@ -623,6 +625,7 @@ pub mod store {
     pub const LONGEST_NAME: i32 = 255;
     pub const LONGEST_PATH: i32 = 4095;
     pub const LONG_COPY: i32 = 65536;
+    pub const LONG_WRITE_PAGES: i32 = 1024;
     pub const MAX_VOLUMES: i32 = 16;
     pub const MAX_WORKERS: i32 = 256;
     pub const MEMORY_PLACES: i32 = 131072;
@@ -1216,8 +1219,11 @@ pub mod area {
     pub const TAKEN: u32 = 91012;
     pub const TAKEN_SINCE: u32 = 91016;
     pub const REST: u32 = 91020;
-    pub const LOOK_AT: u32 = 91024;
-    pub const LIMIT: u32 = 91032;
+    pub const HELD_FROM: u32 = 91024;
+    pub const COPIED: u32 = 91028;
+    pub const COPY_TO: u32 = 91032;
+    pub const LOOK_AT: u32 = 91040;
+    pub const LIMIT: u32 = 91048;
     pub const ASIDE: u32 = 91072;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;

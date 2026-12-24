@@ -251,6 +251,7 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     "write 4 KiB into a file": through("fd_write", written, 4 * KIB),
     "write 5,000 bytes into a file": through("fd_write", written, 5000),
     "read 64 KiB of a file": through("fd_read", file, 64 * KIB),
+    "write 64 KiB into a file": through("fd_write", written, 64 * KIB),
     // The position is taken for all of it at once.
     "read 64 KiB of a file with two threads": through("fd_read", fileOfThreads, 64 * KIB, threads),
     "make and remove a file": {
