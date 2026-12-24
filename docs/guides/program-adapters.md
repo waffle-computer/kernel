@@ -66,6 +66,10 @@ adapter's module runs before that and may keep a function for itself. What it ha
 own responsibility: a `fetch` that they can call has the page's origin, and the kernel's network knows
 nothing of it.
 
+`import()` is part of the language and no global, so scripts can still load modules from any address, and
+an address can carry data away. To close that too, serve `/runner.js` with a `Content-Security-Policy` whose
+`script-src` names only what the adapter loads.
+
 A page can't limit the JavaScript memory of a Worker. A script that fills it can end the whole tab.
 
 ## Which files have the adapter
