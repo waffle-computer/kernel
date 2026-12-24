@@ -35,6 +35,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
+import type { ToolRequest } from "../worker/fork-tool.ts"
 import { reasonOf } from "../worker/script-error.ts"
 import {
   type ImageData,
@@ -347,7 +348,7 @@ export class System {
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
-      else if ("forkTool" in data) this.forkTool.hear(worker, data)
+      else if ("forkTool" in data) this.hearAboutTool(remote, data)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -379,6 +380,11 @@ export class System {
     } finally {
       if (!isReady) this.drop(remote)
     }
+  }
+  /** A Worker that is being ended may still ask, but nobody waits there for the answer. */
+  private hearAboutTool(remote: Remote, request: ToolRequest): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    this.forkTool.hear(remote.worker, request)
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {
