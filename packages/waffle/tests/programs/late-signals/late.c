@@ -16,6 +16,7 @@
 #include <sys/epoll.h>
 #include <sys/select.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { ROUNDS = 200, PATIENCE_MS = 5000, STEP = 40 };
@@ -42,8 +43,19 @@ static void work(void) {
 }
 static atomic_int is_ready, is_sent, runs;
 /* A stop comes for the process after each signal, or before it. */
-enum { STOPS = 30, STOPPED_US = 5000 };
+enum { STOPS = 30, MOST_STOPS = 300, STOPPED_US = 5000 };
 static int is_stopped, is_stopped_first;
+/*
+ * On a busy computer the stop may come when the thread has made its call already. Then the thread comes back before the stop,
+ * and the first one long after it. Such a round shows nothing, so it doesn't count.
+ */
+static int64_t came_back;
+static int was_held;
+static int64_t now_us(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
+}
 static void on_signal(int signal) {
   (void)signal;
   runs++;
@@ -121,6 +133,7 @@ static void *take(void *hold) {
   spin(MOMENT);
   if (is_stopped) { TEN(work();) }
   ((void (*)(void))(intptr_t)hold)();
+  if (is_stopped) came_back = now_us();
   return NULL;
 }
 static int is_late(void (*hold)(void), int is_wait) {
@@ -132,20 +145,35 @@ static int is_late(void (*hold)(void), int is_wait) {
   if (!is_stopped_first) kill(getpid(), SIGUSR1);
   is_sent = 1;
   if (is_stopped) kill(getpid(), SIGSTOP);
+  int64_t went_on = is_stopped ? now_us() : 0;
   int in_time = !is_wait || becomes(&runs, 1);
   if (is_wait) pthread_kill(thread, SIGUSR2);
   pthread_join(thread, NULL);
+  was_held = went_on - came_back < STOPPED_US / 2;
   int late = !in_time || !runs;
   change(SIG_UNBLOCK);
   change(SIG_BLOCK);
   return late;
 }
+static int hold_when_stopped(void (*hold)(void)) {
+  int late = 0, held = 0;
+  for (int round = 0; round < MOST_STOPS && held < STOPS; round++) {
+    int is_too_late = is_late(hold, 0);
+    if (!was_held) continue;
+    held++;
+    late += is_too_late;
+  }
+  if (held < STOPS) printf("held only %d times\n", held);
+  printf("late %d\n", late);
+  return 0;
+}
 static int hold(const char *name) {
   size_t at = 0;
   while (at < sizeof ways / sizeof *ways && strcmp(ways[at].name, name) != 0) at++;
   if (at == sizeof ways / sizeof *ways) return 2;
-  int late = 0, rounds = is_stopped ? STOPS : ROUNDS;
-  for (int round = 0; round < rounds && !(late && ways[at].is_wait); round++) late += is_late(ways[at].hold, ways[at].is_wait);
+  if (is_stopped) return hold_when_stopped(ways[at].hold);
+  int late = 0;
+  for (int round = 0; round < ROUNDS && !(late && ways[at].is_wait); round++) late += is_late(ways[at].hold, ways[at].is_wait);
   printf("late %d\n", late);
   return 0;
 }
