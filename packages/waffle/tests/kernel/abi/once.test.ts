@@ -769,8 +769,7 @@ test("no call throws because of an address, whether it reads or writes there", (
       seat.deadline = -1
     }
   }
-  // It makes the terminal before it looks where the result goes. That is still to be repaired in the core.
-  expect(Array.from(threw, (one) => one.split(":")[0])).toEqual([`${PROC}.tty_openpt`])
+  expect(Array.from(threw)).toEqual([])
 })
 test("a call that has no place for its result says so", () => {
   const scene = new Scene()
