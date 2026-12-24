@@ -24,5 +24,10 @@ const cases: readonly Case[] = [
     out: lines("with a handler: rang 1", "in the next program: rang 1"),
     status: 142,
   },
+  {
+    name: "a program whose Worker has waited for it",
+    script: "sleep 1.2; begins",
+    out: lines("it has just begun"),
+  },
 ]
 export default cases
