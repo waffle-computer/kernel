@@ -1,4 +1,5 @@
 /** Takes the lock and gives it back all the time, as busy programs and the disk do. A page finds it taken between any two steps then. */
+import { addedTo } from "../../../../kernel/core-install.ts"
 import { Kernel, type KernelLayout } from "../../core.ts"
 
 export interface Rivalry {
@@ -19,7 +20,10 @@ function pass(ms: number): void {
   while (performance.now() < end);
 }
 addEventListener("message", ({ data: { memory, at, state } }: MessageEvent<Rivalry>) => {
-  const { mutex } = new Kernel(memory, at, RIVAL)
+  const kernel = new Kernel(memory, at, RIVAL)
+  // Whoever gives the lock back carries out what the page has asked for meanwhile. For terminals it needs their part of the kernel.
+  addedTo(kernel)
+  const { mutex } = kernel
   Atomics.store(state, 0, Turn.ON)
   Atomics.notify(state, 0)
   while (Atomics.load(state, 0) === Turn.ON) {
