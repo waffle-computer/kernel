@@ -495,6 +495,40 @@ const cases: Cases = {
     f.equal("it asked once", cold.parks, 1)
     f.isWhole(h)
   },
+  // Each of them keeps a row in memory until it is saved, and without rows nobody can look into a directory that is on the disk.
+  "after any number of renames on a full disk, a file in a directory that has left memory can be deleted"(
+    f,
+  ) {
+    const FILES = 100
+    const cold = new Cold(f, { rows: 1024 })
+    const { h } = cold
+    for (const directory of ["/open/d", "/open/d/deep"]) {
+      cold.try((h) => mkdir(h, directory))
+      for (let i = 0; i < FILES; i++)
+        cold.gives(`file ${i}`, (h) => symlink(h, "text", `${directory}/${i}`), 0)
+    }
+    cold.near.forget()
+    cold.look("/open")
+    cold.file.isDiskFull = true
+    cold.gives("the first one", (h) => rename(h, "/open/a", "/open/aa"), 0)
+    f.isTrue("the disk takes nothing", cold.near.disk.commit() !== 0)
+    let [from, to] = ["/open/aa", "/open/ab"]
+    let renames = 0
+    let answer = 0
+    for (; answer === 0 && renames < 4 * h.world.at.dentries; renames++) {
+      answer = cold.try((h) => rename(h, from, to))
+      ;[from, to] = [to, from]
+    }
+    f.equal("the last rename", answer, Errno.NOSPC)
+    f.isTrue(`renames: ${renames}`, renames > h.world.at.dentries / 2)
+    cold.gives("a list needs no room", (h) => stat(h, "/open/d/nothing"), Errno.NOENT)
+    f.isTrue("it had to come from the disk", cold.parks > 0)
+    cold.gives("delete", (h) => unlink(h, "/open/d/50"), 0)
+    cold.file.isDiskFull = false
+    cold.near.disk.commit()
+    cold.gives("a rename, with room again", (h) => rename(h, to, from), 0)
+    f.isWhole(h)
+  },
   "a signal comes while a call waits for names, and the call goes on"(f) {
     const cold = new Cold(f)
     const { h } = cold
@@ -555,8 +589,14 @@ const cases: Cases = {
       }
   },
 }
+/** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
+const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
+])
 /** The build that a page gets doesn't tell its steps. */
-const isLeftOut = (name: string): boolean => name.includes("at any step") && chosen === Core.RUST
+const isLeftOut = (name: string): boolean =>
+  (name.includes("at any step") && chosen === Core.RUST) ||
+  (ONLY_IN_RUST.has(name) && chosen === Core.TYPESCRIPT)
 
 stopClock()
 await chooseCore(chosen, coreFile)

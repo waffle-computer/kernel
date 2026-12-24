@@ -247,7 +247,9 @@ then keeps the writes in memory and tries again:
   quota, until one succeeds. No sync succeeds before the data is on disk.
 - A call that adds data fails with the same cause: a write, a create, or a truncate that makes the
   file longer. Deleting, shortening, renaming, `chmod` and setting times still work, and the data of
-  a file deleted before it was saved is not written anymore.
+  a file deleted before it was saved is not written anymore. Only after thousands of renames that
+  could not be saved does a rename fail too, so that there is memory left to find files and delete
+  them.
 - The kernel retries in the background, at first after a second and then less often, up to every 30
   seconds, so the data is also saved when space is freed elsewhere.
 - `unmount()` fails and leaves the volume mounted. The last close of a detached volume and

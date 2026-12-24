@@ -9,7 +9,7 @@ use crate::leaf::{Last, Leaf, entry_of};
 use crate::path::{Name, Who, count_links_anew};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
-use abi::layout::{Errno, FileType, area, may, store};
+use abi::layout::{Errno, FileType, may, store};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;

@@ -131,9 +131,17 @@ fn wait_for(outside: &mut Outside, me: Caller, what: u64) -> Result<u32, Stop> {
         .without_lock()
         .replace(LoadState::Done, LoadState::None);
     match row.errno().get() {
-        number @ ..0 if is_mine => Err(Errno::from_number(-number).unwrap_or(Errno::EIO).into()),
+        number @ ..0 if is_mine => Err(why(-number).into()),
         _ => Ok(0),
     }
+}
+/// The rows are full of changes that the disk doesn't take. Then that is why there is no room in memory.
+#[inline(always)]
+fn why(number: i32) -> Errno {
+    let full = head().full().load();
+    let is_for_the_disk = number == Errno::ENOMEM.number() && full != 0;
+    let number = if is_for_the_disk { full } else { number };
+    Errno::from_number(number).unwrap_or(Errno::EIO)
 }
 #[inline(always)]
 fn is_answered(me: Caller, what: u64) -> bool {
