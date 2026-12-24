@@ -3,6 +3,7 @@ import { tornMutants } from "../mutants.ts"
 import { diskFile, tableFile } from "../sources.ts"
 import { FixedCheck, LateCheck, LeftOutCheck, RootCheck, TurnCheck } from "./checks.ts"
 import { FixedSearch } from "./fixed-input.ts"
+import type { SearchMutant } from "./suite.ts"
 
 const DISK = diskFile("disk.ts")
 const ROOT = diskFile("root.ts")
@@ -23,7 +24,7 @@ const LAST_WORD_LOST: SuiteMutant = {
   caughtBy: LateCheck.STAYS,
 }
 /** Faults that the volume really had. Each of these takes a repair away again. All but the last two. */
-export const lateMutants: readonly SuiteMutant[] = [
+export const lateMutants: readonly SearchMutant[] = [
   {
     // A power cut can go back to a commit that still names it.
     name: "freed-block-used-at-once",
@@ -48,11 +49,18 @@ export const lateMutants: readonly SuiteMutant[] = [
     caughtBy: LateCheck.OPENS,
   },
   {
-    // The root record tells of a gap, but the tree that leads away from it did not arrive.
+    // The root record tells of a gap, but the tree that leads away from it did not arrive. The number of the last saved
+    // commit, which it has too, would say the same.
     name: "gap-is-forgotten-after-a-second-power-cut",
     file: VOLUME,
     find: "  found.hasGap ||= told.seen > 0 && found.here.group <= told.seen\n",
     replace: "",
+    also: {
+      name: "saved-number-goes-down",
+      file: DISK,
+      find: "    this.savedGroup = Math.max(this.savedGroup, this.log.group)\n",
+      replace: "    this.savedGroup = this.log.group\n",
+    },
     caughtBy: LateCheck.STAYS,
   },
   {

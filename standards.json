@@ -242,7 +242,7 @@
         "entry": [
           "tests/*.test.ts",
           // Started by path: the workers' programs, and three programs the build has to refuse.
-          "tests/suites/{main,bad-exit}.ts",
+          "tests/suites/{main,bad-exit,idle}.ts",
           "tests/programs/{dynamic-import,host-import,unlisted-global}.ts"
         ],
         "project": ["**/*.ts"]

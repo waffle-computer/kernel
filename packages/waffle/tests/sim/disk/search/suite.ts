@@ -1,10 +1,21 @@
 import { join } from "node:path"
-import { buildProgram, type fc, type Suite, type SuiteMutant, type World } from "../../engine.ts"
+import {
+  buildProgram,
+  type fc,
+  type Mutant,
+  type Suite,
+  type SuiteMutant,
+  type World,
+} from "../../engine.ts"
 import { LOCK_CHECKS } from "../suite.ts"
 import type { Finding, Referee, Search } from "./referee.ts"
 
 const STREAM = "search"
 
+export interface SearchMutant extends SuiteMutant {
+  /** Something else in the store that would make up for the first change. */
+  readonly also?: Mutant
+}
 export interface SearchOptions<Input> {
   readonly name: string
   /** The file in this directory that exports `play`. */
@@ -12,7 +23,7 @@ export interface SearchOptions<Input> {
   readonly input: fc.Arbitrary<Input>
   readonly checks: readonly string[]
   readonly witnesses?: readonly string[]
-  readonly mutants?: readonly SuiteMutant[]
+  readonly mutants?: readonly SearchMutant[]
 }
 
 const refereeOf = (world: World, checked: Set<string>): Referee => ({
@@ -47,7 +58,8 @@ export function searchSuite<Input>({
     mutants,
     async prepare(mutant) {
       const entry = join(import.meta.dir, program)
-      const built = await buildProgram<Search<Input>>(entry, LOCK_CHECKS, mutant)
+      const also = mutants.find(({ name }) => name === mutant?.name)?.also
+      const built = await buildProgram<Search<Input>>(entry, LOCK_CHECKS, mutant, also)
       return {
         fingerprint: built.fingerprint,
         async run(world, input) {
