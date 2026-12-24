@@ -1,5 +1,5 @@
 /** What a caller says about a socket of the page or a name. All of it is read once and checked before anything waits. */
-import type { LookupRequest } from "../../../../browser/net/lookup/name-lookup.ts"
+import type { LookupRequest } from "../../own/network/name-lookup.ts"
 import { LookupFamily } from "../../../../browser/net/net-constants.ts"
 import { type NetworkEgress, snapshotEgress } from "../../../../browser/net/outbound.ts"
 import { isCanonicalPath } from "../../../../core/path-bytes.ts"
