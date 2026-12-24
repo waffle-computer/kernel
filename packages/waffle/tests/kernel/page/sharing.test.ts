@@ -32,6 +32,8 @@ let failures: unknown[]
 let workers: PlayedWorker[]
 /** The first Worker, where a program computes all the time. */
 let first: Kernel
+/** Whoever starts programs for the page. */
+let self: number
 beforeEach(async () => {
   restore = playNoPrograms()
   failures = []
@@ -58,7 +60,7 @@ beforeEach(async () => {
   first.begin()
   self = system.kernel.createHost(PAGE_OWNER)
   queue(1)
-  first.takeJob(first.nextJob())
+  take()
   first.setActive(1)
   workers = []
 })
@@ -66,17 +68,17 @@ afterEach(async () => {
   await system.stop()
   restore()
 })
-let self = NONE
 async function arrival(count: number): Promise<void> {
   while (workers.length < count) await Bun.sleep(1)
 }
 /** The page starts so many programs at once. */
 const queue = (count: number): number[] =>
   Array.from({ length: count }, () => startFor(system.kernel, self, START))
+/** The first Worker takes one of them. */
+const take = (): void => first.finishJob(first.nextJob())
 /** Whether the first Worker would take another program if all had waited for so long. */
 function shares(waitedMs: number): boolean {
-  const { words } = first
-  const { procHigh } = first
+  const { words, procHigh } = first
   const now = words.slice(QUEUE_BASE, QUEUE_BASE + procHigh)
   for (let slot = 0; slot < procHigh; slot++) words[QUEUE_BASE + slot]! -= waitedMs
   const answer = first.mayShare
@@ -100,7 +102,7 @@ test("a program for which no Worker is on its way doesn't wait for those of othe
   first.demandWorker()
   await arrival(2)
   expect(sharing()).toEqual([false, true, true])
-  first.takeJob(first.nextJob())
+  take()
   expect(sharing()).toEqual([false, false, true])
 })
 test("programs that waited for a Worker share the others as soon as its start has failed", async () => {
@@ -118,7 +120,7 @@ test("nobody waits for a Worker whose start has failed when others start after i
   await arrival(2)
   for (const worker of workers) worker.onerror!({ message: "" })
   while (failures.length < 2) await Bun.sleep(1)
-  first.takeJob(first.nextJob())
+  take()
   await arrival(3)
   queue(1)
   expect(sharing()).toEqual([false, true, true])
