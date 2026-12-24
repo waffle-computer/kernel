@@ -14,7 +14,7 @@ const STOPS: SignalSet =
 /// No program can handle, ignore or hold back these.
 pub const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 /// Signals without effect unless handled.
-const DISCARDED: SignalSet = SignalSet::all_of(&[
+pub const DISCARDED: SignalSet = SignalSet::all_of(&[
     Signal::CHLD,
     Signal::CONT,
     Signal::URG,
@@ -102,7 +102,7 @@ fn replaces(me: Locked, home: Slot, signal: Signal) {
     }
 }
 /// These signals don't wait any more, neither for the process nor for one of its threads.
-fn forget(me: Locked, home: Slot, signals: SignalSet) {
+pub fn forget(me: Locked, home: Slot, signals: SignalSet) {
     drop(me, home.row().shared(), signals);
     for slot in threads_of(me.quiet(), home) {
         drop(me, slot.row().pending(), signals);

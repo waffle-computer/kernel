@@ -4,14 +4,14 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Signal } from "../../../kernel/abi/wire.ts"
+import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { P, Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
-import { kill, setpgid, threadKill } from "./programs.ts"
+import { kill, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
@@ -51,6 +51,11 @@ function isAt(
   f.equal(`the signal that ends it ${when}`, kernel.proc(slot, P.Kill), ends)
   f.equal(`the signal that stopped it ${when}`, kernel.proc(slot, P.Stopped), stops)
 }
+const waitsFor = (h: Hand, { slot }: Task): number => {
+  const { kernel } = h.world
+  return kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+}
+
 const cases: Cases = {
   "a stop holds, although a deadly signal comes free with it"(f) {
     const h = new Hand(false)
@@ -84,6 +89,23 @@ const cases: Cases = {
     kill(h, child.pid, Rare.SYS)
     h.world.kernel.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, Signal.TERM, 0)
+    f.isWhole(h)
+  },
+  "what a program ignores from now on doesn't wait any longer"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const all = [Signal.INT, Signal.CHLD, Signal.TERM]
+    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...all))
+    for (const one of all) {
+      signal(h, one, SignalMode.HANDLE)
+      kill(h, task.pid, one)
+    }
+    f.equal("what waits", waitsFor(h, task), maskOf(...all))
+    signal(h, Signal.INT, SignalMode.IGNORE)
+    f.equal("what waits without SIGINT", waitsFor(h, task), maskOf(Signal.CHLD, Signal.TERM))
+    signal(h, Signal.CHLD, SignalMode.DEFAULT)
+    signal(h, Signal.TERM, SignalMode.DEFAULT)
+    f.equal("what waits without SIGCHLD", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
   },
 }

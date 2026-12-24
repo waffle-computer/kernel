@@ -1,6 +1,6 @@
 //! What a process does with each signal, for all of its threads: `signal` and `sigaction`.
 use crate::calls::{Caller, begin};
-use crate::signals::{UNCATCHABLE, settle_all};
+use crate::signals::{DISCARDED, UNCATCHABLE, forget, settle_all};
 use abi::layout::{Disposition, Errno, signal_mode};
 use abi::{Answer, Numbered, Refusal};
 use ground::lock::{self, Outside};
@@ -46,6 +46,10 @@ fn dispose_of(
             locked.set(row.no_child_stop(), mode & signal_mode::NO_CHILD_STOP != 0);
         }
         let home = me.thread.home().get();
+        // As on Linux: what does nothing from now on doesn't wait any longer, even where a thread holds it back.
+        if ignored.and(DISCARDED.without(caught)).has(signal) {
+            forget(locked, home, only);
+        }
         // What waited for a handler may have none now.
         settle_all(locked, home);
         Ok(())
