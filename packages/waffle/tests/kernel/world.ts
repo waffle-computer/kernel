@@ -16,6 +16,7 @@ import {
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
+  type BellOf,
   CombinedCalls,
   type Lifecycle,
   Device,
@@ -98,6 +99,15 @@ export function stopClock(): void {
   Date.now = () => clock.now
 }
 
+/** Who answers the five calls, and which memory it needs for the tables. The core in Rust puts itself here, see `core/version.ts`. */
+export interface Answering {
+  tables: (at: KernelLayout) => SharedArrayBuffer
+  five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
+  /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
+  isStepped: boolean
+}
+export const answering: Answering = { tables: newMemory, five: fiveCalls, isStepped: true }
+
 export const idle: Lifecycle = {
   exec: () => 0,
   spawn: () => 0,
@@ -120,10 +130,13 @@ const image = toolImage()
 export class SteppedFiles extends Files {
   step: () => void = () => {}
   meanwhile: (() => void) | undefined
-  override begin(): void {
+  beforeLock(): void {
     const { meanwhile } = this
     this.meanwhile = undefined
     meanwhile?.()
+  }
+  override begin(): void {
+    this.beforeLock()
     super.begin()
   }
   protected override set(address: number, value: number): void {
@@ -136,12 +149,21 @@ export class SteppedFiles extends Files {
     super.mark(count)
     this.step()
   }
+  /** It moves the position in one go, without the list of what to undo. */
+  override readNext(handle: number, into: Uint8Array, shared: boolean): number {
+    this.step()
+    const count = super.readNext(handle, into, shared)
+    this.step()
+    return count
+  }
   protected override letReadersInto(version: number): void {
     this.step()
     super.letReadersInto(version)
     this.step()
   }
 }
+/** Those that run `step` make one call and end, so they share this. To make a memory takes longer than the call. */
+const forOneCall = new WebAssembly.Memory({ initial: GUEST_PAGES })
 /** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
 export function newWorker(
   memory: SharedArrayBuffer,
@@ -149,16 +171,18 @@ export function newWorker(
   worker: number,
   tasks: Task[],
   step?: () => void,
+  lifecycle: Lifecycle = idle,
+  bell?: BellOf,
 ): World {
-  const kernel = new Kernel(memory, at, worker)
+  const kernel = new Kernel(memory, at, worker, bell)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step
     kernel.chaos = step
   }
-  const calls = new CombinedCalls(kernel, files, image, idle, step)
+  const calls = new CombinedCalls(kernel, files, image, lifecycle, step)
   const guest = new Guest()
-  guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
+  guest.bind(step ? forOneCall : new WebAssembly.Memory({ initial: GUEST_PAGES }))
   const seat = newSeat(tasks[0]!)
   return {
     seat,
@@ -169,13 +193,13 @@ export function newWorker(
     kernel,
     files,
     tasks,
-    five: fiveCalls(calls, seat, guest),
+    five: answering.five(calls, seat, guest, step),
   }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
   const at = kernelLayout({ pages, processes })
-  const memory = newMemory(at)
+  const memory = answering.tables(at)
   SharedStore.format(memory, at, durable)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
@@ -364,6 +388,9 @@ function freeNames({ at, store }: Tables): Set<number> {
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
   return free
 }
+/** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
+const hasNoProcess = (table: Int32Array, row: number): boolean =>
+  table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -448,6 +475,8 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       rows: MOST_PROCS,
       words: COMMAND_WORDS,
       times: STARTED_FIELDS,
+      idle: upTo(COMMAND_WORDS),
+      isFree: hasNoProcess,
     },
     { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: PROC_BASE - MODULE_BASE },
     {

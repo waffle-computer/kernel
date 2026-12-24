@@ -130,12 +130,19 @@ export function readRoots(file: DiskFile): readonly Int32Array[] {
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
 }
 
-/** Of a file without a root record: has it anything that was saved? A new volume puts contents and its log into these two segments. */
-export const hasRemains = (file: DiskFile): boolean => !isBlank(file, 0) || !isBlank(file, 1)
+/**
+ * Of a file without a root record: has it anything that was saved? Large first saves can have written to any segment. All of the
+ * file is read only when nothing is in it, and then the first saves have made it as long as it is.
+ */
+export function hasRemains(file: DiskFile): boolean {
+  const words = new Int32Array(SEGMENT / 4)
+  for (let segment = 0; segment * SEGMENT < file.getSize(); segment++)
+    if (!isBlank(file, segment, words)) return true
+  return false
+}
 
 /** Nothing in this segment, except perhaps part of the first record. Files of other kinds may begin with zeros too. */
-function isBlank(file: DiskFile, segment: number): boolean {
-  const words = new Int32Array(SEGMENT / 4)
+function isBlank(file: DiskFile, segment: number, words = new Int32Array(SEGMENT / 4)): boolean {
   file.read(new Uint8Array(words.buffer), { at: segment * SEGMENT })
   const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
   if (segment === 0 && isBegun(record)) record.fill(0)

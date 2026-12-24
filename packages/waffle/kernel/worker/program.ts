@@ -3,7 +3,17 @@ import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placem
 import { forTable, wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
-import { type CombinedCalls, Doing, NONE, type Task, type ThreadEntry } from "../core.ts"
+import {
+  type Beside,
+  type CombinedCalls,
+  Doing,
+  type Limits,
+  NONE,
+  type RustCore,
+  type Task,
+  type ThreadEntry,
+  waitsOf,
+} from "../core.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
@@ -59,6 +69,9 @@ export interface Place {
   readonly wake: (address: number, count: number, offset: number) => number
   /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
   readonly pause: () => WebAssembly.ImportValue
+  /** With a core in Wasm: the memory of the program, and the part of the core beside it. */
+  readonly memory: WebAssembly.Memory | undefined
+  readonly beside: Beside | undefined
 }
 
 /** A compiled program. */
@@ -75,6 +88,8 @@ export class Program {
   looks = 0
   /** The last try to get more copies failed, and nobody was told yet. */
   companionFailed = false
+  /** The memory that it wants from outside. */
+  outside: Limits | undefined
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
@@ -84,12 +99,16 @@ export class Program {
   long = false
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
+  /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
+  vouched = 0
   /** Set while it is compiled, or while its companion is made. Ends that when nobody waits for it any more. */
   work: AbortController | undefined
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
-  /** The program of the system image that this file is a copy of. */
+  /** The program with a number that this file is a copy of. */
   same: Program | undefined
+  /** Its bytes, as long as copies of its functions may have to be made of them and nobody else has them. */
+  source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
   /** It asks which descriptors it began with. */
@@ -98,7 +117,7 @@ export class Program {
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
   }
-  /** `id` is its number in the system image, or `NONE` for a file that a user made. */
+  /** `id` is its number in the system image or among those that the page vouches for, or `NONE` for any other file. */
   constructor(
     readonly name: string,
     readonly id: number,
@@ -169,15 +188,18 @@ export interface Compiled {
   readonly shared: boolean
   readonly long: boolean
   readonly fork: ForkParts | undefined
+  readonly outside?: Limits | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
+  /** See `Program`. The Workers share these. */
+  readonly source?: Uint8Array
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork }: Compiled,
+  { module, first, again, shared, long, fork, outside, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -186,28 +208,31 @@ export function adopt(
   program.shared = shared
   program.long = long
   program.fork = fork
+  program.outside = outside
+  program.source = source
   program.module = module
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
+/** `shared` is the memory of a program with threads. Without `core` TypeScript answers all calls. */
 export function makePlace(
-  program: Pick<Program, "wanted">,
+  program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
   calls: CombinedCalls,
   placement: Placement<Task>,
+  core?: RustCore,
+  shared?: WebAssembly.Memory,
 ): Place {
   const seat = newSeat(undefined as unknown as Task)
   const guest = guests.make()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  return {
-    seat,
-    guest,
-    wake,
-    imports: makeGuestImports(program.wanted, seat, guest, calls, placement),
-    pause: () => placement.pause(seat),
-  }
+  const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
+  const memory = shared ?? (program.outside && new WebAssembly.Memory(program.outside))
+  const beside =
+    memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
+  return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
@@ -222,8 +247,9 @@ export function instantiate(
 ): Image {
   const shared = typeof given === "function" ? undefined : given
   engine.doing(Doing.NewInstance)
-  const imports = shared
-    ? { ...place.imports, env: { ...place.imports.env, memory: shared.memory } }
+  const fromOutside = shared?.memory ?? place.memory
+  const imports = fromOutside
+    ? { ...place.imports, env: { ...place.imports.env, memory: fromOutside } }
     : place.imports
   const instance = new WebAssembly.Instance(program.module!, imports)
   engine.doing(Doing.Other)

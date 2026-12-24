@@ -1,0 +1,26 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
+import { addedTo } from "../../../kernel/core-install.ts"
+import { TimerClock } from "../core.ts"
+import { makeWorld, newTask, USERS } from "../world.ts"
+
+const PERIOD_MS = 5
+/** Each look at the clock comes this much later than the one before, so that a moment can fall between any two. */
+const STEP_MS = 1
+
+afterEach(() => mock.restore())
+
+test("a timerfd that goes on always has some time left", () => {
+  const { calls } = makeWorld()
+  const { timers } = addedTo(calls.kernel)
+  const { slot } = newTask(calls, USERS[0]!)
+  let now = performance.now()
+  spyOn(performance, "now").mockImplementation(() => (now += STEP_MS))
+  const file = calls.kernel.file(slot, timers.create(slot, TimerClock.MONOTONIC, true, false))
+  const setting = { left: 0, period: 0 }
+  timers.settime(file, PERIOD_MS, false, PERIOD_MS, setting)
+  for (let look = 0; look < 4 * PERIOD_MS; look++) {
+    timers.gettime(file, setting)
+    expect(setting.left).toBeGreaterThan(0)
+    expect(setting.left).toBeLessThanOrEqual(PERIOD_MS)
+  }
+})

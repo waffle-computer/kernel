@@ -1,4 +1,4 @@
-import { StoreErrno as Errno, Head } from "../../kernel/core.ts"
+import { Head } from "../../kernel/core.ts"
 import type { Answers } from "./answers.ts"
 
 /** Wait this long before a disk that did not take a save is asked again, then twice as long, up to the most. */
@@ -34,28 +34,24 @@ export class Retries {
       return
     }
     const now = performance.now()
-    this.restUntil = !this.answers.isRefused ? 0 : now + RESTS * (now - this.startedAt)
+    this.restUntil = this.answers.isRefused ? now + RESTS * (now - this.startedAt) : 0
     // A program asked before the next try was due, and that stays as it is.
     if (now < this.at) return
     this.at = now + this.pauseMs
     this.pauseMs = Math.min(this.pauseMs * 2, MOST_MS)
   }
 
-  /** The disk did not take the last save, because it is full. */
-  private get isFull(): boolean {
-    return this.answers.refusal === Errno.NOSPC
-  }
   private get isChanged(): boolean {
     return Atomics.load(this.w, Head.CHANGES) !== this.seen
   }
   /**
-   * Something has changed since. On a full disk only calls that need no room do that, and a file that is gone or shorter can
-   * be all it takes.
+   * Something has changed since. While a disk refuses, only calls that need no room do that, and a file that is gone or
+   * shorter can be all it takes. The error doesn't matter: a full device is an `InvalidStateError` in WebKit, like much else.
    */
   get hasNews(): boolean {
-    return this.isFull && this.isChanged
+    return this.answers.isRefused && this.isChanged
   }
   get waitsForNews(): boolean {
-    return this.isFull && !this.isChanged
+    return this.answers.isRefused && !this.isChanged
   }
 }

@@ -35,7 +35,7 @@ const crowded =
       files,
       image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
       watches: () => addedTo(kernel).watches,
-      prepare: () => Promise.resolve(),
+      bring: () => Promise.reject(new Error("no file waits for its contents here")),
       stop,
     }
   }

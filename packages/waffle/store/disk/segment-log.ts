@@ -440,9 +440,16 @@ function highestIn(file: DiskFile, id: LogId, segment: number): number {
   return highest
 }
 
-/** Does any group in the file have a higher number? For a file without a root record, so nothing tells how to check a chunk. */
-export function hasGroupAbove(file: DiskFile, number: number): boolean {
-  const words = new Int32Array(SEGMENT / 4)
+/**
+ * Does any group in the file have a higher number? For a file without a root record, so nothing tells how to check a chunk.
+ * Each segment of a log begins with a chunk. In an old volume one of those is enough, so a large file is not read from end to end.
+ */
+export const hasGroupAbove = (file: DiskFile, number: number): boolean =>
+  hasChunkAbove(file, number, PAGE) || hasChunkAbove(file, number, SEGMENT)
+
+/** Only the first `bytes` of each segment. */
+function hasChunkAbove(file: DiskFile, number: number, bytes: number): boolean {
+  const words = new Int32Array(bytes / 4)
   for (let at = 0; at < file.getSize(); at += SEGMENT) {
     file.read(new Uint8Array(words.buffer), { at })
     for (let chunk = 0; chunk < words.length; chunk += PAGE_WORDS)

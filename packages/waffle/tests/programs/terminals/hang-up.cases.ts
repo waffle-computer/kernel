@@ -73,5 +73,37 @@ const cases: readonly Case[] = [
       "status 0",
     ),
   },
+  {
+    name: "a leader with threads ends, and alone has both ends of its terminal",
+    script: "thread-leads end; echo status $?",
+    out: lines("the first thread: exited with 7", "another thread: exited with 7", "status 0"),
+  },
+  {
+    name: "a thread of such a leader runs another program, and that closes the end that types",
+    script: "thread-leads exec; echo status $?",
+    out: lines("the first thread: ended by 1", "another thread: ended by 1", "status 0"),
+  },
+  {
+    name: "the same when the leader ignores SIGHUP",
+    script: "thread-leads exec-ignores; echo status $?",
+    out: lines(
+      "the next program runs, SIGHUP waits: 0",
+      "the first thread: exited with 7",
+      "the next program runs, SIGHUP waits: 0",
+      "another thread: exited with 7",
+      "status 0",
+    ),
+  },
+  {
+    name: "the same when the thread blocks SIGHUP",
+    script: "thread-leads exec-blocks; echo status $?",
+    out: lines(
+      "the next program runs, SIGHUP waits: 1",
+      "the first thread: exited with 7",
+      "the next program runs, SIGHUP waits: 1",
+      "another thread: exited with 7",
+      "status 0",
+    ),
+  },
 ]
 export default cases
