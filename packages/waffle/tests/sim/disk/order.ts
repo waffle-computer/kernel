@@ -8,7 +8,7 @@ import { type Medium, type Pick, Survival, type Survivors } from "./medium.ts"
 import { hasOnlyTornRoot } from "./new-volume.ts"
 import { pagesOf, rootsOf, type Shown, whyNone } from "./order-report.ts"
 import { plainFile } from "./plain-file.ts"
-import { type Commit, leftOutOfRescue, withoutItsPlace, wrongInRescue } from "./rescued.ts"
+import { type Commit, leftOutOfRescue, wrongInRescue } from "./rescued.ts"
 import { isTimeOf, type Match, type State, States } from "./states.ts"
 import { type World } from "../engine.ts"
 import type { Volume, VolumeProgram } from "./tab.ts"
@@ -253,11 +253,8 @@ class LooseVolume {
     const { volume, traces, shown, isLike } = look
     const { TELLS } = OrderCheck
     const why = (): string => this.whyTold(look)
-    // Without a root record nobody can say whether the first commits of a new volume were saved.
-    const hasLostAll = volume.group === 0 && match.index < match.row.length - 1
     const isMissing =
       heardSince !== undefined ||
-      hasLostAll ||
       hasTrace ||
       shown.unread.length > 0 ||
       match.isBack ||
@@ -282,17 +279,13 @@ class LooseVolume {
     if (later.length === 0) return true
     world.sometimes(OrderWitness.RESCUED)
     for (const number of row.slice(index + 1).flatMap((state) => state.numbers())) taken.add(number)
-    const rescue = program.mount({ ...this.copy, isLater: true })
-    const rescued = rescue.survey()
-    const unplaced = withoutItsPlace(rescue.cookies(), later, written)
-    if (unplaced) world.sometimes(Known.RESCUED_NAME_TAKEN)
+    const rescued = program.mount({ ...this.copy, isLater: true }).survey()
     const lines = written.map(({ line }) => line)
     const wrong =
       wrongInRescue(program, rescued, this.options, lines) ??
-      leftOutOfRescue(program, rescued, later, written, unplaced)
-    const commits = written.map(({ group, path, number }) => `${group}: ${path} is ${number}`)
+      leftOutOfRescue(program, rescued, later, written)
     const why = (): string =>
-      `${wrong}\nshows ${rescued.map(({ path, errno, facts }) => `${path} is ${facts.number}, errno ${errno}`).join("; ")}\ncommits ${later.join(" ")} of ${commits.join("; ")}\n${this.trail.join("\n")}`
+      `${wrong}\n${this.states.all.map((state) => state.lines.join("; ")).join("\n")}\n${this.cut}`
     const cause = "the commits after a gap do not show what they have"
     return this.expect(LATER, wrong === undefined, cause, why)
   }
@@ -351,8 +344,7 @@ class LooseVolume {
     volume.rest()
     const file = { path, type: program.FileType.FILE, mode: FILE_MODE, links: 1, errno: 0 }
     const [line] = linesOf(program, [{ ...file, bytes, target: "", facts }])
-    const cookie = volume.cookies().get(path.slice(1))
-    written.push({ group, path, line: line!, number, cookie })
+    written.push({ group, path, line: line!, number })
     const state = {
       lines: before.lines.filter((other) => !other.startsWith(`${path} `)).concat(line!),
       changedAt: facts.changed,

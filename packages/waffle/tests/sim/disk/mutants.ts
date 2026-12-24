@@ -486,6 +486,14 @@ export const orderMutants: readonly SuiteMutant[] = [
     caughtBy: OrderCheck.LATER,
   },
   {
+    // After a second gap, `lost+found` is written over a name from before it, and that file is not shown.
+    name: "lost-and-found-takes-the-place-of-a-name",
+    file: diskFile("rescue.ts"),
+    find: "    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)\n",
+    replace: "",
+    caughtBy: OrderCheck.LATER,
+  },
+  {
     // A rescue could then take two files for one.
     name: "file-numbers-come-back-after-a-gap",
     file: VOLUME,
