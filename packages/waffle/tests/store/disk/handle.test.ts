@@ -1078,6 +1078,30 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
   expect(how).toBe(FINISHED)
 })
 
+test.each(["before", "after"])(
+  "a sign of a clear %s the file was given up keeps this thread from sleeping until the file is wanted back",
+  async (when) => {
+    const file = new EndingFile(new MemoryFile())
+    const how = await run(file, function* ({ store, w, locks }) {
+      put(store, "/a", 1)
+      if (when === "before") doubtFile(w)
+      // It looks into it, and wants to look again soon.
+      yield
+      // The browser gets to this thread only when it doesn't sleep, and so does this timer.
+      setTimeout(() => takeBack(w), 20)
+      letGo(w)
+      if (when === "after") {
+        while (fileState(w) !== FileState.CLOSED) yield
+        doubtFile(w)
+      }
+      yield
+      expect(fileState(w)).toBe(FileState.OPEN)
+      expect(locks).toEqual(["given", "taken"])
+    })
+    expect(how).toBe(FINISHED)
+  },
+)
+
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {

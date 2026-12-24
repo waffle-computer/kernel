@@ -29,7 +29,7 @@ const At = {
 const TIME_WORDS = 6
 const WORD_BYTES = 4
 
-export class PageFiles {
+export class FilesInRust {
   constructor(
     private readonly core: PageCore,
     private readonly slot: number,
@@ -68,13 +68,13 @@ export class PageFiles {
 export function rootFilesOf(
   kernel: Kernel,
   modules: CoreModules | undefined,
-): () => PageFiles | undefined {
-  let files: PageFiles | undefined
+): () => FilesInRust | undefined {
+  let files: FilesInRust | undefined
   return () => {
     if (!modules || files) return files
     const slot = kernel.createHost(PAGE_OWNER)
     if (slot < 0) return undefined
-    files = new PageFiles(new PageCore(new RustCore(modules, kernel)), slot)
+    files = new FilesInRust(new PageCore(new RustCore(modules, kernel)), slot)
     return files
   }
 }

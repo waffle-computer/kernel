@@ -49,6 +49,7 @@ fn begin_program(me: Locked, process: &Process) {
     me.set(process.caught(), SignalSet::NONE);
     me.set(process.critical(), 0);
     me.set(process.suspended(), false);
+    me.set(process.taken(), None);
     me.set(process.last_thread(), 0);
     me.set(process.executed(), true);
 }
@@ -103,6 +104,7 @@ pub extern "C" fn replace(
         let only = WorkerId::from_word(only.wrapping_add(1));
         locked.set(process.after_in(), only);
         locked.set(process.after_mask(), own.blocked().get());
+        locked.set(process.exec_cpu(), own.cpu().get());
         // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
         let waiting = process.shared().get().and(own.pending().get());
         locked.set(process.shared(), waiting);
@@ -126,6 +128,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
         return end_process(me, home, row.exit().get().unwrap_or(Status::NONE));
     }
     free_memory(me, row);
+    count_as_first(me, row);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
@@ -140,6 +143,15 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
         Some(only) => place_in(me, home, only),
         None => place(me, home, now),
     }
+}
+
+/// The program goes on with the time of the thread that called `exec`, as that thread. The process has run as long as before.
+fn count_as_first(me: Locked, process: &Process) {
+    let own = process.exec_cpu().get();
+    let others = process.cpu().get().wrapping_sub(own);
+    me.add(process.cpu_past(), others as i32);
+    me.set(process.cpu(), own);
+    me.set(process.exec_cpu(), 0);
 }
 
 /// What `/proc` tells about the program. The name is on the stage with zeros behind it, then the path, and then the arguments with

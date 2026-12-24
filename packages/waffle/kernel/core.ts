@@ -84,7 +84,7 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, type Reading, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -148,7 +148,7 @@ export {
 export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { PageCore } from "./core/page.ts"
-export { type FileFacts, PageFiles, rootFilesOf } from "./core/page-files.ts"
+export { type FileFacts, FilesInRust, rootFilesOf } from "./core/files-in-rust.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"
@@ -156,6 +156,7 @@ export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
 export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
 export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
+export { LockErrno, LockKind, LockMode, NO_END } from "./core-ts/terminals/kernel/locks.ts"
 export {
   INOTIFY_BASE,
   Inotify,

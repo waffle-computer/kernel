@@ -9,7 +9,7 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { BYTES_AT_ONCE, FROM_ROOT, type PageCalls, PageCore } from "../../../kernel/core/page.ts"
-import { PageFiles } from "../../../kernel/core/page-files.ts"
+import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -80,7 +80,7 @@ const LIST = 16
 /** The page of a world, with one process. */
 class Page {
   readonly core: PageCore
-  readonly files: PageFiles
+  readonly files: FilesInRust
   constructor(
     readonly world: World,
     readonly slot: number,
@@ -88,7 +88,7 @@ class Page {
     const { kernel, files } = world
     kernel.mutex.mayPark = files.lock.mayPark = false
     this.core = new PageCore(kernel.core as RustCore)
-    this.files = new PageFiles(this.core, slot)
+    this.files = new FilesInRust(this.core, slot)
   }
   /** What a call has put out, or an errno below zero. */
   private make(call: (calls: Calls) => number): number {

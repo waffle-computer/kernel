@@ -40,6 +40,8 @@ export const Step = {
   AGAIN: 8,
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
+  /** It takes a signal whose handler begins next, and then it never waits. */
+  HANDLES: 32,
 } as const
 
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */

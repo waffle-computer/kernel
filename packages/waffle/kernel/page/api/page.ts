@@ -1,20 +1,24 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { Files, FileWatches, Kernel, PageFiles } from "../../core.ts"
-import type { Supplier } from "../../late/pending.ts"
+import type { FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
+import type { CountedMemory } from "../counted-memory.ts"
 import type { Ending } from "../own/ending.ts"
+import type { LastCalls } from "../own/last-calls.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
 import type { Supplies } from "../own/supplies.ts"
+import type { PageFiles } from "../page-files.ts"
+import type { PageWatches } from "../page-watch.ts"
+import type { LifePlan } from "./life/options.ts"
+import type { Ownership } from "./life/ownership.ts"
+import type { Stages } from "./life/stages.ts"
 
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
   readonly kernel: Kernel
-  readonly files: Files
-  /** What the page asks the core in Rust about files, in a system with one. */
-  readonly filesInRust?: () => PageFiles | undefined
+  readonly files: PageFiles
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
@@ -22,22 +26,38 @@ export interface Machine {
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
-/** `onError` hears of what no call can answer with. `supplier` knows the contents of files that come later. */
+/** What a start is told about the life that begins with it. */
+export interface Life extends Stages {
+  readonly plan: LifePlan
+  readonly ownership: Ownership
+  readonly memory: CountedMemory
+  /** For the files of its machine. */
+  readonly lastCalls: LastCalls
+  /** Aborted as soon as the end begins. */
+  readonly ending: AbortSignal
+  /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
+  readonly signal: AbortSignal
+}
+/** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
   options: RuntimeOptions,
   onError: (error: unknown) => void,
-  supplier: Supplier,
+  life: Life,
+  supplies: Supplies,
 ) => Promise<Machine>
 export interface Started extends Machine {
   readonly process: PageProcess
   readonly store: PageStore
   readonly notices: Notices
+  /** Not before somebody watches a file: from then on, each change costs a little. */
+  readonly openWatches: () => PageWatches
 }
 export interface Page {
   readonly options: RuntimeOptions
   /** Rejects when the system could not start. */
   readonly started: Promise<Started>
   readonly ending: Ending
+  readonly life: Life
   readonly supplies: Supplies
   /** Settled when the programs that the options name can be found. The first command waits for it. */
   installed: Promise<unknown>

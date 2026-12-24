@@ -25,6 +25,31 @@ pub fn commit<P, T: Small>(
     look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
     make: impl FnOnce(&mut Change<'_>, P) -> T,
 ) -> Result<T, Refusal> {
+    let Some(held) = Held::take_rarely(outside, worker) else {
+        return Err(Refusal::Busy);
+    };
+    let plan = match look(held.quiet()) {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            held.end_rarely(false);
+            return Err(refusal);
+        }
+    };
+    let mut change = Change {
+        notes: Notes::none(held.quiet()),
+    };
+    let made = make(&mut change, plan);
+    held.end_rarely(false);
+    Ok(made)
+}
+/// [`commit`] with all of it in the caller, for a call that is hot.
+#[inline(always)]
+pub fn commit_hot<P, T: Small>(
+    outside: &mut Outside,
+    worker: Owner,
+    look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
+    make: impl FnOnce(&mut Change<'_>, P) -> T,
+) -> Result<T, Refusal> {
     let Some(held) = Held::take(outside, worker) else {
         return Err(Refusal::Busy);
     };
@@ -48,6 +73,11 @@ impl<'held> Change<'held> {
     #[inline(always)]
     pub fn note<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
         self.notes.note(word)
+    }
+    /// [`Change::note`] with all of it in the caller, for a call that is hot.
+    #[inline(always)]
+    pub fn note_hot<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
+        self.notes.note_hot(word)
     }
     /// The list itself, for a part of the change that is also made without this.
     #[inline(always)]

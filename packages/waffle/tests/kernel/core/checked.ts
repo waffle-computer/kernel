@@ -52,6 +52,8 @@ export const CALLS = [
   "signal_pending",
   "thread-spawn",
   "sigtimedwait",
+  "claim_signal",
+  "prlimit",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

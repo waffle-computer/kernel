@@ -38,6 +38,12 @@ impl<T: Stored> Word<T> {
         // SAFETY: as in `bits`. The cell allows a change through a shared reference, and nobody has another kind.
         unsafe { self.0.get().write_volatile(bits) }
     }
+    /// The same word as the number that it holds, so that one function will do for all types.
+    #[inline(always)]
+    pub(crate) fn plain(&self) -> &Word<T::Bits> {
+        // SAFETY: both types are the same `UnsafeCell<T::Bits>`, and each reads any bits.
+        unsafe { &*core::ptr::from_ref(self).cast() }
+    }
     /// Its place in the memory, in bytes from the start.
     #[inline(always)]
     pub(crate) fn place(&self) -> u32 {

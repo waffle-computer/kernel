@@ -26,7 +26,6 @@ mod slow {
         pub safe fn thread_kill(thread: i32, signal: i32) -> i32;
         #[link_name = "runtime_proc.thread_exit"]
         pub safe fn thread_exit() -> i32;
-        #[cfg(feature = "shared")]
         #[link_name = "wasi.thread-spawn"]
         pub safe fn thread_spawn(argument: i32) -> i32;
     }
@@ -88,7 +87,6 @@ pub extern "C" fn thread_exit() -> Done {
 }
 /// Another thread. The host begins it. This is here for the end of the call: a program that was told to end starts none, and must
 /// not hear of that, because it could end itself with a status of its own first.
-#[cfg(feature = "shared")]
 #[unsafe(export_name = "wasi.thread-spawn")]
 pub extern "C" fn thread_spawn(argument: i32) -> Done {
     turns(0);

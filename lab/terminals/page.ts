@@ -64,7 +64,7 @@ export const place: Place = {
     const { files } = system
     const typescript = await told(files, (into) => files.stat(ROOT_INO, path, follow, into))
     if (!pageCore.core) return { typescript }
-    return { typescript, rust: await told(files, (into) => system.filesInRust()!.stat(path, follow, into)!) }
+    return { typescript, rust: await told(files, (into) => system.files.inRust()!.stat(path, follow, into)!) }
   },
 }
 const idle: Talk[] = []

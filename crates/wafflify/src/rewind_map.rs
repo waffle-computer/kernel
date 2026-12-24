@@ -101,7 +101,7 @@ impl MapPolicy {
 
     pub fn from_interrupt(policy: Policy) -> Self {
         match policy {
-            Policy::Countdown => MapPolicy::Countdown,
+            Policy::Circles | Policy::Countdown => MapPolicy::Countdown,
             Policy::Entry => MapPolicy::Entry,
         }
     }
