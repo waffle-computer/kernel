@@ -442,7 +442,13 @@ export class Space {
       spare--
     }
     if (end === this.segments) return
-    this.file.truncate(end * SEGMENT)
+    try {
+      this.file.truncate(end * SEGMENT)
+    } catch (error) {
+      if (error instanceof HandleLost) throw error
+      // Everything is saved, and the file only stays longer than it has to be.
+      return
+    }
     this.resize(end)
   }
 }

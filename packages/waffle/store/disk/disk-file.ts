@@ -28,6 +28,23 @@ export class HandleLost extends Error {
     super(`the open file has ended: ${String(cause)}`)
   }
 }
+/**
+ * The device did not give what is there. That can pass, so it says nothing about the volume. Whoever cannot do without it
+ * fails with this, and never says that the volume is damaged: a page may offer to erase one that is.
+ */
+export class Unreadable extends Error {
+  constructor(at: number, cause: unknown) {
+    super(`the volume's file cannot be read at byte ${at}: ${String(cause)}`, { cause })
+  }
+}
+/** Read, and throw `Unreadable` when the device fails. */
+export function readAt(file: DiskFile, into: Uint8Array, at: number): number {
+  try {
+    return file.read(into, { at })
+  } catch (error) {
+    throw error instanceof HandleLost ? error : new Unreadable(at, error)
+  }
+}
 const nameOf = (error: unknown): unknown => (error as { name?: unknown } | undefined)?.name
 const ENDED = "InvalidStateError"
 const NOT_THERE = "NotFoundError"

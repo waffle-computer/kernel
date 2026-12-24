@@ -20,7 +20,7 @@ import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { Kept } from "./loss.ts"
-import { R, readRoot, readRoots, Root } from "./root.ts"
+import { findRoots, R, readRoot, Root } from "./root.ts"
 import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
@@ -108,8 +108,8 @@ export function rescueLater(
   file: DiskFile,
 ): Rescued | undefined {
   const fixed = fixedFile(file)
-  const roots = readRoots(fixed)
-  const groups = roots.length > 0 ? (open(fixed, roots).loss?.later.groups ?? []) : []
+  const roots = findRoots(fixed)
+  const groups = roots.whole.length > 0 ? (open(fixed, roots).loss?.later.groups ?? []) : []
   if (groups.length === 0) return undefined
   const index = new Index(Tree.inMemory())
   for (const [i, { number, words }] of groups.entries()) {
@@ -117,7 +117,7 @@ export function rescueLater(
     index.apply(words, NOBODY)
   }
   markLost(index.tree, [{ from: START, to: END }], Infinity)
-  return show(memory, at, owner, fixed, roots[0]!, index, {
+  return show(memory, at, owner, fixed, roots.whole[0]!, index, {
     nodes: 0,
     isLogCut: true,
     namesWithoutFile: 0,

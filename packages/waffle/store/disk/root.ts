@@ -1,6 +1,6 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged, Trouble, VolumeError } from "./damage.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
 import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"
 import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
@@ -83,6 +83,8 @@ const Slot = {
   TORN: "torn",
   FOREIGN: "foreign",
   NEWER: "newer",
+  /** Nobody can tell which of these it is. */
+  UNREAD: "unread",
 } as const
 type Slot = (typeof Slot)[keyof typeof Slot]
 
@@ -96,35 +98,66 @@ function judge(words: Int32Array): Slot {
     : Slot.NEWER
 }
 
+const PLACES = [0, PAGE] as const
+function wordsAt(file: DiskFile, at: number): Int32Array {
+  const words = new Int32Array(ROOT_WORDS)
+  readAt(file, new Uint8Array(words.buffer), at)
+  return words
+}
 /** What the two places have, whole or not. */
-const wordsOf = (file: DiskFile): Int32Array[] =>
-  [0, PAGE].map((at) => {
-    const words = new Int32Array(ROOT_WORDS)
-    file.read(new Uint8Array(words.buffer), { at })
-    return words
-  })
+const wordsOf = (file: DiskFile): Int32Array[] => PLACES.map((at) => wordsAt(file, at))
+
+interface Place {
+  readonly words: Int32Array
+  readonly state: Slot
+  readonly unread?: Unreadable
+}
+/** The same for a file in which the device cannot read one of them, or both. */
+const placesOf = (file: DiskFile): Place[] => PLACES.map((at) => placeAt(file, at))
+function placeAt(file: DiskFile, at: number): Place {
+  try {
+    const words = wordsAt(file, at)
+    return { words, state: judge(words) }
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error
+    return { words: new Int32Array(ROOT_WORDS), state: Slot.UNREAD, unread: error }
+  }
+}
 
 /** The newest whole record, or undefined for a file that nothing was ever saved in. Anything else throws `VolumeError`. */
 export const readRoot = (file: DiskFile): Int32Array | undefined => readRoots(file)[0]
 
 /** The same with the record before it, if that one is whole too. */
-export function readRoots(file: DiskFile): readonly Int32Array[] {
-  const slots = wordsOf(file).map((words) => ({ words, state: judge(words) }))
-  const has = (state: Slot): boolean => slots.some((slot) => slot.state === state)
+export const readRoots = (file: DiskFile): readonly Int32Array[] => findRoots(file).whole
+
+export interface Roots {
+  /** Newest first. None in a file that nothing was ever saved in. */
+  readonly whole: readonly Int32Array[]
+  /** Why there may be another one. */
+  readonly unread?: Unreadable
+}
+/** The same, and whether the device could read both places. */
+export function findRoots(file: DiskFile): Roots {
+  const places = placesOf(file)
+  const has = (state: Slot): boolean => places.some((place) => place.state === state)
   if (has(Slot.NEWER))
     throw new VolumeError(Trouble.UNKNOWN_VERSION, "this volume was written by another version")
-  const whole = slots.filter((slot) => slot.state === Slot.WHOLE).map((slot) => slot.words)
-  if (whole.length > 0) return whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!)
+  const whole = places.filter(({ state }) => state === Slot.WHOLE).map(({ words }) => words)
+  const unread = places.find((place) => place.unread)?.unread
+  if (whole.length > 0)
+    return { whole: whole.toSorted((a, b) => b[R.GENERATION]! - a[R.GENERATION]!), unread }
+  // Before anything is said of a file that may have a record: a new volume would go over it.
+  if (unread) throw unread
   // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
-  const isNew = slots[0]!.state === Slot.BLANK && isBlank(file, 0)
+  const isNew = places[0]!.state === Slot.BLANK && isBlank(file, 0)
   // Our file has whole segments only. Without any record, those of the first commits are missing, although others came.
   const hasLostBoth =
-    slots.every(({ state }) => state === Slot.BLANK) && file.getSize() % SEGMENT === 0
+    places.every(({ state }) => state === Slot.BLANK) && file.getSize() % SEGMENT === 0
   if (isNew || hasLostBoth) {
     // The first flush brings a record, and each group begins only after one more flush. A power cut undoes no more than the last
     // few of them, so with a later group in the file, a record was there for good. What took it away is not known.
     if (hasGroupAbove(file, APART)) throw new Damaged("both root records are gone")
-    return []
+    return { whole: [] }
   }
   if (has(Slot.TORN)) throw new Damaged("both root records")
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
@@ -143,7 +176,7 @@ export function hasRemains(file: DiskFile): boolean {
 
 /** Nothing in this segment, except perhaps part of the first record. Files of other kinds may begin with zeros too. */
 function isBlank(file: DiskFile, segment: number, words = new Int32Array(SEGMENT / 4)): boolean {
-  file.read(new Uint8Array(words.buffer), { at: segment * SEGMENT })
+  readAt(file, new Uint8Array(words.buffer), segment * SEGMENT)
   const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
   if (segment === 0 && isBegun(record)) record.fill(0)
   return words.every((word) => word === 0)
@@ -200,7 +233,7 @@ export class Root {
     older?: Int32Array,
   ) {
     this.record = newest?.slice()
-    this.there = wordsOf(file)
+    this.there = placesOf(file).map(({ words }) => words)
     // The next flush can be the first one that has the newest record. If that one goes missing, the older one counts. Without
     // one, as when the first tab of a volume ended before its first flush, it takes one flush more.
     const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)

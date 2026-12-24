@@ -1,6 +1,6 @@
 import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, readAt, Unreadable } from "./disk-file.ts"
 import { isThereFrom } from "./flushes.ts"
 import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
 
@@ -306,6 +306,8 @@ export class Reader {
   private back: Position
   private held = -1
   private words = new Int32Array(0)
+  /** Blocks of that segment that the device cannot read, and why. */
+  private readonly unread = new Map<number, Unreadable>()
   constructor(
     private readonly file: DiskFile,
     private readonly id: LogId,
@@ -350,6 +352,8 @@ export class Reader {
   private piece(group: number, piece: number): Piece | undefined {
     const { segment, at, sum } = this.here
     const words = this.chunkAt(segment, at)
+    // The next group may be there. To end the log here would give it up.
+    if (words instanceof Unreadable) throw words
     if (
       !words ||
       words[Chunk.GROUP] !== group ||
@@ -370,28 +374,57 @@ export class Reader {
     }
   }
 
-  /** The chunk at this place, if there is one of this volume and all of it is right. */
-  chunkAt(segment: number, at: number): Int32Array | undefined {
-    // A whole segment at once: a log of many small commits has hundreds of chunks, and each call costs 42 µs in Firefox.
-    if (this.held !== segment) {
-      this.words = new Int32Array(SEGMENT / 4)
-      this.file.read(new Uint8Array(this.words.buffer), { at: segment * SEGMENT })
-      this.held = segment
-    }
+  /** The chunk at this place, if there is one of this volume and all of it is right. `Unreadable` when nobody can tell. */
+  chunkAt(segment: number, at: number): Int32Array | Unreadable | undefined {
+    if (this.held !== segment) this.bring(segment)
     const from = at / 4
     const w = this.words
     const bytes = w[from + Chunk.BYTES]!
     const isOne = w[from + Chunk.MAGIC] === CHUNK_MAGIC && w[from + Chunk.VOLUME] === this.id[0]
-    if (!isOne || bytes < 0 || at + CHUNK_HEADER + bytes > SEGMENT) return undefined
+    if (!isOne || bytes < 0 || at + CHUNK_HEADER + bytes > SEGMENT) return this.unreadIn(at, 1)
     const to = from + Chunk.WORDS + bytes / 4
-    if (w[from] !== checksum(w, from + Chunk.MAGIC, to, this.id[1])) return undefined
+    if (w[from] !== checksum(w, from + Chunk.MAGIC, to, this.id[1]))
+      return this.unreadIn(at, CHUNK_HEADER + bytes)
     return w.subarray(from, to)
+  }
+  private unreadIn(at: number, bytes: number): Unreadable | undefined {
+    if (this.unread.size === 0) return undefined
+    for (let block = Math.floor(at / PAGE); block * PAGE < at + bytes; block++) {
+      const why = this.unread.get(block)
+      if (why) return why
+    }
+    return undefined
+  }
+
+  /** A whole segment at once: a log of many small commits has hundreds of chunks, and each call costs 42 µs in Firefox. */
+  private bring(segment: number): void {
+    this.held = -1
+    this.words = new Int32Array(SEGMENT / 4)
+    this.unread.clear()
+    try {
+      readAt(this.file, new Uint8Array(this.words.buffer), segment * SEGMENT)
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error
+      for (let block = 0; block < SEGMENT_BLOCKS; block++) this.bringBlock(segment, block)
+    }
+    this.held = segment
+  }
+  private bringBlock(segment: number, block: number): void {
+    const bytes = new Uint8Array(this.words.buffer, block * PAGE, PAGE)
+    try {
+      readAt(this.file, bytes, segment * SEGMENT + block * PAGE)
+    } catch (error) {
+      if (!(error instanceof Unreadable)) throw error
+      bytes.fill(0)
+      this.unread.set(block, error)
+    }
   }
 }
 
 /**
  * Look for whole groups behind a place in the log, whatever is missing between it and them. Every chunk names the segment
- * after its own, so one that is left leads on. `highest` ends the search where the log was begun anew later.
+ * after its own, so one that is left leads on. `highest` ends the search where the log was begun anew later. What the device
+ * cannot read there counts as not written: a log is as long as its groups say, and nearly always that is so.
  */
 export function laterGroups(
   file: DiskFile,
@@ -410,7 +443,7 @@ export function laterGroups(
     known.add(segment)
     for (let block = 0; block < SEGMENT_BLOCKS; block++) {
       const words = reader.chunkAt(segment, block * PAGE)
-      if (!words) continue
+      if (!(words instanceof Int32Array)) continue
       const group = words[Chunk.GROUP]!
       const isBefore = segment === place.segment && block * PAGE < place.at
       const isLater = !isBefore && group > place.group && group <= highest
@@ -435,8 +468,10 @@ export function laterGroups(
 function highestIn(file: DiskFile, id: LogId, segment: number): number {
   const reader = new Reader(file, id, { segment, at: 0, group: 0, sum: 0 })
   let highest = 0
-  for (let at = 0; at < SEGMENT; at += PAGE)
-    highest = Math.max(highest, reader.chunkAt(segment, at)?.[Chunk.GROUP] ?? 0)
+  for (let at = 0; at < SEGMENT; at += PAGE) {
+    const words = reader.chunkAt(segment, at)
+    if (words instanceof Int32Array) highest = Math.max(highest, words[Chunk.GROUP]!)
+  }
   return highest
 }
 
@@ -451,7 +486,7 @@ export const hasGroupAbove = (file: DiskFile, number: number): boolean =>
 function hasChunkAbove(file: DiskFile, number: number, bytes: number): boolean {
   const words = new Int32Array(bytes / 4)
   for (let at = 0; at < file.getSize(); at += SEGMENT) {
-    file.read(new Uint8Array(words.buffer), { at })
+    readAt(file, new Uint8Array(words.buffer), at)
     for (let chunk = 0; chunk < words.length; chunk += PAGE_WORDS)
       if (words[chunk + Chunk.MAGIC] === CHUNK_MAGIC && words[chunk + Chunk.GROUP]! > number)
         return true
