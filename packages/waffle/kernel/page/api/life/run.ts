@@ -54,7 +54,7 @@ export function live(
     ending: ending.signal,
     signal: waited.signal,
   }
-  const started = begin(options, around, life, parking).finally(waited.leave)
+  const started = begin(options, around, life, ending, parking).finally(waited.leave)
   // Each call tells of a failed start. Without one, nobody has to hear of it.
   started.catch(() => {
     parking?.stop()
@@ -74,13 +74,14 @@ async function begin(
   options: RuntimeOptions,
   { start, onError }: Surroundings,
   life: Life,
+  ending: Ending,
   parking: Parking | undefined,
 ): Promise<Started> {
   try {
     life.signal.throwIfAborted()
     const machine = await start(options, onError, life)
     parking?.opened(machine.files.w)
-    const started = await furnished(machine, life)
+    const started = await furnished(machine, life, ending)
     life.tellStage(Stage.Ready)
     return started
   } catch (error) {
@@ -89,18 +90,19 @@ async function begin(
   }
 }
 /** The page becomes a process of the system. */
-async function furnished(machine: Machine, life: Life): Promise<Started> {
-  const { kernel, files, image } = machine
-  const { plan, ending, signal } = life
+async function furnished(machine: Machine, life: Life, ending: Ending): Promise<Started> {
+  const { kernel, files, image, stop } = machine
+  const { plan, signal } = life
   const notices = new Notices(kernel.words)
   try {
     const opening = PageProcess.open(kernel, files, image, notices, life)
     const process = await unlessAborted(opening, signal)
-    const lastCalls = new LastCalls(files.w, plan.shutdownTimeoutMs, ending)
+    const lastCalls = new LastCalls(files.w, plan.shutdownTimeoutMs, life.ending)
     return { ...machine, notices, process, store: new PageStore(files, lastCalls) }
   } catch (error) {
     notices.stop()
-    await machine.stop()
+    // Why it failed is what the calls tell. What goes wrong here is for `dispose()`, which tries it once more.
+    await stop().catch(() => ending.onClose(async () => void (await stop())))
     throw error
   }
 }

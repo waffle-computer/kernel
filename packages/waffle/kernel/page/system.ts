@@ -225,7 +225,7 @@ export class System {
     }
   }
   private static async begin(options: SystemOptions): Promise<System> {
-    const { signal, counted, guests = [] } = options
+    const { signal, counted, guests = [], onError = console.error } = options
     signal?.throwIfAborted()
     const { programs } = (await fetchJson("/programs/manifest.json", signal)) as {
       programs: ProgramRow[]
@@ -248,7 +248,8 @@ export class System {
       system = new System(memory, at, image, options, pageLock, own, worker, bell)
       await system.openWithDisk()
     } catch (error) {
-      if (system) await system.stop()
+      // What goes wrong there doesn't hide why the start failed.
+      if (system) await system.stop().catch(onError)
       else void endMemory(options, [lifeLock(pageLock.name)])
       pageLock.release()
       throw error
@@ -640,6 +641,16 @@ export class System {
     return (this.stopping ??= this.giveUp())
   }
   private async giveUp(): Promise<boolean> {
+    try {
+      return await this.saveLast()
+    } finally {
+      this.own?.end()
+      this.pageLock.release()
+      void endMemory(this.options, this.lockNames)
+    }
+  }
+  /** Ends all that could still change something. Answers whether everything is saved after that. */
+  private async saveLast(): Promise<boolean> {
     const { kernel, undertaker, remotes } = this
     this.stopped = undertaker.isOver = true
     this.pending.stop()
@@ -656,11 +667,7 @@ export class System {
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()
-    const isKept = isWhole && (await this.closeVolume())
-    this.own?.end()
-    this.pageLock.release()
-    void endMemory(this.options, this.lockNames)
-    return isKept
+    return isWhole && (await this.closeVolume())
   }
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {

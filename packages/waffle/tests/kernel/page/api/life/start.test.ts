@@ -13,7 +13,10 @@ import { SharedMemoryAdmissionError } from "../../../../../memory/reservations.t
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
+import { PAGE_OWNER } from "../../../core.ts"
 import { machineOf } from "./machine.ts"
+
+const NO_PROCESS = "no room for the page's process"
 
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -67,6 +70,38 @@ test("a start that fails says why, to each call and as its last stage", async ()
   await runtime.dispose()
   expect(runtimeAvailability().state).toBe("free")
 })
+/** One that has no process left for the page. */
+function crowdedMachine(stop: Machine["stop"]): Machine {
+  const machine = machineOf(stop)
+  while (machine.kernel.createHost(PAGE_OWNER) >= 0);
+  return machine
+}
+test("a start that fails half way ends what it had started, once", async () => {
+  let stops = 0
+  const { runtime, resolve } = startLater()
+  resolve(crowdedMachine(async () => ++stops > 0))
+  expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
+  await runtime.dispose()
+  expect(stops).toBe(1)
+})
+test.each([1, 2])(
+  "it says why, although its end failed too, and that is tried once more: %p times wrong",
+  async (failures) => {
+    const stuck = new Error("a Worker did not stop")
+    let stops = 0
+    const { runtime, resolve } = startLater()
+    resolve(
+      crowdedMachine(async () => {
+        if (++stops <= failures) throw stuck
+        return true
+      }),
+    )
+    expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
+    expect(await reasonOf(runtime.dispose())).toBe(failures === 1 ? undefined : stuck)
+    expect(stops).toBe(2)
+    expect(runtimeAvailability().state).toBe("free")
+  },
+)
 test("an observer that throws stops no start", async () => {
   const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
   const { runtime } = make({

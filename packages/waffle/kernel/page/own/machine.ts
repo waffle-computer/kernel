@@ -69,7 +69,7 @@ async function furnish(
     if (machineId) await unlessAborted(nameMachine(root, machineId), signal)
   } catch (error) {
     if (!signal.aborted) return onError(error)
-    await system.stop()
+    await system.stop().catch(onError)
     throw error
   }
 }
