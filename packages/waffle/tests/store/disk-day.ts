@@ -54,6 +54,8 @@ export interface Day {
   readonly unsaved: readonly (number | undefined)[]
   /** Milliseconds since the beginning. */
   now(): number
+  /** The disk Worker is at work for so long. */
+  spend(ms: number): void
 }
 /** Each value is how many milliseconds pass before the program goes on. */
 export type DayProgram = (day: Day) => Generator<number, void>
@@ -95,7 +97,8 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
   const unsaved: (number | undefined)[] = []
   const store = new SharedStore(memory, at, PROGRAM)
   const now = (): number => clock.ms - STARTED_AT
-  const clock = new Clock(w, program({ store, w, file, locks, unsaved, now }))
+  const spend = (ms: number): void => void (clock.ms += ms)
+  const clock = new Clock(w, program({ store, w, file, locks, unsaved, now, spend }))
   const time = spyOn(performance, "now").mockImplementation(() => clock.ms)
   try {
     await runDisk({

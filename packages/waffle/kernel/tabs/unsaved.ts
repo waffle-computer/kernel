@@ -28,6 +28,8 @@ export type NoteStore = Pick<Storage, "getItem" | "setItem" | "removeItem">
  */
 export class Losses {
   private readonly note: string
+  /** What this tab has put there last, or has found there. */
+  private noted = ""
   /** The store of the system that runs. */
   private w: Int32Array | undefined
   /** What stands in the way of saving the last changes: the error of the disk, or 0 when the file was given up before them. */
@@ -49,8 +51,10 @@ export class Losses {
   private keepNote(): void {
     const loss = this.unseen + (this.w && this.refusal !== undefined ? this.now(this.w) : "")
     try {
-      if (loss === "") this.store.removeItem(this.note)
-      else this.store.setItem(this.note, loss)
+      if (loss !== "") this.store.setItem(this.note, loss)
+      // Any other is of the next tab in this page, which may begin before this one has ended.
+      else if (this.store.getItem(this.note) === this.noted) this.store.removeItem(this.note)
+      this.noted = loss
     } catch (error) {
       // The browser has no room for it. Whoever leaves a note has more to do, and this page can still tell it.
       console.error(error)
@@ -61,7 +65,7 @@ export class Losses {
   }
   /** What the last page in this tab has left. It stays there until somebody looks. */
   take(): string {
-    this.unseen = this.store.getItem(this.note) ?? ""
+    this.unseen = this.noted = this.store.getItem(this.note) ?? ""
     return this.unseen
   }
 

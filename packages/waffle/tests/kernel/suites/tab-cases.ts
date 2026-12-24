@@ -273,6 +273,18 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await fresh.page.close()
     await page.close()
   },
+  async "a disk Worker from the app's own address"(t, volume) {
+    const disk = "/disk-worker.js?mine"
+    const tab = await t.open(volume, { sources: { disk } })
+    const urls = tab.page.workers().map((worker) => worker.url())
+    const { out } = await t.sh(tab, "echo kept >kept; sync; cat kept")
+    t.check(
+      "a tab takes its disk Worker from where the app says",
+      urls.some((url) => url.endsWith(disk)) && out === "kept\n",
+      { urls, out },
+    )
+    await tab.page.close()
+  },
   /** Cleared under a leading and a following tab. A new one opens at once. */
   async "site data cleared"(t, volume) {
     const [first, second] = [await t.open(volume), await t.open(volume)]
@@ -305,6 +317,27 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
       { clearMs, freshMs, kept: kept.out, err: kept.err, story, other },
     )
     await fresh.page.close()
+    await page.close()
+  },
+  /** Its disk Worker sleeps without a file then. Firefox doesn't finish the clear before that one has answered it. */
+  async "cleared while a tab is hidden that had the files"(t, volume) {
+    const [first, second] = [await t.open(volume), await t.open(volume)]
+    await t.sh(first, "echo old >old; sync")
+    await first.call("hidden", true)
+    await t.until(second, "leading")
+    const from = Date.now()
+    const page = await t.inTime("the clear", t.visit(CLEAR))
+    const clearMs = Date.now() - from
+    await t.until(first, "cleared")
+    await t.until(second, "cleared")
+    const [{ story }, { story: other }] = [await t.state(first), await t.state(second)]
+    t.check(
+      "a hidden tab doesn't hold up a clear, and both tabs only say that there was one",
+      story.length === 1 && other.join() === story.join(),
+      { clearMs, story, other },
+    )
+    await first.page.close()
+    await second.page.close()
     await page.close()
   },
   /** Chromium's developer tools can delete the files and leave the rest. */
