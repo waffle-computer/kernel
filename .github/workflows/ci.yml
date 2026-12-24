@@ -1631,6 +1631,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/talks.ts
           bun packages/waffle/tests/kernel/core/like-linux.ts
           bun packages/waffle/tests/kernel/core/times.ts
+          bun packages/waffle/tests/kernel/core/polls.ts
           bun packages/waffle/tests/kernel/core/messages.ts
       # Each test leaves in a folder which lines of the core it came to.
       - name: Test the same on the build with checks, and stop it at each store
@@ -1646,6 +1647,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/like-linux.ts
           bun packages/waffle/tests/kernel/core/second-module.ts
           bun packages/waffle/tests/kernel/core/readers.ts
+          bun packages/waffle/tests/kernel/core/polls.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
