@@ -81,8 +81,10 @@ export class Shelf implements Supplier {
     this.held = this.now.promise
     this.wanted = wanted
   }
-  letCome(): void {
+  /** Lets every script go on, so that a case ends that has gone wrong. */
+  giveUp(): void {
     this.now.resolve()
+    this.stopped.resolve()
   }
   /** The page heard of one more who waits for a file. Several may share one download. */
   noteWaiting(): void {
@@ -113,7 +115,7 @@ export class Shelf implements Supplier {
       this.machine.look()
       await pause(0)
     }
-    this.letCome()
+    this.now.resolve()
   }
   private async deliver(what: string, signal: AbortSignal): Promise<void> {
     this.asked.push(what)
@@ -158,13 +160,13 @@ const heldForTwo = async (shelf: Shelf): Promise<void> => {
   shelf.hold(2)
   await file(shelf)
 }
-/** The page looks until it has stopped the first download. If it never does, the file comes, and the case is wrong. */
+/** The page looks until it has stopped the first download. If it never does, the file comes after all, and the case is wrong. */
 const lookUntilStopped = async (shelf: Shelf): Promise<void> => {
   for (let waited = 0; shelf.aborted.length === 0 && waited < HANG_MS; waited += LOOK_MS) {
     await pause(LOOK_MS)
     shelf.machine.look()
   }
-  shelf.letCome()
+  if (shelf.aborted.length === 0) shelf.giveUp()
 }
 /**
  * The shell says "Killed" or "Terminated" only when `wait` itself hears of the end first. With a quick end the command before
