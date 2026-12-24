@@ -1,0 +1,169 @@
+/**
+ * Volumes come and go, in Rust and in TypeScript, each on the same tables, with files in them and programs that use those. What is
+ * done and where is random. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/volumes.ts [SEEDS]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Open } from "../../../kernel/abi/wire.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import {
+  FIRST_VOLUME,
+  Head,
+  MountField,
+  MountState,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { mountRow, volumesOf } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import {
+  AT_CWD,
+  broken,
+  clock,
+  copyOf,
+  differences,
+  LONG,
+  restore,
+  stopClock,
+  tablesOf,
+} from "../world.ts"
+import { coreFile } from "./files.ts"
+import { Dice } from "./proc-scene.ts"
+import { checkStores, saveReached, strayStores } from "./store-check.ts"
+import { chooseCore } from "./version.ts"
+
+const SEEDS = Number(process.argv[2] ?? 60)
+const STEPS = 60
+const PLACES = [
+  "/open/d",
+  "/open/e",
+  "/home/u/pub",
+  "/home/u/pub/deep",
+  "/homel/pub",
+  "/proc",
+  "/dev",
+]
+/** Where nothing can be mounted, or nothing is there. */
+const ODD = [
+  "/",
+  "/etc/passwd",
+  "/none",
+  "/open/a/",
+  "/proc/self",
+  "/loop1",
+  "",
+  "open/d",
+  `/${"x".repeat(5000)}`,
+]
+const NAMES = ["a", "b", LONG, `${LONG}2`, "sub", "sub/one", "sub/two", "deep", "deep/er"]
+
+const wrong: string[] = []
+const seen = new Map<string, number>()
+
+class Scene {
+  private readonly h = new Hand(false)
+  private readonly core = this.h.world.kernel.core as RustCore | undefined
+  private readonly typescript = new Volumes(this.h.world.files)
+  private readonly rust = new Volumes(this.h.world.files, this.core)
+  private readonly open: number[] = []
+  constructor(private readonly dice: Dice) {
+    this.h.world.files.makeDirs("/proc")
+  }
+  private place(): string {
+    const { dice } = this
+    return dice.rarely(5) ? dice.of(ODD) : dice.of(PLACES)
+  }
+  /** Both do it, each on the same tables. */
+  private both(what: string, act: (volumes: Volumes) => number): void {
+    const { world } = this.h
+    const live = tablesOf(world)
+    const before = copyOf(live)
+    // `/proc/self` is whoever asks.
+    world.calls.actFor(this.h.task.slot)
+    const want = act(this.typescript)
+    const after = copyOf(live)
+    restore(live, before)
+    const got = act(this.rust)
+    const [kind] = what.split(" ")
+    const told = `${kind} ${want < 0 ? want : "done"}`
+    seen.set(told, (seen.get(told) ?? 0) + 1)
+    if (got !== want) wrong.push(`${what}: ${got} instead of ${want}`)
+    for (const text of differences(after, live, true).slice(0, 5)) wrong.push(`${what}: ${text}`)
+  }
+  private mount(): void {
+    const { dice } = this
+    const path = this.place()
+    const computed = path === "/proc" || dice.rarely(9)
+    const pages = dice.rarely(2) ? undefined : dice.below(20)
+    const mode = dice.rarely(3) ? 0o1777 : undefined
+    const options = { computed, ...(pages !== undefined && { pages }), ...(mode && { mode }) }
+    this.both(`mount ${path.slice(0, 40)} ${JSON.stringify(options)}`, (volumes) =>
+      volumes.mount(path, options),
+    )
+  }
+  private unmount(): void {
+    const path = this.place()
+    this.both(`unmount ${path.slice(0, 40)}`, (volumes) => volumes.unmount(path))
+  }
+  /** A file or a directory somewhere in a volume, perhaps. */
+  private make(): void {
+    const { dice, h } = this
+    const { calls } = h.world
+    const path = `${dice.of(PLACES)}/${dice.of(NAMES)}`
+    if (dice.rarely(3)) return void calls.mkdir(h.task, AT_CWD, path, 0o755)
+    if (dice.rarely(4)) return void calls.symlink(h.task, "somewhere", AT_CWD, path)
+    const fd = h.open(path, { flags: Open.CREAT, write: true })
+    if (fd < 0) return
+    calls.write(h.task, fd, new Uint8Array(dice.below(3) * 5000).fill(7))
+    if (dice.rarely(4)) this.open.push(fd)
+    else calls.close(h.task, fd)
+  }
+  /** What is open or somebody's directory keeps its volume. */
+  private use(): void {
+    const { dice, h, open } = this
+    const { calls } = h.world
+    if (dice.rarely(4)) return void calls.chdir(h.task, dice.of(PLACES))
+    if (dice.rarely(2)) calls.chdir(h.task, "/")
+    const fd = open.pop()
+    if (fd !== undefined) calls.close(h.task, fd)
+  }
+  play(): void {
+    const { dice, h } = this
+    const acts = [this.mount, this.mount, this.unmount, this.make, this.make, this.make, this.use]
+    for (let step = 0; step < STEPS; step++) dice.of(acts).call(this)
+    for (const fd of this.open) h.world.calls.close(h.task, fd)
+    h.world.calls.chdir(h.task, "/")
+    // The inner ones first.
+    for (let left = PLACES.length; left > 0; left--)
+      for (const path of PLACES) this.both(`unmount ${path}`, (volumes) => volumes.unmount(path))
+    const { w } = h.world.files
+    for (const volume of volumesOf(w))
+      wrong.push(
+        `volume ${volume} is ${MountState[w[mountRow(volume) + MountField.STATE]!]} in the end`,
+      )
+    if (w[mountRow(FIRST_VOLUME) + MountField.PAGES] !== 0)
+      wrong.push("pages of volumes that are gone still count")
+    if (w[Head.DYING] !== 0) wrong.push("somebody has yet to free a file")
+    wrong.push(...broken(h.world))
+  }
+}
+
+stopClock()
+await chooseCore(process.env.LAB_CORE, coreFile)
+await checkStores(process.env.LAB_CORE)
+const begun = performance.now()
+for (let seed = 1; seed <= SEEDS; seed++) {
+  clock.now += seed
+  const before = wrong.length
+  new Scene(new Dice(seed)).play()
+  if (wrong.length > before) wrong.push(`(seed ${seed})`)
+}
+await saveReached()
+const bad = wrong.concat(Array.from(strayStores))
+const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
+  .sort()
+  .join(", ")
+const took = Math.round(performance.now() - begun)
+console.log(
+  bad.length === 0
+    ? `ok: ${SEEDS} systems, ${took} ms. ${kinds}`
+    : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
+)
+process.exit(bad.length === 0 ? 0 : 1)

@@ -163,7 +163,11 @@ export class Side {
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
     furnish(first.files)
-    if (habits.volume) new Volumes(first.files).mount(habits.volume.at, habits.volume)
+    if (habits.volume)
+      new Volumes(first.files, first.kernel.core as RustCore | undefined).mount(
+        habits.volume.at,
+        habits.volume,
+      )
     this.tables = tablesOf(first)
     for (const user of USERS) this.add(newTask(first.calls, user), first)
     first.kernel.beFirst(0)

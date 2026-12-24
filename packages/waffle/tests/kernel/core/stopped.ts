@@ -13,7 +13,9 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -131,6 +133,8 @@ function askDisk(h: Hand): void {
   waits(() => read(h, 0, 100))
   kernel.wakeDiskWaiters()
 }
+const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
+  new Volumes(files, kernel.core as RustCore | undefined)
 /** A file of `/proc` that is the same at every try. */
 function aText(h: Hand): void {
   h.addProc()
@@ -518,6 +522,22 @@ const single: Readonly<Record<string, Stop>> = {
   "open a file of /proc": {
     prepare: (h) => h.addProc(),
     call: (h) => h.open("/proc/self/stat"),
+  },
+  "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
+  "mount /proc": {
+    prepare: (h) => h.world.files.makeDirs("/proc"),
+    call: (h) => volumes(h).mount("/proc", { computed: true }),
+  },
+  // Its files go in changes of their own.
+  "unmount a volume with files": {
+    prepare: (h) => {
+      volumes(h).mount("/open/d")
+      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
+      fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
+      h.world.five.close(0)
+    },
+    call: (h) => volumes(h).unmount("/open/d"),
+    several: true,
   },
   // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
   "read how long the machine runs": {

@@ -1,7 +1,9 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
+import { HOME } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
+import { Errno } from "../core-ts/files/src/store.ts"
 import type { Question } from "../core-ts/late/questions.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
@@ -73,6 +75,9 @@ interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number): number
   version(): number
+  mount(caller: number, mode: number, pages: number, bytes: number): number
+  unmount(caller: number, bytes: number): number
+  sweep(caller: number, from: number): number
 }
 const nothing = (): void => {}
 
@@ -188,6 +193,32 @@ export class RustCore {
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {
     return this.onceFree(() => this.calls.end(this.caller(slot), status)) !== undefined
+  }
+  /**
+   * Mounts an empty volume on a directory: its number or a negative errno. As the two below, `undefined` when TypeScript has to do
+   * it. `mode` can have `ModeFlag.NAMES_COMPUTED`, and `pages` is how many its files may fill.
+   */
+  mount(path: string, mode: number, pages: number): number | undefined {
+    return this.withPath(path, (bytes) => this.calls.mount(this.caller(HOME), mode, pages, bytes))
+  }
+  /** Takes the volume away that is mounted there: 0 or a negative errno. */
+  unmount(path: string): number | undefined {
+    return this.withPath(path, (bytes) => this.calls.unmount(this.caller(HOME), bytes))
+  }
+  /** Frees what was in volumes that are gone, one name after the other. */
+  sweep(): number | undefined {
+    let next: number | undefined = 0
+    do next = this.onceFree(() => this.calls.sweep(this.caller(HOME), next!))
+    while (next)
+    return next
+  }
+  private withPath(path: string, call: (bytes: number) => number): number | undefined {
+    if (path.length === 0) return -Errno.NOENT
+    if (path.length > AREA.LONGEST_PATH) return -Errno.NAMETOOLONG
+    return this.onceFree(() => {
+      for (let at = 0; at < path.length; at++) this.stage[at] = path.charCodeAt(at)
+      return call(path.length)
+    })
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the
