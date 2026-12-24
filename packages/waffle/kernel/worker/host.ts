@@ -426,10 +426,10 @@ export abstract class Host implements Lifecycle {
   untracked(program: Program): Image {
     return this.make(program)
   }
-  private make(program: Program): Image {
+  private make(program: Program, memory?: WebAssembly.Memory): Image {
     return instantiate(
       program,
-      makePlace(program, this.calls, this.placement, this.core),
+      makePlace(program, this.calls, this.placement, this.core, memory),
       this.entrance,
       (image, missing) => this.budget.grow(image, missing),
     )
@@ -452,8 +452,13 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     this.slots.counts.made++
-    const image = this.budget.made(program.first.pages, () => this.make(program))
     const { first } = program
+    const memory = this.slots.takeMemory(program)
+    const make = (): Image => this.make(program, memory)
+    const image = memory
+      ? this.budget.madeIn(memory, first.pages, make)
+      : this.budget.made(first.pages, make)
+    if (memory) this.slots.begun(image)
     // It has not run yet, so its memory is what every later run must find.
     if (first.bytes.length < first.length)
       program.first = {
@@ -466,6 +471,7 @@ export abstract class Host implements Lifecycle {
   private whyNoInstance = ENOMEM
   /** An instance for `program` in process `p` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, p: Task, pages = 0): Image | undefined {
+    program.runs++
     for (let tries = 0; ; tries++) {
       try {
         if (program.shared) return this.sharedInstance(program, p, pages)
