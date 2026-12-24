@@ -56,7 +56,7 @@ export function readLife(options: RuntimeOptions): LifePlan {
   }
 }
 function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {
-  if (storage === Storage.Saved) return fileNameOf(name)
+  if (storage === Storage.Saved) return volumeNameOf(name)
   if (storage === Storage.Memory) return undefined
   throw new VfsError(
     VfsErrorCode.InvalidVfsSettings,
@@ -65,7 +65,7 @@ function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): strin
   )
 }
 /** A volume is a file, whose name goes on with a dot and a random part. So `my` must not begin like the file of `my.app`. */
-function fileNameOf(name: string): string {
+export function volumeNameOf(name: string): string {
   const file = encodeURIComponent(name).replaceAll(".", "%2E")
   if (file.length > 0 && file.length <= LONGEST_NAME) return file
   throw new VfsErrnoError(

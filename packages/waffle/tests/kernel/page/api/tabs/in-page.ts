@@ -1,0 +1,148 @@
+/** What a tab does for the suite `page-tabs`, which stands outside of it: it shares a workspace as an app would. */
+import { type PageView, pageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { joinWorkspace } from "../../../../../kernel/page/api/tabs.ts"
+import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
+import { surroundingsOf } from "../../../../../kernel/page/api/tabs/surroundings.ts"
+import type {
+  JoinWorkspaceOptions,
+  JsonValue,
+  WorkspacePresence,
+} from "../../../../../kernel/page/types/tabs.ts"
+import type { Runtime } from "../../../../../runtime.ts"
+import { codeOf, sh } from "../life/in-page.ts"
+import { inVolume, leftBy, until } from "../life/tools.ts"
+
+/** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
+class Look implements PageView {
+  private isAway = false
+  private readonly page = pageView()!
+  private readonly listeners = new Set<(sight: Sight) => void>()
+
+  isHidden = (): boolean => this.isAway || this.page.isHidden()
+  isStoppedWhenHidden = (): boolean => true
+  listen(listener: (sight: Sight) => void): () => void {
+    const stop = this.page.listen(listener)
+    this.listeners.add(listener)
+    return () => {
+      stop()
+      this.listeners.delete(listener)
+    }
+  }
+  see(sight: typeof Sight.Hidden | typeof Sight.Visible): void {
+    this.isAway = sight === Sight.Hidden
+    for (const listener of Array.from(this.listeners)) listener(sight)
+  }
+}
+
+export interface Seen {
+  /** Its role, and what it waits for. */
+  readonly now: string
+  /** The code or the message of why it has ended. */
+  readonly error: string | undefined
+  readonly starts: number
+  /** All it has been told since it joined. */
+  readonly story: readonly string[]
+  readonly published: JsonValue | undefined
+}
+const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
+  wait ? `${role} ${wait}` : role
+
+let look: Look | undefined
+let presence: WorkspacePresence | undefined
+let runtime: Runtime | undefined
+let starts = 0
+let story: string[] = []
+
+const startIn =
+  (volume: string, view: PageView | undefined): JoinWorkspaceOptions["start"] =>
+  async ({ signal, onStartupStage }) => {
+    starts++
+    const options = inVolume(volume, {
+      workspaceOwnership: { onBusy: "wait", signal },
+      onStartupStage,
+    })
+    const made = view ? createRuntime(options, undefined, view) : createRuntime(options)
+    try {
+      await made.filesystem.ready()
+    } catch (error) {
+      await made.dispose()
+      throw error
+    }
+    return (runtime = made)
+  }
+const live = (): Runtime => {
+  if (!runtime) throw new Error("this tab has no runtime")
+  return runtime
+}
+const joined = (): WorkspacePresence => {
+  if (!presence) throw new Error("this tab has not joined")
+  return presence
+}
+/** For so long the page hears nothing, and no timer of it runs. */
+function standStill(ms: number): void {
+  for (const end = performance.now() + ms; performance.now() < end;);
+}
+
+const inPage = {
+  /** `isPhone`: the test can hide it, and it then gives its volume to others. */
+  join(volume: string, isPhone: boolean): void {
+    look = isPhone ? new Look() : undefined
+    const start = startIn(volume, look)
+    presence = look
+      ? new Presence({ start }, { ...surroundingsOf(volume), view: look })
+      : joinWorkspace(volume, { start })
+    starts = 0
+    story = []
+    presence.onChange = (state) => void story.push(wordOf(state))
+  },
+  seen(): Seen {
+    const { state, view } = joined()
+    const { error } = state as { readonly error?: Error & { readonly code?: string } }
+    return {
+      now: wordOf(state),
+      error: error && (error.code ?? error.message),
+      starts,
+      story,
+      published: view?.state,
+    }
+  },
+  sh: (script: string): Promise<string> => sh(live(), script),
+  /** Goes on for as long as it can. */
+  begin(script: string): void {
+    void sh(live(), script).catch(() => {})
+  },
+  publish: (state: JsonValue): void => joined().lease!.publish(state),
+  leave: (): Promise<string | undefined> => codeOf(joined().leave()),
+  hide: (): void => look!.see(Sight.Hidden),
+  show: (): void => look!.see(Sight.Visible),
+  hideAndStandStill(ms: number): void {
+    look!.see(Sight.Hidden)
+    standStill(ms)
+  },
+  /** Whoever has the locks of the whole site, or waits for one. */
+  async locks(): Promise<string[]> {
+    const { held = [], pending = [] } = await navigator.locks.query()
+    return held.concat(pending).map(({ name }) => String(name))
+  },
+  /** Joins, leads, leaves, and says what is still there. */
+  leftAfter: (volume: string): Promise<Record<string, unknown>> =>
+    leftBy(async () => {
+      inPage.join(volume, false)
+      await until(() => joined().state.role === "leader")
+      await sh(live(), "echo kept >/work/file")
+      await joined().leave()
+    }),
+  /** The page has had a runtime already when it joins, and ends that one later. Tells what the tab said before that. */
+  async joinBeside(volume: string): Promise<string[]> {
+    const other = createRuntime()
+    await other.filesystem.ready()
+    inPage.join(volume, false)
+    await until(() => joined().state.wait !== undefined)
+    const before = [wordOf(joined().state), String(starts)]
+    await other.dispose()
+    return before
+  },
+}
+export type SharedTab = typeof inPage
+Object.assign(globalThis, { shared: inPage })
