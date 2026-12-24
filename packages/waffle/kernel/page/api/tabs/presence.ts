@@ -3,7 +3,7 @@
  * which one that is: it has one lock for each volume. The others start nothing. They wait for that lock as long as somebody looks
  * at them, and whoever finds it free starts its own runtime.
  *
- * What tabs say to each other only tells who leads. It counts only while the lock is taken.
+ * What tabs say to each other only tells who leads. A tab that looks for its leader believes it only while the lock is taken.
  */
 import { RuntimeAvailabilityState } from "../../../../core/control/page-owner.ts"
 import { OPFS_VFS, OwnerLossReason, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
@@ -168,10 +168,13 @@ export class Presence implements WorkspacePresence {
     if (this.ending) return
     const { leaderId, rev } = here
     const isSame = rev === this.around.revision
+    // First, because the app may leave when it hears the rest. Nobody would take this tab out of the line afterwards.
+    this.standInLine()
     if (this.leader?.leaderId !== leaderId) this.forgetLeader()
+    // The terminals of the last leader end here, and the app may leave when it hears of that.
+    if (this.ending) return
     if (isSame) this.leader ??= this.viewOf(leaderId)
     this.leader?.hear(here)
-    this.standInLine()
     this.update({ role: Role.Follower, leaderId, ...waitFor(here, isSame) })
   }
   private viewOf(leaderId: string): LeaderView {
@@ -181,8 +184,9 @@ export class Presence implements WorkspacePresence {
     return new LeaderView(leaderId, this.isSeen, { links, newId, ask })
   }
   private forgetLeader(): void {
-    this.leader?.disconnect()
+    const { leader } = this
     this.leader = undefined
+    leader?.disconnect()
   }
   /**
    * Only while somebody looks at the tab. A browser may stop one that is hidden, and would still give it the lock when its turn comes.
@@ -281,9 +285,10 @@ export class Presence implements WorkspacePresence {
     if (this.turn !== turn) return dispose(runtime)
     turn.answered(runtime)
     if (turn.hasEnded) return void this.end()
-    // It may have parked meanwhile. An app that tells no stages leads from here.
-    if (this.current.role === Role.Starting) return this.lead(turn)
-    this.sayHere()
+    if (this.current.role !== Role.Starting) return this.sayHere()
+    // An app that tells no stages leads from here, unless its runtime has parked meanwhile.
+    if (turn.isAway) this.isParked()
+    else this.lead(turn)
   }
   private failed(turn: Turn, error: unknown): void {
     if (this.turn !== turn) return
@@ -294,7 +299,8 @@ export class Presence implements WorkspacePresence {
 
   private hearOfVolume(news: VolumeNews): void {
     const { turn } = this
-    if (!turn) return
+    // Before the app's start is called, it is about the runtime that the page had before.
+    if (!turn?.isLaunched) return
     if (news.fate === Fate.GivenUp) turn.giveUp()
     else if (news.fate === Fate.Away) this.park(turn)
     else if (news.fate === Fate.Back) this.comeBack(turn)
@@ -302,11 +308,16 @@ export class Presence implements WorkspacePresence {
     else this.hasEnded(turn)
   }
   private park(turn: Turn): void {
+    turn.isAway = true
     if (!turn.lease) return
     turn.endLease(PARKED)
-    if (this.turn === turn) this.update({ role: Role.Parked, leaderId: this.around.id })
+    if (this.turn === turn) this.isParked()
+  }
+  private isParked(): void {
+    this.update({ role: Role.Parked, leaderId: this.around.id })
   }
   private comeBack(turn: Turn): void {
+    turn.isAway = false
     if (this.current.role === Role.Parked) this.lead(turn)
   }
   /** When another tab went on with the volume, that one leads. Otherwise this page can't have it any more. */
@@ -358,9 +369,12 @@ export class Presence implements WorkspacePresence {
     const { role, wait, leaderId } = this.current
     if (role === Role.Ended) return
     if (role === next.role && wait === next.wait && leaderId === next.leaderId) return
-    if (next.role !== Role.Follower) this.forgetLeader()
+    const { leader } = this
+    if (next.role !== Role.Follower) this.leader = undefined
     this.current = next
     this.listeners.tell(next)
+    // Last, because the app may leave when it hears that its terminals end.
+    if (!this.leader) leader?.disconnect()
   }
 }
 

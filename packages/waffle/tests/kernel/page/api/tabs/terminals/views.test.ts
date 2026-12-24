@@ -383,6 +383,35 @@ test("when the leader goes, its terminals end in the other tab, which then leads
   await b.presence.leave()
   expect(b.left).toEqual({})
 })
+test("a tab that leaves when its terminals end with its leader has left for good", async () => {
+  const all = site()
+  const { a, b } = await twoTabs(all)
+  const c = await follower(all, "c", a)
+  await has(c, 1)
+  // It isn't in line, so it goes on as a follower when it hears of the next leader.
+  c.hide()
+  for (const tab of [b, c]) {
+    const { view } = tab.presence
+    view!.onTerminalsChange = (list) => {
+      if (list.length === 0) void tab.presence.leave()
+    }
+  }
+  a.close()
+  await b.ends()
+  expect(c.role).toBe("follower")
+  const d = all.open("d")
+  await d.leads()
+  await c.ends()
+  await quiet()
+  for (const { presence, story, left } of [b, c]) {
+    expect([presence.state.role, presence.view, story.at(-1), left]).toEqual([
+      "ended",
+      undefined,
+      "ended",
+      {},
+    ])
+  }
+})
 test("a leader that goes lets go at once of a tab that hears nothing", async () => {
   const all = site()
   const { a, b } = await twoTabs(all)

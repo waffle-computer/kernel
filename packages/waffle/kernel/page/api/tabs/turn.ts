@@ -12,6 +12,8 @@ export class Turn {
   isGivenUp = false
   /** The runtime has ended before the app's start has answered. */
   hasEnded = false
+  /** The runtime has parked. */
+  isAway = false
   /** As soon as the app's start has answered. */
   runtime: LeaderRuntime | undefined
   /** While it has the volume. */
