@@ -110,6 +110,10 @@ async function warmTwo(runtime: Runtime, { ready }: Breakable): Promise<void> {
 }
 const lettersIn = async (runtime: Runtime): Promise<string> =>
   textOf((await runtime.filesystem.readFile(LETTERS_FILE)) ?? new Uint8Array())
+async function allWrite(runtime: Runtime): Promise<boolean> {
+  const letters = await lettersIn(runtime)
+  return LETTERS.every((letter) => letters.includes(letter))
+}
 /** Its first thread and the four others are in several Workers, and `victim` is one of them. */
 const lossOfThreads = (name: string, victim: number): PageCase => ({
   name: `when ${name} Worker of a program with threads ends by itself, its run ends and no thread goes on`,
@@ -121,10 +125,7 @@ const lossOfThreads = (name: string, victim: number): PageCase => ({
       withBreakable(async (runtime, breakable) => {
         await warmTwo(runtime, breakable)
         const run = runtime.run(TICKING, [LETTERS_FILE], { env: ENV })
-        await until(async () => {
-          const letters = await lettersIn(runtime)
-          return LETTERS.every((letter) => letters.includes(letter))
-        })
+        await until(() => allWrite(runtime))
         breakable.tell(victim, Order.Close)
         said.push(await inTime(run.then(({ exit }) => exit?.status)))
         const before = await lettersIn(runtime)
