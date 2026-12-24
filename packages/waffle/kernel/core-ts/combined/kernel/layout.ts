@@ -56,9 +56,9 @@ export const ROOT_UID = 0
 export const USER = 1000
 /** The Worker that the page starts first and programs through. It stays as long as the page. */
 export const HOME = 0
-/** The first process number, and the last one, which is Linux's. */
+/** The first process number, and the last one. `/proc` has room for so many between `COMPUTED` and the end of a word. */
 export const FIRST_PID = 2
-export const LAST_PID = 0x3fffff
+export const LAST_PID = 0x7ffff
 
 /** Global words. */
 export enum G {

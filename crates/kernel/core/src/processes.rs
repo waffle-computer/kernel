@@ -5,7 +5,7 @@ use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
-use ground::ids::{FileId, Slot, TerminalId, WorkerId};
+use ground::ids::{FileId, ProcId, Slot, TerminalId, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
 use ground::tables::processes::{Command, Controls, Lives, Pid, Process};
@@ -135,6 +135,8 @@ fn new_pid(me: Locked) -> Pid {
 }
 const FIRST_PID: Pid = Pid(kernel::FIRST_PID);
 const LAST_PID: Pid = Pid(kernel::LAST_PID);
+/// Every process has a directory in `/proc`.
+const _: () = assert!(LAST_PID.0 as u32 + 1 == ProcId::PIDS);
 #[inline(always)]
 fn after(pid: Pid) -> Pid {
     if pid == LAST_PID {

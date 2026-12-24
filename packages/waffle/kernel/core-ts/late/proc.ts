@@ -7,7 +7,7 @@
  */
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
+import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
@@ -30,8 +30,6 @@ export enum Entry {
 }
 /** More than `Entry.FD` and all descriptors. */
 export const ENTRIES = 2048
-/** All numbers up to here have room between `COMPUTED` and the end of a word. */
-export const LAST_PID = COMPUTED / ENTRIES - 1
 const NS_PER_MS = 1e6
 /** What the store answers below this is no errno, and whoever asked it knows what to do then. */
 const LOWEST_ERRNO = -4095

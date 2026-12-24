@@ -103,6 +103,17 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
     f.isWhole(look.h)
   },
+  "the process with the last number has a directory too"(f) {
+    const look = new Look(f)
+    const { words } = look.h.world.kernel
+    words[G.NextPid] = Number(look.text("/proc/sys/kernel/pid_max")) - 1
+    const last = look.child()
+    const { pid } = look.child()
+    f.isTrue(`numbers begin again: ${pid} after ${last.pid}`, pid < last.pid)
+    for (const number of [last.pid, pid])
+      f.isTrue(`its number in stat`, look.text(`/proc/${number}/stat`).startsWith(`${number} (`))
+    f.isWhole(look.h)
+  },
   "nobody can wait for a process or a group that no number names"(f) {
     const look = new Look(f)
     const child = look.child()
