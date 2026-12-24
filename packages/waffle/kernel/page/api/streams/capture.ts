@@ -5,13 +5,13 @@ import { takePart } from "../../own/callbacks.ts"
 const CLOSED = "closed"
 const DEFAULT_LIMIT = 64 * 1024
 const FIRST_ROOM = 4096
-const EMPTY = new Uint8Array(0)
 const REFUSAL = "Command output callbacks must return undefined synchronously"
 
 export class Capture {
   private readonly limit: number
   private readonly onChunk: ((bytes: Uint8Array) => unknown) | undefined
-  private bytes = EMPTY
+  /** Never shared with another output, because the page gets it and may send its buffer away. */
+  private bytes = new Uint8Array(0)
   private size = 0
   private truncated = false
 

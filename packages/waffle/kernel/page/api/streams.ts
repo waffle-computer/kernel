@@ -100,6 +100,15 @@ class PipeStreams implements Streams {
   results(): Outputs {
     return { stdout: this.out.result(), stderr: this.err.result() }
   }
+  /** After a failure nobody is called any more, also not for a chunk of the other output that is on its way already. */
+  private show(chunk: Uint8Array, capture: Capture): void {
+    try {
+      capture.add(chunk)
+    } catch (error) {
+      this.isOver = true
+      throw error
+    }
+  }
   private async drain(end: PipeEnd | undefined, capture: Capture): Promise<void> {
     if (!end) return
     for (;;) {
@@ -107,7 +116,7 @@ class PipeStreams implements Streams {
       if (!chunk || this.isOver) return
       // The callback may send the chunk away, and then it is empty.
       const { length } = chunk
-      capture.add(chunk)
+      this.show(chunk, capture)
       await this.share.spend(length)
     }
   }

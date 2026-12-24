@@ -208,6 +208,42 @@ export const streamCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a source that sends a chunk away before the program has it ends its command, and nothing is left",
+    right: ["Command stdin was transferred or shrunk before the program had all of it", 1, {}],
+    async got(place) {
+      let message = ""
+      let cancels = 0
+      const left = await place.left(async () => {
+        const chunk = patterned(MIB)
+        const stdin = new ReadableStream<Uint8Array>({
+          start: (controller) => controller.enqueue(chunk),
+          cancel: () => void cancels++,
+        })
+        const said = Promise.withResolvers<void>()
+        const onChunk = (): undefined => void said.resolve()
+        const options = { env: ENV, stdin, stdout: { onChunk } }
+        // It reads a little, so the page is in the middle of the chunk.
+        const script = "head -c 10; sleep 0.2; exec cat >/dev/null"
+        const { result } = place.runtime.spawn(DASH, ["-c", script], options)
+        await said.promise
+        structuredClone(chunk, { transfer: [chunk.buffer] })
+        message = await result.then(() => "it went on", messageOf)
+      })
+      return [message, cancels, left]
+    },
+  },
+  {
+    name: "a page can send the empty outputs of a command away",
+    right: ["", "", "hi\n"],
+    async got({ runtime }) {
+      const { stdout, stderr } = await runtime.run(DASH, ["-c", "true"], { env: ENV })
+      const transfer = [stdout.bytes.buffer, stderr.bytes.buffer] as ArrayBuffer[]
+      const sent = structuredClone([stdout, stderr], { transfer })
+      const next = await runtime.run(DASH, ["-c", "echo hi"], { env: ENV })
+      return sent.concat(next.stdout).map(({ bytes }) => textOf(bytes))
+    },
+  },
+  {
     name: "a kill tells the source and keeps what was printed",
     right: ["on\n", KILLED, "kill", 1],
     async got({ runtime }) {

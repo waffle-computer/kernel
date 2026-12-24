@@ -180,9 +180,14 @@ test("a source that has nothing to give hears at once that nobody reads any more
   expect(seen.cancels).toBe(1)
 })
 test("a source hears nothing of the next command, which got the same number", async () => {
-  const first = scripted([encoder.encode("hi")], true)
-  const one = await play({ stdin: first.stream })
-  await process.take(one.fds[0], PIPE_BYTES)
+  let cancels = 0
+  let first!: ReadableStreamDefaultController<Uint8Array>
+  const start = (controller: typeof first): void => void (first = controller)
+  const stdin = new ReadableStream<Uint8Array>({ start, cancel: () => void cancels++ })
+  const one = await play({ stdin })
+  // It takes its time, so the page has begun to watch who reads.
+  await Bun.sleep(20)
+  first.close()
   expect(await process.take(one.fds[0], PIPE_BYTES)).toBeUndefined()
   const next = scripted([], false)
   const two = await play({ stdin: next.stream })
@@ -195,7 +200,110 @@ test("a source hears nothing of the next command, which got the same number", as
   while (next.seen.cancels === 0) await Bun.sleep(1)
   await two.carried
   await two.streams.close()
-  expect([first.seen.cancels, next.seen.cancels]).toEqual([0, 1])
+  expect([cancels, next.seen.cancels]).toEqual([0, 1])
+})
+
+const TAKEN = "Command stdin was transferred or shrunk before the program had all of it"
+const BIG = 200_000
+const send = (bytes: Uint8Array): void =>
+  void structuredClone(bytes, { transfer: [bytes.buffer as ArrayBuffer] })
+/** The same buffer, which its owner can make smaller. */
+function shrinking(size: number): { bytes: Uint8Array<ArrayBuffer>; shrink(): void } {
+  const buffer = new ArrayBuffer(size, { maxByteLength: size })
+  return { bytes: new Uint8Array(buffer), shrink: () => buffer.resize(1) }
+}
+/** Ends when nothing more comes. A command that fails is killed, so nobody waits for the end of its input. */
+async function sipAll(fd: number): Promise<void> {
+  while (await Promise.race([process.take(fd, 4096), Bun.sleep(20)]));
+}
+test.each<[string, (bytes: Uint8Array) => StreamOptions["stdin"]]>([
+  ["bytes", (bytes) => bytes],
+  ["the chunk of a stream", (bytes) => scripted([bytes, encoder.encode("more")], true).stream],
+])("%s that the page sends away while they wait for room fail the command", async (_, make) => {
+  const bytes = new Uint8Array(BIG)
+  const { streams, fds, carried } = await play({ stdin: make(bytes) })
+  await Bun.sleep(10)
+  send(bytes)
+  await sipAll(fds[0])
+  await expect(carried).rejects.toThrow(new TypeError(TAKEN))
+  await streams.close()
+})
+test("a chunk of one piece that is sent away while it waits fails the command, and its source is told", async () => {
+  const last = new Uint8Array(PIPE_BYTES)
+  const { stream, seen } = scripted([new Uint8Array(PIPE_BYTES), last, encoder.encode("x")], true)
+  const { streams, fds, carried } = await play({ stdin: stream })
+  await Bun.sleep(10)
+  send(last)
+  await sipAll(fds[0])
+  await expect(carried).rejects.toThrow(new TypeError(TAKEN))
+  await streams.close()
+  expect(seen.cancels).toBe(1)
+})
+test("input that shrinks while it waits for room fails the command", async () => {
+  const { bytes, shrink } = shrinking(BIG)
+  const { streams, fds, carried } = await play({ stdin: bytes })
+  await Bun.sleep(10)
+  shrink()
+  await sipAll(fds[0])
+  await expect(carried).rejects.toThrow(new TypeError(TAKEN))
+  await streams.close()
+})
+test("input that is sent away before the command begins fails it", async () => {
+  for (const make of [
+    (bytes: Uint8Array) => bytes,
+    (bytes: Uint8Array) => scripted([bytes], true).stream,
+  ]) {
+    const bytes = encoder.encode("hi")
+    const stdin = make(bytes)
+    await Bun.sleep(1)
+    send(bytes)
+    const { streams, carried } = await play({ stdin })
+    await expect(carried).rejects.toThrow(new TypeError(TAKEN))
+    await streams.close()
+  }
+})
+test("a source may send a chunk away that is in the pipe already", async () => {
+  const chunks = Array.from({ length: 4 }, () => new Uint8Array(PIPE_BYTES))
+  let at = 0
+  const stdin = new ReadableStream<Uint8Array>(
+    {
+      pull(controller) {
+        if (at > 0) send(chunks[at - 1]!)
+        if (at === chunks.length) return controller.close()
+        controller.enqueue(chunks[at++])
+      },
+    },
+    { highWaterMark: 0 },
+  )
+  const { fds, carried, streams, end } = await play({ stdin })
+  let count = 0
+  for (let sip = await process.take(fds[0], PIPE_BYTES); sip;) {
+    count += sip.length
+    sip = await process.take(fds[0], PIPE_BYTES)
+  }
+  expect(count).toBe(4 * PIPE_BYTES)
+  await end()
+  await carried
+  await streams.close()
+})
+test("a source may do with its chunk what it likes once nobody reads any more", async () => {
+  const chunk = new Uint8Array(BIG)
+  let cancels = 0
+  const stdin = new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(chunk),
+    cancel() {
+      cancels++
+    },
+  })
+  const { carried, streams, end } = await play({ stdin })
+  await Bun.sleep(10)
+  // In the same step, so the page finds both at once.
+  const closing = end()
+  send(chunk)
+  await closing
+  await carried
+  await streams.close()
+  expect(cancels).toBe(1)
 })
 
 // Output
@@ -227,6 +335,42 @@ test("no callback is called after one has thrown", async () => {
   await Bun.sleep(5)
   expect(calls).toEqual(["out"])
   await streams.close()
+})
+
+test.each([
+  [1, 2],
+  [2, 1],
+] as const)(
+  "when both outputs have bytes, only the callback of %i is called",
+  async (first, second) => {
+    const calls: string[] = []
+    const failing = (name: string) => ({
+      onChunk: (): undefined => {
+        calls.push(name)
+        throw new Error(name)
+      },
+    })
+    const streams = await openStreams(process, { stdout: failing("out"), stderr: failing("err") })
+    await process.give(streams.given[first], encoder.encode("x"))
+    await process.give(streams.given[second], encoder.encode("x"))
+    await expect(streams.carry(NEVER)).rejects.toThrow()
+    await Bun.sleep(5)
+    expect(calls).toHaveLength(1)
+    await streams.close()
+  },
+)
+test("a page can send both outputs of a silent command away, and the next command has its own", async () => {
+  const silent = await play({})
+  await silent.end()
+  await silent.carried
+  const { stdout, stderr } = silent.streams.results()
+  const buffers = [stdout.bytes.buffer, stderr.bytes.buffer] as ArrayBuffer[]
+  structuredClone(buffers, { transfer: buffers })
+  const next = await play({})
+  await process.give(next.fds[1], encoder.encode("hello"))
+  await next.end()
+  await next.carried
+  expect(textOf(next.streams.results().stdout.bytes)).toBe("hello")
 })
 
 // What a closed stream leaves behind

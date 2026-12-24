@@ -253,12 +253,19 @@ export class PageProcess {
     })
   }
   /**
-   * Settled once nobody can read from a pipe that the page writes to. It may wait while that is written to and closed. After
-   * the close its number can belong to another pipe, so `isClosed` has to say so from before that on.
+   * Settled once nobody can read from a pipe that the page writes to, or at the next wake when `isEnough`. It may wait while
+   * the pipe is written to and closed. After the close its number can belong to another pipe, so it has to be enough before.
    */
-  async unread(fd: number, isClosed: () => boolean): Promise<void> {
-    const end = [{ fd, want: 0, revents: 0 }]
-    await this.until(() => (isClosed() ? 0 : this.kernel.poll(this.slot, end, false)))
+  async unread(fd: number, isEnough: () => boolean): Promise<void> {
+    await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
+  }
+  /** The same as a question. */
+  async isUnread(fd: number): Promise<boolean> {
+    return (await this.change(() => this.readersGone(fd, true))) !== 0
+  }
+  /** 0 when there are some. Without `now` it waits instead. */
+  private readersGone(fd: number, now: boolean): number {
+    return this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
   }
   async close(fd: number): Promise<void> {
     await this.change(() => this.kernel.close(this.slot, fd))
