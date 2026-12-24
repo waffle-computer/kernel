@@ -6,6 +6,7 @@ import { BLOCK } from "../../../../../kernel/abi/calls.ts"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
+import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
@@ -78,6 +79,29 @@ test("what the page writes for itself waits no longer than its runtime's end all
   end.abort()
   const late = Bun.sleep(TOO_LATE_MS).then(() => "still waits")
   expect(await Promise.race([naming, late])).toContain("Runtime is disposed")
+})
+
+test("the files for names are there, and what somebody else has put in their place stays", async () => {
+  const { files } = machineOf()
+  const nowhere = "/nowhere"
+  files.putNow("/etc/hosts", bytesOf("mine"))
+  files.symlink(nowhere, ROOT_INO, "/etc/resolv.conf")
+  await addNameFiles(new AsRoot(files))
+  expect(textOf(await contentsOf(files, "/etc/hosts"))).toBe("mine")
+  expect(files.readlink(ROOT_INO, "/etc/resolv.conf")).toBe(nowhere)
+  expect(textOf(await contentsOf(files, "/etc/services"))).toContain("https\t443/tcp\n")
+  expect(statOf(files, "/etc/services").stat).toMatchObject({ uid: 0, gid: 0, mode: 0o644 })
+  expect(namesIn(files, "/etc").toSorted()).toEqual(["hosts", "resolv.conf", "services"])
+})
+test("a start that was cut short leaves no half of a file for names", async () => {
+  const { files } = machineOf()
+  const { write } = files
+  files.write = () => -Errno.NOSPC
+  await expect(addNameFiles(new AsRoot(files))).rejects.toThrow()
+  expect(statOf(files, "/etc/hosts").errno).toBe(-Errno.NOENT)
+  files.write = write
+  await addNameFiles(new AsRoot(files))
+  expect(textOf(await contentsOf(files, "/etc/hosts"))).toStartWith("127.0.0.1\tlocalhost\n")
 })
 
 test("the page's zone is a link, and nothing is loaded before somebody reads a zone", async () => {
