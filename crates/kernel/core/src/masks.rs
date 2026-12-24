@@ -180,6 +180,7 @@ pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
     .into()
 }
 /// A signal whose handler begins now.
+#[derive(Clone, Copy)]
 struct Claimed {
     signal: Signal,
     /// Another thread of the process has sent it.
@@ -224,10 +225,16 @@ fn take_next(locked: Locked, me: Caller, signals: SignalSet) -> Option<Claimed> 
 fn claim(locked: Locked, me: Caller) -> Option<Claimed> {
     let open = me.process.caught().get().without(me.thread.blocked().get());
     let claimed = take_next(locked, me, open);
-    let of_process = claimed.as_ref().filter(|claimed| !claimed.is_from_thread);
     // While the threads leave for the next program nobody claims anything, and what was claimed before stays written down.
     if me.process.after().is(Job::None) {
-        locked.set(me.thread.taken(), of_process.map(|claimed| claimed.signal));
+        let of_process = match claimed {
+            Some(Claimed {
+                signal,
+                is_from_thread: false,
+            }) => Some(signal),
+            _ => None,
+        };
+        locked.set(me.thread.taken(), of_process);
     }
     claimed
 }
