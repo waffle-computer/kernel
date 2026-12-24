@@ -36,6 +36,10 @@ const programWorker = (): Worker => new Worker("/worker.js", { type: "module" })
 const LOOP = ["-c", "while :; do :; done"]
 /** As many programs as can run at a time. None of them ever ends or rests. */
 const FULL_HOUSE = 8
+/** More programs than Workers, where there is only one. */
+const CROWD = 4
+/** Programs that wait for this file end once it is there. */
+const GO = "/tmp/go"
 
 export const lifeCases: readonly PageCase[] = [
   {
@@ -309,11 +313,11 @@ export const lifeCases: readonly PageCase[] = [
   },
   {
     name: "without memory for another Worker, programs share the one that there is",
-    right: ["0 1 2 3", "RangeError", {}],
+    right: ["RangeError", CROWD, "0 1 2 3", {}],
     async got(place) {
       await place.runtime.dispose()
       const failures = new Set<string>()
-      const said: string[] = []
+      const said: unknown[] = []
       let made = 0
       const program = (): Worker => {
         if (made++ > 0) throw new RangeError("Array buffer allocation failed")
@@ -325,14 +329,24 @@ export const lifeCases: readonly PageCase[] = [
       }
       const left = await leftBy(() =>
         withRuntime(options, async (runtime) => {
-          const count = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $0"
-          const all = Array.from({ length: 4 }, (_, at) =>
-            runtime.run(DASH, ["-c", count, String(at)], { env: ENV }),
+          const running = async (): Promise<number> =>
+            (await runtime.filesystem.readText(TICKS))?.length ?? 0
+          // None of them ends before the page has seen all of them run at once, in the only Worker, and has heard why.
+          const script = `echo >>${TICKS}; until test -e ${GO}; do :; done; echo $0`
+          const all = Array.from({ length: CROWD }, (_, at) =>
+            runtime.run(DASH, ["-c", script, String(at)], { env: ENV }),
           )
-          for (const { stdout } of await Promise.all(all)) said.push(textOf(stdout.bytes).trim())
+          const isShared = async (): Promise<boolean> =>
+            failures.size > 0 && (await running()) === CROWD
+          // Only a hang takes that long.
+          await until(isShared, 3 * SETTLE_MS)
+          said.push(Array.from(failures).join(" "), await running())
+          await runtime.filesystem.writeFile(GO, encoder.encode(""))
+          const texts = (await Promise.all(all)).map(({ stdout }) => textOf(stdout.bytes).trim())
+          said.push(texts.join(" "))
         }),
       )
-      return [said.join(" "), Array.from(failures).join(" "), left]
+      return said.concat(left)
     },
   },
   {
