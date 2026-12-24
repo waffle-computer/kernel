@@ -4,7 +4,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/like-linux.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, P } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -148,6 +148,20 @@ const cases: Cases = {
       () => f.equal("send", talker.send(other, ONE), 0),
     )
     talker.receives(one, ONE, 100)
+    f.isWhole(h)
+  },
+  "a call after a part of a send hears of the reset, and the next one of the broken connection"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(HERE)
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, HERE), 0)
+    f.equal("accept", server.accept(listener), 0)
+    const taken = server.told
+    onWaits(client, () => server.program.close(taken))
+    f.equal("send", client.send(fd, ONE, 100_000, Message.NOSIGNAL), 0)
+    f.equal("how much went", client.told, 65_536)
+    f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), NetErrno.CONNRESET)
+    f.equal("the one after that", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
     f.isWhole(h)
   },
 }

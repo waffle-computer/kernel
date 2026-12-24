@@ -133,6 +133,10 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         if step.is_later() && is_alone && error == Errno::EPIPE {
             return Ok(bytes);
         }
+        // The call ends with what went, and the next one hears of the error.
+        if step.is_later() {
+            return Err(error.into());
+        }
         return Err(told(locked, socket, error).into());
     }
     let Some(pipe) = to else {

@@ -207,7 +207,7 @@ const alone: readonly Case[] = [
     name: "tcp: a send that waits gives what went when the other end goes, and the next one the reset",
     script: "reset midway tcp",
     out: lines("tcp: a part went: 1, then ECONNRESET, EPIPE, exited with 0"),
-    fails: { new: "the next one gives EPIPE at once" },
+    fails: { typescript: "the next one gives EPIPE at once" },
   },
   {
     name: "a bound name is a socket with the mode of the umask",
