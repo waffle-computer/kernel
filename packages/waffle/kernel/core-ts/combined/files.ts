@@ -193,7 +193,7 @@ export class Files extends SharedStore implements Handles {
     try {
       for (let ms = PAUSE_MS; ; ms = Math.min(2 * ms, LONGEST_PAUSE_MS)) {
         const { asked } = this
-        const result = this.once(work)
+        const result = await this.whenFree(work)
         if (result !== BLOCK) {
           if (this.mayReap) await this.reapLater()
           return result
@@ -206,12 +206,21 @@ export class Files extends SharedStore implements Handles {
       done()
     }
   }
-  private once(work: () => number): number {
+  /** Does `work` as soon as nobody else has the lock. */
+  private async whenFree(work: () => number): Promise<number> {
+    let result = this.once(work)
+    if (result !== undefined) return result
+    for (const begin = performance.now(); result === undefined; result = this.once(work)) await this.lock.nextLook(begin)
+    this.lock.endLooking()
+    return result
+  }
+  /** Undefined when somebody else has the lock. */
+  private once(work: () => number): number | undefined {
     this.waiter = Waiter.OWN
     try {
       return this.waited(work())
     } catch (error) {
-      if (error instanceof LockTaken) return BLOCK
+      if (error instanceof LockTaken) return undefined
       throw error
     } finally {
       this.waiter = Waiter.NOBODY
