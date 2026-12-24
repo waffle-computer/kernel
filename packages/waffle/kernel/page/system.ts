@@ -227,7 +227,8 @@ export class System {
     private readonly pageLock: KeptLock,
     /** Without a volume there is none until the shared pages run low. */
     private own: OwnDisk | undefined,
-    readonly disk: Worker | undefined,
+    /** One that somebody else has started, and ends. */
+    private readonly brought: Worker | undefined,
     readonly bell: BellOf | undefined,
   ) {
     addFeatures()
@@ -251,6 +252,10 @@ export class System {
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))
+  }
+
+  get disk(): Worker | undefined {
+    return this.own?.worker ?? this.brought
   }
 
   static async boot(options: SystemOptions): Promise<System> {
@@ -286,9 +291,9 @@ export class System {
       const bell = options.host?.lanes?.length
         ? { worker: LANES, words: new Int32Array(makeBell()) }
         : undefined
-      const { own, worker } = await openFiles(memory, at, options, pageLock, bell)
+      const { own, brought } = await openFiles(memory, at, options, pageLock, bell)
       const chosen = core ? { ...options, host: { ...options.host, core } } : options
-      system = new System(memory, at, image, chosen, pageLock, own, worker, bell)
+      system = new System(memory, at, image, chosen, pageLock, own, brought, bell)
       await system.openWithDisk()
     } catch (error) {
       // What goes wrong there doesn't hide why the start failed.
@@ -797,7 +802,7 @@ async function endMemory(
 interface OpenFiles {
   /** Only a page's own one is ended by its system. */
   readonly own?: OwnDisk
-  readonly worker?: Worker
+  readonly brought?: Worker
 }
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
 async function openFiles(
@@ -822,10 +827,10 @@ async function openFiles(
     places,
     bell,
   }
-  if (options.startDisk) return { worker: await options.startDisk(setup) }
+  if (options.startDisk) return { brought: await options.startDisk(setup) }
   const { patience = PATIENT } = options
   const own = await startOwn({ ...setup, patience }, options, pageLock)
-  return { own, worker: own.worker }
+  return { own }
 }
 async function startOwn(
   setup: OwnDiskSetup | MemorySetup,
