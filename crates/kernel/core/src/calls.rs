@@ -2,9 +2,10 @@
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
+use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
-use abi::{Answer, Numbered, Refusal, Reply, Stop};
+use abi::{Answer, Numbered, Refusal, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, InodeId, Slot, WorkerId};
@@ -75,18 +76,6 @@ impl Caller {
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
     }
-    /// What a call that can wait answers. It ends every such call, because a program runs a signal handler that is due before
-    /// such a call returns.
-    #[inline(always)]
-    pub fn reply(self, result: Result<u32, Stop>) -> Reply {
-        let is_over = matches!(result, Ok(_) | Err(Stop::Refused(_)));
-        Reply::of(result, is_over && self.is_called())
-    }
-    /// Whether the program has to do something before its call returns: run a handler, stop or leave.
-    #[inline(always)]
-    fn is_called(self) -> bool {
-        uncovers(self, self.thread.blocked().get()) && is_due(self.thread)
-    }
     /// The directory where a relative path starts.
     #[inline(always)]
     fn start(self, directory: i32) -> Result<InodeId, Refusal> {
@@ -115,26 +104,51 @@ impl Caller {
 fn worker_of(caller: u32) -> WorkerId {
     WorkerId::at(caller >> caller::SLOT_BITS)
 }
-/// Whether an open file of this kind has a handle of the store behind it.
-#[inline(always)]
-pub fn is_stored(kind: Option<FileKind>) -> bool {
-    match kind {
-        Some(
+/// What is behind an open file, and so what its end does.
+pub enum Behind {
+    /// A handle of the store.
+    Store,
+    /// One end of a pipe.
+    Pipe(End),
+    /// A terminal, which stays when nobody has it open.
+    Terminal,
+    /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
+    Elsewhere,
+}
+impl Behind {
+    /// This names every kind there is. Whoever adds one gives it a name of its own in `Behind`, and then the compiler shows each
+    /// place that has to know what it does.
+    #[inline(always)]
+    pub fn of(kind: Option<FileKind>) -> Behind {
+        let Some(kind) = kind else {
+            return Behind::Elsewhere;
+        };
+        match kind {
             FileKind::Regular
             | FileKind::Directory
             | FileKind::Device
             | FileKind::Image
-            | FileKind::Computed,
-        ) => true,
-        Some(
+            | FileKind::Computed => Behind::Store,
+            FileKind::PipeRead => Behind::Pipe(End::Read),
+            FileKind::PipeWrite => Behind::Pipe(End::Write),
+            FileKind::Terminal => Behind::Terminal,
             FileKind::Free
-            | FileKind::PipeRead
-            | FileKind::PipeWrite
-            | FileKind::Terminal
-            | FileKind::Timer,
-        )
-        | None => false,
+            | FileKind::Tty
+            | FileKind::Master
+            | FileKind::Socket
+            | FileKind::Event
+            | FileKind::Timer
+            | FileKind::Signal
+            | FileKind::Epoll
+            | FileKind::Fifo
+            | FileKind::Inotify => Behind::Elsewhere,
+        }
     }
+}
+/// Whether an open file of this kind has a handle of the store behind it.
+#[inline(always)]
+pub fn is_stored(kind: Option<FileKind>) -> bool {
+    matches!(Behind::of(kind), Behind::Store)
 }
 
 // The stage, see `ground::tables::area`
@@ -250,10 +264,28 @@ pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i3
     files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
 }
 
-// The signal mask
+// Signals, and the mask of a thread
 
-/// The mask as it was comes with the answer. A signal that this would uncover is not for here, because its handler has to run
-/// before the call returns.
+/// Whether the program has to do something before its call returns: run a signal handler, stop or leave. The part beside it asks
+/// that at the end of every call, so no call here has to think of it.
+///
+/// So the first look has only plain loads. With atomic ones every short call took about a tenth longer in JavaScriptCore on x86. A
+/// signal that comes in the same moment is found at the end of the next call, as if it had come a little later. A call that waits
+/// looks again itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn is_called(caller: u32) -> bool {
+    let Caller {
+        thread, process, ..
+    } = Caller::of(caller);
+    let waiting = thread.pending().get().and(process.shared().get());
+    let has_signal = !waiting.without(thread.blocked().get()).is_empty();
+    let seems_due =
+        has_signal || thread.kill().get().is_some() || process.stopped().get().is_some();
+    seems_due && is_due(thread)
+}
+
+/// The mask as it was comes with the answer. A signal that this would uncover is not for here, because what it does
+/// without a handler is still in TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn mask(caller: u32, change: i32, bits: u32) -> Reply {
     let change = MaskChange::from_number(change);

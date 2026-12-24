@@ -3,10 +3,8 @@
 //! aside with everything else while the program waits.
 //!
 //! ```ignore
-//! let mut tries = Tries::new(Handled::Restarts);
-//! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how));
-//! // What the program is told goes into its memory here.
-//! tries.over();
+//! let tries = Tries::new(Handled::Restarts);
+//! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
 use crate::turns::caller;
 use crate::{Here, host, once_free};
@@ -37,8 +35,7 @@ pub enum Tried {
     NotHere,
 }
 
-/// The tries of one call.
-#[derive(Clone, Copy)]
+/// The tries of one call. When they go, the call lets go of what it has kept.
 pub struct Tries {
     /// What the next one says about itself, in the bits of `layout::step`.
     how: u32,
@@ -59,8 +56,12 @@ mod left {
     pub const FILE: u32 = 1;
     /// Its question to the disk.
     pub const QUESTION: u32 = 2;
-    /// A signal handler is due, or the program has to stop or to leave.
-    pub const CALLED: u32 = 4;
+}
+impl Drop for Tries {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.let_go();
+    }
 }
 impl Tries {
     #[inline(always)]
@@ -77,34 +78,25 @@ impl Tries {
     }
     /// The call waits no longer than until then, on the clock of `host::now`.
     #[inline(always)]
-    pub fn until(self, until: f64) -> Tries {
-        Tries {
-            how: self.how | late(until),
-            until,
-            ..self
-        }
+    pub fn until(mut self, until: f64) -> Tries {
+        self.how |= late(until);
+        self.until = until;
+        self
     }
     /// It waits for a child of the program, so its Worker begins nothing else before that ends.
     #[inline(always)]
-    pub fn for_child(self) -> Tries {
-        Tries {
-            is_for_child: true,
-            ..self
-        }
+    pub fn for_child(mut self) -> Tries {
+        self.is_for_child = true;
+        self
     }
     /// Every try also says this, in the bits of `layout::step`.
     #[inline(always)]
-    pub fn saying(self, bits: u32) -> Tries {
-        let keeps = if bits & step::MORE != 0 {
-            left::FILE
-        } else {
-            0
-        };
-        Tries {
-            how: self.how | bits,
-            left: self.left | keeps,
-            ..self
+    pub fn saying(mut self, bits: u32) -> Tries {
+        self.how |= bits;
+        if bits & step::MORE != 0 {
+            self.left |= left::FILE;
         }
+        self
     }
     /// The call has done a part. It ends with that now instead of waiting, and when a handler has run.
     #[inline(always)]
@@ -121,8 +113,6 @@ impl Tries {
     /// What the kernel has answered. When the call cannot go on, this waits until it may.
     #[inline(always)]
     pub fn after(&mut self, reply: Reply) -> Tried {
-        let called = if reply.is_called() { left::CALLED } else { 0 };
-        self.left = self.left & !left::CALLED | called;
         let (seen, until) = match reply.result() {
             Ok(value) => return Tried::Done(value),
             Err(StopOf::NotYet(seen)) => (seen, self.until),
@@ -181,42 +171,38 @@ impl Tries {
     }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
     #[inline(always)]
-    pub fn until_over(&mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+    pub fn until_over(mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
         loop {
             match self.after(make(self.how())) {
                 Tried::Done(value) => return Some(Ok(value)),
                 Tried::Again => {}
                 Tried::Failed(failure) => return Some(Err(failure)),
-                Tried::NotHere => {
-                    self.let_go();
-                    return None;
-                }
+                Tried::NotHere => return None,
             }
         }
     }
 
-    /// The call is over, and everything that the program is told is in its memory. This lets go of what the call kept, and then
-    /// runs the signal handlers that are due. It does not return to a program that has to leave.
+    /// Lets go of the open file and of the question to the disk. Only a call that isn't over, but may never come back, says so
+    /// itself.
     #[inline(always)]
-    pub fn over(self) {
-        if self.left != 0 {
-            clear_up(self.left);
+    pub fn let_go(&mut self) {
+        let left = core::mem::take(&mut self.left);
+        if left != 0 {
+            clear_up(left);
         }
-    }
-    /// The open file, and the question to the disk.
-    #[inline(always)]
-    pub fn let_go(self) {
-        clear_up(self.left & !left::CALLED);
     }
     /// The import that was there before goes on with a call that has moved so many bytes, in the open file of `fd` that this one
     /// has kept. A call that has not begun leaves nothing to it.
     #[inline(always)]
-    pub fn hand_over(self, bytes: u32, fd: i32) {
-        if self.how & (step::LATER | step::AGAIN) == 0 {
-            return self.let_go();
+    pub fn hand_over(mut self, bytes: u32, fd: i32) {
+        let has_begun = self.how & (step::LATER | step::AGAIN) != 0;
+        if has_begun {
+            self.left &= left::QUESTION;
         }
-        clear_up(self.left & left::QUESTION);
-        host::progress(bytes, fd);
+        self.let_go();
+        if has_begun {
+            host::progress(bytes, fd);
+        }
     }
 }
 
@@ -254,8 +240,5 @@ fn clear_up(what: u32) {
     }
     if what & left::FILE != 0 && once_free(|| kernel::let_go(caller())).is_none() {
         host::let_go();
-    }
-    if what & left::CALLED != 0 {
-        host::run_handlers();
     }
 }

@@ -31,7 +31,7 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    me.reply(read_to_stage(&mut outside, me, fd, bytes, Step(how)))
+    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
 }
 #[inline(always)]
 fn read_to_stage(

@@ -6,7 +6,7 @@
 //! its turn in the middle of a call, or a step is not for this module, the import that was there before goes on behind what is
 //! moved already. It looks at the clock and lets others have theirs.
 use crate::program::{Pieces, Span};
-use crate::turns::{Call, caller, finish, missed, spend, turns, turns_after};
+use crate::turns::{Call, Done, caller, elsewhere, finish, spend, turns, turns_after};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host};
 use abi::layout::{Errno, area, kernel as limits, step, wire};
@@ -49,16 +49,22 @@ struct Moved {
     bytes: u32,
     end: Here<()>,
 }
-/// Tells the program what came of its call, and answers the errno. Nothing when the import that was there before goes on behind
-/// what is moved already.
+/// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
+/// already.
 #[inline(always)]
-fn settle(call: Call, fd: i32, out: Span, tries: Tries, moved: Moved) -> Option<i32> {
+fn settle(
+    call: Call,
+    fd: i32,
+    out: Span,
+    tries: Tries,
+    moved: Moved,
+    make: impl FnOnce() -> i32,
+) -> Done {
     let bytes = moved.bytes;
     let Some(end) = moved.end else {
         tries.hand_over(bytes, fd);
         spend(bytes);
-        missed(call, 0, 0);
-        return None;
+        return elsewhere(call, 0, 0, make);
     };
     let errno = if bytes > 0 {
         wire::SUCCESS
@@ -69,9 +75,9 @@ fn settle(call: Call, fd: i32, out: Span, tries: Tries, moved: Moved) -> Option<
         out.put_word::<0>(bytes);
     }
     spend(bytes);
-    let errno = finish(call, 0, errno);
-    tries.over();
-    Some(errno)
+    // The handlers that `finish` runs make calls of their own.
+    drop(tries);
+    finish(call, 0, errno)
 }
 /// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at, so that is
 /// for the import that was there before.
@@ -88,15 +94,14 @@ fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
 }
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_read")]
-pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
+pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let make = || slow::fd_read(fd, pieces, count, out);
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        missed(Call::Read, 0, 0);
-        return slow::fd_read(fd, pieces, count, out);
+        return elsewhere(Call::Read, 0, 0, make);
     };
     let mut tries = tries_for(total);
     let moved = read_pieces(&mut tries, fd, list, total);
-    settle(Call::Read, fd, out_there, tries, moved)
-        .unwrap_or_else(|| slow::fd_read(fd, pieces, count, out))
+    settle(Call::Read, fd, out_there, tries, moved, make)
 }
 #[inline(always)]
 fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
@@ -127,15 +132,14 @@ fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Mo
 }
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
-pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
+pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let make = || slow::fd_write(fd, pieces, count, out);
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        missed(Call::Write, 0, 0);
-        return slow::fd_write(fd, pieces, count, out);
+        return elsewhere(Call::Write, 0, 0, make);
     };
     let mut tries = tries_for(total);
     let moved = write_pieces(&mut tries, fd, list, total);
-    settle(Call::Write, fd, out_there, tries, moved)
-        .unwrap_or_else(|| slow::fd_write(fd, pieces, count, out))
+    settle(Call::Write, fd, out_there, tries, moved, make)
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]

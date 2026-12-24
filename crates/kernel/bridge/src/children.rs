@@ -1,6 +1,6 @@
 //! `pipe2`, and `waitid`, which may have to wait for a child.
 use crate::program::Span;
-use crate::turns::{Call, caller, finish, missed, turns};
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
 use abi::layout::{ChildCode, WaitFor, WaitId, child_status, signal, wait_event, wait_option};
@@ -26,12 +26,11 @@ mod slow {
 }
 
 #[unsafe(export_name = "runtime_proc.pipe2")]
-pub extern "C" fn pipe2(out: u32, flags: i32) -> i32 {
-    let Some(made) = make_pipe(out, flags) else {
-        missed(Call::Pipe, 0, 0);
-        return slow::pipe2(out, flags);
-    };
-    finish(Call::Pipe, 0, or_negative(made))
+pub extern "C" fn pipe2(out: u32, flags: i32) -> Done {
+    match make_pipe(out, flags) {
+        Some(made) => finish(Call::Pipe, 0, or_negative(made)),
+        None => elsewhere(Call::Pipe, 0, 0, || slow::pipe2(out, flags)),
+    }
 }
 #[inline(always)]
 fn make_pipe(out: u32, flags: i32) -> Here<u32> {
@@ -53,12 +52,11 @@ const _: () = assert!(
         && WaitId::Pgid as i32 == WaitFor::Group as i32
 );
 #[unsafe(export_name = "runtime_proc.waitid")]
-pub extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32 {
-    let Some(waited) = wait(kind, id, options, out) else {
-        missed(Call::Wait, 0, 0);
-        return slow::waitid(kind, id, options, out);
-    };
-    finish(Call::Wait, 0, or_negative(waited))
+pub extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> Done {
+    match wait(kind, id, options, out) {
+        Some(waited) => finish(Call::Wait, 0, or_negative(waited)),
+        None => elsewhere(Call::Wait, 0, 0, || slow::waitid(kind, id, options, out)),
+    }
 }
 #[inline(always)]
 fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
@@ -76,7 +74,7 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
             INFO_BYTES
         },
     )?;
-    let mut tries = Tries::new(Handled::Restarts).for_child();
+    let tries = Tries::new(Handled::Restarts).for_child();
     let mut status = 0;
     let waited = tries.until_over(|_| {
         let (reply, said) = registers::wait(kind, id, how);
@@ -89,7 +87,6 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
             out.put_long::<24>(0);
         }
     }
-    tries.over();
     Some(waited.map(|_| 0))
 }
 /// What the kernel takes besides the kind of children: two options, and from bit 8 on the events. Nothing when no event is asked.

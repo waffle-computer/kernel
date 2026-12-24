@@ -56,7 +56,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
   return {
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
-    // The handlers that are due run after every call that can wait, and before that a program that is stopped waits to go on.
+    // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
     called: placement.blocking(seat, {
       arity: 0,
       restart: Restart.NOINTR,

@@ -1,7 +1,7 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
-use crate::calls::{Caller, begin, is_stored};
+use crate::calls::{Behind, Caller, begin};
 use crate::files::{Dropped, is_leaving, is_watched};
-use crate::pipes::{End, close_end};
+use crate::pipes::close_end;
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
 };
@@ -9,7 +9,7 @@ use crate::waits::wait_alone;
 use abi::layout::{
     ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
 };
-use abi::{Answer, Numbered, Refusal, Stop};
+use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
 use ground::ids::{BlockId, FileId, Slot, TerminalId};
 use ground::lock::{self, Locked, Outside, Quiet};
@@ -92,11 +92,10 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     if !row.watches().is(0) {
         return false;
     }
-    let kind = row.kind().get();
-    match kind {
-        Some(FileKind::PipeRead | FileKind::PipeWrite | FileKind::Terminal) => return true,
-        _ if !is_stored(kind) => return false,
-        _ => {}
+    match Behind::of(row.kind().get()) {
+        Behind::Pipe(_) | Behind::Terminal => return true,
+        Behind::Store => {}
+        Behind::Elsewhere => return false,
     }
     let Some(handle) = row.handle().get() else {
         return false;
@@ -109,8 +108,8 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
 #[inline(never)]
 pub fn drop_file(me: Locked, file: FileId) {
     let row = file.row();
-    let kind = row.kind().get();
-    if is_stored(kind) {
+    let behind = Behind::of(row.kind().get());
+    if let Behind::Store = behind {
         return drop_stored(me, file);
     }
     me.add(row.refs(), -1);
@@ -119,10 +118,11 @@ pub fn drop_file(me: Locked, file: FileId) {
     }
     me.set(row.kind(), FileKind::Free);
     me.fill(global::file_hint(), file);
-    match kind {
-        Some(FileKind::PipeRead) => close_end(me, row.pipe().get(), End::Read),
-        Some(FileKind::PipeWrite) => close_end(me, row.pipe().get(), End::Write),
-        _ => {}
+    match behind {
+        Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
+        Behind::Terminal => {}
+        // The first has gone above, and `can_drop` lets no other come here.
+        Behind::Store | Behind::Elsewhere => ground::trap(),
     }
 }
 /// As `close` does it. The words written down before it stay so.
@@ -445,7 +445,7 @@ struct Child {
     pid: Pid,
     status: Status,
 }
-/// The two words of a [`Reply`](abi::Reply) with the child's number, and then its status. Both are 0 when there is none yet.
+/// The two words of a [`Reply`] with the child's number, and then its status. Both are 0 when there is none yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
     let (me, mut outside) = begin(caller);
@@ -460,7 +460,7 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
         Ok(Some(Child { pid, status })) => (pid.0, status.number()),
         Ok(None) | Err(_) => (0, 0),
     };
-    let (answer, value) = me.reply(result.map(|_| pid as u32)).words();
+    let (answer, value) = Reply::from(result.map(|_| pid as u32)).words();
     let reply = me.area().reply();
     reply.at(0).put(answer.number());
     reply.at(1).put(value as i32);

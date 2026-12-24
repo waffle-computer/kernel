@@ -52,6 +52,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take: "bytes from the stage",
   take_long: "bytes from the stage",
   file_over: "the row for questions to the disk, which is the process's own",
+  is_called: "it only looks at the signals of the thread",
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",

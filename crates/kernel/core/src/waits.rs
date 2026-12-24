@@ -51,18 +51,22 @@ pub fn wait_on(locked: Locked, slot: Slot, list: &WaitList) -> Seen {
 /// For what moves the wake word of the thread itself and needs no list: a signal, the end of a child, or only the clock.
 #[inline(always)]
 pub fn wait_alone(slot: Slot) -> Seen {
-    Seen(slot.row().wake().load() as u32)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "whoever comes here is on a list already, or needs none"
+    )]
+    Seen::at_the_start_of_a_wait(slot.row().wake().load() as u32)
 }
 
 /// Waits until its time is over. Only a signal ends it before that.
 #[unsafe(no_mangle)]
 pub extern "C" fn pause(caller: u32, how: u32) -> Reply {
-    let me = Caller::of(caller);
-    me.reply(if Step(how).is_late() {
+    if Step(how).is_late() {
         Ok(0)
     } else {
-        Err(Stop::NotYet(wait_alone(me.slot)))
-    })
+        Err(Stop::NotYet(wait_alone(Caller::of(caller).slot)))
+    }
+    .into()
 }
 
 // Times that only the tables know

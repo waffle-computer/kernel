@@ -1,6 +1,6 @@
 //! `clock_nanosleep`.
 use crate::program::Span;
-use crate::turns::{Call, caller, finish, missed, turns};
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, host, or_negative};
 use abi::Numbered;
@@ -30,12 +30,13 @@ const NS_PER_MS: f64 = 1e6;
 const TIME_BYTES: u32 = 16;
 
 #[unsafe(export_name = "runtime_proc.clock_nanosleep")]
-pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> i32 {
-    let Some(slept) = sleep(clock, flags & wire::TIMER_ABSTIME != 0, time, left) else {
-        missed(Call::Sleep, 0, 0);
-        return slow::clock_nanosleep(clock, flags, time, left);
-    };
-    finish(Call::Sleep, 0, or_negative(slept))
+pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> Done {
+    match sleep(clock, flags & wire::TIMER_ABSTIME != 0, time, left) {
+        Some(slept) => finish(Call::Sleep, 0, or_negative(slept)),
+        None => elsewhere(Call::Sleep, 0, 0, || {
+            slow::clock_nanosleep(clock, flags, time, left)
+        }),
+    }
 }
 /// Until a time of the clock, or for so long. `left` is where the rest goes when a signal ends it, or 0.
 #[inline(always)]
@@ -51,13 +52,12 @@ fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
         host::now()
     };
     let until = begin + time;
-    let mut tries = Tries::new(Handled::Ends).until(until);
+    let tries = Tries::new(Handled::Ends).until(until);
     let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
     if let Some(left) = left.filter(|_| is_cut && !is_absolute) {
         tell(left, until - host::now());
     }
-    tries.over();
     Some(slept)
 }
 #[inline(always)]

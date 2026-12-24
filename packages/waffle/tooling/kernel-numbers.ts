@@ -130,6 +130,17 @@ const withoutErrnos = (
   const names = errnos()
   return Object.fromEntries(Object.entries(all).filter(([name]) => !(name in names)))
 }
+/**
+ * Every kind that an open file can have. The kernel and the modules beside it have a list each, and both have a terminal. The one
+ * with a line discipline is `Tty`.
+ */
+function kindsOfFiles(): Readonly<Record<string, unknown>> {
+  const { TERMINAL: Tty, ...others } = Kind
+  const beside = Object.entries(others)
+    .filter(([, value]) => typeof value === "number")
+    .map(([name, value]) => [name.charAt(0) + name.slice(1).toLowerCase(), value])
+  return { ...kernel.FileKind, Tty, ...Object.fromEntries(beside) }
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
@@ -156,8 +167,7 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
-  // Those that Rust knows. The rest of `Kind` comes with the calls for them.
-  states("FileKind", { ...kernel.FileKind, Timer: Kind.TIMER }),
+  states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),
   values("ready", Ready),
   values("signal", kernel.Signal),

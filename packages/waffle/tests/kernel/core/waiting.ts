@@ -4,15 +4,18 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import type { Waits } from "../../../kernel/core/waits.ts"
+import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
-import { coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
-import { Asleep, BUFFER, Program } from "./program.ts"
+import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -27,6 +30,13 @@ const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW] = [0x4f, 0x4e]
 const chosen = coreNamed(process.env.LAB_CORE)
+/** In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. */
+const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "a handler is due, and runs before a call comes back",
+  "every call that Rust has asks for handlers when it is over",
+])
+/** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
+const BUDGETS = [1000, 0] as const
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A second thread of the first process. */
@@ -77,6 +87,46 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   const { taken, missed } = kernel.core.tally.calls[name]!
   f.equal(`${name}, calls in TypeScript`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
+}
+const HANDLERS = "handlers"
+/** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
+type Bare = (budget: number, first?: number) => readonly string[]
+/** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
+async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
+  const module = await WebAssembly.compile(await coreFile("plain/bridge.wasm"))
+  const names = WebAssembly.Module.exports(module)
+    .filter(({ kind }) => kind === "function")
+    .map(({ name }) => name)
+  let said: string[] = []
+  const says = (what: string) => (): number => {
+    said.push(what)
+    return 0
+  }
+  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+  const waits: Record<string, WebAssembly.ImportValue> = {}
+  for (const { module: from, name } of WebAssembly.Module.imports(module))
+    if (from === "host") waits[name] = says(name === "called" ? HANDLERS : name)
+  for (const whole of names) {
+    const [from, name] = whole.split(".") as [string, string]
+    imports[from] = { ...imports[from], [name]: says("TypeScript") }
+  }
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const core = h.world.kernel.core as RustCore
+  core.beside(memory, imports, budget, waits as unknown as Waits).enter(h.task.slot)
+  const bare = (whole: string): Bare => {
+    const [from, name] = whole.split(".") as [string, string]
+    const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
+    // A text becomes a number of whatever type the argument has.
+    const rest = Array.from({ length: call.length }, () => "0")
+    return (most, first = 0) => {
+      budget.value = most
+      said = []
+      call(...rest.with(0, String(first)))
+      return said
+    }
+  }
+  return Object.fromEntries(names.map((name) => [name, bare(name)]))
 }
 /** The next read is of a timer. */
 function readsTimer(program: Program, fd: number, bytes = TIMER_BYTES): number | undefined {
@@ -201,6 +251,63 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
     isInRust(f, h, "fd_read")
+  },
+  "a handler is due, and runs before a call comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { size: bytes } = h.look("/etc/passwd")
+    let found: unknown
+    let look = (): unknown => undefined
+    const handled = handles(h, program, RAN, () => void (found = look()))
+    const has = (what: string, want: number, call: () => number | undefined): void => {
+      const before = handled()
+      send(h)
+      f.equal(what, call(), want)
+      f.equal(`handlers that ran before ${what} came back`, handled() - before, 1)
+    }
+    look = () => program.view.getUint32(OUT + 4, true)
+    has("pipe2", 0, () => program.pipe())
+    f.equal("the second end that the handler finds", found, 1)
+    look = () => program.size
+    has("stat", 0, () => program.stat("/etc/passwd"))
+    f.equal("the size that the handler finds", found, bytes)
+    look = () => h.world.calls.close(h.task, 5)
+    has("dup", 5, () => program.dup(1, 5))
+    f.equal("close of the copy in the handler", found, 0)
+    look = () => undefined
+    has("close", 0, () => program.close(1))
+    has("close of nothing", Errno.BADF, () => program.close(1))
+    has("stat of nothing", Errno.NOENT, () => program.stat("/none"))
+    const epoll = new Watching(h).create()
+    has("a close that TypeScript makes", 0, () => program.close(epoll))
+    has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
+    f.isWhole(h)
+  },
+  // Whoever adds a call adds nothing here.
+  async "every call that Rust has asks for handlers when it is over"(f) {
+    const h = new Hand(false)
+    handles(h, new Program(h), RAN)
+    const offered = await besideAlone(h)
+    const isEnd = (said: readonly string[]): boolean =>
+      said.at(-1) === HANDLERS && said.indexOf(HANDLERS) === said.length - 1
+    for (const [name, call] of Object.entries(offered)) {
+      f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
+      send(h)
+      for (const budget of BUDGETS) {
+        const said = call(budget)
+        f.isTrue(`${name} with a budget of ${budget}: ${said.join()}`, isEnd(said))
+      }
+      h.world.kernel.claimSignal(h.task.slot)
+    }
+    f.isTrue("there are no calls", Object.keys(offered).length > 0)
+    send(h)
+    const mask = offered["runtime_proc.signal_mask"]!
+    f.equal(
+      "a mask for which none may run",
+      mask(BUDGETS[0], NO_DISPATCH).includes(HANDLERS),
+      false,
+    )
+    f.isWhole(h)
   },
   "a sleep is over with its time"(f) {
     const h = new Hand(false)
@@ -440,4 +547,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(cases, () => false)
+await runCases(cases, (name) => chosen === Core.TYPESCRIPT && ONLY_IN_RUST.has(name))

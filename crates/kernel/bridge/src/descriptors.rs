@@ -1,5 +1,5 @@
 //! `close`, `dup` and `fcntl(F_DUPFD)`.
-use crate::turns::{Call, caller, finish, missed, turns};
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{errno_of, once_free, or_negative};
 use abi::layout::dup_flag;
 
@@ -27,30 +27,26 @@ mod slow {
 }
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_close")]
-pub extern "C" fn fd_close(fd: i32) -> i32 {
-    let Some(closed) = turns(0).and_then(|()| once_free(|| kernel::close(caller(), fd))) else {
-        missed(Call::Close, 0, 0);
-        return slow::fd_close(fd);
-    };
-    finish(Call::Close, 0, errno_of(closed))
+pub extern "C" fn fd_close(fd: i32) -> Done {
+    match turns(0).and_then(|()| once_free(|| kernel::close(caller(), fd))) {
+        Some(closed) => finish(Call::Close, 0, errno_of(closed)),
+        None => elsewhere(Call::Close, 0, 0, || slow::fd_close(fd)),
+    }
 }
 #[unsafe(export_name = "runtime_proc.dup")]
-pub extern "C" fn dup_lowest(fd: i32) -> i32 {
-    let Some(copy) = turns(0).and_then(|()| once_free(|| kernel::dup(caller(), fd, 0, 0, 0)))
-    else {
-        missed(Call::Dup, 0, 0);
-        return slow::dup(fd);
-    };
-    finish(Call::Dup, 0, or_negative(copy))
+pub extern "C" fn dup_lowest(fd: i32) -> Done {
+    match turns(0).and_then(|()| once_free(|| kernel::dup(caller(), fd, 0, 0, 0))) {
+        Some(copy) => finish(Call::Dup, 0, or_negative(copy)),
+        None => elsewhere(Call::Dup, 0, 0, || slow::dup(fd)),
+    }
 }
 #[unsafe(export_name = "runtime_proc.fd_dup")]
-pub extern "C" fn fd_dup(fd: i32, target: i32, flags: i32) -> i32 {
+pub extern "C" fn fd_dup(fd: i32, target: i32, flags: i32) -> Done {
     let (exact, cloexec) = (flags & dup_flag::EXACT, flags & dup_flag::CLOEXEC);
     let copy =
         turns(0).and_then(|()| once_free(|| kernel::dup(caller(), fd, target, exact, cloexec)));
-    let Some(copy) = copy else {
-        missed(Call::DupTo, 0, 0);
-        return slow::fd_dup(fd, target, flags);
-    };
-    finish(Call::DupTo, 0, or_negative(copy))
+    match copy {
+        Some(copy) => finish(Call::DupTo, 0, or_negative(copy)),
+        None => elsewhere(Call::DupTo, 0, 0, || slow::fd_dup(fd, target, flags)),
+    }
 }

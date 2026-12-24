@@ -67,14 +67,14 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
       step,
     )
 }
-/** The five calls never wait in Rust. */
+/** The five calls never wait in Rust, and there is no program here whose signal handlers could run. */
 const never = (): never => {
   throw new Error("nothing here waits")
 }
 const NO_WAITS: Waits = {
   wait: never,
   wait_once: never,
-  called: never,
+  called: (() => 0) as WebAssembly.ImportValue,
   now: never,
   origin: never,
   wait_for_lock: never,

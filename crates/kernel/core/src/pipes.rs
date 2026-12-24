@@ -102,13 +102,7 @@ pub fn read(
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    me.reply(write_from_stage(
-        &mut outside,
-        me,
-        fd,
-        bytes.min(STAGE_BYTES),
-        Step(how),
-    ))
+    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
 }
 #[inline(always)]
 fn write_from_stage(

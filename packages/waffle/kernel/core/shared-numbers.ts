@@ -9,8 +9,6 @@
  */
 export const Answer = {
   DONE: 0,
-  /** It is over like that, and before the program goes on it has to run a signal handler, stop or leave. In a `Reply` that has an errno, the number beside it says so. */
-  CALLED: 1,
   /** The caller has to wait until its wake word is no longer the one that comes with the answer. */
   NOT_YET: -0x1_0000,
   /** The same, and the disk Worker is what it waits for. */
