@@ -1,6 +1,7 @@
 /** All suites. A new one needs a line here and a file in `../suites/`, or in `../../page/` beside the tests of its subject. */
 import abuse from "../suites/abuse.ts"
 import cPrograms from "../suites/c-programs.ts"
+import clocks from "../suites/clocks.ts"
 import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
 import crash from "../suites/crash.ts"
@@ -8,6 +9,7 @@ import faults from "../suites/faults.ts"
 import foreign from "../suites/foreign.ts"
 import foreignLong from "../suites/foreign-long.ts"
 import foreignSizes from "../suites/foreign-sizes.ts"
+import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
@@ -15,11 +17,13 @@ import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
+import pageLife from "../suites/page-life.ts"
 import packaged from "../suites/package.ts"
 import pageStore from "../../page/store/suite.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
+import sleepers from "../suites/sleepers.ts"
 import speed from "../suites/speed.ts"
 import tabs from "../suites/tabs.ts"
 import takeover from "../suites/takeover.ts"
@@ -49,9 +53,13 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   "foreign-long": foreignLong,
   "foreign-sizes": foreignSizes,
   forks,
+  "fork-tool": forkTool,
+  clocks,
   contract,
+  sleepers,
   compare,
   "page-calls": pageCalls,
+  "page-life": pageLife,
   speed,
   "runner-check": runnerCheck,
 }

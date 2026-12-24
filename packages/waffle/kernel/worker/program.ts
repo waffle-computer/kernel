@@ -88,8 +88,8 @@ export class Program {
   /** Only for one with more than one file, and how often a stack was looked at because not all copies are here. */
   forkMap: ForkMap | undefined
   looks = 0
-  /** The last try to get more copies failed, and nobody was told yet. */
-  companionFailed = false
+  /** Processes that waited for more copies in vain, and why, as an errno. */
+  readonly forkFailures = new WeakMap<Task, number>()
   /** The memory that it wants from outside. */
   outside: Limits | undefined
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }

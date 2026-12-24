@@ -13,8 +13,9 @@ export class FilesState {
   current: SharedFilesystemState = Object.freeze({ status: SharedFilesystemStatus.Opening })
   observer: SharedFilesystemStateObserver | undefined
 
-  constructor({ options, started }: Page) {
+  constructor({ options, started, life }: Page) {
     this.observer = options.filesystem?.onStateChange
+    void life.lockWaiting.then(() => this.change({ status: SharedFilesystemStatus.Waiting }))
     started.then(
       (all) => this.begin(all),
       (reason: unknown) =>

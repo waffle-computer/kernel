@@ -1,7 +1,9 @@
 import type { FromAdmission, ToAdmission } from "./messages.ts"
 import type { Admission } from "./compile.ts"
 import type { Prepared } from "./first-memory.ts"
+import { reasonOf } from "./script-error.ts"
 
+const SCRIPT = "/admission-worker.js"
 /** The Worker is ended when nobody asked it for this long. */
 const IDLE_MS = 5000
 
@@ -15,9 +17,7 @@ export class AdmissionOffice {
   private readonly asked: Question[] = []
   private idle: ReturnType<typeof setTimeout> | undefined
 
-  constructor(
-    private readonly start = (): Worker => new Worker("/admission-worker.js", { type: "module" }),
-  ) {}
+  constructor(private readonly start = (): Worker => new Worker(SCRIPT, { type: "module" })) {}
 
   /** `source` is gone afterwards. The signal says that nobody wants the answer any more. */
   prepare(
@@ -73,10 +73,11 @@ export class AdmissionOffice {
       this.asked.shift()!.answer.resolve(data.prepared)
       this.next()
     }
-    worker.onerror = () => {
+    worker.onerror = (event) => {
       if (this.worker !== worker) return
       this.close()
-      if (this.asked.length > 0) this.fail(new Error("no memory to prepare the program"))
+      if (this.asked.length > 0)
+        this.fail(new Error(`admission Worker: ${reasonOf(SCRIPT, event)}`))
     }
     return worker
   }

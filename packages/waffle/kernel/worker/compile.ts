@@ -45,6 +45,13 @@ export const FORK_SECTION = "waffle.fork"
 /** The names of the files of copies: the usual ones or all, and the rest. */
 export const forkFile = (id: string, file: number): string =>
   `${id}.${file === 0 ? "fork" : "fork-rest"}.wasm`
+/** A program waits for this, and a connection that has died without a word would keep it for minutes. */
+const FETCH_MS = 60_000
+/** `signal` comes when it doesn't wait any more. */
+export const fetchCopies = (url: string, signal: AbortSignal): Promise<WebAssembly.Module> =>
+  WebAssembly.compileStreaming(
+    fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]) }),
+  )
 /** Every file of copies says which program it is for. */
 export const BUILD_SECTION = "waffle.build"
 /** Whether these copies are for exactly this program. They are when they were made here. */

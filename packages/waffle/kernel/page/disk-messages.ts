@@ -1,6 +1,11 @@
-/** What the page and the Worker that saves the files send each other. */
+/** What a page and its disk Worker tell each other. */
+import type { ErrnoCode } from "../../vfs/errno.ts"
+import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
+import type { VfsErrorCode } from "../../vfs/shared/error-code.ts"
+import type { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
 import type { BellOf, KernelLayout } from "../core.ts"
 
+/** Whoever gives a system its disk Worker gets this for it. */
 export interface DiskSetup {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -16,8 +21,36 @@ export interface DiskSetup {
   readonly bell?: BellOf | undefined
 }
 
-/** To the page. `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
+/** What to do when somebody else has the volume. */
+export const Busy = Object.freeze({ Error: "error", Wait: "wait" } as const)
+export type Busy = (typeof Busy)[keyof typeof Busy]
+/** How long to wait for whoever had the volume before. */
+export interface Patience {
+  readonly onBusy: Busy
+  /** Without `Busy.Wait` a start waits so long for the volume. */
+  readonly reloadGraceMs: number
+  /** And so long for its file, once it has the volume. */
+  readonly handoffTimeoutMs: number
+}
+export interface OwnDiskSetup extends DiskSetup {
+  readonly patience: Patience
+}
+
+/** Why there is no volume, or why it is gone. An error's class would not arrive. */
+/** `errno`: the disk failed, and there is nothing more to say of it. */
+export type DiskTrouble = { readonly message: string } & (
+  | { readonly code: VfsErrorCode; readonly detail?: StorageErrorDetail | undefined }
+  | { readonly errno: ErrnoCode }
+)
+export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail) => void
+
+/** To the page. */
 export type FromDisk =
+  | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
+  /** `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
   | { readonly ready: number; readonly lostSince: number | undefined }
-  | { readonly error: string }
+  /** The disk has taken something of the last save. */
+  | { readonly moved: true }
+  | { readonly trouble: DiskTrouble }
+  /** This Worker has other Web Locks than the page. */
   | { readonly otherLocks: true }

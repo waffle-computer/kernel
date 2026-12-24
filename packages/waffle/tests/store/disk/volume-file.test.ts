@@ -6,6 +6,7 @@ import {
   type SiteStorage,
   SiteCleared,
   VolumeFile,
+  isVolumeThere,
 } from "../../../store/disk/disk-file.ts"
 import { MemoryFile } from "../memory-file.ts"
 
@@ -101,6 +102,14 @@ test("a volume is found again under the name it was given", async () => {
   expect(storage.files.size).toBe(2)
 })
 
+test("whoever asks whether a volume is there makes none", async () => {
+  const storage = new FakeStorage()
+  storage.files.set("mainly", new MemoryFile())
+  expect(await isVolumeThere("main", storage)).toBe(false)
+  expect(storage.files.size).toBe(1)
+  await open(storage)
+  expect(await isVolumeThere("main", storage)).toBe(true)
+})
 test("a clear that the handle does not notice is noticed, without a step that could hurt the next tab's files", async () => {
   const storage = new FakeStorage()
   const file = await open(storage)
