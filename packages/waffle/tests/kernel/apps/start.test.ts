@@ -3,7 +3,16 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
-import { HEADER_BYTES, I32, Kind, name, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
+import {
+  HEADER_BYTES,
+  I32,
+  Kind,
+  name,
+  Op,
+  Section,
+  u32,
+  VOID,
+} from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
 import {
   appCount,
@@ -38,6 +47,8 @@ const SIZES: Import = {
 const program = (imports: readonly Import[], code: readonly number[]): Uint8Array<ArrayBuffer> =>
   build({ imports, functions: [{ code, export: "_start" }] })
 const SEVEN = program([EXIT], constant(7).concat(call(0)))
+/** Never waits and never ends, so it stops only when its turn is over. */
+const ENDLESS = program([], [Op.LOOP, VOID, Op.BR, 0, Op.END])
 /** Ends with the number of its arguments. */
 const COUNT = program(
   [EXIT, SIZES],
@@ -80,6 +91,7 @@ async function open(options: Partial<HostOptions> = {}): Promise<Page> {
   const put = (path: string, bytes: Uint8Array, mode = RUNNABLE): void =>
     files.putNow(path, bytes, mode)
   put("/work/seven", SEVEN)
+  put("/work/endless", ENDLESS)
   put("/work/lacking", lacking())
   put("/work/goes-on", GOES_ON)
   put("/work/broken", SEVEN.slice(0, SEVEN.length - 3))
@@ -179,6 +191,31 @@ test(
     expect([over, startErrnoOf(status)]).toEqual([pid, 0])
     expect(status).not.toBe(exited(0))
     expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "commands begin and are killed beside one that computes all the time",
+  async () => {
+    const { start, ended, kernel, host } = await open()
+    const busy = start("/work/endless")
+    // Turns follow each other only while somebody computes.
+    while (host.counters.turns < 20) await Bun.sleep(1)
+    for (const ms of [0, 1, 2, 4, 8, 16]) {
+      const short = start("/work/seven")
+      expect(await ended()).toEqual([short, exited(7)])
+      const killed = start("/work/endless")
+      // Before its Worker has looked, while it begins, or while both compute.
+      if (ms > 0) await Bun.sleep(ms)
+      expect(endApp(kernel, killed, Signal.KILL)).toBe(0)
+      expect(await ended()).toEqual([killed, Signal.KILL])
+    }
+    expect(appCount(kernel, busy)).toBe(1)
+    expect(endApp(kernel, busy, Signal.KILL)).toBe(0)
+    expect(await ended()).toEqual([busy, Signal.KILL])
+    expect(kernel.audit()).toEqual([])
+    // The Worker counts nobody any more, so it can rest.
+    expect(host.describe()).toEndWith("0 active, 0 compute, 0 wait for a turn, 0 for the tables")
   },
   HANG_MS,
 )
