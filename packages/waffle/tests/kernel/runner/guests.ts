@@ -11,6 +11,8 @@ import {
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { loadWafflify } from "../../../interrupt/wafflify-prepare.ts"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../../scripts/fixture-sysroot.ts"
+import { buildLibrary, libraryName, linked, wantedBy } from "./linked-guests.ts"
+import { buildMember, isMember } from "./member-guests.ts"
 import { fetchedSource, PACKAGE, type Remote } from "./places.ts"
 
 /** A C program for a test. */
@@ -23,6 +25,8 @@ export interface Guest {
   readonly source: string | Remote
   /** More files that belong to it. */
   readonly support?: readonly string[]
+  /** Libraries that are joined to it when it is loaded. */
+  readonly libraries?: readonly string[]
   readonly flags?: readonly string[]
   /** When its source includes the headers for threads and yet has none, or the other way round. */
   readonly isThreaded?: boolean
@@ -92,6 +96,11 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
   return onAll(guests, async (guest) => {
     const source = await placeOf(guest)
     const text = await Bun.file(source).text()
+    if (isMember(text)) {
+      const clang = [join(sdk, "bin/clang"), `--target=${PLAIN}`]
+      await buildMember(source, clang, join(out, `${guest.name}.wasm`), compile)
+      return { guest, receipt: undefined }
+    }
     const target = (guest.isThreaded ?? isThreaded(text)) ? THREADS : PLAIN
     const isOther = guest.sysroot !== undefined && target === PLAIN
     const sysroot = isOther ? join(guest.sysroot, target) : await sysrootFor(target)
@@ -102,6 +111,9 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
       .filter((path) => existsSync(path))
     const raw = join(out, `${guest.name}.raw`)
     const command = [join(sdk, "bin/clang"), `--target=${target}`, `--sysroot=${sysroot}`]
+    const libraries = await Promise.all(
+      (guest.libraries ?? []).map((library) => buildLibrary(library, command, out, compile)),
+    )
     await compile(
       command.concat(
         ["--no-wasm-opt", "-O2", `-Wl,--max-memory=${MOST_MEMORY[target]}`],
@@ -111,6 +123,7 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
         target === THREADS ? ["-pthread", "-Wl,--import-memory", "-Wl,--shared-memory"] : [],
         objects,
         needs.flatMap(({ flags }) => flags),
+        libraries.length > 0 ? wantedBy(libraries) : [],
         guest.flags ?? [],
         ["-o", raw],
       ),
@@ -120,7 +133,12 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     const { bytes, receipt } = guest.isUnprepared
       ? { bytes: made, receipt: undefined }
       : await prepare(made, profile)
-    await Bun.write(join(out, `${guest.name}.wasm`), bytes)
+    const file = join(out, `${guest.name}.wasm`)
+    if (libraries.length > 0) {
+      await Bun.write(file, linked(bytes, libraries))
+      return { guest, receipt: undefined }
+    }
+    await Bun.write(file, bytes)
     return { guest, receipt }
   })
 }
@@ -132,7 +150,23 @@ export async function buildForLinux(guests: readonly Guest[], out: string): Prom
     const command = ["cc", "-O2", "-D_GNU_SOURCE", "-pthread"]
     const to = join(out, pathOf(guest))
     await mkdir(dirname(to), { recursive: true })
-    await compile(command.concat(files, ["-lm", "-o", to]))
+    const libraries = guest.libraries ?? []
+    const shared = libraries.map((library) => join(dirname(to), `${libraryName(library)}.so`))
+    await Promise.all(
+      libraries.map((library, at) =>
+        compile(command.concat("-fPIC", "-shared", library, "-o", shared[at]!)),
+      ),
+    )
+    // The program needs none of their names itself, and they need some of its.
+    const joins = ["-Wl,--no-as-needed", "-rdynamic", "-Wl,-rpath,$ORIGIN"]
+    const more =
+      shared.length > 0
+        ? joins.concat(
+            shared.map((path) => `-l:${basename(path)}`),
+            `-L${dirname(to)}`,
+          )
+        : []
+    await compile(command.concat(files, ["-lm"], more, ["-o", to]))
   })
 }
 
