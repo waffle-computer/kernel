@@ -101,7 +101,8 @@ const MANY_LOOKS = 100
 export const resumeJob = ({ companions }: Program): Job =>
   companions.length > 1 ? Job.ResumeWhole : Job.Resume
 const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
-const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
+export const mapOf = (program: Program): ForkMap =>
+  (program.forkMap ??= new ForkMap(program.module!))
 
 /** What a file turned out to be, and that compiled unless it was already. */
 interface Made {
@@ -860,9 +861,13 @@ export abstract class Host implements Lifecycle {
   }
   /**
    * The same for a program whose other threads go on, and are held until this is done. The child gets a memory of its
-   * own at once. Answers its instance, or undefined when there is no room.
+   * own at once, and `goOn` lets it go on there. Answers its instance, or undefined when there is no room.
    */
-  protected copyApart(image: Image, parent: Task): Image | undefined {
+  protected copyApart(
+    image: Image,
+    parent: Task,
+    goOn: (copy: Image, child: Task) => void,
+  ): Image | undefined {
     this.counters.forks++
     const slot = this.kernel.fork(parent.slot)
     parent.forkResult = -EAGAIN
@@ -879,7 +884,7 @@ export abstract class Host implements Lifecycle {
     }
     copyMemory(image, copy, pages)
     this.occupy(copy, child)
-    rewind(copy, arenaOf(image), child.entry, this.entrance)
+    goOn(copy, child)
     parent.forkResult = child.pid
     return copy
   }
@@ -1334,12 +1339,15 @@ export abstract class Host implements Lifecycle {
     data.set(payload, state.length)
     return { ...job, module, block, bytes }
   }
-  /** Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. */
+  /**
+   * Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. The first program
+   * of a command has none yet when it begins. It runs all the same, so nobody else is taken from the queue then.
+   */
   protected takeJob(mayQueue = true): Image | undefined {
     for (
       let slot = this.kernel.nextJob(mayQueue);
       slot !== NONE;
-      slot = this.kernel.nextJob(mayQueue)
+      slot = this.kernel.nextJob(mayQueue && !this.hasRunning)
     ) {
       const image = this.start(slot, this.kernel.takeJob(slot))
       if (image) return image
