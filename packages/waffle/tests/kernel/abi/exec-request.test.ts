@@ -195,6 +195,10 @@ test("spawn reads the actions in order, the search path and the signal sets", ()
     { kind: FileActionKind.CLOSE, fd: 5 },
   ])
   expect(candidates(request)).toEqual(["/a/prog", "prog", "/b/prog"])
+  const tooLong = "d".repeat(4096)
+  expect(candidates({ ...request, search: `${tooLong}:/b` })).toEqual(["/b/prog"])
+  expect(candidates({ ...request, search: tooLong })).toBe(-ENOENT)
+  expect(candidates({ ...request, executable: "n".repeat(256) })).toBe(-ENAMETOOLONG)
   expect([request.signalMask, request.signalDefault]).toEqual([0x8000_0000_0000_0001n, 0x4000n])
   expect(spawn(0, 0)).toMatchObject({
     search: undefined,

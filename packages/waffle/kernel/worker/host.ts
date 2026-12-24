@@ -1369,10 +1369,7 @@ export abstract class Host implements Lifecycle {
   private beginSpawn(p: Task, request: SpawnRequest): number {
     const { kernel, calls } = this
     // Load the program while there is no child to undo.
-    const path = this.locate(p, request)
-    if (typeof path === "number") return path
-    const waits = this.loaded(p, path)
-    if (waits !== 0) return waits
+    if (this.locate(p, request) === BLOCK) return BLOCK
     const slot = kernel.fork(p.slot)
     if (slot < 0) return slot
     const child = this.child(p, slot)
@@ -1403,9 +1400,12 @@ export abstract class Host implements Lifecycle {
       result = calls.act(child, request.fileActions[preparing.done]!)
       if (result >= 0) preparing.done++
     }
-    const executable = result < 0 ? result : this.locate(child, request)
-    if (typeof executable === "string") result = this.exec(child, { ...request, executable })
-    else result = executable
+    // Without a search `exec` finds all faults itself. With one, the file actions may have changed what it leads to.
+    const { search } = request
+    const found =
+      search === undefined || result < 0 ? request.executable : this.locate(child, request)
+    if (typeof found === "number") result = found
+    else if (result >= 0) result = this.exec(child, { ...request, executable: found })
     calls.caller = undefined
     return result
   }
@@ -1417,42 +1417,48 @@ export abstract class Host implements Lifecycle {
   }
   /** Start the program of a spawned child while its parent's call is still running. */
   protected abstract started(child: Task): void
-  /** The file that a request means. When none can run, the one whose error `exec` is to report. As on Linux, that is one that may not run, or else the last. */
-  private locate(p: Task, request: SpawnRequest): string | typeof BLOCK {
+  /**
+   * The file that a request means, with its program loaded, or why there is none to try. When none can start, it is the one
+   * whose error `exec` is to report. As on Linux, that is one that may not run, or else the last.
+   */
+  private locate(p: Task, request: SpawnRequest): string | number {
     const paths = candidates(request)
-    const last = paths.at(-1)!
-    if (paths.length === 1) return last
+    if (typeof paths === "number") return paths
     let denied: string | undefined
     for (const path of paths) {
-      const errno = this.lookUp(p, path)
+      const errno = this.loaded(p, path)
       if (errno === BLOCK) return BLOCK
       if (errno === -ENOENT || errno === -ENOTDIR) continue
-      const isDenied = errno === -EACCES || (errno === 0 && !this.files.mayRun(this.stat.row))
-      if (!isDenied) return path
+      if (errno !== -EACCES) return path
       denied ??= path
     }
-    return denied ?? last
+    return denied ?? paths.at(-1)!
   }
-  /** `BLOCK` while the program in `path`, or the interpreter that it names, is brought and compiled. Zero also when `exec` will fail. */
+  /**
+   * Bring and compile the program in `path`, or the interpreter that it names. `BLOCK` while that is under way, an errno when
+   * a file is missing or may not run, and 0 also when `exec` will find another fault in the program.
+   */
   private loaded(p: Task, path: string, scripts = 0): number {
     const { stat } = this
-    const errno = this.lookUp(p, path) || this.whole(p)
-    if (errno === BLOCK) return BLOCK
-    if (errno < 0 || stat.type !== FileType.FILE) return 0
+    const errno = this.lookUp(p, path)
+    if (errno < 0) return errno
+    if (!this.files.mayRun(stat.row)) return -EACCES
+    const comes = this.whole(p)
+    if (comes < 0) return comes
     const known = this.inImage()
     const head = known === NONE ? this.contents(p, path, SCRIPT_LINE) : this.image.bytesOf(known)
-    if (typeof head === "number") return head === BLOCK ? BLOCK : 0
+    if (typeof head === "number") return head
     if (!isWasm(head)) {
-      const names =
-        scripts === MAX_SCRIPTS ? undefined : interpreterOf(head.subarray(0, SCRIPT_LINE))
-      return names ? this.loaded(p, names[0]!, scripts + 1) : 0
+      const names = interpreterOf(head.subarray(0, SCRIPT_LINE))
+      if (!names) return -ENOEXEC
+      return scripts === MAX_SCRIPTS ? -ELOOP : this.loaded(p, names[0]!, scripts + 1)
     }
     const program = this.find()
     if (program.module || program.failure) return 0
     const whole = known === NONE ? this.contents(p, path, stat.size) : head
-    if (typeof whole === "number") return whole === BLOCK ? BLOCK : 0
+    if (typeof whole === "number") return whole
     const same = this.known(program, whole)
-    return same.module ? 0 : this.await(p, same, () => whole)
+    return same.module ? 0 : this.await(this.calls.caller ?? p, same, () => whole)
   }
 
   /** Whether an image stands captured in a fork. */

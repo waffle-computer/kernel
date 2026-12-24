@@ -32,7 +32,14 @@ const SEARCHES = lines(
   "PATH= tool: ENOENT",
   "PATH=none good/tool: good/tool",
   "PATH=good file/tool: ENOTDIR",
-  "status 0",
+  "PATH=lost:good tool: good/tool",
+  "PATH=lost:none tool: ENOENT",
+  "PATH=behind:good tool: good/tool",
+  "PATH=behind tool: ENOTDIR",
+  "PATH=barred:good tool: good/tool",
+  "PATH=barred:none tool: EACCES",
+  "a name that is too long: ENAMETOOLONG",
+  "an entry that is too long, then good: good/tool",
 )
 
 const cases: readonly Case[] = [
@@ -62,6 +69,11 @@ const cases: readonly Case[] = [
     fails: { today: NO_FLAG_AT_ANOTHER_NUMBER },
   },
   {
+    name: "a file opened with O_CLOEXEC is closed in the new program",
+    script: "mark; echo status $?",
+    out: lines("with the flag at 3: closed, without it at 9: open", "status 0"),
+  },
+  {
     name: "a child begins in the group or the session that is asked for",
     script: "places; echo status $?",
     out: lines(
@@ -82,13 +94,13 @@ const cases: readonly Case[] = [
   {
     name: "posix_spawnp says what the search along PATH came to",
     script: "search spawnp; echo status $?",
-    out: SEARCHES,
+    out: `${SEARCHES}${lines("only an entry that is too long: ENOENT", "status 0")}`,
     fails: { today: NO_SCRIPT },
   },
   {
     name: "execvp says what the search along PATH came to",
     script: "search execvp; echo status $?",
-    out: SEARCHES,
+    out: `${SEARCHES}${lines("status 0")}`,
     fails: { today: OLD_EXECVP, new: OLD_EXECVP },
   },
 ]

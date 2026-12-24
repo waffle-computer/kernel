@@ -60,6 +60,8 @@ enum ActionField {
   PATH = 28,
 }
 const POINTER_BYTES = 4
+/** The longest name of one file. */
+const NAME_MAX = 255
 /** Linux's limits: one string with its NUL, and both lists with a pointer for each string. */
 export const MAX_STRING = 0x20000
 export const MAX_STRINGS = 0x200000
@@ -209,8 +211,12 @@ export function interpreterArguments(names: readonly string[], argv: StringBlock
   bytes.set(rest, own)
   return { bytes, count: names.length + Math.max(0, argv.count - 1) }
 }
-/** The files that a request may mean, in the order in which to look. */
-export function candidates({ executable, search }: SpawnRequest): readonly string[] {
+/** The files that a request may mean, in the order in which to look, or an errno. */
+export function candidates({ executable, search }: SpawnRequest): readonly string[] | number {
   if (search === undefined) return [executable]
-  return search.split(":").map((dir) => (dir === "" ? executable : `${dir}/${executable}`))
+  if (executable.length > NAME_MAX) return -ENAMETOOLONG
+  // As in Linux's C libraries, an entry that is too long for a path is passed over.
+  const dirs = search.split(":").filter((dir) => dir.length < PATH_MAX)
+  if (dirs.length === 0) return -ENOENT
+  return dirs.map((dir) => (dir === "" ? executable : `${dir}/${executable}`))
 }
