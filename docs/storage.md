@@ -327,6 +327,25 @@ If a write still fails with `ENOSPC` after a collection, repeating it skips the 
 volume's trees. Waffle checks again for a smaller write, when deletes or shorter files free
 space, when a snapshot releases blocks, or after a delay based on the cost of the last scan.
 
+## Without storage
+
+With `storage: "memory"`, all files of a runtime are in the page's memory and end with it.
+
+- **Limit.** All files together can have 512 MiB. The volume's own records count too, and the limit
+  is checked only when changes leave the shared memory, so files can end up a few MiB above or below
+  it. The number of files has no limit of its own.
+- **At the limit,** a call that adds data fails with `ENOSPC`. Reading, deleting and shortening still
+  work, and what is deleted makes room again. The same happens when the browser has no more memory
+  to give.
+- **Memory** is taken as files grow, in parts of 1 MiB, and given back when they go. A page with few
+  small files keeps them in the shared memory that it has anyway. For more, it starts the disk
+  Worker from `/disk-worker.js`, so the app has to serve that file. The Worker opens no storage.
+- **If that Worker ends,** for example because the browser runs out of memory, its files are lost.
+  Reading one fails with `EIO`, and so does every call that adds something, until the page starts a
+  new runtime. Contents that were still in the shared memory can be read.
+- **Nothing is saved.** `sync()` and `fsync` have nothing to wait for and succeed at once. Each tab
+  has files of its own, and a hidden page keeps them.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So

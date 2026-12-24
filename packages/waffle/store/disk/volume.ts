@@ -82,14 +82,9 @@ export function openInMemory(
   file: DiskFile,
   places: number,
 ): SharedDisk {
-  const base = at.base * Int32Array.BYTES_PER_ELEMENT
-  const w = new Int32Array(memory, base)
   const space = new Space(file, places)
-  const root = new Words()
-  // It has been there from the start, so it may be in no list.
-  putInode(root, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
   const found = { ...create(file, space), held: new Held(space, 0) }
-  return new SharedDisk(memory, at, owner, { ...found, leftovers: root.taken() }, places)
+  return new SharedDisk(memory, at, owner, { ...found, leftovers: new Int32Array(0) }, places)
 }
 
 type Found = Omit<Volume, "leftovers">

@@ -34,7 +34,7 @@ workspace IDs and stores display names separately.
 The default layout adds tmpfs at `/run`, `/tmp` and `/dev/shm`, procfs at `/proc`
 and devfs at `/dev`. Both `/tmp` and `/dev/shm` start with mode `01777`.
 All tmpfs mounts, including a memory root, share a budget of 512 MiB by default. A write past it fails with
-`ENOSPC`.
+`ENOSPC`. For a memory root, see [Without storage](storage.md#without-storage).
 
 Time zone data needs no mount. When the filesystem has no `/usr/share/zoneinfo`, that
 path serves read-only zone files, and `/etc/localtime` links to the runtime's zone unless

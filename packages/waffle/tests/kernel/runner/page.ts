@@ -132,6 +132,15 @@ export class TestPage {
     this.page = await this.context.newPage()
     await this.reload()
   }
+  /** One more tab of the same site, in the same browser. */
+  async another(): Promise<TestPage> {
+    const { run, engine, url, profile, options, context } = this
+    const tab = new TestPage(run, engine, url, profile, options)
+    tab.context = context
+    tab.page = await context.newPage()
+    await tab.reload()
+    return tab
+  }
   private listen(page: Page): void {
     page.on("pageerror", ({ message }) => this.run.log(`page error: ${message}`))
     page.on("console", (message) => this.run.log(`console: ${message.text()}`))

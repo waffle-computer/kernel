@@ -51,8 +51,8 @@ export class FileInMemory implements OpenFile {
     this.parts[which]?.buffer.transfer(0)
     this.parts[which] = undefined
   }
+  /** The volume cuts off only what it has vacated. */
   truncate(size: number): void {
-    for (let at = size; at < this.size; at += SEGMENT) this.vacate(at)
     this.size = size
   }
   getSize(): number {

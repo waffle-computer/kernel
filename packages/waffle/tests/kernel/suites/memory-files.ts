@@ -69,6 +69,11 @@ function countMade(): void {
 }
 const readMade = (): number => (globalThis as unknown as Counted).madeForDisk
 
+/** As a browser says it when somebody looks at another tab. Browsers under test never hide a page themselves. */
+function setHidden(isHidden: boolean): void {
+  Object.defineProperties(document, { hidden: { configurable: true, value: isHidden } })
+  document.dispatchEvent(new Event("visibilitychange"))
+}
 const workers = (page: KernelPage): Promise<number> => page.tab.evaluate(countLocks, DISK_LOCK)
 const untilWorkers = (page: KernelPage, wanted: number): Promise<void> =>
   untilObserved(async () => (await workers(page)) === wanted, `${wanted} Workers`)
@@ -91,6 +96,14 @@ const step = (script: string, wanted = ""): Step => ({ script, wanted })
 /** Writes the numbers and compares them when all have been written. */
 const numbers = (file: string): Step =>
   step(`seq 1 4000000 >${file}; cksum <${file}`, `${NUMBERS.sum}\n`)
+
+const ZEROS = 20_000_000
+/** The same with others, so that nobody takes the one file for the other. */
+const zeros = (file: string): Step =>
+  step(
+    `head -c ${ZEROS} /dev/zero >${file}; tr -d '\\0' <${file} | wc -c; wc -c <${file}`,
+    `0\n${ZEROS}\n`,
+  )
 
 interface MemoryCase {
   readonly name: string
@@ -200,6 +213,51 @@ const CASES: readonly MemoryCase[] = [
           "5000 pages, 0 wrong\n20000000\n",
         ),
       ),
+  },
+  {
+    name: "a volume in memory has as much room as the page allows",
+    work: (page) =>
+      prints(
+        page,
+        step("cd /dev/shm; seq 1 4000000 >a; cksum <a", `${NUMBERS.sum}\n`),
+        step("rm /dev/shm/a; ls /dev/shm | wc -l", "0\n"),
+      ),
+  },
+  {
+    name: "a hidden page keeps its files, and its programs go on",
+    options: TIGHT,
+    async work(page) {
+      await page.tab.evaluate(setHidden, true)
+      const hidden = await prints(page, numbers("a"))
+      const count = await workers(page)
+      await Bun.sleep(QUIET_MS)
+      const later = await prints(page, step("cksum <a", `${NUMBERS.sum}\n`), numbers("b"))
+      await page.tab.evaluate(setHidden, false)
+      const seen = await prints(page, step("cat a b | wc -c; rm a b", `${2 * NUMBERS.bytes}\n`))
+      return [hidden, count === 1 ? "" : `${count} Workers`, later, seen].filter(Boolean).join("\n")
+    },
+  },
+  {
+    name: "two tabs of one site have files of their own, and neither waits for the other",
+    options: TIGHT,
+    async work(page) {
+      const other = await page.another()
+      try {
+        await other.boot(TIGHT)
+        const both = await Promise.all([
+          prints(page, numbers("a")),
+          prints(other, step("ls a 2>/dev/null || echo none", "none\n"), zeros("a")),
+        ])
+        const count = await workers(page)
+        const after = await prints(page, step("cksum <a", `${NUMBERS.sum}\n`))
+        return both
+          .concat(count === 2 ? "" : `${count} Workers`, after)
+          .filter(Boolean)
+          .join("\n")
+      } finally {
+        await other.tab.page.close()
+      }
+    },
   },
   {
     name: "programs' Workers end while there are few pages",

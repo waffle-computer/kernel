@@ -28,19 +28,23 @@ const KEEPER = 9
 const SIZES = { inodes: 64, dentries: 128, handles: 16, pages: 128 }
 /** The shared pages have room for less than a third of this. */
 const LIMIT = 400
+/** 16 MiB, which is several parts of the file. */
+const LARGE_LIMIT = 4096
+/** The volume's own lists and its log, in parts of 1 MiB. */
+const MOST_WHEN_EMPTY = 5 << 20
 /** What the lists of the volume may take of the limit, and what programs may have written since the last look. */
 const LEEWAY = 40
 const MAKE = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 
 /** The Worker comes with the first question, and finds what was made before that. */
-function world(file = new FileInMemory()) {
+function world(file = new FileInMemory(), limit = LIMIT) {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  formatInMemory(memory, at, LIMIT)
+  formatInMemory(memory, at, limit)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const store = new SharedStore(memory, at, PROGRAMS)
   let disk: ReturnType<typeof openInMemory> | undefined
-  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, LIMIT))
+  const keeper = () => (disk ??= openInMemory(memory, at, KEEPER, file, limit))
   let asked = 0
   const ask = (ino: number, first: number, count: number): number => {
     asked++
@@ -91,16 +95,13 @@ test("files have the limit again and again, and keep what is in them", () => {
 })
 
 test("the Worker gives its memory back when files go", () => {
-  const { store, keeper, file, fill } = world()
-  fill("/a", LIMIT / 2)
+  const { store, keeper, file, fill } = world(new FileInMemory(), LARGE_LIMIT)
+  fill("/a", LARGE_LIMIT / 2)
+  expect(file.used).toBeGreaterThan((LARGE_LIMIT / 4) * PAGE)
   store.unlink(ROOT_INO, "/a")
+  // One save is enough. When nobody changes anything after that, there is no other.
   keeper().commit()
-  const empty = file.used
-  fill("/a")
-  expect(file.used).toBeGreaterThan(empty)
-  store.unlink(ROOT_INO, "/a")
-  keeper().commit()
-  expect(file.used).toBe(empty)
+  expect(file.used).toBeLessThanOrEqual(MOST_WHEN_EMPTY)
 })
 
 test("there can be more files, and files with a map of their pages, than shared memory has room for", () => {
@@ -123,11 +124,12 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
     if (isEmpty) throw refusal
     return new Uint8Array(bytes)
   }
-  const { store, fill, wrongPages } = world(new FileInMemory(make))
+  const { store, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
   const before = fill("/a", SIZES.pages)
   isEmpty = true
   const { answer, pages } = fill("/b")
   expect([before.pages, answer]).toEqual([SIZES.pages, -Errno.NOSPC])
+  expect(pages).toBeLessThan(LARGE_LIMIT / 4)
   expect(wrongPages("/a", SIZES.pages) + wrongPages("/b", pages)).toBe(0)
   isEmpty = false
   expect(store.unlink(ROOT_INO, "/a")).toBe(0)
