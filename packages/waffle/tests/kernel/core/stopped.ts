@@ -773,10 +773,13 @@ const single: Readonly<Record<string, Stop>> = {
   "stat that has to wait for names": {
     prepare: (h) => {
       const { files, at } = h.world
-      if (h.durable)
-        files.w[at.inode + h.look("/home/u").ino * InodeField.WORDS + InodeField.ABSENT] = 1
+      mkdir(h, "/open/cold")
+      if (!h.durable) return
+      const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+      files.w[row + InodeField.ABSENT] = 1
+      files.w[row + InodeField.COUNT] = 1
     },
-    call: (h) => savesOr(h, () => stat(h, "/home/u/nothing")),
+    call: (h) => savesOr(h, () => stat(h, "/open/cold/nothing")),
     several: true,
     quiet: true,
   },

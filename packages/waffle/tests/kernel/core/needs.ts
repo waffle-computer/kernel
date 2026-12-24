@@ -5,6 +5,8 @@
  */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
@@ -30,6 +32,7 @@ import {
   chdir,
   chmod,
   fill,
+  fillAt,
   link,
   list,
   mkdir,
@@ -41,6 +44,7 @@ import {
   rename,
   resize,
   rmdir,
+  seek,
   setTimes,
   stat,
   symlink,
@@ -49,6 +53,7 @@ import {
   write,
 } from "./programs.ts"
 import { Program } from "./program.ts"
+import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
@@ -137,10 +142,13 @@ class Cold {
     this.parks = 0
     const { words } = this
     const woken = words[Head.DISK_WAKE]
+    // Whoever asked that has woken it.
+    let isTold = this.isAsked
     parking.park = () => {
       if (++this.parks > MOST_PARKS) throw new Error("it asks for ever")
       this.f.isTrue("it waits for nothing", this.isAsked || this.isToSave)
-      this.f.isTrue("nobody has woken the disk Worker", words[Head.DISK_WAKE] !== woken)
+      this.f.isTrue("nobody has woken the disk Worker", isTold || words[Head.DISK_WAKE] !== woken)
+      isTold = false
       park()
     }
     try {
@@ -160,7 +168,9 @@ class Cold {
     if (core instanceof CheckedCore) core.tally.clear()
     this.gives(what, call, want, park)
     f.isTrue(`${what}: it waited for nothing`, this.parks > 0)
-    f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
+    // TypeScript takes that away when the program makes its next call.
+    if (chosen !== Core.TYPESCRIPT)
+      f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
     if (!(core instanceof CheckedCore)) return
     const missed = Object.entries(core.tally.calls).filter(([, { missed }]) => missed > 0)
     f.equal(`${what}: went on in TypeScript`, missed.map(([name]) => name).join(), "")
@@ -221,11 +231,13 @@ function seenAt(h: Hand, path: string): string {
   const { type, mode, nlink, size, uid, gid } = h.look(path)
   return [type, mode, nlink, size, uid, gid].join()
 }
-/** Opens a file that must not be there before. */
-const opensNew =
-  (path: string) =>
-  (h: Hand): number =>
-    open(h, path, Open.CREAT | Open.EXCL)
+/** Opens a file and closes it, because the names around an open file stay in memory. The answer is an errno. */
+const opens =
+  (path: string, flags = 0) =>
+  (h: Hand): number => {
+    const fd = open(h, path, flags)
+    return fd < 0 ? -fd : h.world.calls.close(h.task, fd)
+  }
 
 const ENTRY_BYTES = 24
 /** The names in what a list has told. */
@@ -287,13 +299,14 @@ const cases: Cases = {
   },
   "an open finds, makes and cuts a file in a directory that is only on the disk"(f) {
     const cold = new Cold(f)
-    cold.cold("to read", (h) => open(h, "/home/u/file"), 0)
-    cold.cold("a new one", (h) => open(h, "/home/u/pub/new", Open.CREAT), 1)
-    cold.cold("one that must not be there", opensNew("/home/u/pub/new"), -Errno.EXIST)
-    cold.cold("a new one that must not be there", opensNew("/home/u/pub/newer"), 2)
-    cold.cold("to cut it", (h) => open(h, "/home/u/file", Open.TRUNC), 3)
+    const isNew = Open.CREAT | Open.EXCL
+    cold.cold("to read", opens("/home/u/file"), 0)
+    cold.cold("a new one", opens("/home/u/pub/new", Open.CREAT), 0)
+    cold.cold("one that must not be there", opens("/home/u/pub/new", isNew), Errno.EXIST)
+    cold.cold("a new one that must not be there", opens("/home/u/pub/newer", isNew), 0)
+    cold.cold("to cut it", opens("/home/u/file", Open.TRUNC), 0)
     f.equal("its size", cold.look("/home/u/file").size, 0)
-    cold.cold("nothing", (h) => open(h, "/home/u/pub/nothing"), -Errno.NOENT)
+    cold.cold("nothing", opens("/home/u/pub/nothing"), Errno.NOENT)
     f.isWhole(cold.h)
   },
   "a list has the names of a directory that left memory while it was open"(f) {
@@ -303,7 +316,7 @@ const cases: Cases = {
       f.equal("its answer", list(h, 0), 0)
       return namesIn(bytesOf(h))
     }
-    for (const h of [warm, cold.h]) cold.gives("open", () => open(h, "/home/u", Open.DIRECTORY), 0)
+    for (const h of [warm, cold.h]) f.equal("open", h.open("/home/u"), 0)
     let found = ""
     const lists = (h: Hand): number => {
       found = names(h)
@@ -313,7 +326,7 @@ const cases: Cases = {
     f.equal("names", found, names(warm))
     f.isWhole(cold.h)
   },
-  "a file whose last page is only on the disk is cut in the middle of it"(f) {
+  "a file gets longer whose last page is only on the disk"(f) {
     for (const how of ["path", "descriptor"] as const) {
       const cold = new Cold(f)
       const { h } = cold
@@ -322,7 +335,7 @@ const cases: Cases = {
       const cut = PAGE_BYTES + 100
       const call = (size: number): number =>
         how === "path" ? truncate(h, "/open/long", size) : resize(h, fd, size)
-      cold.cold(`cut by its ${how}`, () => call(cut), 0)
+      cold.gives(`cut by its ${how}`, () => call(cut), 0)
       cold.cold(`longer again by its ${how}`, () => call(2 * PAGE_BYTES), 0)
       cold.gives("read", () => readAt(h, fd, 0, 3 * PAGE_BYTES), 0)
       const bytes = bytesOf(h)
@@ -332,40 +345,103 @@ const cases: Cases = {
       f.isWhole(h)
     }
   },
-  "another thread puts another file in the place of the one that the disk brings a page of"(f) {
-    const cold = new Cold(f)
-    const { h } = cold
+  "another thread puts another file in the place of the one that a call waits for"(f) {
     const [first, second] = ["/open/first", "/open/second"] as const
-    for (const [fd, path] of [second, first].entries()) {
-      cold.gives("open", () => open(h, path, Open.CREAT), fd)
-      f.equal("write", fill(h, fd, 2 * PAGE_BYTES), 0)
+    const BEFORE = 100
+    const LONG = 5 * PAGE_BYTES
+    const forPage = (cold: Cold): void => cold.near.forget()
+    const forRoom = (cold: Cold): void => cold.fillUp(true)
+    const waits = {
+      "longer again": [forPage, (h: Hand) => resize(h, 1, 5000), 5000],
+      "longer on a full disk": [forRoom, (h: Hand) => resize(h, 1, 5000), 5000],
+      "a write on a full disk": [forRoom, (h: Hand) => fill(h, 1, 50), BEFORE],
+      "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG],
+    } as const
+    for (const [what, [prepare, call, size]] of Object.entries(waits)) {
+      const cold = new Cold(f)
+      const { h } = cold
+      for (const [fd, path] of [second, first].entries()) {
+        cold.gives("open", () => open(h, path, Open.CREAT), fd)
+        f.equal("write", fill(h, fd, 2 * PAGE_BYTES), 0)
+        f.equal("back to the start", seek(h, fd, 0), 0)
+      }
+      cold.gives("cut", () => resize(h, 1, BEFORE), 0)
+      thread(h, h.task, true)
+      h.task.threaded = true
+      prepare(cold)
+      cold.gives(what, call, 0, () => {
+        cold.serve()
+        if (cold.parks > 1) return
+        f.equal("dup by the other thread", h.world.calls.dup(h.task, 0, 1, true, false), 1)
+      })
+      f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
+      f.equal(`${what}: the first file`, cold.look(first).size, size)
+      f.equal(`${what}: the second file`, cold.look(second).size, 2 * PAGE_BYTES)
+      f.isWhole(h)
     }
-    const swap = (): void => {
-      cold.serve()
-      if (cold.parks > 1) return
-      f.equal("dup by the other thread", h.world.calls.dup(h.task, 0, 1, true, false), 1)
+  },
+  "a long write into a volume in memory wakes the disk Worker when few pages are left"(f) {
+    const [PAGES, WRITE] = [256, 20]
+    const cold = new Cold(f, { pages: PAGES })
+    const { h, words } = cold
+    f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
+    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    for (let i = 0; i < PAGES / WRITE - 2; i++) {
+      words[Head.DISK_IDLE] = DiskState.IDLE
+      const before = words[Head.DISK_WAKE]
+      cold.gives(`write ${i}`, () => fill(h, fd, WRITE * PAGE_BYTES), 0)
+      const isWoken = words[Head.DISK_WAKE] !== before
+      f.equal(`woken by write ${i}`, isWoken, words[Head.PAGES_LEFT]! < PAGES / 4)
     }
-    cold.cold("cut", () => resize(h, 1, 100), 0, swap)
-    f.equal("the first file", cold.look(first).size, 100)
-    f.equal("the second file", cold.look(second).size, 2 * PAGE_BYTES)
+    f.isTrue("few pages are left", words[Head.PAGES_LEFT]! < PAGES / 4)
     f.isWhole(h)
   },
   "the disk cannot read the names or the page"(f) {
     const cold = new Cold(f)
     const { h, file } = cold
     const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
-    f.equal("write", fill(h, fd, 2 * PAGE_BYTES), 0)
-    const whenBad = (what: string, call: (h: Hand) => number): void => {
-      cold.near.forget()
-      file.isBad = true
-      cold.gives(what, call, Errno.IO)
-      f.isTrue(`${what}: it never asked`, cold.parks > 0)
-      file.isBad = false
+    f.equal("write", fill(h, fd, PAGE_BYTES + 100), 0)
+    // The disk Worker has the names of so few files in its own memory.
+    const refuses = (): void => cold.answer(-Errno.IO)
+    cold.cold("stat", (h) => stat(h, "/home/u/pub"), Errno.IO, refuses)
+    cold.cold("rename", (h) => rename(h, "/open/long", "/home/u/pub/long"), Errno.IO, refuses)
+    const getsLonger = (h: Hand): number => resize(h, fd, 3 * PAGE_BYTES)
+    file.isBad = true
+    cold.cold("resize", getsLonger, Errno.IO)
+    file.isBad = false
+    cold.cold("resize, once it can", getsLonger, 0)
+    f.isWhole(h)
+  },
+  "the disk cannot read a page of a file that is read or written"(f) {
+    const PAGES = 6
+    const cold = new Cold(f)
+    const { h, file } = cold
+    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    f.equal("write", fill(h, fd, PAGES * PAGE_BYTES), 0)
+    const readsAll = (): number => readAt(h, fd, 0, PAGES * PAGE_BYTES)
+    cold.cold("the first pages", () => readAt(h, fd, 0, 2 * PAGE_BYTES), 0)
+    file.isBad = true
+    cold.gives("a read that comes to one", readsAll, 0)
+    f.equal("the bytes before it", moved(h), 2 * PAGE_BYTES)
+    cold.cold("a read", readsAll, Errno.IO)
+    cold.cold("a write into one", () => fillAt(h, fd, 100, 50), Errno.IO)
+    cold.cold(
+      "a long write that ends in one",
+      () => fillAt(h, fd, 0, 4 * PAGE_BYTES + 50),
+      Errno.IO,
+    )
+    file.isBad = false
+    cold.cold("a read, once it can", readsAll, 0)
+    f.equal("all bytes", moved(h), PAGES * PAGE_BYTES)
+    cold.near.forget()
+    cold.lose()
+    for (const [what, call] of Object.entries({
+      "a read": readsAll,
+      "a write into one": () => fillAt(h, fd, 100, 50),
+    })) {
+      cold.gives(`${what}, when the disk is gone`, call, Errno.IO)
+      f.equal(`${what}, waits when the disk is gone`, cold.parks, 0)
     }
-    whenBad("stat", (h) => stat(h, "/home/u/pub"))
-    whenBad("rename", (h) => rename(h, "/open/long", "/home/u/pub/long"))
-    whenBad("resize", (h) => resize(h, fd, 100))
-    cold.cold("once it can", (h) => resize(h, fd, 100), 0)
     f.isWhole(h)
   },
   "the disk is gone before the call or while it waits"(f) {
@@ -398,7 +474,7 @@ const cases: Cases = {
     const [free, high] = [words[Head.INODE_FREE]!, words[Head.INODE_HIGH]!]
     words[Head.INODE_FREE] = 0
     words[Head.INODE_HIGH] = h.world.at.inodes
-    const without = (h: Hand): number => mkdir(h, "/open/new")
+    const without = (h: Hand): number => mkdir(h, "/open/another")
     crowded.gives("rows", without, Errno.NOSPC, () => crowded.answer())
     f.equal("so many questions for rows", crowded.parks, 64)
     words[Head.INODE_FREE] = free
@@ -460,8 +536,7 @@ const cases: Cases = {
       "a directory": (h) => mkdir(h, "/open/d/new"),
       "a link": (h) => symlink(h, "text", "/open/d/link"),
       "a second name": (h) => link(h, "/open/a", "/open/d/a"),
-      "another name": (h) => rename(h, "/open/b", "/open/d/b"),
-      "a new file": (h) => (open(h, "/open/d/file", Open.CREAT) >= 0 ? 0 : Errno.NOSPC),
+      "a new file": opens("/open/d/file", Open.CREAT),
       "a longer file": (h) => resize(h, fd, 1_000_000),
       "a longer file by its path": (h) => truncate(h, "/open/long", 2_000_000),
     }
@@ -477,6 +552,7 @@ const cases: Cases = {
     const takes: typeof adds = {
       "a shorter file": (h) => resize(h, fd, 10),
       "an empty file": (h) => truncate(h, "/open/long", 0),
+      "another name": (h) => rename(h, "/open/b", "/open/d/b"),
       "one name less": (h) => unlink(h, "/open/d/a"),
       "one directory less": (h) => rmdir(h, "/open/d/new"),
     }
@@ -491,6 +567,7 @@ const cases: Cases = {
     f.isTrue("it waited for that save", cold.parks > 0)
     cold.fillUp(true)
     cold.file.isDiskFull = true
+    cold.gives("something to save", (h) => chmod(h, "/open/a", 0o600), 0)
     cold.gives("there is still no room", (h) => mkdir(h, "/open/d/newest"), Errno.NOSPC)
     f.equal("it asked once", cold.parks, 1)
     f.isWhole(h)

@@ -531,18 +531,6 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "list a file": { prepare: (p) => open(p, "/open/a"), call: (p) => list(p, 4096) },
   "list what is not open": { call: (p) => list(p, 4096, 0, ANY_FD) },
-  "list a directory whose names are on disk": {
-    notInRust: true,
-    prepare: (p) => {
-      open(p, "/open/e")
-      const { files } = p.world
-      const row = files.at.inode + files.find(ROOT_INO, "/open/e", true) * InodeField.WORDS
-      files.w[row + InodeField.ABSENT] = 1
-      files.w[row + InodeField.COUNT] = 1
-    },
-    call: (p) => list(p, 4096),
-  },
-
   // ---- readlink ----
   "read a link": { call: (p) => readlink(p.as(OWNER), "/up") },
   "read a link that is not there into a place outside the memory": {

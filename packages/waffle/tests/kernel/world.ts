@@ -403,6 +403,16 @@ const IDLE_INODE = [
   I.ABOVE,
   I.COOKIE,
 ]
+/** What a Worker fills in while it has taken a page for a long write, except on the list for the disk. */
+const IDLE_HELD = [
+  PageField.NEXT,
+  PageField.INODE,
+  PageField.INDEX,
+  PageField.PLACE,
+  PageField.USED,
+]
+const isOnlyHeld = (state: number): boolean =>
+  (state & PageState.HELD) !== 0 && (state & PageState.DIRTY) === 0
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
   (field) => field !== D.PARENT && field !== D.NEXT,
 )
@@ -632,8 +642,9 @@ export function differences(left: Tables, right: Tables, undone = false): string
       from: at.pageTable,
       rows: at.pages,
       words: PageField.WORDS,
-      idle: [PageField.USED],
-      isFree: () => true,
+      idle: IDLE_HELD,
+      busy: [PageField.USED],
+      isFree: (table, row) => isOnlyHeld(table[row + PageField.STATE]!),
     },
     {
       name: "page",

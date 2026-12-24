@@ -74,7 +74,6 @@ export const FOLDER_CASES: Cases = {
   },
   // The directory goes with the last one that works there, and TypeScript frees it.
   "work no longer where nothing is": {
-    notInRust: true,
     prepare: (p) => {
       mkdir(p, GONE)
       chdir(p, GONE)

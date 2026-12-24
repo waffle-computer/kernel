@@ -311,6 +311,8 @@ export const NAME_CASES: Cases = {
   },
   // The names of both come from its row, so the next one that gets it must not find them.
   "make a file where a directory was before": {
+    // The write takes its pages first. Whoever clears up after a Worker that is gone gives them back.
+    isInPieces: true,
     prepare: (p) => {
       mkdir(p, "/open/went")
       for (const name of ["a", "b"]) mkdir(p, `/open/went/${name}`)
