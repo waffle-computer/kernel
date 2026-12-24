@@ -20,7 +20,7 @@ export const isVolumeTaken = (volume: string): Promise<boolean> =>
   isTaken(navigator.locks, volumeLock(volume))
 
 /**
- * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser can't end. Nobody can tell the
+ * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser doesn't end. Nobody can tell the
  * browser whom to take a lock from. So whoever gets it just between the look and the request loses it too, but still has the
  * only open file.
  */

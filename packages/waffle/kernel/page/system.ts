@@ -644,9 +644,11 @@ export class System {
     try {
       return await this.saveLast()
     } finally {
-      this.own?.end()
+      const isFree = this.own?.end()
       this.pageLock.release()
       void endMemory(this.options, this.lockNames)
+      // Else a start right after this one hears that somebody has the volume.
+      await isFree
     }
   }
   /** Ends all that could still change something. Answers whether everything is saved after that. */

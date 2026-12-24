@@ -126,34 +126,70 @@ test.each([
   setFileState(w, FileState.CLOSING)
   expect(await disk.close(w, 20)).toBe(false)
 })
-test("others can have such a volume, but only once its Worker was told to end", async () => {
-  const w = words()
-  const worker = new QuietWorker()
+/** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
+function noteFree(worker: QuietWorker) {
   const seen: boolean[] = []
   const free = async (): Promise<void> => void seen.push(worker.isEnded)
-  const disk = await startMounted({ stuck: { isThere: async () => true, free } }, worker)
-  setFileState(w, FileState.CLOSING)
-  await disk.close(w, 20)
+  return { seen, stuck: { isThere: async () => true, free } }
+}
+test.each([
+  { how: "hangs", last: FileState.OPEN, waits: true },
+  { how: "never finishes closing", last: FileState.CLOSING, waits: true },
+  { how: "was lost", last: FileState.CLEARED, waits: true },
+  { how: "has let go of its volume", last: FileState.CLOSED, waits: false },
+])(
+  "the end of a Worker whose file $how waits only if others can't have the volume yet",
+  async ({ last, waits }) => {
+    const w = words()
+    const worker = new QuietWorker()
+    const { seen, stuck } = noteFree(worker)
+    const disk = await startMounted({ stuck }, worker)
+    letGo(w)
+    setFileState(w, last)
+    await disk.close(w, 20)
+    expect(seen).toEqual([])
+    await Promise.all([disk.end(), disk.end()])
+    expect(worker.isEnded).toBe(true)
+    expect(seen).toEqual(waits ? [true] : [])
+  },
+)
+test("a Worker that is taking its volume back can have it at any moment, so its end waits for that too", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const { seen, stuck } = noteFree(worker)
+  const disk = await startMounted({ stuck }, worker)
+  setFileState(w, FileState.CLOSED)
+  expect(await disk.close(w, 1)).toBe(true)
+  await disk.end()
   expect(seen).toEqual([true])
+})
+test("a start fails only once others can have the volume", async () => {
+  const freed = Promise.withResolvers<void>()
+  const worker = new QuietWorker()
+  let hasFailed = false
+  const starting = reasonOf(
+    startQuiet(worker, { stuck: { isThere: async () => true, free: () => freed.promise } }),
+  ).finally(() => (hasFailed = true))
+  worker.say({ trouble: { code: "IO_ERROR", message: "device" } })
+  await Bun.sleep(QUIET_MS)
+  expect([worker.isEnded, hasFailed]).toEqual([true, false])
+  freed.resolve()
+  expect(await starting).toMatchObject({ code: "IO_ERROR" })
 })
 test.each([
   { how: "closes in time", last: FileState.CLOSED, isSaved: true },
   { how: "may still be written to", last: FileState.OPEN, isSaved: false },
-])(
-  "nobody looks for a file that $how, or gives its volume to others",
-  async ({ last, isSaved }) => {
-    const w = words()
-    let asked = 0
-    const isThere = async (): Promise<boolean> => ++asked < 0
-    const free = async (): Promise<void> => void asked++
-    const disk = await startMounted({ stuck: { isThere, free } })
-    const closing = disk.close(w, LIMIT_MS)
-    await Bun.sleep(QUIET_MS)
-    setFileState(w, last)
-    expect(await closing).toBe(isSaved)
-    expect(asked).toBe(0)
-  },
-)
+])("nobody looks for a file that $how", async ({ last, isSaved }) => {
+  const w = words()
+  let asked = 0
+  const isThere = async (): Promise<boolean> => ++asked < 0
+  const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
+  const closing = disk.close(w, LIMIT_MS)
+  await Bun.sleep(QUIET_MS)
+  setFileState(w, last)
+  expect(await closing).toBe(isSaved)
+  expect(asked).toBe(0)
+})
 test("a slow disk has longer than that, as long as it takes something", async () => {
   const w = words()
   const worker = new QuietWorker()

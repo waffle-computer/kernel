@@ -18,7 +18,7 @@ import {
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { System } from "../../../kernel/page/system.ts"
-import { mountedDisk } from "./disk/quiet-worker.ts"
+import { mountedDisk, startMounted } from "./disk/quiet-worker.ts"
 import type { StuckDisk } from "./stuck-disk.ts"
 
 /** Too large to be freed in one step. */
@@ -28,12 +28,12 @@ const LARGE = 8 * 2 ** 20
 const SAVE_LIMIT_MS = 3000
 
 /** One that has only a volume. Its disk Worker says nothing. */
-async function systemWith(kernel: Kernel, files: Files): Promise<System> {
+async function systemWith(kernel: Kernel, files: Files, own = mountedDisk()): Promise<System> {
   return Object.assign(Object.create(System.prototype) as object, {
     kernel,
     files,
     options: { volume: "one", saveLimitMs: SAVE_LIMIT_MS },
-    own: await mountedDisk(),
+    own: await own,
     undertaker: {},
     remotes: new Map(),
     pending: { stop: () => {} },
@@ -92,6 +92,29 @@ test("a large file that was just deleted is freed before the last save, not afte
   setFileState(w, FileState.CLOSED)
   expect(await answer).toBe(true)
 })
+
+test(
+  "a system that gave its disk up is over once others can have the volume, and then says that not all is saved",
+  async () => {
+    const at = kernelLayout()
+    const memory = newMemory(at)
+    openVolume(memory, at, DISK_OWNER + 1, new MemoryFile())
+    const files = new Files(memory, at, PAGE_OWNER + 1)
+    const asked = Promise.withResolvers<void>()
+    const freed = Promise.withResolvers<void>()
+    const free = (): Promise<void> => (asked.resolve(), freed.promise)
+    const own = startMounted({ stuck: { isThere: async () => true, free } })
+    const system = await systemWith(new Kernel(memory, at, PAGE_OWNER), files, own)
+    let isOver = false
+    const answer = system.stop().finally(() => (isOver = true))
+    await asked.promise
+    await Bun.sleep(1)
+    expect(isOver).toBe(false)
+    freed.resolve()
+    expect(await answer).toBe(false)
+  },
+  4 * SAVE_LIMIT_MS,
+)
 
 /** Gives up a system whose file the browser never finishes closing. `whileClosing` runs in between. */
 async function stopStuck(isFull: boolean, whileClosing: (files: Files) => void): Promise<boolean> {
