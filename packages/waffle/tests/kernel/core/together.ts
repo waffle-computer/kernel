@@ -61,6 +61,7 @@ import {
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { argumentsFor, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
@@ -463,6 +464,8 @@ class Side {
     if (this.habits.talks) {
       forgetBlocks(words)
       forgetLingers(words)
+      // When several listeners end at once, Rust tells the page once.
+      words[NETWORK_BASE + Network.Listeners] = 0
     }
     return tables
   }
