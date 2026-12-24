@@ -25,6 +25,8 @@ const STATUS = 5 << 8
 const LAST_NUMBER = 32_767
 /** More than there can be. */
 const ALL = 0xffff
+const FIRST_TERMINAL = 0
+const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const end = (p: Program, status = STATUS): void => p.kernel.end(p.task.slot, status)
 /** `task` was told to stop, and its first thread still runs. */
 function isStopping({ kernel }: Program, { slot, pid }: Program["task"]): void {
@@ -36,7 +38,7 @@ function goesOn(p: Program): void {
   const { kernel } = p
   const slot = thread(p)
   const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  kernel.replace(slot, job, { path: "/bin/next", args: new Uint8Array(3), name: "next" })
+  kernel.replace(slot, job, NEXT)
   kernel.end(slot, 0)
 }
 const forked = (p: Program): unknown => {
@@ -81,6 +83,14 @@ const SPAWNS: Cases = {
   },
   "spawn a child that holds nothing back": { prepare: hasSignals, call: spawned({ mask: 0 }) },
   "spawn a child with a session": { call: spawned({ beginsSession: true }) },
+  "spawn a child with a session, without the terminal of its parent": {
+    prepare: (p) => p.kernel.setProc(p.task.slot, P.Terminal, FIRST_TERMINAL + 1),
+    call: spawned({ beginsSession: true }),
+  },
+  "spawn a child that has the name of its parent": {
+    prepare: (p) => p.kernel.runs(p.task.slot, NEXT),
+    call: spawned({}),
+  },
   "spawn a child with a group": { call: spawned({ group: 0 }) },
   "spawn a child in the group of another one": {
     prepare: (p) => {
