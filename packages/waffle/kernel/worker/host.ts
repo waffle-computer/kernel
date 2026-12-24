@@ -332,10 +332,10 @@ export abstract class Host implements Lifecycle {
   }
   /** Compile without waiting for it. Whoever waits looks for the program again, and may find the original then. */
   protected load(program: Program, bytes: Uint8Array): void {
-    const source = bytes.slice()
     void this.workOn(
       program,
-      (signal) => this.identify(program, source, signal),
+      // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
+      async (signal) => this.identify(program, bytes.slice(), signal),
       ({ is, compiled }) => {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
@@ -996,16 +996,18 @@ export abstract class Host implements Lifecycle {
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request, scripts, name)
     const program = this.find()
+    let isEarly = false
     if (!program.module && !this.startsElsewhere(program)) {
       if (program.failure) return -this.failureOf(program)
       const whole = image ?? this.contents(p, request.executable, stat.size)
       if (typeof whole === "number") return whole
-      const waits = this.await(this.calls.caller ?? p, program, () => whole)
+      isEarly = this.leavesEarly(p, program, whole)
+      const waits = isEarly ? 0 : this.await(this.calls.caller ?? p, program, () => whole)
       if (waits !== 0) return waits
       if (program.failure) return -this.failureOf(program)
     }
-    if (this.kernel.hasThreads(p.slot) || this.mustLeave(p, program) || keepsFile(program))
-      return this.startApart(p, program, request, name)
+    const goes = this.kernel.hasThreads(p.slot) || (!isEarly && this.mustLeave(p, program))
+    if (goes || keepsFile(program)) return this.startApart(p, program, request, name)
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
@@ -1021,6 +1023,21 @@ export abstract class Host implements Lifecycle {
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
+  }
+  /**
+   * Whether `p` leaves the instance that its parent has lent it before its next program is compiled. The parent goes on in
+   * there at once then. It would need a second instance otherwise, and a memory for it. Only for programs of the image, which
+   * can be compiled. For any other file `exec` may still have to answer that it can't.
+   */
+  private leavesEarly(p: Task, program: Program, bytes: Uint8Array): boolean {
+    const isInImage = program.id !== NONE && program.id < this.image.entries.length
+    if (program.module || !isInImage || this.hasLane(program)) return false
+    if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
+    return this.compilesLater(bytes)
+  }
+  /** Whether a process can be there without an instance while its program is compiled, and whether that takes long. */
+  protected compilesLater(_bytes: Uint8Array): boolean {
+    return false
   }
   /** Its links are not followed. Whoever asks for the name does that. */
   private absolute(p: Task, path: string): string {
@@ -1181,6 +1198,8 @@ export abstract class Host implements Lifecycle {
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
   private mayQueue(p: Task, program: Program, kind: Job): boolean {
     if (this.spread === Spread.NONE || !this.isCrowded(p)) return false
+    // Only a Worker that has compiled a program takes it from the queue, and perhaps none ever does.
+    if (!program.module) return false
     // Of a process that was just forked nobody knows yet whether it is in the background.
     if (kind === Job.Exec && this.comesFirst(p)) return false
     return this.kernel.isWorthLeaving(program.id, kind)
@@ -1420,10 +1439,9 @@ export abstract class Host implements Lifecycle {
   }
   private startFile(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
-    return this.compileFor(p, program, this.programFile(p), (compiled) => {
-      p.next = compiled
-      return this.startCompiled(p, compiled)
-    })
+    return this.compileFor(p, program, this.programFile(p), (compiled) =>
+      this.startCompiled(p, compiled),
+    )
   }
   /** `start` something in `p` when its program is there and compiled, or can't be. Answers its instance if that is at once. */
   protected abstract compileFor(
@@ -1444,12 +1462,20 @@ export abstract class Host implements Lifecycle {
   }
   /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
   protected startCompiled(p: Task, program: Program): Image | undefined {
+    p.next = program
     if (!program.module) this.failureOf(program)
-    if (!this.calls.gone(p)) return this.launch(p)
+    if (!this.calls.gone(p)) return this.leaves(p, program) ? undefined : this.launch(p)
     p.next = undefined
     this.conclude(p, LEAVE)
     this.finish(p)
     return undefined
+  }
+  /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
+  private leaves(p: Task, program: Program): boolean {
+    if (!program.module || program.id === NONE || !this.goesAway(p)) return false
+    if (!this.send(p, program)) return false
+    this.forgetTask(p)
+    return true
   }
 
   /**
