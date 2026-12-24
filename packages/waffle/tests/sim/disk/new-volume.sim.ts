@@ -13,7 +13,7 @@ import { Survival } from "./medium.ts"
 import { onlyRecordTooYoung, youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
-import { HANG_MS } from "./seed-tests.ts"
+import { HANG_MS } from "../seed-tests.ts"
 import { diskSuite, orderSuite, tornSuites } from "./suite.ts"
 import { notesOf, runInput } from "./trace.ts"
 

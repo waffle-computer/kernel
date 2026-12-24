@@ -1,0 +1,124 @@
+/// <reference lib="webworker" />
+/** The thread of one actor. It stays from run to run, and starts the code under test anew for each. */
+import type { ProgramGlobals } from "../program.ts"
+import { Baton, Over, type Timing } from "./baton.ts"
+import { type Loaded, loadCode, outsiderOf } from "./code.ts"
+import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./control.ts"
+import { globalsFor } from "./globals.ts"
+import { live, turn } from "./loop.ts"
+import { Mail } from "./mail.ts"
+import { enter, Realm } from "./realm.ts"
+import { rest } from "./rest.ts"
+import type { Context, Subject } from "./subject.ts"
+import { refuseCopies } from "./views.ts"
+
+export interface ActorSetup {
+  readonly me: number
+  readonly control: ControlMemory
+  readonly memories: readonly SharedArrayBuffer[]
+  readonly code: string
+  /** Names that each case brings along. */
+  readonly added: readonly string[]
+}
+/** What the actors read of a case. */
+export interface SharedCase extends Timing {
+  readonly plan: unknown
+  readonly globals: ProgramGlobals
+}
+type Actor = Omit<ActorSetup, "code" | "added"> &
+  Loaded & {
+    /** A subject of its own, which nobody sees and whose accesses are no steps. */
+    readonly outsider: Subject<unknown>
+  }
+
+function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Context<unknown> {
+  const { baton, mail, mourners } = realm
+  return {
+    me,
+    plan,
+    memories,
+    note: (kind, a, b, d) => realm.note(kind, a, b, d),
+    post: (to, data) => {
+      baton.step(C.ATOMIC_ODDS)
+      mail.send(me, to, data)
+      baton.poke(to)
+    },
+    receive: (use) => void (realm.receive = use),
+    pause: () => baton.step(C.ATOMIC_ODDS),
+    beMainThread: () => realm.beMainThread(),
+    terminate: (actor) => {
+      baton.step(C.ATOMIC_ODDS)
+      baton.terminate(actor)
+    },
+    doom: (actor, steps) => {
+      baton.step(C.ATOMIC_ODDS)
+      baton.doom(actor, steps)
+    },
+    atRisk: () => void (baton.isAtRisk = true),
+    isGone: (actor) => baton.statusOf(actor) === Status.DEAD,
+    gone: (actor) =>
+      new Promise((resolve) => {
+        mourners.set(actor, (mourners.get(actor) ?? []).concat(resolve))
+      }),
+  }
+}
+
+async function run(actor: Actor): Promise<void> {
+  const { control, me, memories, names, boot, outsider } = actor
+  const words = new Int32Array(control.words)
+  const { plan, globals, ...timing } = JSON.parse(
+    readText(words, C.CASE, control.case),
+  ) as SharedCase
+  const baton = new Baton(control, me, timing)
+  const realm = enter(new Realm(baton, memories, new Mail(words, control.mail)))
+  running = realm
+  realm.watch = outsider.watch?.({ note: (kind, a, b, d) => realm.note(kind, a, b, d) })
+  tell(words, C.READY)
+  try {
+    baton.awaitTurn()
+    // An error of its loading counts as one of its first step.
+    const { subject } = boot(globalsFor(names, true, globals))
+    await live(realm, () => subject.act(contextOf(actor, realm, plan)))
+    baton.end()
+  } catch (error) {
+    fail(baton, error)
+  }
+  // What the code left waiting may still run a little. It reaches nothing any more.
+  await turn()
+}
+function fail(baton: Baton, error: unknown): void {
+  // Whoever is over does not have the turn any more, whatever its own code made of that.
+  if (baton.over || error instanceof Over) return
+  const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  try {
+    baton.finish(End.THREW, text)
+  } catch {
+    // The end of the run ends this actor too.
+  }
+}
+function tell(words: Int32Array, at: C): void {
+  Atomics.add(words, at, 1)
+  Atomics.notify(words, at)
+}
+
+async function serve(actor: Actor): Promise<never> {
+  const words = new Int32Array(actor.control.words)
+  for (let number = 1; ; number++) {
+    while (Atomics.load(words, C.RUN) < number) rest(words, C.RUN, number - 1)
+    if (words[ACTORS_AT + actor.me * A.WORDS + A.STATUS] !== Status.ABSENT) await run(actor)
+    tell(words, C.PARKED)
+  }
+}
+let running: Realm | undefined
+// Promises that a run left behind are rejected with its end. Any other failure that nobody handles ends the run.
+process.on("unhandledRejection", (error) => {
+  if (!(error instanceof Over)) running?.fail(error)
+})
+self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
+  refuseCopies()
+  const { code, added, ...rest } = data
+  const { names, boot } = await loadCode(code)
+  const outsider = outsiderOf({ names, boot }, added)
+  self.postMessage("ready")
+  void serve({ ...rest, names, boot, outsider })
+}

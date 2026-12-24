@@ -8,7 +8,7 @@ import {
   Verdict,
 } from "../../engine.ts"
 import { Known } from "../known.ts"
-import { HANG_MS, testFaults, testSeeds } from "../seed-tests.ts"
+import { HANG_MS, testFaults, testSeeds } from "../../seed-tests.ts"
 import { FixedSearch } from "./fixed-input.ts"
 import { fixedSuite, leftOutSuite } from "./fixed.ts"
 import { fixedMutants } from "./mutants.ts"

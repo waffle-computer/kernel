@@ -1,0 +1,73 @@
+/** What holds for the lock whoever uses it, from what the simulator saw. */
+import { LOCK_WAITERS } from "../../kernel/core.ts"
+import { Happened, type Note, type Rules } from "../threads.ts"
+import { NOBODY, Owners } from "./owners.ts"
+import { LockProperty } from "./properties.ts"
+import { Sleepers } from "./sleepers.ts"
+import { For, MICROSECONDS, Seen } from "./watch.ts"
+
+/** After this whoever sleeps for the lock looks by itself. */
+const PARK = 50 * MICROSECONDS
+/** So long a writer waits at the most until a page that asked has had the lock. */
+export const ASIDE_FOR_PAGE = 10 * MICROSECONDS
+
+export class LockRules {
+  readonly owners: Owners
+  readonly sleepers = new Sleepers()
+  constructor(
+    private readonly rules: Rules,
+    page: number,
+  ) {
+    this.owners = new Owners(rules, page)
+  }
+
+  add(note: Note): void {
+    const { kind } = note
+    this.owners.add(note)
+    // Its time limit was over, and before that the scheduler had looked whether the word had changed.
+    if (this.sleepers.hasSleptLong(note)) this.rules.always(LockProperty.WOKEN, true, "")
+    if (kind === Seen.SLEEPS) this.sleeps(note)
+    if (kind === Happened.MISSED) this.missed(note)
+    this.sleepers.add(note)
+  }
+  /** Its program says that it was told to stop. It does not look at the lock again. */
+  leaves({ actor }: Note): void {
+    this.sleepers.leaves(actor)
+  }
+  private sleeps({ actor, a, b, step }: Note): void {
+    const isForLock = (a as For) === For.LOCK
+    const isLimited = b <= (isForLock ? PARK : ASIDE_FOR_PAGE)
+    const detail = `actor ${actor} for ${b / MICROSECONDS} ms at step ${step}`
+    if (isForLock)
+      this.rules.always(
+        LockProperty.WOKEN,
+        (this.owners.word & LOCK_WAITERS) !== 0,
+        "somebody sleeps for the lock, and it does not say so to whoever frees it",
+        detail,
+      )
+    this.rules.always(
+      LockProperty.LIMITED,
+      isLimited,
+      "somebody sleeps for longer than planned, and whoever should wake it may be gone",
+      detail,
+    )
+  }
+  private missed(note: Note): void {
+    const missed = this.sleepers.missed(note)
+    const what = missed === For.LOCK ? "the lock was free" : "somebody had a turn"
+    const detail = `actor ${note.actor} at step ${note.step}`
+    this.rules.always(LockProperty.WOKEN, missed === undefined, `nobody said that ${what}`, detail)
+  }
+
+  /** Whether somebody still has the lock when everybody is done. `isAllowed` for one that is gone, when nobody uses the tables again. */
+  end(isAllowed = false): void {
+    const { holder, word } = this.owners
+    const isLeft = isAllowed && holder !== NOBODY && this.owners.isGone(holder)
+    this.rules.always(
+      LockProperty.FREE,
+      word === 0 || isLeft,
+      "somebody still has the lock at the end",
+      `the word is ${word}, from actor ${holder}`,
+    )
+  }
+}

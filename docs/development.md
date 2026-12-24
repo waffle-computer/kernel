@@ -90,6 +90,38 @@ A campaign also fails when a declared check never ran or a declared rare state w
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
 version. Never let a program reach the host.
 
+### Simulate threads from a seed
+
+The page and its Workers share memory, and some code only goes wrong when one of them comes between two
+steps of another. `tools/waffle-sim/threads/` looks for that. Every actor is a real thread on real shared
+memory, but only one of them runs at a time. Before each access to that memory it asks a scheduler, which
+may let another actor go on, hold this one up, or end it. Sleeps, wakes, timers, messages and the clock
+come from the scheduler too, so one seed always gives the same run.
+
+The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
+
+- `lock-turns` has long writes that step aside for others, Workers and a page that wait for the lock, and
+  Workers that end or are told to stop meanwhile.
+- `lock-lives` gives the same few process numbers to one Worker after the other. They end at any step, and
+  the page undoes what they leave half done.
+
+`lock/turns/orders.ts` draws nothing. It goes through a list of orders in which somebody ends or stands
+still at each step while a long write goes on. `sim:long` runs all of it.
+
+The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
+
+A suite's program exports a `Subject`, see `tests/sim/threads.ts`: what each actor does, what to write down
+when a word of the memory changes, and the checks that read these notes after the run. Its suite draws the
+plans, and lists the few lines that differ from the code that ships, such as how often a Worker looks at the
+lock before it sleeps. Two rules keep the checks honest:
+
+- A check compares what a program says with what the scheduler has seen. Code under test that says it has
+  the lock proves nothing.
+- Each exception in a check has a planted fault beside it that would hide behind a wider one.
+
+The scheduler lets one access happen after the other, in the order of the program. It says nothing about
+engines and processors that move plain reads and writes, and nothing about bugs in an engine.
+
 ### Run the simulator for hours
 
 `bun run sim:long` is for a new version of the volume or of its lock. It runs many more seeds of

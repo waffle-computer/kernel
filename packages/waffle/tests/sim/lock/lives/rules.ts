@@ -1,0 +1,176 @@
+/** What must hold when Workers are ended, from what everybody said, what the simulator saw and what is left in the tables. */
+import { IS_RETIRED } from "../../../kernel/core.ts"
+import type { Note, Rules } from "../../threads.ts"
+import { NOBODY } from "../owners.ts"
+import { LockProperty } from "../properties.ts"
+import { LockRules } from "../rules.ts"
+import { Seen } from "../watch.ts"
+import { diskActor, type LivesPlan, N, PAGE } from "./plan.ts"
+
+export const LivesProperty = {
+  /** Only a Worker that the page ends is told to stop, and only that one stops. */
+  STOPPED: "lives.stopped",
+  /** Nothing is left of an ended Worker: no note of a change, no mark, no names that readers wait for. */
+  CLEARED: "lives.cleared",
+  /** The kernel's own check of all its tables finds nothing. */
+  TABLES: "lives.tables",
+} as const
+export const LivesMoment = {
+  /** The page undid a change that an ended Worker had left half done. */
+  UNDONE: "lives.undone",
+  /** A Worker heard that it was told to stop. */
+  HEARD: "lives.heard",
+  /** It was ended before it had begun. */
+  REFUSED: "lives.refused",
+  /** The disk Worker was gone in the middle of a change. */
+  DISK_INSIDE: "lives.disk-gone-inside",
+  /** Whoever had the lock was gone, in a system that was given up. */
+  LEFT_LOCKED: "lives.left-locked",
+} as const
+
+export interface Left {
+  readonly plan: LivesPlan
+  readonly pair: readonly [number, number]
+  /** Entries in the undo log. */
+  readonly noted: number
+  /** `Head.NAMES`. */
+  readonly names: number
+  audit(): readonly string[]
+}
+
+class Story {
+  readonly lock: LockRules
+  /** Who is in the middle of a change. */
+  private inside = NOBODY
+  changes = 0
+  /** The page has given up the system. */
+  isGivenUp = false
+  private givesUp = false
+  /** Numbers of Workers that the page is ending, as in the lock. */
+  private readonly ending = new Set<number>()
+  private readonly ended = new Set<number>()
+  /** Those that are told to stop. */
+  readonly told = new Set<number>()
+
+  constructor(
+    private readonly rules: Rules,
+    private readonly disk: number,
+  ) {
+    this.lock = new LockRules(rules, PAGE)
+  }
+  add(note: Note): void {
+    const { kind, a, b, d } = note
+    if (kind === N.STOPPED) this.lock.leaves(note)
+    else this.lock.add(note)
+    switch (kind) {
+      case N.ENTER:
+        return this.enter(note)
+      case N.DONE:
+        return this.leave(note)
+      case N.STOPPED:
+      case N.REFUSED:
+        return this.stop(note)
+      case N.ENDS:
+        this.ended.add(a)
+        return void this.ending.add(b + 1)
+      case N.FREED:
+        if (d > 0) this.rules.sometimes(LivesMoment.UNDONE)
+        this.ending.delete(b + 1)
+        return this.lock.sleepers.forget(a)
+      case N.DISK_LOST:
+        return this.lock.sleepers.forget(a)
+      case N.GIVES_UP:
+        return void (this.givesUp = true)
+      case N.GIVEN_UP:
+        return void (this.isGivenUp = true)
+      case Seen.MARK:
+        return this.mark(note)
+    }
+  }
+  private enter({ actor, a: first, b: second, step }: Note): void {
+    const { rules, lock, inside } = this
+    const isAlone = inside === NOBODY || lock.owners.isGone(inside)
+    rules.always(
+      LockProperty.ALONE,
+      isAlone,
+      "somebody came in while another one was in the middle of a change",
+      `actor ${actor} at step ${step}, and ${inside}`,
+    )
+    rules.always(
+      LockProperty.WHOLE,
+      first === second,
+      "somebody saw a change that was half done",
+      `actor ${actor} saw ${first} and ${second} at step ${step}`,
+    )
+    if (inside === this.disk && inside !== NOBODY) rules.sometimes(LivesMoment.DISK_INSIDE)
+    this.inside = actor
+  }
+  private leave({ actor, step }: Note): void {
+    this.rules.always(
+      LockProperty.ALONE,
+      this.inside === actor,
+      "somebody came in before a change was done",
+      `actor ${actor} was done at step ${step}, and ${this.inside} was inside`,
+    )
+    this.inside = NOBODY
+    if (actor !== this.disk) this.changes++
+  }
+  private mark({ a: number, b: now, step }: Note): void {
+    if (now !== IS_RETIRED) return void this.told.delete(number)
+    this.told.add(number)
+    this.rules.always(
+      LivesProperty.STOPPED,
+      this.givesUp || this.ending.has(number),
+      "a Worker was told to stop that nobody wanted to end",
+      `number ${number} in the lock at step ${step}`,
+    )
+  }
+  private stop({ actor, kind, step }: Note): void {
+    const { rules, lock } = this
+    rules.sometimes(kind === N.STOPPED ? LivesMoment.HEARD : LivesMoment.REFUSED)
+    rules.always(
+      LivesProperty.STOPPED,
+      this.givesUp || this.ended.has(actor),
+      "a Worker was turned away that nobody had ended",
+      `actor ${actor} at step ${step}`,
+    )
+    rules.always(
+      LockProperty.FREE,
+      lock.owners.holder !== actor,
+      "somebody was told to stop and has the lock",
+      `actor ${actor} at step ${step}`,
+    )
+  }
+}
+
+export function check(rules: Rules, notes: readonly Note[], left: Left): void {
+  const { plan, pair, noted, names, audit } = left
+  const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
+  for (const note of notes) story.add(note)
+  const { changes, isGivenUp, told, lock } = story
+  const [first, second] = pair
+  // Whoever is gone may have been in the middle of a change. Nobody uses the tables of a system that was given up.
+  const isLeft = isGivenUp && lock.owners.word !== 0
+  if (isLeft) rules.sometimes(LivesMoment.LEFT_LOCKED)
+  lock.end(isGivenUp)
+  if (isLeft) return
+  rules.always(
+    LockProperty.WHOLE,
+    first === changes && second === changes,
+    "a change was lost",
+    `${changes} changes left ${first} and ${second}`,
+  )
+  rules.always(LivesProperty.CLEARED, noted === 0, "words are still in the undo log", `${noted}`)
+  const isOpen = (names & 1) === 0
+  rules.always(LivesProperty.CLEARED, isOpen, "readers wait for a change that is over", `${names}`)
+  if (isGivenUp) return
+  const marks = Array.from(told).join(", ")
+  rules.always(
+    LivesProperty.CLEARED,
+    marks === "",
+    "a number is free, and its next Worker would be told to stop",
+    marks,
+  )
+  const [wrong] = audit()
+  rules.always(LivesProperty.TABLES, wrong === undefined, "the tables do not fit together", wrong)
+}

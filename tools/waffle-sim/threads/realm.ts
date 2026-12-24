@@ -1,0 +1,133 @@
+/** One actor's side of a run: what it waits for, what happens to it, and the record of its accesses. */
+import type { Baton } from "./baton.ts"
+import { C, MAX_TRACED, Result, TRACE_AT, TRACE_WORDS } from "./control.ts"
+import type { Mail } from "./mail.ts"
+import type { Watch } from "./subject.ts"
+
+/** What an access does to a word. */
+export enum Op {
+  READ = 0,
+  WRITE = 1,
+  LOAD = 2,
+  STORE = 3,
+  /** Any atomic operation that reads and writes. */
+  CHANGE = 4,
+  WAIT = 5,
+  WAIT_ASYNC = 6,
+  NOTIFY = 7,
+}
+/** How `Atomics.wait` ends. */
+export const Wake = { OK: "ok", NOT_EQUAL: "not-equal", TIMED_OUT: "timed-out" } as const
+export type Wake = (typeof Wake)[keyof typeof Wake]
+
+interface Timer {
+  readonly at: number
+  readonly run: () => void
+}
+/** A promise of `Atomics.waitAsync`. */
+interface Promised {
+  readonly waiter: number
+  readonly at: number
+  readonly settle: (how: Wake) => void
+}
+/** The memory that a `Watch` looks at. The memories count from 1, and 0 is memory that no other actor has. */
+const WATCHED = 1
+export const OWN_MEMORY = 0
+/** Browsers let some time pass before the shortest timer. Without it, whoever asks again and again would never let time pass. */
+const SHORTEST_TIMER_MS = 1
+
+export class Realm {
+  readonly timers = new Map<number, Timer>()
+  readonly promised = new Set<Promised>()
+  /** Whoever waits for the end of an actor. */
+  readonly mourners = new Map<number, (() => void)[]>()
+  private lastTimer = 0
+  /** What went wrong where nobody waited for it. */
+  failure: { readonly error: unknown } | undefined
+  watch: Watch | undefined
+  /** What to do with messages. Until somebody says so, they wait. */
+  receive: ((from: number, data: unknown) => void) | undefined
+  /** Set for a page: its thread may not sleep. */
+  private isMainThread = false
+
+  constructor(
+    readonly baton: Baton,
+    private readonly buffers: readonly SharedArrayBuffer[],
+    readonly mail: Mail,
+  ) {
+    const words = buffers.map((buffer) => new Int32Array(buffer))
+    baton.peek = (memory, address) => words[memory - 1]![address]!
+  }
+  /** The number of a memory under test, or nothing for any other. */
+  idOf(buffer: unknown): number | undefined {
+    const at = this.buffers.indexOf(buffer as SharedArrayBuffer)
+    return at < 0 ? undefined : at + 1
+  }
+
+  /** Notes an access that was made. Equal hashes stand for equal runs. */
+  saw(op: Op, id: number, address: number, value: number): void {
+    const { c, me, steps } = this.baton
+    this.baton.saw(address, value)
+    const what = me | (op << 8) | (id << 16)
+    const mixed = Math.imul(c[C.HASH_A]! ^ what, 0x9e3779b1) ^ address
+    c[C.HASH_A] = Math.imul((mixed << 13) | (mixed >>> 19), 0x85ebca77) ^ value
+    c[C.HASH_B] = (Math.imul(c[C.HASH_B]!, 31) + c[C.HASH_A]!) | 0
+    if (c[C.KEEP] === 0) return
+    const at = TRACE_AT + (c[C.TRACED]!++ % MAX_TRACED) * TRACE_WORDS
+    for (const [i, word] of [what, address, value, c[C.STEPS]!, steps].entries()) c[at + i] = word
+  }
+  note(kind: number, a?: number, b?: number, d?: number): void {
+    const { baton } = this
+    if (baton.over) throw baton.over
+    baton.note(baton.me, kind, a, b, d)
+  }
+  fail(error: unknown): void {
+    if (!this.baton.over) this.failure ??= { error }
+  }
+
+  beMainThread(): void {
+    this.isMainThread = true
+  }
+  setTimeout(callback: (...args: unknown[]) => void, ms = 0, ...args: unknown[]): number {
+    return this.later(Math.max(SHORTEST_TIMER_MS, ms), () => callback(...args))
+  }
+  /** A task of this actor's event loop. */
+  later(ms: number, run: () => void): number {
+    const id = ++this.lastTimer
+    this.timers.set(id, { at: this.baton.clock + ms, run })
+    return id
+  }
+
+  /** `Atomics.wait`. */
+  sleep(id: number, address: number, isExpected: () => boolean, ms: number): Wake {
+    // As the specification has it: before the value is looked at, so also when there would be nothing to wait for.
+    if (this.isMainThread) throw new TypeError("Atomics.wait cannot be called in this context")
+    const { baton } = this
+    baton.step(C.ATOMIC_ODDS)
+    const isEqual = isExpected()
+    this.saw(Op.WAIT, id, address, Number(isEqual))
+    if (!isEqual) return Wake.NOT_EQUAL
+    if (id === WATCHED) this.watch?.sleeps(address, ms)
+    return baton.sleep(id, address, ms) === Result.OK ? Wake.OK : Wake.TIMED_OUT
+  }
+  /** `Atomics.notify`: how many it has woken. */
+  wake(id: number, address: number, count: number): number {
+    const { baton } = this
+    baton.step(C.ATOMIC_ODDS)
+    const woken = baton.notify(id, address, count)
+    if (id === WATCHED) this.watch?.wakes(address, woken)
+    this.saw(Op.NOTIFY, id, address, woken.length)
+    return woken.length
+  }
+  /** Tells the `Watch` of an atomic access that has changed something. */
+  changed(id: number, address: number, old: number, now: number): void {
+    if (id === WATCHED && old !== now) this.watch?.changed(address, old, now)
+  }
+}
+
+/** Of the run that this thread is in. It runs one actor at a time. */
+export let realm: Realm
+export function enter(next: Realm): Realm {
+  realm = next
+  return realm
+}

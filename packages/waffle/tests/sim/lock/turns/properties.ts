@@ -1,0 +1,41 @@
+export const TurnProperty = {
+  /** Between two steps of a writer somebody who waited has the lock, or does not come in time. */
+  KEPT: "turn.kept",
+  /** When whoever was woken does not come, the next one is woken. */
+  NEXT: "turn.next",
+  /** A writer goes on after a while, whoever did not come, and it does not wait when nobody is to come. */
+  SHORT: "turn.short",
+  /** Only somebody who has the lock after a wait counts a turn, or a call of the page that is over. */
+  EARNED: "turn.earned",
+  /** Whoever has the lock after a wait does count one, and so does a page that takes its mark back. */
+  COUNTED: "turn.counted",
+  /** A page that finds the lock taken says so in both words. */
+  ASKED: "turn.asked",
+  /** Nobody waits for a page that does not ask. */
+  MARK: "turn.mark",
+  /** A call of the page has the lock, unless it may give up, and says whether it had it. */
+  ANSWERED: "page.answered",
+} as const
+/** Rare moments. In each of them the lock once went wrong, or a rule makes an exception. */
+export const Moment = {
+  /** Somebody was woken for the lock and gone before they had it. */
+  WOKEN_AND_GONE: "lock.woken-and-gone",
+  /** The page undid a change, or found none, while a writer stood aside. */
+  RECOVERED_MEANWHILE: "turn.recovered-meanwhile",
+  /** A writer was gone while it stood aside. */
+  GONE_ASIDE: "turn.gone-aside",
+  /** A call of the page gave up while another one was under way, and while a writer stood aside. */
+  GAVE_UP_BESIDE: "page.gave-up-beside",
+  GAVE_UP_MEANWHILE: "page.gave-up-meanwhile",
+  /** A writer waited for the page in vain. */
+  PAGE_LATE: "page.came-late",
+  /** A writer went on early, because the page counted a turn that it had before, or gave up. So did a Worker from which the lock was taken. */
+  OLD_TURN: "turn.old",
+  /** Somebody slept on, because whoever was woken before did not come. */
+  PASSED_OVER: "turn.passed-over",
+} as const
+/**
+ * A writer has waited for the page in vain and takes its mark back, while another one that has just given the lock back still
+ * looks for a change. Hardly any seed comes to that, but `orders.ts` does.
+ */
+export const TAKEN_BACK_EARLY = "page.mark-taken-back-early"
