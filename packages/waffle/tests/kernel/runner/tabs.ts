@@ -8,7 +8,8 @@ import { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
 const GLOBAL = "tabs"
-const HANG_MS = 30_000
+/** Longer than a tab gives its disk Worker to start and then its programs' Workers, 20 seconds each. */
+const HANG_MS = 60_000
 const STATE_MS = 2000
 /** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
 const PATIENCE_MS = 200
@@ -100,8 +101,8 @@ export class Tabs {
     await this.inTime("open", tab.call("open", volume, options))
     return tab
   }
-  async inTime<T>(what: string, work: Promise<T>, limitMs = HANG_MS): Promise<T> {
-    const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(limitMs)])
+  async inTime<T>(what: string, work: Promise<T>): Promise<T> {
+    const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
     if (!done) throw new Error(`it hangs: ${what}. ${await this.states()}`)
     return done.value
   }

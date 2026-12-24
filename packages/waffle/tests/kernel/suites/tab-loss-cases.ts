@@ -2,8 +2,6 @@
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
 import type { Left, State, Tab, Tabs } from "../runner/tabs.ts"
 
-/** A tab gives its disk Worker 20 seconds to start, and then its programs' Workers as long. */
-const START_MS = 40_000
 /** The disk Worker asks the browser about its file once a second. */
 const BUSY_MS = 1300
 /** So long nothing more is noted after the file was given up. */
@@ -187,7 +185,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       const tab = await t.bare()
       await silenceFirst(tab, DISK_WORKER)
       const from = Date.now()
-      await t.inTime("open", tab.call("open", volume), START_MS)
+      await t.inTime("open", tab.call("open", volume))
       const { state, story } = await t.state(tab)
       t.check(
         "a disk Worker that never starts is replaced, and the tab says so",
@@ -226,7 +224,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       const tab = await t.bare()
       await silenceFirst(tab, PROGRAM_WORKER)
       const from = Date.now()
-      await t.inTime("open", tab.call("open", volume), START_MS)
+      await t.inTime("open", tab.call("open", volume))
       const { state, story } = await t.state(tab)
       const { out } = await t.sh(tab, "echo works")
       t.check(
