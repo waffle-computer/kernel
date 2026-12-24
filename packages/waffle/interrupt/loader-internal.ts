@@ -3,6 +3,7 @@ import {
   WasmImportModule,
   WasmForkImport,
   WasmJsKind,
+  WasmSection,
   WasmWaitImport,
 } from "../memory/wasm-format.js"
 import { recordDefaultLauncherAbi } from "../core/preview1-abi.js"
@@ -10,6 +11,7 @@ import { declareModuleMemory } from "../memory/declarations.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { admittedModuleDiagnostics, recordAdmittedModuleDiagnostics } from "./diagnostics.js"
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
+import { helpersOf } from "./bulk.js"
 import { rewriteInterruptsOwned } from "./rewriter-internal.js"
 import type { WafflifyPage } from "./wafflify.js"
 import type { pageWafflify } from "./wafflify-prepare.js"
@@ -500,13 +502,14 @@ function readU32At(wasm: Uint8Array, start: number): { value: number; next: numb
   return undefined
 }
 
-function readDefinedFunctionCount(wasm: Uint8Array): number {
+/** How many entries a section has, or -1 for a module that is cut off. */
+function readSectionCount(wasm: Uint8Array, section: number): number {
   let pos = 8
   while (pos < wasm.length) {
     const id = wasm[pos++]
     const size = readU32At(wasm, pos)
     if (id === undefined || !size || size.next + size.value > wasm.length) return -1
-    if (id === 3) {
+    if (id === section) {
       const count = readU32At(wasm, size.next)
       return count ? count.value : -1
     }
@@ -549,8 +552,8 @@ function hasRequiredImports(module: WebAssembly.Module, profile: InterruptRewrit
   return profile === InterruptProfile.Supervised ? wait32 && wait64 : !wait32 && !wait64
 }
 
-/** Diagnostics of a module the rewriter produced: its definitions moved past the added imports,
- * then the wrappers it appends. */
+/** Diagnostics of a module the rewriter produced: its definitions moved past the added imports and
+ * the helpers, then the wrappers it appends. */
 function recordRewriteDiagnostics(
   module: WebAssembly.Module,
   sourceSha256: string,
@@ -561,18 +564,19 @@ function recordRewriteDiagnostics(
 ): boolean {
   const addedImports = profile === InterruptProfile.Supervised ? 3 : 1
   const trailingWrappers = profile === InterruptProfile.Supervised ? 2 : 0
-  const importedFunctions = WebAssembly.Module.imports(module).filter(
-    (entry) => entry.kind === "function",
-  ).length
+  const imports = WebAssembly.Module.imports(module)
+  const importedFunctions = imports.filter((entry) => entry.kind === WasmJsKind.Function).length
+  const importsMemory = imports.some((entry) => entry.kind === WasmJsKind.Memory)
   const originalImports = importedFunctions - addedImports
-  const admittedDefinitions = readDefinedFunctionCount(admitted)
-  const originalDefinitions = admittedDefinitions - trailingWrappers
+  const admittedDefinitions = readSectionCount(admitted, WasmSection.Function)
+  const helpers = helpersOf(importsMemory || readSectionCount(admitted, WasmSection.Memory) > 0)
+  const originalDefinitions = admittedDefinitions - helpers - trailingWrappers
   if (originalImports < 0 || admittedDefinitions < 0 || originalDefinitions < 0) return false
   recordAdmittedModuleDiagnostics(module, {
     sourceSha256,
     admittedSha256,
     profile,
-    functions: shiftedFunctions(originalImports, originalDefinitions, addedImports),
+    functions: shiftedFunctions(originalImports, originalDefinitions, addedImports + helpers),
     nonce,
   })
   return true

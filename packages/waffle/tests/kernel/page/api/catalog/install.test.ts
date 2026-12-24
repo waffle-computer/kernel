@@ -3,6 +3,8 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
+  type PackageProgram,
+  type ProgramInstallation,
   type ProgramPackage,
   ProgramRollbackError,
 } from "../../../../../kernel/page/types/programs.ts"
@@ -256,7 +258,91 @@ test("a package keeps what it has until its running programs are over", async ()
   await gone
   expect(tool.disposals).toBe(1)
 })
-test("a removal waits for a load that goes on, and then nothing starts", async () => {
+type Answer = (signal: AbortSignal) => Promise<Uint8Array>
+/** What an app may give the page to load a program with. */
+const SOURCES: Readonly<Record<string, (answer: Answer) => Partial<PackageProgram>>> = {
+  "a program": (answer) => ({ source: answer }),
+  "a script": (answer) => ({
+    source: undefined,
+    script: { interpreter: "/bin/sh", source: async (signal) => String(await answer(signal)) },
+  }),
+}
+const ENDS: Readonly<Record<string, (world: World, own: ProgramInstallation) => Promise<void>>> = {
+  "the end of the runtime": ({ runtime }) => runtime.dispose(),
+  "a removal": (_, installation) => installation.dispose(),
+}
+const LATE: Readonly<Record<string, (late: PromiseWithResolvers<Uint8Array>) => void>> = {
+  "an answer": ({ resolve }) => resolve(WASM),
+  "an error": ({ reject }) => reject(new Error("too late")),
+}
+const LATE_CASES = Object.keys(ENDS).flatMap((end) =>
+  Object.keys(SOURCES).flatMap((what) =>
+    Object.keys(LATE).map((outcome) => [end, what, outcome] as const),
+  ),
+)
+test.each(LATE_CASES)(
+  "%s ends the wait for the source of %s, and %s after that means nothing",
+  async (end, what, outcome) => {
+    const world = new World(toolBehaviours(tell))
+    const late = Promise.withResolvers<Uint8Array>()
+    let heard: AbortSignal | undefined
+    const answer: Answer = (signal) => {
+      heard = signal
+      return late.promise
+    }
+    const states: string[] = []
+    const pkg = one("late", SOURCES[what]!(answer))
+    const installation = await installPrograms(world.runtime, [pkg], {
+      onLoad: (_, { kind }) => void states.push(kind),
+    })
+    const run = failureOf(world.exit("/bin/late"))
+    await until(() => heard !== undefined)
+    expect(heard!.aborted).toBe(false)
+    await ENDS[end]!(world, installation)
+    expect(heard!.aborted).toBe(true)
+    await run
+    LATE[outcome]!(late)
+    await settle()
+    expect([states, world.started]).toEqual([["preparing"], []])
+  },
+)
+test("a registered program's source is given up too, and its late answer is not for the next one", async () => {
+  const world = new World(toolBehaviours(tell))
+  const { runtime } = world
+  const late = Promise.withResolvers<Uint8Array>()
+  let heard: AbortSignal | undefined
+  let isAskedAgain = false
+  const path = "/usr/bin/tool"
+  const release = runtime.registerProgram(path, {
+    source: (signal) => {
+      heard = signal
+      return late.promise
+    },
+  })
+  const run = world.exit(path)
+  await until(() => heard !== undefined)
+  release()
+  expect((await run)?.kind).toBe("start-failed")
+  expect(heard!.aborted).toBe(true)
+  const next = Promise.withResolvers<Uint8Array>()
+  // The path is free again a moment after the release.
+  await until(() => {
+    try {
+      runtime.registerProgram(path, { source: () => ((isAskedAgain = true), next.promise) })
+      return true
+    } catch (error) {
+      if (error instanceof ProgramConflictError) return false
+      throw error
+    }
+  })
+  const second = world.print(path)
+  await until(() => isAskedAgain)
+  late.resolve(bytesOf("not a program"))
+  await settle()
+  next.resolve(WASM)
+  expect(await second).toBe(path)
+})
+test("a removal ends a load that goes on, and then nothing starts", async () => {
   const world = new World(toolBehaviours(tell))
   const gate = Promise.withResolvers<void>()
   const tool = new Tool({ gate: gate.promise })
@@ -266,12 +352,10 @@ test("a removal waits for a load that goes on, and then nothing starts", async (
   })
   const exit = world.exit("/bin/tool")
   await until(() => tool.loads > 0)
-  const gone = installation.dispose()
-  await settle()
-  expect(tool.disposals).toBe(0)
-  gate.resolve()
+  await installation.dispose()
   expect((await exit)?.kind).toBe("start-failed")
-  await gone
+  gate.resolve()
+  await settle()
   expect([tool.disposals, world.started.length]).toEqual([1, 0])
   expect(heard).toEqual(["preparing"])
   expect(await world.mode("/usr/bin/tool")).toBeUndefined()

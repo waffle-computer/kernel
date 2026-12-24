@@ -47,11 +47,8 @@ impl Pass for Process {
                 let transformed =
                     fork_transform(wasm, &options).map_err(|error| error.to_string())?;
                 check_sources(wasm, &options, &processed)?;
-                check_limits(wasm, (&transformed, &processed))?;
-                Ok(Applied::Output(with_names(
-                    processed.bytes,
-                    &transformed.bytes,
-                )))
+                check_limits(wasm, (&transformed, &processed), &options)?;
+                Ok(Applied::Output(with_names(processed, &transformed.bytes)))
             }
             Err(ProcessError::Fork(TransformError::Rejected { rejections, .. })) => {
                 let rules = rejections.iter().map(|rejection| rejection.rule.name());
@@ -91,8 +88,9 @@ fn processed_programs_round_trip_under_constant_checkpoints() {
 fn check_limits(
     source: &[u8],
     (transformed, processed): (&wafflify::Transformed, &wafflify::Processed),
+    options: &ProcessOptions,
 ) -> Result<oracle::Targets, String> {
-    let targets = oracle::check_targets(transformed, &processed.bytes)?;
+    let targets = oracle::check_targets(transformed, processed, &options.interrupt)?;
     let uncuttable = transformed.targets.iter().find(|target| {
         target.sized > target.bytes
             && ![0, oracle::MID_LIMIT].contains(&target.bytes)
@@ -148,8 +146,8 @@ fn processed_with(
 ) -> (wafflify::Processed, oracle::Targets) {
     let processed = process(input, options).unwrap();
     let transformed = fork_transform(input, options).unwrap();
-    let targets =
-        check_limits(input, (&transformed, &processed)).unwrap_or_else(|error| panic!("{error}"));
+    let targets = check_limits(input, (&transformed, &processed), options)
+        .unwrap_or_else(|error| panic!("{error}"));
     (processed, targets)
 }
 
@@ -157,7 +155,7 @@ fn processed_with(
 /// outlined function, and every function it names carries its source's name in the transform's
 /// name section, with the suffix of what it is. The source is renamed first, every definition
 /// after its index, so no name is missing; names don't change the transform's code. The interrupt
-/// pass adds one import, so the transform's definitions sit one lower.
+/// pass adds one import and its helpers, so the transform's definitions sit lower by those.
 fn check_sources(
     source: &[u8],
     options: &ProcessOptions,
@@ -175,7 +173,7 @@ fn check_sources(
             let (output, from) = (run.output + offset, run.source + offset);
             *seen.entry(from).or_default() += 1;
             let name = source_names.get(&from);
-            let named = transformed_names.get(&(output - 1));
+            let named = transformed_names.get(&(output - added(processed)));
             if !named_after(named, name) {
                 return Err(format!(
                     "output function {output} maps to {from} ({name:?}) but is named {named:?}"
@@ -199,6 +197,11 @@ fn check_sources(
         ));
     }
     Ok(())
+}
+
+/// How far the interrupt pass moves a defined function: past its one import and its helpers.
+fn added(processed: &wafflify::Processed) -> u32 {
+    1 + processed.interrupt.helpers
 }
 
 /// Whether an output function's name is its source's: the same, or with a rewind copy's, a resume
@@ -285,9 +288,11 @@ fn function_names(module: &[u8]) -> std::collections::BTreeMap<u32, String> {
 }
 
 /// `processed` with the transform's function names, so the oracle can say which function
-/// trapped. The interrupt pass drops custom sections and adds one function import, so the names
-/// of defined functions move up by one.
-fn with_names(mut processed: Vec<u8>, transformed: &[u8]) -> Vec<u8> {
+/// trapped. The interrupt pass drops custom sections and puts functions before the defined ones,
+/// so their names move up by as many.
+fn with_names(processed: wafflify::Processed, transformed: &[u8]) -> Vec<u8> {
+    let added = added(&processed);
+    let mut processed = processed.bytes;
     let imported = function_imports(transformed).len() as u32;
     let mut names = wasm_encoder::NameMap::new();
     for payload in Parser::new(0).parse_all(transformed) {
@@ -302,7 +307,8 @@ fn with_names(mut processed: Vec<u8>, transformed: &[u8]) -> Vec<u8> {
                 continue;
             };
             for naming in map.into_iter().flatten() {
-                let index = naming.index + u32::from(naming.index >= imported);
+                let moved = naming.index >= imported;
+                let index = naming.index + if moved { added } else { 0 };
                 names.append(index, naming.name);
             }
         }
@@ -346,13 +352,18 @@ fn a_fork_module_is_transformed_then_instrumented() {
     let fork = processed.fork.expect("the module imports the intrinsic");
     assert!(fork.branch_hints > 0);
     assert_eq!(processed.interrupt.branch_hints, fork.branch_hints);
-    // Every defined function takes an entry checkpoint: the program's, its rewind copies and the
-    // transform's runtime alike (§4.8 item 3).
+    // The program's functions, their rewind copies and the transform's runtime all go through the
+    // pass, which adds its helpers. Only the two that a companion takes a copy of have a check at
+    // their entry: nothing goes in a circle.
     let defined = Parser::new(0)
         .parse_all(&processed.bytes)
         .filter(|payload| matches!(payload, Ok(Payload::CodeSectionEntry(_))))
         .count() as u32;
-    assert_eq!(processed.interrupt.functions, defined);
+    assert_eq!(
+        processed.interrupt.functions + processed.interrupt.helpers,
+        defined
+    );
+    assert_eq!(processed.interrupt.entries, 2);
     assert_eq!(
         function_imports(&processed.bytes),
         [format!(
@@ -439,7 +450,7 @@ fn the_instrumented_module_is_allocated_at_its_exact_size() {
 
 #[test]
 fn a_misplaced_hint_is_a_pass_bug() {
-    let module = common::module(r#"(module (func (if (i32.const 1) (then))))"#);
+    let module = common::module(r#"(module (func (if (i32.const 1) (then (call 0)))))"#);
     let hint = |offset| wafflify::FunctionHints {
         function: 0,
         hints: vec![wasm_encoder::BranchHint {
@@ -490,7 +501,7 @@ fn process_moves_normal_hints_past_checkpoints_and_omits_rewind_hints() {
     let options = ProcessOptions::default();
     let transformed = fork_transform(&input, &options).unwrap();
     let processed = process(&input, &options).unwrap();
-    let fork = processed.fork.expect("fork transform ran");
+    let fork = processed.fork.as_ref().expect("fork transform ran");
     assert_eq!(processed.interrupt.branch_hints, fork.branch_hints);
     // Transformed hints live strictly on normal bodies ($work and _start), never on copies.
     assert_eq!(transformed.hints.len(), 2);
@@ -500,13 +511,13 @@ fn process_moves_normal_hints_past_checkpoints_and_omits_rewind_hints() {
     }
     let moved = processed_hints(&processed.bytes);
     assert_eq!(moved.len(), fork.branch_hints as usize);
-    // Each normal body shifts up by one for the fatal import, and every moved hint lands on the
-    // shifted `if` past the entry (and loop) checkpoints.
+    // Each normal body moves past the fatal import and the helpers, and every moved hint lands on
+    // the shifted `if` past the entry (and loop) checkpoints.
     let mut index = 0;
     for entry in &transformed.hints {
         for original in &entry.hints {
             let (function, offset, taken, opcode) = moved[index];
-            assert_eq!(function, entry.function + 1);
+            assert_eq!(function, entry.function + added(&processed));
             assert!(offset > original.branch_func_offset);
             assert!(!taken);
             assert_eq!(opcode, "if");
@@ -1137,14 +1148,17 @@ fn processed_hints(module: &[u8]) -> Vec<(u32, u32, bool, &'static str)> {
 fn hints_in_outlined_functions_ship_through_process() {
     let input = outlined_work();
     let processed = process(&input, &ProcessOptions::default()).unwrap();
-    let fork = processed.fork.expect("the module imports the intrinsic");
+    let fork = processed
+        .fork
+        .as_ref()
+        .expect("the module imports the intrinsic");
     assert!(fork.normal_outlined_functions > 0, "{fork:?}");
     assert!(fork.split_copies > 0, "{fork:?}");
     assert_eq!(processed.interrupt.branch_hints, fork.branch_hints);
     assert_eq!(processed.cutoff_breaches, 0);
     // Functions outlined from normal bodies follow the resume bodies and the functions outlined
-    // from those; instrumentation's one import moves every defined function up by one.
-    let first = fork.resume_base + fork.split_copies + fork.outlined_functions + 1;
+    // from those; instrumentation moves every defined function up.
+    let first = fork.resume_base + fork.split_copies + fork.outlined_functions + added(&processed);
     let outlined = first..first + fork.normal_outlined_functions;
     let hinted = hinted_functions(&processed.bytes);
     assert!(
@@ -1155,7 +1169,7 @@ fn hints_in_outlined_functions_ship_through_process() {
     assert_eq!(detailed.len(), fork.branch_hints as usize);
     for (function, offset, taken, opcode) in detailed {
         assert!(
-            !fork.is_rewind_function(function - 1),
+            !fork.is_rewind_function(function - added(&processed)),
             "rewind function {function} must not carry branch hints"
         );
         assert!(!taken, "function {function} offset {offset} hinted taken");
