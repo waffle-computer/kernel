@@ -13,7 +13,7 @@ const workflow = readFileSync(new URL("../../../.github/workflows/ci.yml", impor
 const archiveAction = "./.github/actions/ubuntu-main-archive"
 const browsersAction = "./.github/actions/playwright-browsers"
 const fullBrowsers = "chromium firefox webkit"
-const parallelBrowsers = "chromium firefox"
+const parallelBrowsers = "${{ matrix.engine }}"
 const browserJobNames = ["browser-parallel", "browser-webkit"] as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {

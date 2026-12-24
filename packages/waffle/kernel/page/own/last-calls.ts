@@ -1,0 +1,60 @@
+/**
+ * How long the page's calls about files may still wait once the end of their runtime has begun. The page's hooks use files then,
+ * and calls from before may be open. But no end may wait for good: for a disk that hangs, for a Worker that keeps the lock, or
+ * for a volume that the page has given away and doesn't take back any more. A runtime has one of these, and `PageFiles` lets no
+ * call go around it.
+ */
+import { isAway } from "../../../store/disk/disk-hold.ts"
+import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
+
+/** Whether one wait has lasted too long. `needsDisk` says what for: for the disk, or for whoever has the lock. */
+export type IsTooLate = (needsDisk: boolean) => boolean
+
+export class LastCalls {
+  private endedAt = Infinity
+  /** One has waited for all of `limitMs`. What it waited for won't come for the others either. */
+  private isHopeless = false
+
+  /** One of `ends` is aborted when the runtime begins to end, or its start is given up. */
+  constructor(
+    private readonly limitMs: number,
+    ...ends: readonly AbortSignal[]
+  ) {
+    const begin = (): void => void (this.endedAt = Math.min(this.endedAt, performance.now()))
+    for (const signal of ends) signal.addEventListener("abort", begin, { once: true })
+    if (ends.some(({ aborted }) => aborted)) begin()
+  }
+
+  /**
+   * One step of a call, for `Files.patient`, which does it again until it need not wait. Each is tried at least once, and has its
+   * own time, so a slow hook takes none from the files that it needs later. `w` are the words of the files.
+   */
+  step(w: Int32Array, work: () => number): () => number {
+    const isTooLate = this.waiting(w)
+    let isTried = false
+    let needsDisk = false
+    return () => {
+      if (isTried && isTooLate(needsDisk)) throw canceled()
+      isTried = true
+      // It throws when the lock is taken. When it answers and is asked again, the disk has to bring something.
+      needsDisk = false
+      const result = work()
+      needsDisk = true
+      return result
+    }
+  }
+  /** For one wait that begins now. */
+  waiting(w: Int32Array): IsTooLate {
+    const began = performance.now()
+    return (needsDisk) => {
+      const waited = performance.now() - Math.max(began, this.endedAt)
+      if (waited < 0) return false
+      if (needsDisk && isAway(w)) return true
+      this.isHopeless ||= waited >= this.limitMs
+      return this.isHopeless
+    }
+  }
+}
+/** What a call about a file ends with when the runtime does. */
+export const canceled = (): VfsErrnoError =>
+  new VfsErrnoError(Errno.ECANCELED, "Runtime is disposed")

@@ -41,17 +41,21 @@ function applyMutant(mutant: Mutant, text: string): string {
   return text.replace(mutant.find, () => mutant.replace)
 }
 
+function applyMutants(mutants: readonly Mutant[], text: string): string {
+  return mutants.reduce((changed, mutant) => applyMutant(mutant, changed), text)
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
-function mutantPlugin(mutant: Mutant, onApplied: () => void): BunPlugin {
+function mutantPlugin(file: string, mutants: readonly Mutant[], onApplied: () => void): BunPlugin {
   return {
-    name: `mutant ${mutant.name}`,
+    name: `mutants of ${file}`,
     setup(build) {
-      const filter = new RegExp(`^${escapeRegExp(mutant.file)}$`)
+      const filter = new RegExp(`^${escapeRegExp(file)}$`)
       build.onLoad({ filter }, async ({ path }) => {
-        const contents = applyMutant(mutant, await Bun.file(path).text())
+        const contents = applyMutants(mutants, await Bun.file(path).text())
         onApplied()
         return { contents, loader: "ts" }
       })
@@ -72,13 +76,16 @@ function hostImportPlugin(found: Set<string>): BunPlugin {
   }
 }
 
-async function bundle(entry: string, mutant: Mutant | undefined): Promise<string> {
-  let applied = false
+async function bundle(entry: string, mutants: readonly Mutant[]): Promise<string> {
+  const applied = new Set<string>()
   const hostImports = new Set<string>()
   const plugins = [hostImportPlugin(hostImports)]
-  if (mutant) plugins.push(mutantPlugin(mutant, () => (applied = true)))
-  // Read before the build: a plugin's own error loses its message on the way out.
-  if (mutant) applyMutant(mutant, await Bun.file(mutant.file).text())
+  // One plugin for each file, because the bundler asks only the first one that wants it.
+  for (const [file, changes] of Map.groupBy(mutants, (mutant) => mutant.file)) {
+    // Read before the build: a plugin's own error loses its message on the way out.
+    applyMutants(changes, await Bun.file(file).text())
+    plugins.push(mutantPlugin(file, changes, () => applied.add(file)))
+  }
   const result = await Bun.build({
     entrypoints: [entry],
     target: "browser",
@@ -92,7 +99,8 @@ async function bundle(entry: string, mutant: Mutant | undefined): Promise<string
   }
   const [output, ...others] = result.outputs
   if (!output || others.length > 0) throw new Error(`${entry} did not build to one file`)
-  if (mutant && !applied) throw new Error(`Mutant ${mutant.name}: ${entry} never loads its file`)
+  const unused = mutants.find(({ file }) => !applied.has(file))
+  if (unused) throw new Error(`Mutant ${unused.name}: ${entry} never loads its file`)
   return output.text()
 }
 
@@ -134,12 +142,16 @@ function assertClosed(tree: Node, names: readonly string[]): void {
   if (unlisted.length > 0) throw new UnlistedGlobalError(unlisted)
 }
 
-/** Bundle `entry` and everything it imports into a program that can run in a world. */
+/**
+ * Bundle `entry` and everything it imports into a program that can run in a world. A suite may add
+ * changes of its own to the defect it is asked for. Those of one file apply in their order.
+ */
 export async function buildProgram<Exports>(
   entry: string,
-  mutant?: Mutant,
+  ...mutants: readonly (Mutant | undefined)[]
 ): Promise<Program<Exports>> {
-  const body = await bundle(entry, mutant)
+  const planted = mutants.filter((mutant) => mutant !== undefined)
+  const body = await bundle(entry, planted)
   const tree = parseProgram(body)
   const globals = freeNames(tree)
   assertClosed(tree, globals)

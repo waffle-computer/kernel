@@ -27,13 +27,13 @@ function hasPage(bytes: Uint8Array, words: Uint8Array): boolean {
     if (words.every((byte, i) => bytes[at + i] === byte)) return true
   return false
 }
-const { promise: gate, resolve: setGate } = Promise.withResolvers<MessagePort>()
+const { promise: gate, resolve: setGate } = Promise.withResolvers<Gate>()
 /** Only the first call waits. */
 let hasPaused = false
 async function pause(): Promise<void> {
   if (hasPaused) return
   hasPaused = true
-  const port = await gate
+  const { gate: port } = await gate
   await new Promise((resolve) => {
     port.onmessage = resolve
     port.postMessage(undefined)
@@ -57,6 +57,34 @@ function pauseAtNames(): void {
   prototype.keys = async function* () {
     await pause()
     yield* keys.call(this)
+  }
+}
+/** From the last words on nothing is written, until there is room. */
+function fillDisk(): void {
+  const { write, flush, truncate, getSize } = FileSystemSyncAccessHandle.prototype
+  const words = new TextEncoder().encode(LAST_WORDS)
+  let isFull = false
+  let areWritten = false
+  let given: Gate | undefined
+  void gate.then((all) => (given = all))
+  const refuseIf = (needsRoom: boolean): void => {
+    if (isFull && needsRoom && given && Atomics.load(given.room, 0) === 0)
+      throw new DOMException("the test's disk is full", "QuotaExceededError")
+  }
+  FileSystemSyncAccessHandle.prototype.write = function (from, options) {
+    const areHere = hasPage(from as Uint8Array, words)
+    isFull ||= areHere
+    refuseIf(true)
+    areWritten ||= areHere
+    return write.call(this, from, options)
+  }
+  FileSystemSyncAccessHandle.prototype.truncate = function (size) {
+    refuseIf(size > getSize.call(this))
+    truncate.call(this, size)
+  }
+  FileSystemSyncAccessHandle.prototype.flush = function () {
+    flush.call(this)
+    if (areWritten) given?.gate.postMessage(undefined)
   }
 }
 const directories = FileSystemDirectoryHandle.prototype
@@ -88,6 +116,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
       flush.call(this)
     }
   },
+  [Trouble.FULL]: fillDisk,
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
   [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
@@ -99,6 +128,6 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
 addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {
   if (!event.data.gate) return
   event.stopImmediatePropagation()
-  setGate(event.data.gate)
+  setGate(event.data as Gate)
 })
 troubles[self.name as Trouble]()

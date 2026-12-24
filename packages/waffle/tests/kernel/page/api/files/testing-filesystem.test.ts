@@ -6,6 +6,7 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { newStat, ROOT_INO, USER } from "../../../core.ts"
 import { collectGarbage } from "../../../../collect-garbage.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
+import { NO_END } from "../start-later.ts"
 import { errnoOf } from "./file-runtime.ts"
 
 const MIB = 1024 * 1024
@@ -29,7 +30,7 @@ test("after its end every call says so, and the end is one", async () => {
   expect(await errnoOf(filesystem.reconcile("0", "x"))).toBe(Errno.EBADF)
 })
 test.each([true, false])("files come back whole, with a disk: %p", async (isOnDisk) => {
-  const { files, stop } = memoryMachine(isOnDisk, 8 * MIB)
+  const { files, stop } = memoryMachine(isOnDisk, 8 * MIB, NO_END)
   const { contents, tree, saving } = new PageStore(files)
   const all = Array.from({ length: 6 }, (_, at) => new Uint8Array(MIB).fill(at + 1))
   for (const [at, bytes] of all.entries()) await contents.write(`/dir/${at}`, bytes)
@@ -42,7 +43,7 @@ test.each([true, false])("files come back whole, with a disk: %p", async (isOnDi
   await stop()
 })
 test("a budget is what files may take, about", async () => {
-  const { files, stop } = memoryMachine(false, 64 * 1024)
+  const { files, stop } = memoryMachine(false, 64 * 1024, NO_END)
   const { contents } = new PageStore(files)
   await contents.write("/fits", new Uint8Array(48 * 1024))
   expect(await errnoOf(contents.write("/big", new Uint8Array(32 * 1024)))).toBe(Errno.ENOSPC)

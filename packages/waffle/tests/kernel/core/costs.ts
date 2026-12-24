@@ -24,6 +24,7 @@ import {
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
+import { Rounds } from "./rounds.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
@@ -130,6 +131,8 @@ const MODE = 0o666
 function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<string, Turns>>] {
   const { files, kernel } = calls
   const task = newTaskIn(calls)
+  // Before a file is open, because one that a child has too is read in another way.
+  const threaded = new Program(calls, childWithThreads(calls, task), () => {})
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
   const waker = new Program(calls, task, () => {})
@@ -141,16 +144,16 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     ],
   })
   const open = (path: string, flags = 0, rights = READ): Made => {
-    const text = program.text(path)
-    return program.call("path_open_mode", AT_CWD, FOLLOW, ...text, flags, rights, 0n, 0, MODE, out)
+    const [at, size] = program.text(path)
+    return program.call("path_open_mode", AT_CWD, FOLLOW, at, size, flags, rights, 0n, 0, MODE, out)
   }
   const close = program.call("fd_close", { word: out })
   const opened = (path: string, flags?: number, rights?: bigint): number => {
     program.once(open(path, flags, rights))
     return program.word(out)
   }
-  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number, by = program): Made =>
-    by.call(name, fd, by.piece(bytes), 1, by === program ? out : by.room(4))
+  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number): Made =>
+    program.call(name, fd, program.piece(bytes), 1, out)
   /** Goes through a file, and begins again at its end. */
   const through = (name: "fd_read" | "fd_write", fd: number, bytes: number): Turns => ({
     calls: [moved(name, fd, bytes)],
@@ -158,18 +161,13 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     after: [program.call("fd_seek", fd, 0n, Whence.SET, out)],
   })
 
-  program.once(program.call("pipe2", out, 0))
-  const [from, into] = [program.word(out), program.word(out + 4)]
-  // Before any file is open, because one that a child has too is read in another way.
-  const threads = new Program(calls, childWithThreads(calls, task), () => {})
   files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), MODE)
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), MODE)
   const file = opened("/open/file")
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
-  const throughPipe = (bytes: number, by = program): Turns => ({
-    calls: [moved("fd_write", into, bytes, by), moved("fd_read", from, bytes, by)],
-  })
+  program.once(program.call("pipe2", out, 0))
+  const [from, into] = [program.word(out), program.word(out + 4)]
   const wakes = callerOf(waker.memory, {
     calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
   })
@@ -230,10 +228,12 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
         close,
       ],
     },
-    "pipe, 1 byte there and back": throughPipe(1),
-    "pipe, 4 KiB there and back": throughPipe(4 * KIB),
-    "pipe, 8 KiB there and back": throughPipe(8 * KIB),
-    "pipe, 8 KiB with two threads": throughPipe(8 * KIB, threads),
+    "pipe, 1 byte there and back": throughOwnPipe(program, 1),
+    "pipe, 4 KiB there and back": throughOwnPipe(program, 4 * KIB),
+    // Some engines copy more slowly when the two places aren't aligned alike.
+    "pipe, 4 KiB from an odd place": throughOwnPipe(program, 4 * KIB, 1),
+    "pipe, 8 KiB there and back": throughOwnPipe(program, 8 * KIB),
+    "pipe, 8 KiB with two threads": throughOwnPipe(threaded, 8 * KIB),
     // Without what an engine needs to put a program aside.
     "pipe, a read that waits and is woken": { calls: [moved("fd_read", from, 1)] },
     "sleep for no time": {
@@ -249,61 +249,50 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   return [program, costs]
 }
 const BLOCK = 0
-/** A process that keeps the open file of a call, because another thread could close it. */
+/** Its own pipe, which begins where `before` bytes have left it. A program with threads keeps its open file over a call of several steps. */
+function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
+  const [ends, count] = [program.room(8), program.room(4)]
+  program.once(program.call("pipe2", ends, 0))
+  const [from, into] = [program.word(ends), program.word(ends + 4)]
+  const thereAndBack = (size: number): Made[] => {
+    const list = program.piece(size)
+    return [
+      program.call("fd_write", into, list, 1, count),
+      program.call("fd_read", from, list, 1, count),
+    ]
+  }
+  if (before > 0) program.once(...thereAndBack(before))
+  return { calls: thereAndBack(bytes) }
+}
+/** A process with two threads, of which the first makes the calls. */
 function childWithThreads({ kernel }: CombinedCalls, parent: Task): Task {
   const slot = kernel.fork(parent.slot)
-  const child = new Task(slot, kernel.proc(slot, P.Pid))
+  kernel.setProc(slot, P.Worker, WORKER)
   kernel.addModule(0, Job.Thread)
   kernel.begin()
   kernel.setIdle(false)
   if (kernel.spawnThread(slot, 0, 0) < 0) throw new Error("no thread")
   kernel.finishJob(kernel.nextJob())
-  child.threaded = true
-  return child
+  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  task.threaded = true
+  return task
 }
 function newTaskIn(calls: CombinedCalls): Task {
   calls.files.makeDirs("/open")
   return newTask(calls, USERS[0]!)
 }
 
-/** One round of one thing. Long enough for the clock of every engine. */
-const ROUND_MS = 10
 const ROUNDS = 15
-const MOST_FASTER = 10
-type Run = (times: number) => number | Promise<number>
-/** Milliseconds. */
-async function took(name: string, run: Run, times: number): Promise<number> {
-  const start = performance.now()
-  const answer = await run(times)
-  if (answer !== 0) throw new Error(`${name}: ${answer}`)
-  return performance.now() - start
-}
-/** So many times take a round. The engine has made the code fast by then. */
-async function timesInRound(name: string, run: Run): Promise<number> {
-  for (let times = 1; ;) {
-    const ms = await took(name, run, times)
-    if (ms >= ROUND_MS) return times
-    times = Math.ceil(times * Math.min(MOST_FASTER, (1.2 * ROUND_MS) / Math.max(ms, 0.1)))
-  }
-}
 export type Times = Readonly<Record<string, number>>
-/** Nanoseconds for each thing: its fastest round, because other work of the machine only adds. */
+/** Nanoseconds for each thing. */
 export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
   const [{ memory }, costs] = costsOf(await newKernel(core, bytesOf))
-  const things = await Promise.all(
-    Object.entries(costs).map(([name, turns]) => {
-      const run = callerOf(memory, turns)
-      return { name, most: turns.most ?? 1, run: Jspi.promising?.(run) ?? run }
-    }),
+  const things = Object.entries(costs).map(([name, turns]) => {
+    const run = callerOf(memory, turns)
+    return { name, most: turns.most ?? 1, rounds: new Rounds(name, Jspi.promising?.(run) ?? run) }
+  })
+  for (let round = 0; round < ROUNDS; round++) for (const { rounds } of things) await rounds.next()
+  return Object.fromEntries(
+    things.map(({ name, most, rounds }) => [name, (rounds.fastest * 1e6) / most]),
   )
-  const counts = new Map<string, number>()
-  for (const { name, run } of things) counts.set(name, await timesInRound(name, run))
-  const fastest = new Map(things.map(({ name }) => [name, Infinity]))
-  for (let round = 0; round < ROUNDS; round++)
-    for (const { name, most, run } of things) {
-      const times = counts.get(name)!
-      const each = ((await took(name, run, times)) * 1e6) / (times * most)
-      fastest.set(name, Math.min(fastest.get(name)!, each))
-    }
-  return Object.fromEntries(fastest)
 }
