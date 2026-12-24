@@ -120,6 +120,7 @@ const inPage = {
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),
   hide: (): void => look!.see(Sight.Hidden),
   show: (): void => look!.see(Sight.Visible),
+  standStill,
   hideAndStandStill(ms: number): void {
     look!.see(Sight.Hidden)
     standStill(ms)

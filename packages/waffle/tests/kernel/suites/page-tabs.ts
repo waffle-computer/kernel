@@ -15,6 +15,8 @@ const LIMIT_MS = MINUTE_MS
 const STATE_MS = 30_000
 /** Long enough for another tab to lead, write and close meanwhile. */
 const STILL_MS = 5000
+/** Longer than another tab waits before it says that nobody answers. */
+const SILENT_MS = 8000
 /** A tab that should do nothing gets so long to do something. */
 const NOTHING_MS = 500
 /** In Chromium before this one, a clear while two tabs have files open often breaks the site's storage until the browser is started again. */
@@ -264,17 +266,19 @@ const CASES: readonly TabsCase[] = [
     },
   },
   {
-    name: "a tab says that a frozen one has the files, and follows that when it goes on",
-    only: Engine.Chromium,
+    name: "a tab says that a silent one has the files, and follows that when it speaks again",
     async work(bench) {
       const a = await bench.leader("a")
-      const cdp = await bench.site.context.newCDPSession(a.page)
-      await cdp.send("Page.setWebLifecycleState", { state: "frozen" })
-      const b = await bench.open("b")
-      await b.until("starting suspended-leader")
-      await cdp.send("Page.setWebLifecycleState", { state: "active" })
+      const b = await bench.bare("b")
+      const standing = a.call("standStill", SILENT_MS)
+      await b.call("join", bench.volume, false)
       const { starts } = await b.until("follower")
-      return unlike([starts, (await a.seen()).starts], [1, 1])
+      await standing
+      const { story } = await b.seen()
+      const told = story.includes("starting suspended-leader")
+      // Firefox may run both tabs in one thread. Then this one stood still too, and heard the answer first.
+      if (!told && bench.run.plan.engine !== Engine.Firefox) return JSON.stringify(story)
+      return unlike([starts, (await a.seen()).starts], [told ? 1 : 0, 1])
     },
   },
   {
