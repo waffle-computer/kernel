@@ -5,7 +5,7 @@
 import { Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
-import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { FILE_ACCESS, LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   COLD_MAP,
   DiskState,
@@ -568,6 +568,11 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => rmdir(h, "/open/d/more"),
   },
   fstat: { prepare: (h) => void h.open("/open/a"), call: (h) => fstat(h, 0), quiet: true },
+  "fstat of a terminal": {
+    prepare: (h) => void h.world.kernel.openTerminal(h.task.slot, 0, 0, 3 << FILE_ACCESS),
+    call: (h) => fstat(h, 0),
+    quiet: true,
+  },
   "fstat of a file that others have": {
     prepare: (h) => {
       h.open("/open/a")
@@ -582,7 +587,8 @@ const single: Readonly<Record<string, Stop>> = {
   fchmod: { prepare: (h) => void h.open("/open/a"), call: (h) => fchmod(h, 0, 0o600) },
   utimensat: { call: (h) => setTimes(h, "/homel/file") },
   futimens: { prepare: (h) => void h.open("/open/a"), call: (h) => setTimesOpen(h, 0) },
-  seek: { prepare: (h) => void h.open("/open/a"), call: (h) => seek(h, 0, 700) },
+  // TypeScript stores a place and the list of who waits for the disk in no steps, so these three are quiet.
+  seek: { prepare: (h) => void h.open("/open/a"), call: (h) => seek(h, 0, 700), quiet: true },
   "seek in a file that others have": {
     prepare: (h) => {
       h.open("/open/a")
@@ -651,8 +657,13 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => void openAt(h, "/open/a", 0),
     call: (h) => savesOr(h, () => save(h, 0)),
     several: true,
+    quiet: true,
   },
-  "sync that has to wait": { call: (h) => savesOr(h, () => saveAll(h)), several: true },
+  "sync that has to wait": {
+    call: (h) => savesOr(h, () => saveAll(h)),
+    several: true,
+    quiet: true,
+  },
   readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),

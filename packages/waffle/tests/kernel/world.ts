@@ -106,8 +106,15 @@ export interface Answering {
   five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
   isStepped: boolean
+  /** It answers as Linux where the calls in TypeScript don't. */
+  isRepaired: boolean
 }
-export const answering: Answering = { tables: newMemory, five: fiveCalls, isStepped: true }
+export const answering: Answering = {
+  tables: newMemory,
+  five: fiveCalls,
+  isStepped: true,
+  isRepaired: false,
+}
 
 export const idle: Lifecycle = {
   exec: () => 0,

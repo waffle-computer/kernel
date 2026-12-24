@@ -7,7 +7,7 @@ import { P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layou
 import { Match } from "./compare.ts"
 import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { Model, type Node, type Process } from "./model.ts"
-import { AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
+import { answering, AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 
 const PATH_AT = 1024
 const OUT_AT = 24_576
@@ -226,7 +226,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
   const dice = new Dice(seed)
   const world = makeWorld(seed % 2 === 1, CACHE_PAGES)
   const { guest, tasks } = world
-  const model = new Model(() => clock.now)
+  const model = new Model(() => clock.now, answering.isRepaired)
   furnish(model)
   const processes = USERS.map((user) => model.newProcess(user))
   const wanted: Wanted = { model, match: new Match(model), memory: new DataView(new ArrayBuffer(GUEST_BYTES)), process: processes[0]! }
