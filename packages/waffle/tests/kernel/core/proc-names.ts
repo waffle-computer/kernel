@@ -10,6 +10,8 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { Errno as FileErrno } from "../../../kernel/core-ts/files/src/store.ts"
 import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
+import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
 import { Errno, FOLLOW, Head, P, STAT_BYTES, type Task } from "../core.ts"
 import {
@@ -111,8 +113,9 @@ const MODES_AND_LINKS: ReadonlySet<number> = new Set([
   Entry.PID_MAX,
 ])
 type Part = readonly [from: number, to: number]
-/** Where `stat` tells how many names a file has, its mode, and whose it is. */
-const [LINKS, MODE, OWNERS]: readonly Part[] = [
+/** Where `stat` tells the number of a file, how many names it has, its mode, and whose it is. */
+const [NUMBER, LINKS, MODE, OWNERS]: readonly Part[] = [
+  [8, 16],
   [24, 32],
   [68, 72],
   [72, 80],
@@ -148,35 +151,63 @@ function isCut(answer: string, room: number): boolean {
   return (JSON.parse(text) as string).length === room
 }
 const [ENTRY_BYTES, NUMBER_AT, NAME_BYTES_AT] = [24, 8, 16] as const
-/** What `readdir` answers without the numbers of `.` and `..`. */
+const LAST_TEXT = /"(?:[^"\\]|\\.)*"$/
+/** What `readdir` has written. */
+function listIn(answer: string): Uint8Array {
+  const [text = '""'] = LAST_TEXT.exec(answer) ?? []
+  return Uint8Array.from(JSON.parse(text) as string, (byte) => byte.charCodeAt(0))
+}
+const wordAt = (list: Uint8Array, at: number): number =>
+  at + 4 <= list.length ? new DataView(list.buffer).getUint32(at, true) : 0
+/** Where each of its names begins, with what is told about it. */
+function* entriesOf(list: Uint8Array): Generator<number> {
+  for (let at = 0; at < list.length; at += ENTRY_BYTES + wordAt(list, at + NAME_BYTES_AT)) yield at
+}
+/** The same without the numbers of `.` and `..`. */
 function withoutDots(answer: string): string {
-  const [text = '""'] = /"(?:[^"\\]|\\.)*"$/.exec(answer) ?? []
-  const list = Uint8Array.from(JSON.parse(text) as string, (byte) => byte.charCodeAt(0))
-  const word = (at: number): number =>
-    at + 4 <= list.length ? new DataView(list.buffer).getUint32(at, true) : 0
-  for (let at = 0; at < list.length; at += ENTRY_BYTES + word(at + NAME_BYTES_AT))
-    if (word(at) <= DOTS) list.fill(0, at + NUMBER_AT, at + NAME_BYTES_AT)
-  return answer.slice(0, -text.length) + asText(list)
+  const list = listIn(answer)
+  for (const at of entriesOf(list))
+    if (wordAt(list, at) <= DOTS) list.fill(0, at + NUMBER_AT, at + NAME_BYTES_AT)
+  return answer.replace(LAST_TEXT, () => asText(list))
+}
+/** Its names. The last can be cut. */
+function namesIn(answer: string): string[] {
+  const list = listIn(answer)
+  return Array.from(entriesOf(list), (at) => {
+    const from = at + ENTRY_BYTES
+    return asText(list.subarray(from, from + wordAt(list, at + NAME_BYTES_AT)))
+  })
 }
 /** Whether a path is that of a link to an open file. */
 const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
 /** Where Rust is right and TypeScript wasn't. */
 const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => boolean>> = {
   "a name behind a pipe": ({ paths = [] }) =>
-    paths.some((path) => /\/fd\/+\d+\/|\/std\w+\//.test(path)),
+    paths.some((path) => /\/fd\/+(?:\.\/+)*\d+\/|\/std\w+\//.test(path)),
   // Linux has that rule as `protected_hardlinks`.
   "a second name for a file of somebody else": ({ name }, { got }) =>
     name === "path_link" && errnoOf(got) === Errno.PERM,
   "a thread under its own number": (attempt, answers) => {
     const errno = errnoOf(answers.want)
     const isMissing = errno === Errno.NOENT
-    const isNoList = errno === Errno.NOTDIR && attempt.name === "fd_readdir"
+    const isNoList =
+      errno === Errno.NOTDIR && (attempt.name === "fd_readdir" || attempt.name === "fchdir")
     return (isMissing || isNoList) && isOfThread(attempt, answers)
   },
   "whose the directory of a thread is": (attempt, answers) =>
     STATS.has(attempt.name) && isOfThread(attempt, answers) && tellsSame(answers, LINKS!, OWNERS!),
+  "a thread that was found under another one": (attempt, answers) =>
+    attempt.name === "fd_filestat_ext" &&
+    isOfThread(attempt, answers) &&
+    entryOf(answers.want) >= Entry.FD + MAX_FDS,
   "the arguments of a process that has ended": ({ paths = [] }, { want }) =>
     errnoOf(want) === Errno.NOENT && paths.some((path) => path.includes("/cmdline")),
+  "the arguments of a process that has ended, in a list": ({ name }, { got, want }) => {
+    if (name !== "fd_readdir") return false
+    const [more, less] = [namesIn(got), namesIn(want)]
+    const others = more.filter((one) => one !== "cmdline")
+    return others.length < more.length && less.join("/").startsWith(others.join("/"))
+  },
   "how many names a directory has, and who may write a file": ({ name }, answers) =>
     STATS.has(name) &&
     MODES_AND_LINKS.has(entryOf(answers.want)) &&
@@ -210,6 +241,19 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_readlink" &&
     [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&
     errnoOf(got) === errnoOf(want),
+  "both ends of a pipe are one file": ({ name }, answers) =>
+    name === "fd_filestat_ext" &&
+    bytesOfStat(answers.got).charCodeAt(0) === FileSystem.PIPES &&
+    tellsSame(answers, NUMBER!),
+  // Linux says so before it asks who may change the directory, or work there.
+  "something that is no directory, where the caller may do nothing": (
+    { name, paths: [path = ""] = [] },
+    { got, want },
+  ) =>
+    ((name === "path_unlink_file" && path.endsWith("/")) ||
+      (name === "chdir" && IS_OPEN_FILE.test(path))) &&
+    errnoOf(got) === Errno.NOTDIR &&
+    errnoOf(want) === Errno.ACCES,
   "a link that nobody follows is no directory": ({ name }, { got, want }) =>
     name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
   "the mode of a link itself": ({ name, args }, { got }) =>
