@@ -596,7 +596,9 @@ attempt to delete. If the site has another root by then, it deletes nothing and 
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already
-in progress. Close the site's tabs before clearing data.
+in progress. Close the site's tabs before clearing data. A page that loses its files this way can't
+close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
+and lets the next page have the volume.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the

@@ -25,6 +25,8 @@ import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-work
 const NEVER = 60_000
 /** Longer than the page needs to begin its wait. */
 const QUIET_MS = 20
+/** Long enough for a test to change something meanwhile. */
+const LIMIT_MS = 1000
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
     () => undefined,
@@ -133,10 +135,25 @@ test("others can have such a volume, but only once its Worker was told to end", 
   setFileState(w, FileState.CLOSING)
   await disk.close(w, 20)
   expect(seen).toEqual([true])
-  setFileState(w, FileState.CLOSED)
-  await disk.close(w, 20)
-  expect(seen).toHaveLength(1)
 })
+test.each([
+  { how: "closes in time", last: FileState.CLOSED, isSaved: true },
+  { how: "may still be written to", last: FileState.OPEN, isSaved: false },
+])(
+  "nobody looks for a file that $how, or gives its volume to others",
+  async ({ last, isSaved }) => {
+    const w = words()
+    let asked = 0
+    const isThere = async (): Promise<boolean> => ++asked < 0
+    const free = async (): Promise<void> => void asked++
+    const disk = await startMounted({ stuck: { isThere, free } })
+    const closing = disk.close(w, LIMIT_MS)
+    await Bun.sleep(QUIET_MS)
+    setFileState(w, last)
+    expect(await closing).toBe(isSaved)
+    expect(asked).toBe(0)
+  },
+)
 test("a slow disk has longer than that, as long as it takes something", async () => {
   const w = words()
   const worker = new QuietWorker()
