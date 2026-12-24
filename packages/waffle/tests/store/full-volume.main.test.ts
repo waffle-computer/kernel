@@ -2,15 +2,19 @@
 import { expect, test } from "bun:test"
 import { newStat, OpenFlag, PAGE, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
 import type { SharedStore } from "../kernel/core.ts"
-import { afterPowerCut, type Day, liveDay, LoopFile, put, synced, valueOf } from "./disk-day.ts"
+import {
+  afterPowerCut,
+  type Day,
+  liveDay,
+  LoopFile,
+  put,
+  sizeOf,
+  synced,
+  valueOf,
+} from "./disk-day.ts"
 
 /** 5 ns and 7 ns since 1970, two words each. */
 const GIVEN_TIMES = [5, 0, 7, 0]
-const sizeOf = (store: SharedStore, path: string): number => {
-  const stat = newStat()
-  const errno = store.stat(ROOT_INO, path, true, stat)
-  return errno < 0 ? errno : stat.size
-}
 /** One file is saved, one is not, and the disk has said that it has no more room. */
 function* fullDisk(day: Day): Generator<number, void> {
   const { store, file } = day

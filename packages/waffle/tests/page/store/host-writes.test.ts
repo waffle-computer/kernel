@@ -8,10 +8,12 @@ import {
   newStat,
   OpenFlag,
   ROOT_INO,
-  StoreErrno as Errno,
+  StoreErrno,
   FileType,
+  USER,
 } from "../../kernel/core.ts"
 import { makeRuntime } from "../../kernel/page/api/fake-worker.ts"
+import { Errno } from "../../../vfs/errno.ts"
 
 /** No Worker of the test has this number. */
 const RIVAL = 7
@@ -39,6 +41,9 @@ async function scene(): Promise<Scene> {
   const { memory, at } = await place.promise
   const { mutex } = new Kernel(memory, at, RIVAL)
   const rival = new Files(memory, at, RIVAL + 1)
+  // `/tmp` is for everybody, but nobody follows the link of another user in it.
+  rival.giveDir("/tmp")
+  rival.actFor(USER, USER)
   return {
     runtime,
     rival,
@@ -102,16 +107,15 @@ test("a write goes to the directory that has the name when it gets its turn", as
   expect(await textOf(runtime, "/tmp/dir/file")).toBe("new")
 })
 
-test("a write whose directory went away meanwhile fails, and makes nothing", async () => {
+test("a write whose directory went away meanwhile makes it again", async () => {
   const { runtime, rival, during } = await scene()
   const { filesystem } = runtime
   await filesystem.mkdirp("/tmp/dir")
-  const writing = during(
+  await during(
     () => expect(rival.rmdir(ROOT_INO, "/tmp/dir")).toBe(0),
     () => filesystem.writeFile("/tmp/dir/file", "new"),
   )
-  await expect(writing).rejects.toMatchObject({ errno: Errno.NOENT })
-  expect(rival.stat(ROOT_INO, "/tmp/dir", true, newStat())).toBe(-Errno.NOENT)
+  expect(await textOf(runtime, "/tmp/dir/file")).toBe("new")
 })
 
 test("a write through a link to nothing makes the file that it names, and the link stays", async () => {
@@ -129,17 +133,15 @@ test("a write to a directory is refused, whatever name it has", async () => {
   await filesystem.writeFile("/tmp/file", "old")
   expect(rival.symlink("/tmp/dir", ROOT_INO, "/tmp/link")).toBe(0)
   for (const path of ["/tmp/dir", "/tmp/link", "/", "/tmp/."])
-    await expect(filesystem.writeFile(path, "new")).rejects.toMatchObject({ errno: Errno.ISDIR })
+    await expect(filesystem.writeFile(path, "new")).rejects.toMatchObject({ errno: Errno.EISDIR })
   // Main says EISDIR here, and Linux too when it may create the file.
   await expect(filesystem.writeFile("/tmp/file/", "new")).rejects.toMatchObject({
-    errno: Errno.ISDIR,
+    errno: Errno.EISDIR,
   })
   expect(await textOf(runtime, "/tmp/file")).toBe("old")
 })
 
-// The options `ifContent` and `exclusive` are not built yet.
-
-test.failing("a write with a condition compares when it gets its turn", async () => {
+test("a write with a condition compares when it gets its turn", async () => {
   const { runtime, rival, during } = await scene()
   const { filesystem } = runtime
   const ifContent = encoder.encode("old")
@@ -158,18 +160,18 @@ test.failing("a write with a condition compares when it gets its turn", async ()
     },
     () => filesystem.writeFile("/tmp/file", "second", { ifContent }),
   )
-  await expect(late).rejects.toMatchObject({ errno: Errno.AGAIN })
+  await expect(late).rejects.toMatchObject({ errno: Errno.EAGAIN })
   expect(await textOf(runtime, "/tmp/file")).toBe("OLD")
 })
 
-test.failing("a write with a condition does not go through a link, old or new", async () => {
+test("a write with a condition does not go through a link, old or new", async () => {
   const { runtime, rival, during } = await scene()
   const { filesystem } = runtime
   const ifContent = encoder.encode("old")
   await filesystem.writeFile("/tmp/real", "old")
   expect(rival.symlink("real", ROOT_INO, "/tmp/link")).toBe(0)
   const through = filesystem.writeFile("/tmp/link", "new", { ifContent })
-  await expect(through).rejects.toMatchObject({ errno: Errno.AGAIN })
+  await expect(through).rejects.toMatchObject({ errno: Errno.EAGAIN })
   await filesystem.writeFile("/tmp/file", "old")
   const late = during(
     () => {
@@ -178,19 +180,19 @@ test.failing("a write with a condition does not go through a link, old or new", 
     },
     () => filesystem.writeFile("/tmp/file", "new", { ifContent }),
   )
-  await expect(late).rejects.toMatchObject({ errno: Errno.AGAIN })
+  await expect(late).rejects.toMatchObject({ errno: Errno.EAGAIN })
   expect(await textOf(runtime, "/tmp/real")).toBe("old")
   expect(await textOf(runtime, "/tmp/moved")).toBe("old")
   expect(isLink(rival, "/tmp/file")).toBe(true)
 })
 
-test.failing("a new file is refused when a link took its name meanwhile", async () => {
+test("a new file is refused when a link took its name meanwhile", async () => {
   const { runtime, rival, during } = await scene()
   const late = during(
     () => expect(rival.symlink("/tmp/never", ROOT_INO, "/tmp/file")).toBe(0),
     () => runtime.filesystem.writeFile("/tmp/file", "new", { exclusive: true }),
   )
-  await expect(late).rejects.toMatchObject({ errno: Errno.EXIST })
+  await expect(late).rejects.toMatchObject({ errno: Errno.EEXIST })
   expect(isLink(rival, "/tmp/file")).toBe(true)
-  expect(rival.stat(ROOT_INO, "/tmp/never", true, newStat())).toBe(-Errno.NOENT)
+  expect(rival.stat(ROOT_INO, "/tmp/never", true, newStat())).toBe(-StoreErrno.NOENT)
 })
