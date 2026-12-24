@@ -20,6 +20,7 @@ import {
   P,
   PROC_BASE,
   ProcState,
+  setAlarm,
   Signal,
   Task,
   THREAD_OVER,
@@ -307,6 +308,10 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, job)
   kernel.end(left, 0)
 }
+function seesToAlarm({ world: { kernel } }: Hand, slot: number): void {
+  const LATER_MS = 60_000
+  setAlarm(kernel, slot, { left: LATER_MS, every: 0 }, { left: 0, every: 0 })
+}
 const ends: Readonly<Record<string, End>> = {
   exit: {},
   "exit of the last that has a pipe": {
@@ -451,6 +456,21 @@ const ends: Readonly<Record<string, End>> = {
     status: THREAD_OVER,
   },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
+  "end of a thread that sees to the alarm": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+      seesToAlarm(h, LAST.at)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
+  },
+  "end of the first thread, which sees to the alarm": {
+    prepare: (h) => {
+      thread(h, true)
+      seesToAlarm(h, h.task.slot)
+    },
+    status: THREAD_OVER,
+  },
 }
 
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
