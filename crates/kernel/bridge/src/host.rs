@@ -1,5 +1,6 @@
 //! What only JavaScript can do for a call. The errnos are 0 when there is none.
 use crate::waits::Handled;
+use abi::times::Moment;
 use abi::{Failure, Seen};
 
 // SAFETY: JavaScript offers functions with these types. They take numbers, and look at every address themselves.
@@ -15,8 +16,10 @@ unsafe extern "C" {
     safe fn run_due_handlers() -> i32;
     /// The clock of all time limits, in milliseconds.
     pub safe fn now() -> f64;
-    /// When that clock began, in milliseconds since 1970.
-    pub safe fn origin() -> f64;
+    /// A moment of the clock that all Workers share, on the clock of `now`.
+    pub safe fn of_shared(moment: Moment) -> f64;
+    /// Milliseconds since 1970 on the clock of `now`, as far as anybody can know it today: the computer's clock can be set.
+    pub safe fn of_wall(moment: f64) -> f64;
     /// Wait until the lock was free once, and repair what an earlier call left. It does not return to a Worker that was told
     /// to stop.
     pub safe fn wait_for_lock();

@@ -4,7 +4,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, FdFlag, Open, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { Access, Clock, FdFlag, Open, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
@@ -12,8 +12,9 @@ import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, P, Task, WaitResult } from "../core.ts"
-import { stopClock, WORKER } from "../world.ts"
+import { Disposition, Errno, Head, P, Task, WaitResult } from "../core.ts"
+import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
+import { AT_CWD, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
@@ -28,6 +29,7 @@ import { type Told, Watching } from "./watching.ts"
 const PIPE_BYTES = 65536
 const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
+const AN_HOUR_MS = 3_600_000
 const SHORT_SLEEP_MS = 20
 const TIMER_BYTES = 8
 const NS_PER_SECOND = 1_000_000_000
@@ -535,6 +537,25 @@ const cases: Readonly<Record<string, Case>> = {
       isInRust(f, h, `fd_${name}`)
     }
   },
+  "a write to a file with O_SYNC waits for the disk"(f) {
+    for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC]) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const { files, calls } = h.world
+      const [path, mode] = ["/open/saved", 0o644]
+      const fd = calls.open(h.task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, mode)
+      const waits = onFirstWait(program, () => {
+        const wanted = Atomics.load(files.w, Head.SYNC_WANT)
+        f.isTrue("nobody asked the disk", wanted !== Atomics.load(files.w, Head.SYNC_DONE))
+        Atomics.store(files.w, Head.SYNC_DONE, wanted)
+      })
+      program.list([BUFFER, LITTLE])
+      f.equal(`write with flag ${flag}`, program.write(fd), 0)
+      f.equal(`write with flag ${flag}, its count`, program.moved, LITTLE)
+      f.equal(`write with flag ${flag}, its waits`, waits(), 1)
+      f.isWhole(h)
+    }
+  },
   "a handler is due, and runs before a call comes back"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -956,9 +977,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no time at all", program.sleep(Clock.MONOTONIC, 0, true), 0)
     f.equal("a time long ago", program.sleep(Clock.REALTIME, 1000.5, false), 0)
     f.equal("waits for that", waits, 0)
-    const now = (): number => performance.timeOrigin + performance.now()
     for (const isLong of [true, false])
       for (const clock of [Clock.REALTIME, Clock.MONOTONIC]) {
+        const now = clock === Clock.REALTIME ? wallNow : sharedNow
         const begin = now()
         waits = 0
         const time = isLong ? SHORT_SLEEP_MS : begin + SHORT_SLEEP_MS
@@ -966,12 +987,42 @@ const cases: Readonly<Record<string, Case>> = {
         f.equal(what, program.sleep(clock, time, isLong), 0)
         // Its nanoseconds are cut to whole ones.
         f.isTrue(`${what}: it was over too soon`, now() - begin > SHORT_SLEEP_MS - 0.01)
+        f.isTrue(`${what}: it was over too late`, now() - begin < LONG_SLEEP_MS)
         f.isTrue(`${what}: it did not wait`, waits > 0)
         f.equal(`${what}: what it had left`, program.left, undefined)
       }
     isInRust(f, h, "clock_nanosleep")
     f.equal("a clock that is none", program.sleep(7 as Clock, 0, true), -Errno.INVAL)
     f.isWhole(h)
+  },
+  "a sleep until a time asks the clock that it names"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    let length = 0
+    handles(h, program, RAN_AND_RESTARTS)
+    // Somebody has set the computer's clock back by an hour since the page began.
+    setShared(performance.timeOrigin + AN_HOUR_MS)
+    try {
+      for (const [clock, now] of [
+        [Clock.REALTIME, wallNow],
+        [Clock.MONOTONIC, sharedNow],
+      ] as const) {
+        length = 0
+        // Nobody sleeps here: the wait says how long it would be, and a signal ends it.
+        onFirstWait(program, () => {
+          length = sleepsFor(h.task)
+          send(h)
+        })
+        const answer = program.sleep(clock, now() + LONG_SLEEP_MS, false)
+        f.equal(`until on clock ${clock}`, answer, -Errno.INTR)
+        const isRight = Math.abs(length - LONG_SLEEP_MS) < 10_000
+        f.isTrue(`on clock ${clock} it would sleep ${length} ms`, isRight)
+      }
+    } finally {
+      setShared(performance.timeOrigin)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "clock_nanosleep")
   },
   "a sleep for a time that is none"(f) {
     const h = new Hand(false)
@@ -1007,7 +1058,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue(`it has ${left} ms left`, left > LONG_SLEEP_MS - 10_000 && left <= LONG_SLEEP_MS)
     f.equal("the rest that the handler finds", onHandler, undefined)
     onFirstWait(program, () => send(h))
-    const until = performance.timeOrigin + performance.now() + LONG_SLEEP_MS
+    const until = wallNow() + LONG_SLEEP_MS
     f.equal("until a time", program.sleep(Clock.REALTIME, until, false), -Errno.INTR)
     f.equal("the rest of that", program.left, undefined)
     f.isWhole(h)

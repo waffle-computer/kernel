@@ -2,7 +2,7 @@
 import type { JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
-import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
+import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller, Claimed, TakenOver } from "./shared-numbers.ts"

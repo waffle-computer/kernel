@@ -1,6 +1,6 @@
 /** `timerfd` in the small kernels of `../world.ts`. TypeScript makes and sets the timers in both versions. */
 import { addEventCalls } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import { Events, SignalFiles, Timers } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { epollsOf } from "./watching.ts"

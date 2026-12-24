@@ -59,6 +59,7 @@ import {
   newTask,
   newWorker,
   type Tables,
+  tablesFor,
   tablesOf,
   unusedPages,
   USERS,
@@ -199,7 +200,7 @@ export class Side {
     readonly habits: Habits,
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
-    const memory = answering.tables(at)
+    const memory = tablesFor(at)
     SharedStore.format(memory, at, habits.isDurable)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]

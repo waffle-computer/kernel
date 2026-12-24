@@ -32,6 +32,7 @@ export {
   WORKER_BASE,
   WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
+export { beganIn } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   COLD_MAP,

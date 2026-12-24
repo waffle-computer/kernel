@@ -101,6 +101,10 @@ const FLAGS: Cases = {
     prepare: (p) => pipe(p),
     call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.read(0, 10)].join(),
   },
+  "a file that saves each write still does with other flags": {
+    prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.SYNC }),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), flagsOf(p, 0)].join(),
+  },
   "flags that there are not": { prepare: (p) => pipe(p), call: (p) => setFlags(p, 0, 0xfa) },
   "set flags of one that is not open": { call: (p) => setFlags(p, NOBODY_HAS, FdFlag.APPEND) },
 }

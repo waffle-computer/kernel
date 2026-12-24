@@ -1,5 +1,5 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal, wire};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId, WorkerId};
@@ -74,6 +74,11 @@ impl FileFlags {
     #[inline(always)]
     pub fn is_nonblocking(self) -> bool {
         self.0 & fd_flag::NONBLOCK as u32 != 0
+    }
+    /// A write is over when the disk has it.
+    #[inline(always)]
+    pub fn saves(self) -> bool {
+        self.0 & wire::SAVING_FLAGS as u32 != 0
     }
     /// Of the bits in `layout::fd_flag`.
     #[inline(always)]

@@ -23,7 +23,7 @@ export class PlayedLocks implements Locks {
 }
 
 /** Says nothing, unless a test speaks for it. */
-export class PlayedWorker {
+export class PlayedWorker extends EventTarget {
   isEnded = false
   onmessage: ((event: Pick<MessageEvent, "data">) => void) | null = null
   postMessage(): void {}

@@ -3,6 +3,7 @@ import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import {
+  beganIn,
   check,
   DentryField as D,
   END,
@@ -101,6 +102,13 @@ export interface World {
 export const clock = { now: 1_700_000_000_000 }
 export function stopClock(): void {
   Date.now = () => clock.now
+}
+
+/** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
+export function tablesFor(at: KernelLayout): SharedArrayBuffer {
+  const memory = answering.tables(at)
+  beganIn(memory)[0] = clock.now
+  return memory
 }
 
 /** Who answers the five calls, and which memory it needs for the tables. The core in Rust puts itself here, see `core/version.ts`. */
@@ -205,7 +213,7 @@ export function newWorker(
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
   const at = kernelLayout({ pages, processes })
-  const memory = answering.tables(at)
+  const memory = tablesFor(at)
   SharedStore.format(memory, at, durable)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)

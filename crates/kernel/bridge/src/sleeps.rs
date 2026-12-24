@@ -5,6 +5,7 @@ use crate::waits::{Handled, Tries};
 use crate::{Here, host, or_negative};
 use abi::Numbered;
 use abi::layout::{Clock, Errno, wire};
+use abi::times::Moment;
 
 mod kernel {
     use abi::Reply;
@@ -43,21 +44,20 @@ pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) 
 #[inline(always)]
 fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
     turns(0);
-    // Both clocks of a page run together, so a time means the same for both.
-    let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)? else {
+    let clock = Clock::from_number(clock)?;
+    if !matches!(clock, Clock::Realtime | Clock::Monotonic) {
         return None;
-    };
+    }
     // Before the look at the clock, because the import that was there before accepts any time.
     let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
         return Some(Err(Errno::EINVAL.into()));
     };
     let left = Span::of(left, TIME_BYTES)?.unless_at_zero();
-    let begin = if is_absolute {
-        -host::origin()
+    let until = if is_absolute {
+        moment_of(clock, time)
     } else {
-        host::now()
+        host::now() + time
     };
-    let until = begin + time;
     let tries = Tries::new(Handled::Ends).until(until);
     let slept = tries.until_over(|how| kernel::pause(caller(), how))?;
     let is_cut = slept.is_err_and(|failure| failure.is(Errno::EINTR));
@@ -65,6 +65,15 @@ fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
         tell(left, until - host::now());
     }
     Some(slept)
+}
+/// When the clock says so many milliseconds, on the clock of all time limits.
+#[inline(never)]
+fn moment_of(clock: Clock, time: f64) -> f64 {
+    if matches!(clock, Clock::Realtime) {
+        host::of_wall(time)
+    } else {
+        host::of_shared(Moment(time))
+    }
 }
 /// Nothing for a time that is none: before 0, or with a whole second or more in its nanoseconds.
 #[inline(always)]

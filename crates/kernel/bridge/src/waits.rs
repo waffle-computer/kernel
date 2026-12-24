@@ -257,7 +257,7 @@ fn late(until: f64) -> u32 {
 /// The moment when the kernel wants to look again, on the clock of `host::now`, or `until` if that is sooner.
 #[inline(never)]
 fn sooner(until: f64) -> f64 {
-    until.min(kernel::look_at(caller()).0 - host::origin())
+    until.min(host::of_shared(kernel::look_at(caller())))
 }
 /// When a limit is over that begins now, on the same clock.
 #[inline(never)]

@@ -1,6 +1,7 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { sharedNow } from "../../../../store/clock.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
@@ -80,7 +81,7 @@ import {
   WorkerState,
   WOULD_BLOCK,
 } from "./layout.ts"
-import type { KernelLayout } from "./memory.ts"
+import { beganIn, type KernelLayout } from "./memory.ts"
 import type { HostCalls } from "../../../core/host-calls.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
@@ -110,8 +111,8 @@ const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 
 const bitOf = (signal: number) => 1 << signal
-/** Milliseconds for all agents of the page, as far as their clocks agree. Only differences mean something, and it wraps around. */
-const clock = (): number => (performance.timeOrigin + performance.now()) | 0
+/** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
+const clock = (): number => sharedNow() | 0
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
 /** Signals without effect unless handled. */
 const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.URG, Signal.WINCH, Signal.CANCEL]
@@ -269,6 +270,8 @@ export class Kernel {
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
+  /** When the system began, as `sharedNow` counts. */
+  readonly began: number
 
   constructor(
     readonly memory: SharedArrayBuffer,
@@ -281,6 +284,7 @@ export class Kernel {
     this.words = new Int32Array(memory)
     this.bytes = new Uint8Array(memory)
     this.commands = new Commands(this.words, at.processes)
+    this.began = beganIn(memory)[0]!
     this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")

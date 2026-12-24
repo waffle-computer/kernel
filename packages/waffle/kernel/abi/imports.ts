@@ -12,6 +12,7 @@ import {
   Stat,
   type StringBlock,
 } from "./calls.ts"
+import { deadlineAt, timeOf } from "./clocks.ts"
 import { readAnyExec, readAnySpawn } from "./today/exec-json.ts"
 import {
   type BlockingImport,
@@ -438,8 +439,7 @@ export function makeImports<P>(
 
   function sleepDeadline(clock: number, flags: number, time: DataView): number {
     const ms = Number(time.getBigInt64(0, true)) * 1000 + time.getInt32(8, true) / 1e6
-    if (!(flags & TIMER_ABSTIME)) return performance.now() + ms
-    return clock === Clock.REALTIME ? ms - performance.timeOrigin : ms - performance.timeOrigin
+    return flags & TIMER_ABSTIME ? deadlineAt(clock, ms) : performance.now() + ms
   }
   function sleep(clock: number, flags: number, request: number): number {
     if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
@@ -504,10 +504,11 @@ export function makeImports<P>(
     return { entries, timed, timeout, since }
   }
   function dueAt(subscription: number, since: number): number {
-    if (asked.getUint32(subscription + 16, true) > Clock.MONOTONIC) return REFUSED
+    const clock = asked.getUint32(subscription + 16, true)
+    if (clock > Clock.MONOTONIC) return REFUSED
     const ms = msOfNs(asked.getBigUint64(subscription + 24, true))
     const absolute = (asked.getUint16(subscription + 40, true) & 1) !== 0
-    return absolute ? ms - performance.timeOrigin : since + ms
+    return absolute ? deadlineAt(clock, ms) : since + ms
   }
   /** Up to when all clocks are due, once the first of them is. */
   const timeOver = (timed: number, first: number): number => (timed > 1 ? performance.now() : first)
@@ -757,7 +758,7 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.clock_time_get": (clock: number, _precision: bigint, out: number) => {
       const errno = clockErrno(guest, clock, out)
       if (errno !== 0) return errno
-      writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
+      writeNs(guest.view, out >>> 0, timeOf(clock))
       return 0
     },
     "wasi_snapshot_preview1.proc_exit": (status: number) => {

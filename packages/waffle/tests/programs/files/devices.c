@@ -1,6 +1,9 @@
 /* Which file system a file is on, and what kind of file it is. */
 #define _GNU_SOURCE 1
 #include "files.h"
+#include <linux/magic.h>
+#include <sys/eventfd.h>
+#include <sys/socket.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
 
@@ -77,6 +80,26 @@ static void open_volumes(void) {
   printf("still there: %d\n", is_type(&open_file, &folder));
   TRY(fstatfs(-1, &open_file));
 }
+/* Linux puts these on file systems of their own, which have no room to speak of. */
+static void no_volumes(void) {
+  int pipes[2], sockets[2], event = eventfd(0, 0);
+  MUST(event >= 0 && pipe(pipes) == 0 && socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+  const struct {
+    const char *name;
+    int fd;
+    unsigned long type;
+  } opened[] = {{"a pipe", pipes[0], PIPEFS_MAGIC},
+                {"a socket", sockets[0], SOCKFS_MAGIC},
+                {"an event", event, ANON_INODE_FS_MAGIC}};
+  for (int i = 0; i < 3; i++) {
+    struct statfs by_fd, by_name;
+    char name[32];
+    snprintf(name, sizeof name, "/proc/self/fd/%d", opened[i].fd);
+    MUST(fstatfs(opened[i].fd, &by_fd) == 0 && statfs(name, &by_name) == 0);
+    printf("%s has its own type: %d, by name too: %d, %d blocks\n", opened[i].name,
+           (unsigned long)by_fd.f_type == opened[i].type, is_type(&by_fd, &by_name), (int)by_fd.f_blocks);
+  }
+}
 static void volume_errors(void) {
   struct statfs found;
   MUST(mkdir("dir", 0755) == 0 && symlink("loop", "loop") == 0);
@@ -94,4 +117,5 @@ static void volume_errors(void) {
 }
 
 SCENES({"numbers", numbers}, {"null-twice", null_twice}, {"pipes", pipes}, {"pipe-ends", pipe_ends},
-       {"volumes", volumes}, {"open-volumes", open_volumes}, {"volume-errors", volume_errors})
+       {"volumes", volumes}, {"open-volumes", open_volumes}, {"no-volumes", no_volumes},
+       {"volume-errors", volume_errors})

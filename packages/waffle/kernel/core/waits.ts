@@ -1,4 +1,5 @@
 /** What a call that is made in Rust needs JavaScript for: putting the program's stack aside until its wake word moves, and running its signal handlers. */
+import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
@@ -14,7 +15,8 @@ export type Waits = Readonly<
     | "wait_on"
     | "called"
     | "now"
-    | "origin"
+    | "of_shared"
+    | "of_wall"
     | "wait_for_lock"
     | "let_go"
     | "broken_pipe"
@@ -68,7 +70,8 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       call: () => (calls.gone(seat.proc) ? GONE : 0),
     }),
     now: (() => performance.now()) as WebAssembly.ImportValue,
-    origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
+    of_shared: ofShared as WebAssembly.ImportValue,
+    of_wall: ofWall as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {

@@ -5,7 +5,7 @@
 import { AREA } from "../../../kernel/core/area.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
-import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
