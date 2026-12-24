@@ -4,7 +4,7 @@
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
 import { type Kernel } from "../core.ts"
-import { dropLarge, type Image, sizeOf } from "./program.ts"
+import { dropLarge, type Image, PAGE, sizeOf } from "./program.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {
@@ -27,6 +27,20 @@ export class MemoryBudget {
   made(pages: number, make: () => Image): Image {
     if (!this.reserve(pages, this.mostFor(pages)))
       throw new RangeError("the programs of this page have no memory left")
+    return this.counted(pages, make)
+  }
+  /** The same in a `memory` that another program has left. It is counted already. */
+  madeIn(memory: WebAssembly.Memory, pages: number, make: () => Image): Image {
+    const has = memory.buffer.byteLength / PAGE
+    const missing = Math.max(0, pages - has)
+    const isRoom = this.reserve(missing, this.mostFor(pages))
+    return this.counted(isRoom ? has + missing : has, () => {
+      if (!isRoom) throw new RangeError("the programs of this page have no memory left")
+      memory.grow(missing)
+      return make()
+    })
+  }
+  private counted(pages: number, make: () => Image): Image {
     try {
       return make()
     } catch (error) {

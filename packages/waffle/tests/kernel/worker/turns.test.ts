@@ -142,11 +142,28 @@ testReleased(
   async () => {
     const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
     await putNap(host)
-    const { out } = await sh(
-      host,
-      "(nap; nap; echo slept) & nap; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo through; wait",
-    )
-    expect(out).toBe("through\nslept\n")
+    // The kernel's clock counts only what is computed here, and by that the sleep is over in the middle of the loop. A timer
+    // counts real time. On a busy computer it could come before the loop has begun, so it waits until the loop is over.
+    const late: (() => void)[] = []
+    const said: { text: string; ms: number }[] = []
+    const real = globalThis.setTimeout
+    const timers = spyOn(globalThis, "setTimeout")
+    timers.mockImplementation(((call: () => void, ms = 0) =>
+      said.length === 1 && ms > NAP_MS / 2 ? late.push(call) : real(call, ms)) as typeof setTimeout)
+    const stdout = (bytes: Uint8Array): void => {
+      said.push({ text: new TextDecoder().decode(bytes), ms: performance.now() })
+      for (const call of late.splice(0)) real(call, 0)
+    }
+    try {
+      // The first nap brings the program.
+      const script =
+        "nap; echo begins; (nap; echo slept) & i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo through; wait"
+      await sh(host, script, { stdout, atOnce: true })
+    } finally {
+      timers.mockRestore()
+    }
+    expect(said.map(({ text }) => text)).toEqual(["begins\n", "through\n", "slept\n"])
+    expect(said[1]!.ms - said[0]!.ms).toBeGreaterThan(NAP_MS)
   },
   HANG_MS,
 )
