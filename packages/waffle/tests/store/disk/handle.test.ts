@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -982,6 +982,30 @@ test("a save that fails while the page has no time is made again before anybody 
     file.isBusy = false
     yield* sync(system)
     expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("when a flush fails while the page has no time, the disk Worker rests until then", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, disk, w } = system
+    yield* untilBusy(system, file)
+    const saves = spyOn(disk, "save")
+    file.flush = () => {
+      throw new DOMException("the disk is broken", "InvalidStateError")
+    }
+    put(store, "/a", 1)
+    const ticket = store.askSync()
+    while (w[Head.FAILED] === 0) yield
+    saves.mockClear()
+    for (let i = 0; i < 20; i++) yield
+    expect(file.isBusy).toBe(true)
+    // The sync is still waiting, and no save could help it.
+    expect(saves).not.toHaveBeenCalled()
+    file.isBusy = false
+    while (Atomics.load(w, Head.SYNC_DONE) - ticket < 0) yield
+    expect(store.waitSync(ticket)).toBe(-Errno.IO)
   })
   expect(how).toBe(FINISHED)
 })
