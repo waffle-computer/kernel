@@ -228,7 +228,16 @@ testReleased(
 testReleased(
   "a shell hears that it can't fork when a program got no memory just before",
   async () => {
-    const host = await almostEnough()
+    const memory = { pages: LIMITS.pages, spare: 0, small: 0 }
+    const host = await bootReleased({
+      memory,
+      diagnostic(text) {
+        // From then on there is room for one more shell of that size. A fork needs a copy and an instance.
+        if (text.startsWith("no instance"))
+          memory.pages = host.kernel.memoryHeld() + LARGE_PAGES * 1.5
+      },
+    })
+    host.files.makeDirs("/work")
     await host.files.put("/work/huge", build({ ...growOnce(1), pages: LIMITS.pages }), 0o755)
     const script = LARGE.replace("(read l", "/work/huge; echo $?; (read l")
     const { out, err } = await sh(host, `${script}; echo later`)

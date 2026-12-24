@@ -31,6 +31,7 @@ function scene() {
     options: {},
     mayQueue: () => true,
     missed: () => {},
+    room: { drop: () => {} },
     putAway: () => {},
   }
   const counted = (): number => kernel.proc(program.slot, P.Cpu)
