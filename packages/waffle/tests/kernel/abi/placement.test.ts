@@ -197,8 +197,10 @@ for (const isSeldom of [false, true])
       if (++asked > 9) throw new Error("the others get no turn")
       return 0
     }
-    const wait = async (_: Proc, isTurn = false): Promise<void> => void (isOver = isTurn)
-    const placement = jspiPlacement<Proc>(calls, wait, 256)
+    const wait = async (): Promise<void> => void (isOver = true)
+    // Its turn is over.
+    const tick = (): number => (isOver ? 0 : BLOCK)
+    const placement = jspiPlacement<Proc>({ ...calls, tick }, wait, 256)
     const call = (): number => (isOver ? 5 : BLOCK)
     const waits = { restart: Restart.NOINTR, interrupted: never }
     const made = isSeldom

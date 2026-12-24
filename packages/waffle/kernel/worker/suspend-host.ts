@@ -110,11 +110,7 @@ export class SuspendHost extends Host {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(
-      this.calls,
-      (p, isTurn) => this.wait(p, isTurn),
-      this.meteredCalls,
-    )
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.turnStart = performance.now()
@@ -272,9 +268,7 @@ export class SuspendHost extends Host {
 
   // Waiting
 
-  /** With `isTurn` it goes on as soon as the others had their turn. */
-  wait(p: Task, isTurn = false): Promise<void> {
-    if (isTurn) p.yielding = true
+  wait(p: Task): Promise<void> {
     this.stopClock(p)
     return p.threaded ? this.stand(p) : this.pause(p)
   }

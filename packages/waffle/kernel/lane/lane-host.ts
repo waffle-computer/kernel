@@ -168,7 +168,7 @@ export class LaneHost extends Host {
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
-    const { whole, again } = promisedWaits<Task>(this.calls, (p, isTurn) => this.wait(p, isTurn))
+    const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
     /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
@@ -461,10 +461,8 @@ export class LaneHost extends Host {
   private runnerOf(p: Task): Runner | undefined {
     return this.runners.find(({ task }) => task === p)
   }
-  /** With `isTurn` it goes on in the next round, when the others had their turn. */
-  private wait(p: Task, isTurn = false): Promise<void> {
+  private wait(p: Task): Promise<void> {
     p.seen = this.kernel.parkedAt
-    if (isTurn) p.deadline = 0
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
       if (runner) runner.moving = false
@@ -474,7 +472,7 @@ export class LaneHost extends Host {
         resolve()
       }
       this.waiting.set(p.slot, { p, go })
-      if (!isTurn && this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
+      if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })
   }
   private woken(slot: number): void {

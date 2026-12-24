@@ -49,8 +49,8 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
 /** In place of a call's first answer: it has not been made, and handlers run before it. */
 const NOT_MADE = -0x10003
 /**
- * How often such a call looks for handlers. After a stop it looks again, because the next one may come before they run.
- * Not for ever, since a program can leave a signal where it is.
+ * How often a call looks for handlers without one that runs. After a stop it looks again, because the next one may come before
+ * they run. Not for ever, since a program can leave a signal where it is. The C library does while it has a lock of its own.
  */
 const LOOKS = 3
 /** So many calls before a placement that does not count them has to count anew. */
@@ -278,27 +278,25 @@ interface Waits<P> {
   /** Wait for a call that seldom does. `BLOCK` to make it again, or its result. */
   again(seat: Seat<P>, waits: SeldomWaits): Promise<number>
 }
-/** Stops a program until something has happened that it may wait for. With `isTurn` it goes on as soon as the others had their turn. */
-export type Wait<P> = (p: P, isTurn?: boolean) => Promise<void>
 /** Calls that wait without stopping their Worker, whatever carries the promise to the program. */
-export function promisedWaits<P>(calls: Calls<P>, wait: Wait<P>): Waits<P> {
-  async function rest(p: P, isTurn = false): Promise<void> {
-    await wait(p, isTurn)
+export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>): Waits<P> {
+  async function rest(p: P): Promise<void> {
+    await wait(p)
     if (calls.gone(p)) throw LEAVE
   }
   /**
-   * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can say that it
-   * ran one and leave the signal where it is, so it is asked after each whether its turn is over.
+   * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can leave the
+   * signal where it is, whatever it says, so it is asked each time whether its turn is over.
    */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
     const restores = seat.notes.map((note) => note.putAside())
     let first = 0
-    while (seat.dispatch && calls.deliverable(seat.proc)) {
+    for (let left = LOOKS; left > 0 && seat.dispatch && calls.deliverable(seat.proc);) {
       clearSeat(seat)
       const flags = await seat.dispatch()
-      if (!(flags & RAN)) break
-      first = join(first, flags)
+      if (flags & RAN) first = join(first, flags)
+      else left--
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       if (turn === BLOCK) await rest(seat.proc)
@@ -308,16 +306,6 @@ export function promisedWaits<P>(calls: Calls<P>, wait: Wait<P>): Waits<P> {
     seat.request = request
     for (const restore of restores) restore()
     return first
-  }
-  /**
-   * The handlers of a call that waits. The C library lets none in while it has a lock that the handler may want, as in `malloc`.
-   * The program has to go on then to give that back. But a call that would still wait comes here again at once, and each time only
-   * in microtasks. So the others get their turn before that, or nothing else would ever run here again.
-   */
-  async function handlersOfWait(seat: Seat<P>): Promise<number> {
-    const ran = await handlers(seat)
-    if (ran === 0 && calls.deliverable(seat.proc)) await rest(seat.proc, true)
-    return ran
   }
   /** The first try of a call that would hold signals back, see `holdsBack`. */
   async function afterHandlers(
@@ -356,7 +344,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: Wait<P>): Waits<P> {
           break
         }
         if (!calls.deliverable(seat.proc)) await rest(seat.proc)
-        else if (!repeats(spec.restart, await handlersOfWait(seat))) {
+        else if (!repeats(spec.restart, await handlers(seat))) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
@@ -403,7 +391,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: Wait<P>): Waits<P> {
       // As above, it looks again first.
       return BLOCK
     }
-    return repeats(waits.restart, await handlersOfWait(seat)) ? BLOCK : endSeldom(seat, waits)
+    return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   return { rest, finish, whole, again }
 }
@@ -440,7 +428,11 @@ function newWaiter(): Waiter {
  * the Worker's suspending function. So a call that is done at once creates no promise, and a loop check may run where the
  * engine allows no suspension, such as an export that the kernel calls directly.
  */
-export function jspiPlacement<P>(calls: Calls<P>, wait: Wait<P>, meteredCalls = 0): Placement<P> {
+export function jspiPlacement<P>(
+  calls: Calls<P>,
+  wait: (p: P) => Promise<void>,
+  meteredCalls = 0,
+): Placement<P> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls || ENDLESS)
   const { rest, finish, whole, again } = promisedWaits(calls, wait)
   const waiter = newWaiter()
@@ -546,11 +538,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { progress, deadline, request } = seat
     const restores = seat.notes.map((note) => note.putAside())
     let first = 0
-    while (seat.dispatch && calls.deliverable(seat.proc)) {
+    for (let left = LOOKS; left > 0 && seat.dispatch && calls.deliverable(seat.proc);) {
       clearSeat(seat)
       const flags = seat.dispatch() as number
-      if (!(flags & RAN)) break
-      first = join(first, flags)
+      if (flags & RAN) first = join(first, flags)
+      else left--
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       if (turn === BLOCK) park(seat.proc)
