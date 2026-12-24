@@ -15,7 +15,6 @@ const SAYS_SO: Readonly<Record<Program, string>> = {
 }
 const Killed = { Term: 143, Kill: 137 } as const
 const LATER_MS = 300
-const TERM_MS = 2000
 const ENDED_MS = 10_000
 const LOOK_MS = 20
 const NOT_FOUND = 404
@@ -131,7 +130,9 @@ function hold(forks: ForkPage): { readonly isAsked: Promise<void>; readonly open
   }
   return { isAsked, open }
 }
-const waits = (program: Program): string => `${program} -c 'x=$(echo a); echo got $x; :' & `
+/** It writes its number down before the fork that waits. */
+const waits = (program: Program): string =>
+  `${program} -c 'echo $$ >pid; x=$(echo a); echo got $x; :' & `
 async function next(forks: ForkPage, program: Program): Promise<readonly [boolean, string]> {
   const script = `${program} -c 'x=$(echo a); echo got $x; :'`
   const { out } = await forks.sh(script, OTHER[program])
@@ -141,12 +142,15 @@ function signalled(program: Program, name: "TERM" | "KILL", isLate: boolean): Fo
   const status = name === "TERM" ? Killed.Term : Killed.Kill
   return async (forks) => {
     await forks.begin(onlySecond(program), { isLate })
-    const { open } = hold(forks)
+    const { isAsked, open } = hold(forks)
+    const running = forks.sh(`${waits(program)} wait $!; echo status $?`, OTHER[program])
+    // A shell that ends without asking is wrong too, and nobody has to wait for it.
+    await Promise.race([isAsked, running])
+    await forks.sh(`read pid <pid; kill -${name} $pid`, OTHER[program])
     // The C library holds signals back while it forks, as musl does, and `bash` blocks this one even before. So it ends
     // once the file is there.
-    if ((isLate || program === Program.Bash) && name === "TERM") setTimeout(open, TERM_MS)
-    const script = `${waits(program)} sleep 0.5; kill -${name} $!; wait $!; echo status $?`
-    const { out } = await forks.sh(script, OTHER[program])
+    if ((isLate || program === Program.Bash) && name === "TERM") open()
+    const { out } = await running
     const asked = forks.asked.rest
     open()
     return wrongs({
