@@ -61,9 +61,9 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async suspend() {
     locks!.suspend()
   },
-  /** What the Workers found in kept instances, with the option `checked`, and how many they kept. */
+  /** What the Workers found in kept instances, with the option `checked`, and how many they kept. One that still starts has none. */
   async leftovers() {
-    const all = await Promise.all(Array.from(system!.remotes.keys()).filter((number) => number !== LANES).map((number) => system!.call<SlotCounts>("memories", [], undefined, number)))
+    const all = await Promise.all(Array.from(system!.remotes.values()).filter(({ works, number }) => works && number !== LANES).map(({ number }) => system!.call<SlotCounts>("memories", [], undefined, number)))
     const sum = (what: "made" | "reused" | "dropped" | "checked"): number => all.reduce((total, counts) => total + counts[what], 0)
     return { made: sum("made"), reused: sum("reused"), dropped: sum("dropped"), checked: sum("checked"), wrong: all.flatMap(({ wrong }) => wrong) }
   },
