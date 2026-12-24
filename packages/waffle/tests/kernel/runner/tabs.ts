@@ -53,6 +53,8 @@ export interface Tab {
 export type OpenOptions = {
   readonly checkpointAt?: number
   readonly keepsWhenHidden?: boolean
+  /** Where its Workers come from. */
+  readonly sources?: { readonly disk: string }
 }
 
 interface DiskNumbers {
