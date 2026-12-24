@@ -1,10 +1,16 @@
-/** Terminals that the page holds, and that a command or a person uses. `kernel/terminals/screen.ts` has what is built. */
+/** Terminals that the page holds, and that a command or a person uses. */
 import type { Runtime } from "../../../runtime.ts"
-import { notBuilt } from "./not-built.ts"
 import type { Page } from "./page.ts"
+import { HeldTerminal } from "./terminals/held.ts"
+import { sizeOf } from "./terminals/size.ts"
 
 export type TerminalsApi = Pick<Runtime, "openTerminal">
 
-export function terminalsOf(_page: Page): TerminalsApi {
-  return { openTerminal: notBuilt("openTerminal") }
+export function terminalsOf(page: Page): TerminalsApi {
+  return {
+    openTerminal: (options) => {
+      page.ending.mustGoOn()
+      return new HeldTerminal(page, sizeOf(options)).handle
+    },
+  }
 }

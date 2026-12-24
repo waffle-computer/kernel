@@ -23,7 +23,7 @@ import {
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
 /** The number of the program that the process runs, and also of the one that it goes on with. */
-const PROGRAM = 3
+export const PROGRAM = 3
 const SOME_PAGES = 10
 /** The kernel has no names for these. */
 export const [USR1, USR2, TERM, CONT, STOP] = [10, 12, 15, 18, 19] as const
