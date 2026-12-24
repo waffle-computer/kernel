@@ -6,7 +6,7 @@ import { LANES } from "../../packages/waffle/kernel/lane/runners.ts"
 import { P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
-import type { PartAnswer, PartRequest } from "./core/contract-worker.ts"
+import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 
@@ -23,7 +23,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...options })
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options })
     return performance.now() - started
   },
   async disk() {
@@ -91,19 +91,6 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async printed() {
     return printed
-  },
-  /** One part of the contract test for the calls in `core/`. */
-  async contract(part: string) {
-    const worker = new Worker("/contract-worker.js", { type: "module" })
-    const request: PartRequest = { part }
-    const answer = await new Promise<PartAnswer>((resolve, reject) => {
-      worker.onmessage = ({ data }: MessageEvent<PartAnswer>) => resolve(data)
-      worker.onerror = (event) => reject(new Error(event.message))
-      worker.postMessage(request)
-    })
-    worker.terminate()
-    if ("error" in answer) throw new Error(answer.error)
-    return answer
   },
   /** The Worker in which a process runs. */
   async workerOf(pid: number) {

@@ -1,0 +1,214 @@
+//! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
+use crate::program::{Path, Span};
+use crate::registers::{self, Found};
+use crate::turns::{Call, finish, missed, turns};
+use crate::{Here, errno_of, once_free};
+use abi::layout::{access, open, stat_has, wire};
+
+/// The imports as they were. Each has the name of the export that stands in for it.
+mod slow {
+    // SAFETY: the program was made for these types. The host looks at every address.
+    #[link(wasm_import_module = "slow")]
+    unsafe extern "C" {
+        #[link_name = "wasi_snapshot_preview1.path_open"]
+        pub safe fn path_open(
+            directory: i32,
+            follow: i32,
+            path: u32,
+            bytes: u32,
+            flags: i32,
+            rights: u64,
+            inheriting: u64,
+            fd_flags: i32,
+            out: u32,
+        ) -> i32;
+        #[link_name = "runtime_fs.path_open_mode"]
+        pub safe fn path_open_mode(
+            directory: i32,
+            follow: i32,
+            path: u32,
+            bytes: u32,
+            flags: i32,
+            rights: u64,
+            inheriting: u64,
+            fd_flags: i32,
+            mode: i32,
+            out: u32,
+        ) -> i32;
+        #[link_name = "runtime_fs.path_filestat_ext"]
+        pub safe fn path_filestat_ext(
+            directory: i32,
+            flags: i32,
+            path: u32,
+            bytes: u32,
+            out: u32,
+            size: u32,
+        ) -> i32;
+    }
+}
+
+const STAT_BYTES: u32 = wire::STAT_BYTES as u32;
+#[unsafe(export_name = "runtime_fs.path_filestat_ext")]
+pub extern "C" fn path_filestat_ext(
+    directory: i32,
+    flags: i32,
+    path: u32,
+    bytes: u32,
+    out: u32,
+    size: u32,
+) -> i32 {
+    let told = if size == STAT_BYTES {
+        stat(directory, flags, path, bytes, out)
+    } else {
+        None
+    };
+    let Some(told) = told else {
+        missed(Call::Stat, path, bytes);
+        return slow::path_filestat_ext(directory, flags, path, bytes, out, size);
+    };
+    finish(Call::Stat, bytes, errno_of(told))
+}
+#[inline(always)]
+fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32> {
+    turns(bytes)?;
+    let out = Span::of(out, STAT_BYTES)?;
+    let path = Path::of(path, bytes)?;
+    once_free(|| {
+        path.send();
+        let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
+        if answer.result().is_ok() {
+            tell(out, &found);
+        }
+        answer
+    })
+}
+/// The fields of `filestat_ext`.
+#[inline(always)]
+fn tell(out: Span, found: &Found) {
+    /// Those that are valid.
+    const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
+    const BLOCK_BYTES: u64 = 512;
+    const LOW: u64 = u32::MAX as u64;
+    // The file system, the type and the permissions, from the top.
+    let mode = (found.ids >> u32::BITS) as u32;
+    out.put_long::<0>((mode >> 24) as u64);
+    out.put_long::<8>(found.ids & LOW);
+    out.put_long::<16>((mode >> 16 & 0xff) as u64);
+    out.put_long::<24>(found.links & LOW);
+    out.put_long::<32>(found.size);
+    out.put_long::<40>(found.accessed);
+    out.put_long::<48>(found.modified);
+    out.put_long::<56>(found.changed);
+    out.put_word::<64>(HAS as u32);
+    out.put_word::<68>(mode & 0xffff);
+    out.put_long::<72>(found.owner);
+    out.put_long::<80>(found.size.div_ceil(BLOCK_BYTES));
+    out.put_long::<88>(0);
+}
+
+/// `path_open` has no mode. Nobody else may use what it makes.
+const PRIVATE: i32 = 0o600;
+
+/// What a program asks to open, and where it wants the descriptor.
+struct Wanted {
+    directory: i32,
+    follow: i32,
+    path: u32,
+    bytes: u32,
+    flags: i32,
+    rights: u64,
+    fd_flags: i32,
+    mode: i32,
+    out: u32,
+}
+impl Wanted {
+    /// Whether to follow links, the access and the flags of the descriptor, as the kernel's `open` has them.
+    #[inline(always)]
+    fn how(&self) -> i32 {
+        const FOLLOW_SHIFT: i32 = 2;
+        const FD_FLAGS_SHIFT: i32 = 8;
+        let reads = self.rights & wire::RIGHT_READ as u64 != 0;
+        let writes =
+            self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
+        let read = if reads { access::READ } else { 0 };
+        let write = if writes { access::WRITE } else { 0 };
+        read | write
+            | (self.follow & wire::FOLLOW) << FOLLOW_SHIFT
+            | self.fd_flags << FD_FLAGS_SHIFT
+    }
+    #[inline(always)]
+    fn open(&self) -> Here<()> {
+        turns(self.bytes)?;
+        let out = Span::of(self.out, size_of::<u32>() as u32)?;
+        let path = Path::of(self.path, self.bytes)?;
+        let how = self.how();
+        let opened = once_free(|| {
+            path.send();
+            registers::open(self.directory, self.flags, how, self.mode, path)
+        })?;
+        Some(opened.map(|fd| out.put_word::<0>(fd)))
+    }
+}
+#[unsafe(export_name = "wasi_snapshot_preview1.path_open")]
+pub extern "C" fn path_open(
+    directory: i32,
+    follow: i32,
+    path: u32,
+    bytes: u32,
+    flags: i32,
+    rights: u64,
+    inheriting: u64,
+    fd_flags: i32,
+    out: u32,
+) -> i32 {
+    let wanted = Wanted {
+        directory,
+        follow,
+        path,
+        bytes,
+        flags,
+        rights,
+        fd_flags,
+        mode: PRIVATE,
+        out,
+    };
+    let Some(opened) = wanted.open() else {
+        missed(Call::OpenPrivately, path, bytes);
+        return slow::path_open(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
+        );
+    };
+    finish(Call::OpenPrivately, bytes, errno_of(opened))
+}
+#[unsafe(export_name = "runtime_fs.path_open_mode")]
+pub extern "C" fn path_open_mode(
+    directory: i32,
+    follow: i32,
+    path: u32,
+    bytes: u32,
+    flags: i32,
+    rights: u64,
+    inheriting: u64,
+    fd_flags: i32,
+    mode: i32,
+    out: u32,
+) -> i32 {
+    let wanted = Wanted {
+        directory,
+        follow,
+        path,
+        bytes,
+        flags,
+        rights,
+        fd_flags,
+        mode,
+        out,
+    };
+    let Some(opened) = wanted.open() else {
+        missed(Call::Open, path, bytes);
+        return slow::path_open_mode(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
+        );
+    };
+    finish(Call::Open, bytes, errno_of(opened))
+}

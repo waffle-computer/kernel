@@ -12,7 +12,10 @@ import {
   PAGE_OWNER,
   type KernelLayout,
   kernelLayout,
+  type BytesOf,
+  loadCore,
   newMemory,
+  wordsOf,
   type Sizes,
   MEMORY_PLACES,
 } from "../core.ts"
@@ -56,6 +59,8 @@ import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutMs: 20_000 }
 
 export interface SystemOptions extends Sizes {
+  /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
+  readonly core?: BytesOf
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -234,21 +239,27 @@ export class System {
       programs: ProgramRow[]
     }
     const added = guests.map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
-    const image = await loadImage(programs.concat(added), (id) =>
-      fetchBytes(guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`, signal),
-    )
     const at = kernelLayout(options)
-    const memory = counted?.makeTables(at) ?? newMemory(at)
+    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+    const [image, core] = await Promise.all([
+      loadImage(programs.concat(added), (id) =>
+        fetchBytes(guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`, signal),
+      ),
+      options.core && unlessAborted(loadCore(options.core, at), signal),
+    ])
+    const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
     let system: System | undefined
     try {
       counted?.add(image.bytes.byteLength)
+      if (core) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
       const bell = options.host?.lanes?.length
         ? { worker: LANES, words: new Int32Array(makeBell()) }
         : undefined
       const { own, worker } = await openFiles(memory, at, options, pageLock, bell)
-      system = new System(memory, at, image, options, pageLock, own, worker, bell)
+      const chosen = core ? { ...options, host: { ...options.host, core } } : options
+      system = new System(memory, at, image, chosen, pageLock, own, worker, bell)
       await system.openWithDisk()
     } catch (error) {
       // What goes wrong there doesn't hide why the start failed.
