@@ -3,6 +3,7 @@ import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
 import { endEverybody, forceStop, Over, programsLeft, type Kernel, G } from "../core.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { exitOf } from "./own/exits.ts"
+import { LOCK_LIMIT_MS } from "./own/lock-limit.ts"
 import type { BootOutcome } from "./types/boot.ts"
 
 export interface End {
@@ -18,7 +19,6 @@ const ACTIONS: Readonly<Partial<Record<Over, PowerAction>>> = {
 /** WebKit loses some wake-ups, so the page also looks by itself. */
 const LOOK_MS = 250
 const PATIENCE_MS = 2_000
-const LOCK_LIMIT_MS = 1_000
 interface Waiting {
   readonly patienceMs?: number
   /** Aborted when the page stops the system in another way, because the kernel then says no more. The reason is thrown. */

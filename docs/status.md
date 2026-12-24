@@ -53,6 +53,15 @@ In Bun, `createRuntime()` returns a runtime, but its calls reject with
 `a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails
 with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
 
+### Booted systems
+
+Two things differ from the release:
+
+- `boot()` doesn't reject when its executable doesn't exist. The system is over at once, and `result`
+  says that process number 1 failed to start.
+- `dispose()` keeps the output that nobody has read yet. Each terminal of the system can still be read
+  to its end afterwards.
+
 ### Files the app has to serve
 
 `createRuntime()` loads these from the root of the site. The option `workers` names another place for a

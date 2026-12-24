@@ -1,7 +1,9 @@
 /** A booted system: its process number 1, its terminals and its end. */
 import { G, type Kernel, NONE, Over } from "../../../core.ts"
+import { unlessAborted } from "../../own/aborts.ts"
 import { AsRoot } from "../../own/as-root.ts"
 import { makeConsole } from "../../own/console.ts"
+import { LOCK_LIMIT_MS } from "../../own/lock-limit.ts"
 import type { PageProcess } from "../../own/process.ts"
 import type { Size } from "../../own/terminals.ts"
 import { type End, stopByForce, whenOver } from "../../over.ts"
@@ -30,11 +32,14 @@ export async function bootSystem(
     return kernel
   }
   const starting = start()
+  const givenUp = new AbortController()
   // From before the start on, because the runtime may end in the middle of it.
   let system: Booted | undefined
-  const started = starting.then((kernel) => (system = new Booted(page, kernel, terminals)))
+  const started = unlessAborted(starting, givenUp.signal).then(
+    (kernel) => (system = new Booted(page, kernel, terminals, givenUp)),
+  )
   page.ending.onClose(async () => {
-    await started.catch(() => {})
+    await endOf(started, givenUp, page.ending.signal)
     await system?.stopWithRuntime()
   })
   try {
@@ -44,6 +49,19 @@ export async function bootSystem(
     await terminals.drain().catch(() => {})
     throw error
   }
+}
+/**
+ * The runtime ends in the middle of the start. No program begins from then on, so a start that hangs is given up: somebody may
+ * keep the lock, or a file never comes.
+ */
+async function endOf(
+  started: Promise<unknown>,
+  givenUp: AbortController,
+  { reason }: AbortSignal,
+): Promise<void> {
+  const limit = setTimeout(() => givenUp.abort(reason), LOCK_LIMIT_MS)
+  await started.catch(() => {})
+  clearTimeout(limit)
 }
 /** Its input and output are the console. That is no session's terminal, so it can give it to one. */
 async function startFirst(
@@ -69,13 +87,14 @@ async function startFirst(
 }
 
 class Booted {
-  private readonly givenUp = new AbortController()
   private readonly result: Promise<BootOutcome>
 
   constructor(
     private readonly page: Page,
     private readonly kernel: Kernel,
     private readonly terminals: BootedTerminals,
+    /** Aborted when nobody waits for the kernel any more. */
+    private readonly givenUp: AbortController,
   ) {
     this.result = this.live()
     // Whoever never reads it need not hear of a failure.
