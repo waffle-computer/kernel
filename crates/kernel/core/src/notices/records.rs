@@ -1,6 +1,6 @@
 //! What was told and not read yet. The records of each reader are in blocks, in the form in which it gets them.
 use super::new_block;
-use super::telling::{is_path, length_of, put_path};
+use super::telling::{Called, is_path, length_of, put_path};
 use crate::calls::Caller;
 use crate::held::{Step, opened};
 use crate::pipes::{free as free_block, has_spare_block};
@@ -8,7 +8,7 @@ use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, InotifyState, notice, notice_block, notices, watch_bit};
 use abi::{Refusal, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{BlockId, EntryId, FileWatchId, InotifyId};
+use ground::ids::{BlockId, FileWatchId, InotifyId};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
@@ -24,10 +24,10 @@ const NOBODY: i32 = -1;
 
 // Leaving a record
 
-/// Leaves a record for the owner of a watch. `entry` is what the change is about, somewhere below the directory that is watched,
+/// Leaves a record for the owner of a watch. `called` is what the change is about, somewhere below the directory that is watched,
 /// and the record says how it is called from there. Without one it is about the watched file itself.
 #[inline(never)]
-pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, entry: Option<EntryId>) {
+pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, called: Option<Called>) {
     let watch = watch.row();
     let (Some(inotify), Some(top)) = (watch.owner().get(), watch.inode().get()) else {
         return;
@@ -36,8 +36,8 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, entry: Option<
     if row.has_lost().get() {
         return;
     }
-    let length = match entry {
-        Some(entry) => length_of(me, entry, top),
+    let length = match called {
+        Some(called) => length_of(me, called, top),
         None => Some(0),
     };
     let Some(length) = length else {
@@ -53,8 +53,8 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, entry: Option<
         record.word(notice::NUMBER) == number as u32
             && record.word(notice::MASK) == what as u32
             && record.word(notice::NAME_BYTES) == name_bytes
-            && entry.is_none_or(|entry| {
-                name.byte(length) == 0 && is_path(me, entry, top, name.part(0, length))
+            && called.is_none_or(|called| {
+                name.byte(length) == 0 && is_path(me, called, top, name.part(0, length))
             })
     };
     // The same thing twice in a row is told once.
@@ -73,10 +73,10 @@ pub fn note(me: Locked, watch: FileWatchId, what: i32, pair: i32, entry: Option<
     let from = row.write_at().get();
     let record = block.bytes().part(from, bytes);
     put_head(record, number, what, pair, name_bytes);
-    if let Some(entry) = entry {
+    if let Some(called) = called {
         let name = record.part(HEAD, name_bytes);
         name.part(name_bytes - NAME_UNIT, NAME_UNIT).clear();
-        put_path(me, entry, name.part(0, length));
+        put_path(me, called, name.part(0, length));
     }
     me.set(row.newest(), from);
     me.set(row.write_at(), from + bytes);

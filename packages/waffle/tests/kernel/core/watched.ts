@@ -272,6 +272,9 @@ const cases: Readonly<Record<string, Case>> = {
     works(f, "back", rename(h, "/open/d/c", "/open/c"))
     writes(3)
     tells(f, program, fd, "by its new name", "1:2 c, 2:2")
+    // What the directory still hears of such a file is in `repaired.ts`.
+    f.equal("only the file is watched", program.forget(fd, 1), 0)
+    program.news(fd)
     works(f, "without a name", unlink(h, "/open/c"))
     writes(3)
     tells(f, program, fd, "only the file", "2:2")

@@ -6,7 +6,7 @@ use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::find;
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::notices::{By, tell, tell_gone};
+use crate::notices::{By, keep_last_name, tell, tell_gone};
 use crate::path::{Name, Who, charge_links};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
@@ -401,7 +401,8 @@ fn move_name(
         let renamed = new.give(edit, inode);
         tell_of_move(*edit, inode, entry, renamed);
         take_away(edit, entry);
-        if let Some((there, _)) = over {
+        if let Some((there, old)) = over {
+            keep_last_name(*edit, there, old);
             take_away(edit, there);
         }
         let times = Times::take(quiet, ms);
@@ -503,6 +504,7 @@ fn remove_name(
 
         edit.open_names(Names::Move, parent, inode);
         tell(*edit, told::DELETED, inode, By::Name(entry), 0);
+        keep_last_name(*edit, entry, inode);
         take_away(edit, entry);
         let times = Times::take(edit.quiet(), ms);
         let is_gone = lose_name(edit, parent, inode, times);

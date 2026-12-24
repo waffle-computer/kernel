@@ -1,6 +1,7 @@
 //! What happened to a file, for those who watch it, the directory that its name is in, or a whole tree above it. A name is told as
 //! the path from the directory that is watched. It is never put together anywhere but in the record, so this goes up from the
 //! name each time.
+use super::last_names::{LastName, last_name};
 use super::{after, is_heard, watches_on};
 use crate::notices::records::note;
 use abi::layout::{FileType, dentry_flag, notices, store, told, watch_bit};
@@ -22,6 +23,37 @@ const TOLD_TO_ITSELF: i32 = told::READ
 const LONGEST_PATH: u32 = notices::LONGEST_PATH as u32;
 const SLASH: u8 = b'/';
 
+/// What a file is called in the directory that is told of it.
+#[derive(Clone, Copy)]
+pub enum Called {
+    Now(EntryId),
+    /// It has no name any more, and this was its last one.
+    Last(LastName),
+}
+impl Called {
+    #[inline(always)]
+    fn parent(self) -> Option<InodeId> {
+        match self {
+            Called::Now(entry) => entry.row().parent().get(),
+            Called::Last(name) => name.parent(),
+        }
+    }
+    #[inline(always)]
+    fn bytes(self) -> u32 {
+        match self {
+            Called::Now(entry) => entry.row().name_bytes(),
+            Called::Last(name) => name.text().map_or(0, Bytes::len),
+        }
+    }
+    /// The pieces that it is in, each with where it begins there, as long as `see` agrees.
+    #[inline(always)]
+    fn each_piece(self, mut see: impl FnMut(&Bytes, u32) -> bool) -> bool {
+        match self {
+            Called::Now(entry) => each_piece(entry.row(), see),
+            Called::Last(name) => name.text().is_none_or(|text| see(text, 0)),
+        }
+    }
+}
 /// By which name somebody got to a file.
 #[derive(Clone, Copy)]
 pub enum By {
@@ -29,6 +61,8 @@ pub enum By {
     Alone,
     Unknown,
     Name(EntryId),
+    /// It has none any more.
+    LastName(LastName),
 }
 
 /// Something happened to a file. `change` is one of the bits in `layout::told`, and `pair` joins the two halves of a move.
@@ -65,7 +99,10 @@ fn tell_of_handle(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
         me.set(hint, found.map_or(0, EntryId::word));
         found
     });
-    tell_watchers(me, change, inode, entry.map_or(By::Unknown, By::Name), 0);
+    let by = entry
+        .map(By::Name)
+        .or_else(|| last_name(inode).map(By::LastName));
+    tell_watchers(me, change, inode, by.unwrap_or(By::Unknown), 0);
 }
 #[inline(never)]
 fn tell_watchers(me: Locked, change: i32, inode: InodeId, by: By, pair: i32) {
@@ -74,13 +111,21 @@ fn tell_watchers(me: Locked, change: i32, inode: InodeId, by: By, pair: i32) {
     } else {
         change
     };
-    let entry = match by {
-        By::Alone => None,
-        By::Unknown => name_of(me, inode),
-        By::Name(entry) => Some(entry),
+    // As on Linux, a change of its attributes is told to all.
+    let has_name = change == told::ATTRIBUTES || !inode.row().links().is(0);
+    let change = if has_name {
+        change
+    } else {
+        change | watch_bit::EXCL_UNLINK
     };
-    if let Some(entry) = entry {
-        tell_above(me, change, what, entry, pair);
+    let called = match by {
+        By::Alone => None,
+        By::Unknown => name_of(me, inode).map(Called::Now),
+        By::Name(entry) => Some(Called::Now(entry)),
+        By::LastName(name) => Some(Called::Last(name)),
+    };
+    if let Some(called) = called {
+        tell_above(me, change, what, called, pair);
     }
     if change & TOLD_TO_ITSELF != 0 {
         tell_here(me, inode, change, what, pair, None, false);
@@ -105,7 +150,7 @@ fn tell_here(
     change: i32,
     what: i32,
     pair: i32,
-    entry: Option<EntryId>,
+    called: Option<Called>,
     only_trees: bool,
 ) {
     let mut next = watches_on(inode);
@@ -115,7 +160,7 @@ fn tell_here(
         if !heard.hears(change) || only_trees && !heard.is_for_tree() {
             continue;
         }
-        note(me, watch, what, pair, entry);
+        note(me, watch, what, pair, called);
         if heard.is_once() {
             super::drop_watch(me, watch);
         }
@@ -123,8 +168,8 @@ fn tell_here(
 }
 /// Tells those who watch the directory in which this name is, and those who watch a whole tree with it.
 #[inline(always)]
-fn tell_above(me: Locked, change: i32, what: i32, entry: EntryId, pair: i32) {
-    let Some(parent) = entry.row().parent().get() else {
+fn tell_above(me: Locked, change: i32, what: i32, called: Called, pair: i32) {
+    let Some(parent) = called.parent() else {
         return;
     };
     let top = if is_heard(watch_bit::RECURSIVE) {
@@ -132,7 +177,7 @@ fn tell_above(me: Locked, change: i32, what: i32, entry: EntryId, pair: i32) {
     } else {
         None
     };
-    tell_here(me, parent, change, what, pair, Some(entry), false);
+    tell_here(me, parent, change, what, pair, Some(called), false);
     let Some(top) = top else {
         return;
     };
@@ -142,7 +187,7 @@ fn tell_above(me: Locked, change: i32, what: i32, entry: EntryId, pair: i32) {
             return;
         };
         directory = above;
-        tell_here(me, directory, change, what, pair, Some(entry), true);
+        tell_here(me, directory, change, what, pair, Some(called), true);
     }
 }
 #[inline(always)]
@@ -178,7 +223,7 @@ fn is_tree_watched(directory: InodeId, change: i32) -> bool {
 // Names
 
 #[inline(always)]
-fn is_directory(inode: InodeId) -> bool {
+pub fn is_directory(inode: InodeId) -> bool {
     inode.row().mode().get().is(FileType::Dir)
 }
 #[inline(always)]
@@ -242,30 +287,30 @@ fn any_name(inode: InodeId) -> Option<EntryId> {
 /// How long it is. Nothing when it is too long, or when a name on the way is not in memory. Then there is no room for the record,
 /// and the reader is told that something was lost.
 #[inline(always)]
-pub fn length_of(me: Locked, entry: EntryId, top: InodeId) -> Option<u32> {
+pub fn length_of(me: Locked, called: Called, top: InodeId) -> Option<u32> {
     let mut length = 0;
-    let mut name = entry;
+    let mut name = called;
     loop {
-        length += name.row().name_bytes();
+        length += name.bytes();
         if length > LONGEST_PATH {
             return None;
         }
-        let parent = name.row().parent().get()?;
+        let parent = name.parent()?;
         if parent == top {
             return Some(length);
         }
-        name = name_of_directory(me, parent)?;
+        name = Called::Now(name_of_directory(me, parent)?);
         length += 1;
     }
 }
 /// Fills all of `path` with it.
 #[inline(always)]
-pub fn put_path(me: Locked, entry: EntryId, path: &Bytes) {
+pub fn put_path(me: Locked, called: Called, path: &Bytes) {
     let mut end = path.len();
-    let mut name = entry;
+    let mut name = called;
     loop {
-        end -= name.row().name_bytes();
-        each_piece(name.row(), |piece, from| {
+        end -= name.bytes();
+        name.each_piece(|piece, from| {
             path.part(end + from, piece.len()).take(piece);
             true
         });
@@ -274,30 +319,28 @@ pub fn put_path(me: Locked, entry: EntryId, path: &Bytes) {
         }
         end -= 1;
         path.put_byte(end, SLASH);
-        let above = name.row().parent().get();
+        let above = name.parent();
         let Some(next) = above.and_then(|parent| name_of_directory(me, parent)) else {
             return;
         };
-        name = next;
+        name = Called::Now(next);
     }
 }
 /// Whether `path` says exactly this.
 #[inline(always)]
-pub fn is_path(me: Locked, entry: EntryId, top: InodeId, path: &Bytes) -> bool {
+pub fn is_path(me: Locked, called: Called, top: InodeId, path: &Bytes) -> bool {
     let mut end = path.len();
-    let mut name = entry;
+    let mut name = called;
     loop {
-        let bytes = name.row().name_bytes();
+        let bytes = name.bytes();
         if bytes > end {
             return false;
         }
         end -= bytes;
-        if !each_piece(name.row(), |piece, from| {
-            is_same(path.part(end + from, piece.len()), piece)
-        }) {
+        if !name.each_piece(|piece, from| is_same(path.part(end + from, piece.len()), piece)) {
             return false;
         }
-        let Some(parent) = name.row().parent().get() else {
+        let Some(parent) = name.parent() else {
             return false;
         };
         if parent == top || end == 0 {
@@ -307,12 +350,12 @@ pub fn is_path(me: Locked, entry: EntryId, top: InodeId, path: &Bytes) -> bool {
         let Some(next) = name_of_directory(me, parent).filter(|_| path.byte(end) == SLASH) else {
             return false;
         };
-        name = next;
+        name = Called::Now(next);
     }
 }
 /// The pieces that a name is in, each with where it begins there, as long as `see` agrees.
 #[inline(always)]
-fn each_piece(row: &Entry, mut see: impl FnMut(&Bytes, u32) -> bool) -> bool {
+pub fn each_piece(row: &Entry, mut see: impl FnMut(&Bytes, u32) -> bool) -> bool {
     let bytes = row.name_bytes();
     if bytes <= Entry::NAME_BYTES {
         return see(row.name().part(0, bytes), 0);

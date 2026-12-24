@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1279415409;
+pub const VERSION: i32 = -262285275;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -915,8 +915,9 @@ pub mod watching {
     pub const FREE: u32 = 0;
     pub const HIGH: u32 = 4;
     pub const COUNT: u32 = 8;
-    pub const BLOCKS: u32 = 12;
-    pub const WORDS: u32 = 44;
+    pub const NAMES: u32 = 12;
+    pub const BLOCKS: u32 = 16;
+    pub const WORDS: u32 = 48;
 }
 pub mod notice {
     pub const NUMBER: u32 = 0;
@@ -1043,7 +1044,7 @@ pub mod feature {
     pub const MAX_TIMERS: i32 = 64;
     pub const MAX_WATCHES: i32 = 2048;
     pub const MAX_WATCH_BLOCKS: i32 = 8;
-    pub const NETWORK_BASE: i32 = 332867;
+    pub const NETWORK_BASE: i32 = 332868;
     pub const PROCESS_FILES_OPEN: i32 = 339216;
     pub const PROCESS_FILE_BASE: i32 = 336976;
     pub const SIGNAL_BASE: i32 = 202800;
@@ -1052,7 +1053,7 @@ pub mod feature {
     pub const WATCHING_BASE: i32 = 332600;
     pub const WATCH_BASE: i32 = 207472;
     pub const WATCH_LISTS: i32 = 256;
-    pub const WATCH_LIST_BASE: i32 = 332611;
+    pub const WATCH_LIST_BASE: i32 = 332612;
 }
 pub mod region {
     pub const MAX_MEMORY_MAPS: i32 = 1024;

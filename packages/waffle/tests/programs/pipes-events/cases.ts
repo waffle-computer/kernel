@@ -1170,6 +1170,38 @@ const cases: readonly Case[] = sent.concat([
     fails: { new: "a read for no bytes always works" },
   },
   {
+    name: "a file that is removed and still written goes on telling its directory",
+    script: "watches still-written",
+    out: lines(
+      "one goes and another one is replaced: 1 delete a; 1 to b;",
+      "  only of files that are there: 1 delete a; 1 to b;",
+      "  the file: 1 attributes;",
+      "written: 1 modify a; 1 modify b; 1 modify a;",
+      "  only of files that are there: nothing",
+      "  the file: nothing",
+    ),
+    fails: { new: "nobody hears of a file without a name but those who watch the file itself" },
+  },
+  {
+    name: "a file that is removed and still open tells its directory of all that becomes of it",
+    script: "watches still-open",
+    out: lines(
+      "one goes and another one is replaced: 1 delete a; 1 to b;",
+      "  only of files that are there: 1 delete a; 1 to b;",
+      "  the file: 1 attributes;",
+      "changed: 1 attributes a;",
+      "  only of files that are there: 1 attributes a;",
+      "  the file: 1 attributes;",
+      "cut: 1 modify b;",
+      "  only of files that are there: 1 modify b;",
+      "  the file: nothing",
+      "closed: 1 close a; 1 close b;",
+      "  only of files that are there: nothing",
+      "  the file: 1 gone; 1 end;",
+    ),
+    fails: { new: "nobody hears of a file without a name but those who watch the file itself" },
+  },
+  {
     name: "a change is told to each watch that it is about, and to no other",
     script: "watches who-hears",
     out: lines(

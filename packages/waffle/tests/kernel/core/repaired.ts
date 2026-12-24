@@ -4,17 +4,17 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
-import { Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
-import { stopClock } from "../world.ts"
+import { LONG, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
@@ -24,11 +24,15 @@ import {
   INFINITE,
   kill,
   limitsOf,
+  mkdir,
+  rename,
+  rmdir,
   setLimits,
   setpgid,
   signal,
   threadExit,
   threadKill,
+  unlink,
 } from "./programs.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -286,6 +290,69 @@ const cases: Cases = {
     f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
     f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
     f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
+    f.isWhole(h)
+  },
+  "a file without a name goes on telling the directory where it was"(f) {
+    const [h, program] = watching()
+    const [all, there] = [program.inotify(Flag.NONBLOCK)!, program.inotify(Flag.NONBLOCK)!]
+    const told = (what: string, inAll: string | number, inThere: string | number): void => {
+      f.equal(`${what}, all`, program.news(all), inAll)
+      f.equal(`${what}, only of files that are there`, program.news(there), inThere)
+    }
+    const writes = (fd: number): void => {
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(fd), 0)
+    }
+    const nothing = Errno.AGAIN
+    const [a, b] = [h.open("/open/a", { write: true }), h.open("/open/b", { write: true })]
+    program.observe(all, "/open", ALL_CHANGES)
+    for (const path of ["/open", "/open/a"])
+      program.observe(there, path, ALL_CHANGES | Bit.EXCL_UNLINK)
+    f.equal("a file goes", unlink(h, "/open/a"), 0)
+    told("it goes", "1:200 a", "1:200 a, 2:4")
+    writes(a)
+    told("written", "1:2 a", nothing)
+    f.equal("another one takes the place of b", rename(h, `/open/${LONG}`, "/open/b"), 0)
+    program.news(all)
+    program.news(there)
+    writes(b)
+    told("the old b is written", "1:2 b", nothing)
+    writes(a)
+    writes(b)
+    told("both are written", "1:2 a, 1:2 b", nothing)
+    f.equal("nobody watches a itself", program.forget(there, 2), 0)
+    program.news(there)
+    f.equal("close", program.close(a), 0)
+    // On Linux `all` hears "1:8 a". Here TypeScript closes a file that has no name, and it knows no last names.
+    told("closed", nothing, nothing)
+    f.equal("the tree", program.observe(all, "/", ALL_CHANGES | Bit.RECURSIVE), 2)
+    f.equal("only the tree", program.forget(all, 1), 0)
+    program.news(all)
+    writes(b)
+    told("written below the root", "2:2 open/b", nothing)
+    f.equal("the end of one", program.close(all), 0)
+    f.equal("the end of both", program.close(there), 0)
+    f.equal("what is wrong", eventsOf(h.world).files.audit().join("; "), "")
+    f.isWhole(h)
+  },
+  "a directory in the place of another one hears nothing of its files"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const make = (path: string): number => mkdir(h, path)
+    program.observe(fd, "/open", ALL_CHANGES)
+    f.equal("a directory", make("/open/one"), 0)
+    const file = h.open("/open/one/file", { write: true, flags: Open.CREAT })
+    f.equal("the file goes", unlink(h, "/open/one/file"), 0)
+    f.equal("its directory is watched", program.observe(fd, "/open/one", ALL_CHANGES), 2)
+    program.list([BUFFER, 1])
+    f.equal("write", program.write(file), 0)
+    f.isTrue("it is told", String(program.news(fd)).endsWith("2:2 file"))
+    f.equal("the directory goes", rmdir(h, "/open/one"), 0)
+    f.equal("another one", make("/open/two"), 0)
+    f.equal("the new one is watched", program.observe(fd, "/open/two", ALL_CHANGES), 3)
+    program.news(fd)
+    f.equal("write again", program.write(file), 0)
+    f.equal("nothing is told", program.news(fd), Errno.AGAIN)
     f.isWhole(h)
   },
   "a read for no bytes says whether there is something to tell"(f) {

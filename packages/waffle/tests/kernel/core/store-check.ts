@@ -99,6 +99,9 @@ const FILLS: Reasons = {
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
+  "notices::last_names::first_block": "a block that is nobody's until the tables name it",
+  "notices::last_names::keep":
+    "a name of a file that still has one when this is undone, and then nobody asks for it",
   "notices::records::make_room":
     "the head of a block, at which nobody looks while it is the last one",
   "notices::records::note": "room in a block that its row does not count yet",

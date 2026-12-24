@@ -12,7 +12,7 @@ use ground::tables::store::Handle;
 use ground::word::Named;
 
 /// What can happen to a file through an open one.
-const OF_OPEN_FILES: i32 = told::READ
+pub const OF_OPEN_FILES: i32 = told::READ
     | told::WRITTEN
     | told::ATTRIBUTES
     | told::CLOSED_WRITER

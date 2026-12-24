@@ -91,10 +91,12 @@ impl Heard {
     pub fn and(self, more: Heard) -> Heard {
         Heard(self.0 | more.0)
     }
-    /// One of the bits in `layout::told`.
+    /// One of the bits in `layout::told`, and `EXCL_UNLINK` with it when the file has no name any more. A watch that has this bit
+    /// itself doesn't hear of such a file.
     #[inline(always)]
     pub fn hears(self, change: i32) -> bool {
-        self.0 & change != 0
+        let both = self.0 & change;
+        both != 0 && both & watch_bit::EXCL_UNLINK == 0
     }
     /// It is for all that is below its directory too.
     #[inline(always)]
@@ -143,6 +145,8 @@ row! {
         /// So many rows were ever used.
         high: Word<u32> = HIGH;
         count: Word<u32> = COUNT;
+        /// Under which names files were known that have none any more.
+        names: Word<OrZero<BlockId>> = NAMES;
         blocks: [Word<OrZero<BlockId>>; feature::MAX_WATCH_BLOCKS as usize] = BLOCKS;
     }
 }

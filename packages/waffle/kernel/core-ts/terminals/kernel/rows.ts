@@ -223,8 +223,10 @@ export enum Watching {
   /** Rows from here on were never used. */
   High = 1,
   Count = 2,
+  /** The block with the last names of files that somebody has open, plus one, or 0. Only Rust writes it. */
+  Names = 3,
   /** Blocks with rows, each plus one. */
-  Blocks = 3,
+  Blocks = 4,
   WORDS = Blocks + 8,
 }
 export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks

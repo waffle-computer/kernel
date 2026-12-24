@@ -176,6 +176,17 @@ export const watchStops: Readonly<Record<string, Stop>> = {
     },
     call: (h) => works(-write(telling(h), SECOND, 20)),
   },
+  "unlink a file that is open where somebody watches": {
+    prepare: (h) => works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a")),
+    call: (h) => works(-unlink(telling(h), "/open/a")),
+  },
+  "write a file that has no name any more": {
+    prepare: (h) => {
+      works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a", { write: true }))
+      works(-unlink(telling(h), "/open/a"))
+    },
+    call: (h) => works(-write(telling(h), SECOND, 20)),
+  },
   "close a file that is watched": {
     prepare: (h) => works(watching(h, ALL_CHANGES, "/open", "/open/a") && h.open("/open/a")),
     call: (h) => works(-programOf(h).close(SECOND)!),

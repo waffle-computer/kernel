@@ -5,9 +5,11 @@
 //! This file knows who watches what. What is told of a change is in `telling`, and how it is kept until somebody reads it in
 //! `records`. The page watches files with the same rows, and does so in TypeScript.
 mod calls;
+mod last_names;
 mod opened;
 mod records;
 mod telling;
+pub use last_names::keep_last_name;
 pub use opened::{is_told_of_end, name_behind, tell_closing, tell_opened};
 pub use records::{can_read, read};
 pub use telling::{By, tell, tell_gone, tell_open};
@@ -252,6 +254,10 @@ fn free_row(me: Locked, watch: FileWatchId) {
         if let Some(block) = all.blocks().at(part).get() {
             free_block(me, block);
         }
+    }
+    if let Some(block) = all.names().get() {
+        free_block(me, block);
+        me.set(all.names(), None);
     }
     me.set(all.free(), None);
     me.set(all.high(), 0);

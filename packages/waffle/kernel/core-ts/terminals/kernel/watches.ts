@@ -263,6 +263,11 @@ export class FileWatches implements FileType, Witness {
     // Nobody watches any more, so none of this has to stay.
     this.hearOf(0)
     for (let part = 0; part * ROWS_PER_BLOCK < words[WATCHING_BASE + G.High]!; part++) kernel.free(words[WATCHING_BASE + G.Blocks + part]! - 1, 1)
+    const names = words[WATCHING_BASE + G.Names]!
+    if (names !== 0) {
+      kernel.free(names - 1, 1)
+      kernel.set(WATCHING_BASE + G.Names, 0)
+    }
     kernel.set(WATCHING_BASE + G.Free, 0)
     kernel.set(WATCHING_BASE + G.High, 0)
   }
@@ -591,6 +596,7 @@ export class FileWatches implements FileType, Witness {
         if (!isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
       }
     if (count !== words[WATCHING_BASE + G.Count]) wrong.push(`${words[WATCHING_BASE + G.Count]} watches on files noted, ${count} there`)
+    if (count === 0 && words[WATCHING_BASE + G.Names] !== 0) wrong.push("names of files are kept, and nobody watches")
     const missing = changes & HEARD & ~this.wanted
     if (missing !== 0 || (count === 0 && this.wanted !== 0)) wrong.push(`changes ${this.wanted.toString(16)} noted, ${changes.toString(16)} wanted`)
     for (let inotify = 0; inotify < MAX_INOTIFY; inotify++) {

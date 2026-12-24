@@ -303,6 +303,41 @@ static void for_nothing(void) {
   heard("it is still there", fd);
 }
 
+/* A file that has lost its name goes on telling the directory where it was, unless a watch is only for files that are there. */
+static void without_name(int is_written) {
+  enum { ALL = CHANGES | IN_CLOSE_WRITE };
+  mkdir("in", 0755);
+  append("in/a", "x");
+  append("in/b", "x");
+  append("new", "x");
+  int all = new_watcher(), there = new_watcher(), itself = new_watcher();
+  int a = sure(open("in/a", O_WRONLY), "open"), b = sure(open("in/b", O_WRONLY), "open");
+  watch(all, "in", ALL);
+  watch(there, "in", ALL | IN_EXCL_UNLINK);
+  watch(itself, "in/a", ALL | IN_EXCL_UNLINK);
+#define ALL_HEARD(when) heard(when, all), heard("  only of files that are there", there), heard("  the file", itself)
+  unlink("in/a");
+  rename("new", "in/b");
+  ALL_HEARD("one goes and another one is replaced");
+  if (is_written) {
+    put(a, "1");
+    put(b, "2");
+    put(a, "3");
+    ALL_HEARD("written");
+    return;
+  }
+  fchmod(a, 0600);
+  ALL_HEARD("changed");
+  ftruncate(b, 0);
+  ALL_HEARD("cut");
+  close(a);
+  close(b);
+  ALL_HEARD("closed");
+#undef ALL_HEARD
+}
+static void still_written(void) { without_name(1); }
+static void still_open(void) { without_name(0); }
+
 /* A change reaches each watch that it is about, once, and no other one. */
 static void who_hears(void) {
   enum { DIRECTORIES = 3 };
@@ -493,6 +528,8 @@ int main(int count_, char **args) {
       {"refused", refused},
       {"masks", masks},
       {"for-nothing", for_nothing},
+      {"still-written", still_written},
+      {"still-open", still_open},
   };
   begin();
   return PLAY(scenes, args[1]);
