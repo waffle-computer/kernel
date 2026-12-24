@@ -9,7 +9,16 @@ import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/share
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { F, Head, P, Task } from "../core.ts"
-import { copyOf, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
+import {
+  copyOf,
+  newProgramMemory,
+  newWorker,
+  newWorkerWith,
+  OTHER,
+  restore,
+  tablesOf,
+  WORKER,
+} from "../world.ts"
 import { Findings } from "./findings.ts"
 import { bytesOf, read, write } from "./programs.ts"
 import { secondThread, Talker } from "./talker.ts"
@@ -111,10 +120,13 @@ export function atEachStep(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const lock = at.base + Head.LOCK
+  // Made once: a new memory at each step takes ten times as long as the step.
+  const theirs = newProgramMemory()
+  const other = new Hand(false)
   let done = 0
   for (let step = 0; step < MOST_STEPS; step++) {
     restore(live, before)
-    const other = new Hand(false).with(newWorker(memory, at, OTHER, tasks)).as(SPARE)
+    other.with(newWorkerWith(theirs, memory, at, OTHER, tasks)).as(SPARE)
     let left = step
     const world = newWorker(memory, at, WORKER, tasks, () => {
       if (left-- !== 0 || words[lock] !== 0) return

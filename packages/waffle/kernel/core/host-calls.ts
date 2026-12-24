@@ -72,7 +72,6 @@ export interface KernelExports {
   end_suspend(caller: number): number
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
-  give_back(caller: number, signal: number): number
   signal_group(caller: number, group: number, signal: number): number
   start_for(caller: number, now: number, ...how: StartWords): number
   end_app(caller: number, app: number, signal: number): number
@@ -301,8 +300,9 @@ export abstract class HostCalls {
   stoodStill(slot: number): true {
     return this.do("stood_still", this.caller(slot))
   }
-  critical(slot: number, begins: boolean): true {
-    return this.do("critical", this.caller(slot), Number(begins))
+  /** Answers false when the thread has to leave, see `Kernel.critical`. */
+  critical(slot: number, begins: boolean): boolean {
+    return this.ask("critical", this.caller(slot), Number(begins)) !== 0
   }
   changeMask(slot: number, how: number, signals: number): true {
     return this.do("set_mask", this.caller(slot), how, signals)
@@ -325,9 +325,6 @@ export abstract class HostCalls {
       signal: claimed & Claimed.SIGNAL,
       isFromThread: (claimed & Claimed.FROM_THREAD) !== 0,
     }
-  }
-  giveBack(slot: number, signal: number): true {
-    return this.do("give_back", this.caller(slot), signal)
   }
   /** For the system, which may signal everybody. `undefined` when TypeScript has to do it. */
   signalGroup(group: number, signal: number): number | undefined {

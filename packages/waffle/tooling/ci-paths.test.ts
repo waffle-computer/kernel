@@ -1076,7 +1076,7 @@ test("the WebKit job builds and checks the Rust sysroot bundle, cached by its in
 
 /** Which engines each browser job runs the kernel's tests in. */
 const kernelRuns = [
-  ["browser-parallel", browserParallelSteps, "chromium,firefox"],
+  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}"],
   ["browser-webkit", browserWebkitSteps, "webkit,bun"],
 ] as const
 
@@ -1091,7 +1091,16 @@ test("the tests of process number 1 run where the WASI SDK is, and none is left 
   expect(step.env).toEqual({ WASI_SDK_PATH: record(sdk.with).path, WAFFLE_TEST_ALL: "1" })
 })
 
-test("the two browser jobs run the kernel's tests in every engine and in Bun", () => {
+test("the browser jobs run the kernel's tests in every engine and in Bun", () => {
+  expect(browserParallelJob.strategy).toEqual({
+    "fail-fast": false,
+    matrix: {
+      include: [
+        { engine: "chromium", name: "Chromium" },
+        { engine: "firefox", name: "Firefox" },
+      ],
+    },
+  })
   for (const [label, steps, engines] of kernelRuns) {
     const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2`
     const at = steps.findIndex((step) => step.run === command)
@@ -1208,7 +1217,9 @@ test("the installed package runs the audio browser suite", () => {
   expect(filters).toEqual(["audio-browser"])
   for (const filter of filters) expect(runners).toContain(`/${filter}`)
   expect(record(installed?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
-  expect(installed?.if).toBe("needs.artifacts.outputs.browser == 'true'")
+  const inChromium = "needs.artifacts.outputs.browser == 'true' && matrix.engine == 'chromium'"
+  expect(installed?.if).toBe(inChromium)
+  expect(browserParallelSteps.find(isArchiveDownload)?.if).toBe(inChromium)
   expect(installed?.["continue-on-error"]).toBeUndefined()
 })
 
@@ -1219,7 +1230,7 @@ test("browser shards partition the complete matrix into parallel and serial grou
   const parallelTest = browserParallelSteps.find(
     (step) =>
       step.run ===
-      'bun run test:browser 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"',
+      'bun run test:browser --engine ${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"',
   )
   expect(parallelTest?.id).toBe("browser-tests")
   expect(parallelTest?.if).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1230,7 +1241,7 @@ test("browser shards partition the complete matrix into parallel and serial grou
   const parallelUpload = artifactStep(browserParallelSteps, parallelProtocolPath)
   expect(parallelUpload.if).toBe("failure() && needs.artifacts.outputs.browser == 'true'")
   expect(record(parallelUpload.with).name).toBe(
-    "browser-protocol-parallel-${{ github.run_id }}-${{ github.run_attempt }}",
+    "browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}",
   )
 
   const webkitTest = browserWebkitSteps.find(

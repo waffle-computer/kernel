@@ -1,0 +1,34 @@
+import { fc } from "../../engine.ts"
+import { FixedCheck, LeftOutCheck, LeftOutWitness } from "./checks.ts"
+import { type FixedInput, FixedSearch } from "./fixed-input.ts"
+import { Gap, type LeftOutInput } from "./left-out-input.ts"
+import { fixedMutants, leftOutMutants } from "./mutants.ts"
+import { searchSuite } from "./suite.ts"
+
+/** Short histories that were found once, with every power cut that matters in them. */
+export const fixedSuite = searchSuite<FixedInput>({
+  name: "disk-fixed",
+  program: "fixed-program.ts",
+  input: fc.record({ search: fc.constantFrom(...Object.values(FixedSearch)) }),
+  checks: Object.values(FixedCheck),
+  mutants: fixedMutants,
+})
+
+const CUTS = 60
+/** More than the first mount writes until its second save. */
+const WRITES_MOST = 40
+/** From when a mount goes back to an older tree until its own new one is saved. */
+export const leftOutSuite = searchSuite<LeftOutInput>({
+  name: "disk-left-out",
+  program: "left-out-program.ts",
+  input: fc.record({
+    gap: fc.constantFrom(...Object.values(Gap)),
+    writes: fc.constantFrom(...Array.from({ length: WRITES_MOST }, (_, i) => i)),
+    isHalf: fc.boolean(),
+    isOpened: fc.boolean(),
+    cuts: fc.constant(CUTS),
+  }),
+  checks: Object.values(LeftOutCheck),
+  witnesses: Object.values(LeftOutWitness),
+  mutants: leftOutMutants,
+})

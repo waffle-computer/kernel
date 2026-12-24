@@ -289,6 +289,7 @@ const program: readonly Numbers[] = [
   values("fd_flag", wire.FdFlag),
   values("dup_flag", DupFlag),
   values("stat_has", StatHas),
+  values("resource", wire.Resource),
   values("wait_option", wire.WaitOption),
   states("WaitId", wire.WaitId),
   states("ChildCode", wire.ChildCode),

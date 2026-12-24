@@ -422,7 +422,7 @@ test("a disk Worker that ends before its first word is replaced, and the tab say
   const [silent] = browser.disks
   while (browser.disks.length < 2) await settle()
   expect(silent!.isEnded).toBe(true)
-  expect(tab.story).toEqual(["the disk Worker failed: it does not start"])
+  expect(tab.story).toEqual(["the disk Worker failed: nothing came from it for 0.04 s"])
   browser.disk.isFirst()
   await settle()
   expect(tab.state).toBe(TabState.LEADING)
@@ -440,7 +440,7 @@ test("a disk Worker that waits in line for longer than its start may take is lef
 test("a disk Worker that starts slowly gets twice as long the next time", async () => {
   const [first, second] = [7, 14]
   browser.startLimitMs = 20 * first
-  const waits = spyOn(globalThis, "setTimeout")
+  const waits = spyOn(globalThis, "setInterval")
   const isAsked = (ms: number): boolean => waits.mock.calls.some(([, asked]) => asked === ms)
   await browser.open()
   expect([isAsked(first), isAsked(second)]).toEqual([true, false])
@@ -466,62 +466,15 @@ test("a disk Worker whose script does not load is replaced", async () => {
   expect(tab.story).toEqual(["the disk Worker failed: its script did not load"])
 })
 
-/** As a real start does when its disk Worker has ended. */
-const DISK_ENDED = new Error("the disk Worker has ended")
-
-test("a start whose Workers never answer ends with its disk Worker, and the tab starts anew", async () => {
-  browser.startLimitMs = 40
-  const programs = Promise.withResolvers<void>()
-  browser.afterMount = programs.promise
+test("a start hears how many have failed before it, and is counted as one when it fails", async () => {
+  browser.afterMount = Promise.reject(new Error("nothing came from Worker 0 for 20 s"))
   const tab = await browser.lead()
-  expect(tab.state).toBe(TabState.STARTING)
-  const [first] = browser.disks
-  while (browser.disks.length < 2) await settle()
-  expect(first!.isEnded).toBe(true)
-  expect(tab.story).toEqual([expect.stringContaining("took too long")])
+  expect(tab.story).toEqual([expect.stringContaining("nothing came from Worker 0")])
   browser.afterMount = Promise.resolve()
-  programs.reject(DISK_ENDED)
   browser.disk.isFirst()
   await settle()
   expect(tab.state).toBe(TabState.LEADING)
-  expect(tab.story).toHaveLength(1)
-})
-
-test("the next start gets twice as long for its Workers", async () => {
-  const [first, second] = [7, 14]
-  browser.startLimitMs = 20 * first
-  const [programs, again] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-  browser.afterMount = programs.promise
-  await browser.lead()
-  while (browser.disks.length < 2) await settle()
-  browser.afterMount = again.promise
-  programs.reject(DISK_ENDED)
-  // The disk Worker's own start is over once somebody has looked after it is there.
-  browser.disk.says(DiskNews.HERE)
-  await Bun.sleep(3 * second)
-  const waits = spyOn(globalThis, "setTimeout")
-  browser.disk.says(DiskNews.MINE, { lockAt: 0, openAt: 0 })
-  await settle()
-  const asked = waits.mock.calls.map(([, ms]) => ms)
-  waits.mockRestore()
-  again.resolve()
-  expect(asked).toContain(second)
-  expect(asked).not.toContain(first)
-})
-
-test("a start that is over is not given up later, and a slow mount does not count", async () => {
-  browser.startLimitMs = 20
-  const tab = await browser.open()
-  const { disk } = browser
-  disk.mountsItself = false
-  disk.isFirst()
-  await Bun.sleep(100)
-  expect(tab.state).toBe(TabState.STARTING)
-  disk.says(DiskNews.MOUNTED)
-  await Bun.sleep(100)
-  expect(tab.state).toBe(TabState.LEADING)
-  expect(browser.disks).toHaveLength(1)
-  expect(tab.story).toEqual([])
+  expect(browser.limits.map((limit) => limit?.failures)).toEqual([0, 1])
 })
 
 test("closing a tab ends its start", async () => {
@@ -759,6 +712,25 @@ test("a tab that is being closed does not come back when somebody looks at it", 
   await system.is(FileState.CLOSED)
   expect(await Promise.race([closing, Bun.sleep(100).then(() => "it waits")])).toBe(true)
   expect(tab.state).toBe(TabState.CLOSED)
+})
+
+test("a tab that is still closing does not take the note of the next tab away", async () => {
+  browser.systemsEndAtOnce = false
+  const first = await browser.lead()
+  const { system } = browser
+  const closing = first.close()
+  await system.is(FileState.CLOSED)
+  const next = await browser.lead()
+  browser.disk.says(DiskNews.UNSAVED, { refusal: StoreErrno.NOSPC })
+  await settle()
+  system.ends()
+  expect(await closing).toBe(true)
+  expect(browser.note).toContain(FULL)
+  // It is still the next tab's own.
+  browser.disk.says(DiskNews.SAVES)
+  await settle()
+  expect(next.state).toBe(TabState.LEADING)
+  expect(browser.note).toBe("")
 })
 
 test("a closed tab asks for no records any more, and has none open", async () => {

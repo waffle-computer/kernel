@@ -43,7 +43,7 @@ fn read_to_stage(
     let row = file.row();
     match row.kind().get() {
         Some(FileKind::Regular | FileKind::Device) => {}
-        Some(FileKind::Timer) => return timers::read(outside, me, fd, bytes, step),
+        Some(FileKind::Timer) => return timers::read(outside, caller, fd, bytes, step).unpack(),
         Some(FileKind::Socket) => {
             return sockets::read(outside, caller, fd, bytes, step, 0).unpack();
         }
@@ -202,7 +202,7 @@ fn step_shared(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Halt> {
-    lock::with(outside, me.worker, |locked: Locked| {
+    lock::with_hot(outside, me.worker, |locked: Locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         let last = me.area().position();
@@ -220,7 +220,7 @@ fn step_shared(
         let count = reader.copy(me.area().stage(), bytes)?;
         keep(locked, me, file, step);
         let position = reader.position.get() + count as f64;
-        locked.set(reader.position, position);
+        locked.set_hot(reader.position, position);
         last.put(position);
         Ok(count)
     })

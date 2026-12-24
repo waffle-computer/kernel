@@ -40,10 +40,12 @@ export const Step = {
   AGAIN: 8,
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
+  /** It takes a signal whose handler begins next, and then it never waits. */
+  HANDLES: 32,
   /** The bytes stay where they are, for the next call that reads. */
-  PEEK: 32,
+  PEEK: 64,
   /** The call waits until it has everything, also when it has moved some already. */
-  ALL: 64,
+  ALL: 128,
 } as const
 
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */

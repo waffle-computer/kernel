@@ -84,7 +84,7 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, type Reading, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -154,6 +154,7 @@ export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
 export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
 export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
+export { LockErrno, LockKind, LockMode, NO_END } from "./core-ts/terminals/kernel/locks.ts"
 export {
   INOTIFY_BASE,
   Inotify,

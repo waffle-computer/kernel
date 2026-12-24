@@ -9,22 +9,24 @@ use abi::times::{Milliseconds, Moment};
 use abi::{Refusal, Stop};
 use ground::host;
 use ground::lock::{self, Locked, Outside};
+use ground::packed::Packed;
 use ground::tables::events::Timer;
 
 /// How often its time has come is a number of 64 bits.
 const COUNT_BYTES: u32 = 8;
 
 /// How often the timer's time has come since the last `read`, onto the stage. It waits for the first time.
-#[inline(always)]
+#[inline(never)]
 pub fn read(
     outside: &mut Outside,
-    me: Caller,
+    caller: u32,
     fd: i32,
     bytes: u32,
     step: Step,
-) -> Result<u32, Stop> {
+) -> Packed<Result<u32, Stop>> {
+    let me = Caller::of(caller);
     let now = host::moment(outside);
-    lock::with(outside, me.worker, |locked| {
+    let read = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Timer) || !row.flags().get().may_read() {
@@ -43,7 +45,8 @@ pub fn read(
         me.area().staged(0).put_long(0, ticks as u64);
         locked.set(timer.ticks(), 0);
         Ok(COUNT_BYTES)
-    })
+    });
+    Packed::new(read)
 }
 /// Whether there is something to read. When there isn't, whoever asks hears when the next time comes.
 #[inline(always)]

@@ -18,7 +18,8 @@ export type ProgramDefinition = {
   | {
       /** Without one it is a program like any other. */
       readonly adapter?: string
-      readonly source: Uint8Array | (() => Uint8Array | Promise<Uint8Array>)
+      /** A function is called like the `source` of a package's program. */
+      readonly source: Uint8Array | ((signal: AbortSignal) => Uint8Array | Promise<Uint8Array>)
       /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
        * loader checks the bytes against it and compiles them without the interrupt rewrite. */
       readonly prepared?: PreparedReceipt
@@ -73,9 +74,11 @@ export type PackageProgram = {
     }
   | {
       /** Called on first exec, not at install, and again only after a failure. It may prepare
-       * files the program needs before returning its Wasm bytes. */
+       * files the program needs before returning its Wasm bytes. `signal` is aborted when the program
+       * is uninstalled or the runtime ends. From then on nobody waits for the answer, and the
+       * package's `dispose` may run, so stop there and leave nothing behind. */
       readonly launch?: ProgramLaunch
-      readonly source: () => Promise<Uint8Array>
+      readonly source: (signal: AbortSignal) => Promise<Uint8Array>
       /** The receipt of a module the build already prepared with `wafflify process`. */
       readonly prepared?: PreparedReceipt
       readonly wasm?: never
@@ -84,7 +87,11 @@ export type PackageProgram = {
     }
   | {
       readonly launch?: ProgramLaunch
-      readonly script: { readonly interpreter: string; readonly source: () => Promise<string> }
+      readonly script: {
+        readonly interpreter: string
+        /** Called like the `source` of a program, and answers the script's text. */
+        readonly source: (signal: AbortSignal) => Promise<string>
+      }
       readonly wasm?: never
       readonly maxDownloadBytes?: never
       readonly source?: never

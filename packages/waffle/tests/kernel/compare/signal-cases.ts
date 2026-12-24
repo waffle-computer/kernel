@@ -1,6 +1,6 @@
 /** What a Worker asks the kernel around a wait or a handler: other masks, parts that nothing may cut short, and the next signal. */
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import { Job, MaskChange, Signal as KernelSignal, Task, THREAD_OVER } from "../core.ts"
+import { Disposition, Job, MaskChange, Signal as KernelSignal, Task, THREAD_OVER } from "../core.ts"
 import { as, type Cases, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Program } from "./program.ts"
 
@@ -152,6 +152,13 @@ function goesOn(p: Program): void {
   p.kernel.replace(slot, START, NEXT)
   p.kernel.end(slot, 0)
 }
+/** It has taken a signal that was sent to its process, and its handler has not begun. */
+function taken(p: Program, signal: number = Signal.INT): void {
+  const { kernel, task } = p
+  kernel.dispose(task.slot, signal, Disposition.Handle, false)
+  kernel.tell(task.slot, 1, signal)
+  if (kernel.claimSignal(task.slot) !== signal) throw new Error("it has taken nothing")
+}
 const CLAIMS: Cases = {
   "no signal to handle": { call: claimed },
   "a signal to handle": {
@@ -195,16 +202,49 @@ const CLAIMS: Cases = {
     },
     call: claimed,
   },
-  "give a signal back": {
-    prepare: goesOn,
-    call: (p) => p.kernel.giveBack(p.task.slot, Signal.INT),
+  "leave with a signal whose handler has not begun": {
+    prepare: (p) => {
+      taken(p)
+      goesOn(p)
+    },
+    call: (p) => p.kernel.end(p.task.slot, 0),
   },
-  "give a signal back when no program comes": {
-    call: (p) => p.kernel.giveBack(p.task.slot, Signal.INT),
+  "the same when the next program holds that signal back": {
+    prepare: (p) => {
+      taken(p)
+      change(p, MaskChange.Block, Signal.INT)
+      goesOn(p)
+    },
+    call: (p) => p.kernel.end(p.task.slot, 0),
   },
-  "give the end of a thread back": {
-    prepare: goesOn,
-    call: (p) => p.kernel.giveBack(p.task.slot, KernelSignal.CANCEL),
+  "the same with the end of a thread that was to be handled": {
+    prepare: (p) => {
+      taken(p, KernelSignal.CANCEL)
+      goesOn(p)
+    },
+    call: (p) => p.kernel.end(p.task.slot, 0),
+  },
+  "the same when no program comes": {
+    prepare: (p) => {
+      taken(p)
+      thread(p)
+    },
+    call: (p) => p.kernel.end(p.task.slot, THREAD_OVER),
+  },
+  "a handler begins": {
+    prepare: (p) => {
+      p.kernel.critical(p.task.slot, 1)
+      taken(p)
+    },
+    call: (p) => p.kernel.critical(p.task.slot, -1),
+  },
+  "a handler doesn't begin any more": {
+    prepare: (p) => {
+      p.kernel.critical(p.task.slot, 1)
+      taken(p)
+      goesOn(p)
+    },
+    call: (p) => p.kernel.critical(p.task.slot, -1),
   },
 }
 

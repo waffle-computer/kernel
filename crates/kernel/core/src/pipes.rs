@@ -97,7 +97,7 @@ pub fn read(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    lock::with(outside, me.worker, |locked| {
+    lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
@@ -124,7 +124,7 @@ pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32) -> u32 {
     let (first, rest) = parts(pipe, row.tail().get(), count);
     stage.take(first);
     stage.part(first.len(), rest.len()).take(rest);
-    me.add(row.tail(), count as i32);
+    me.add_hot(row.tail(), count as i32);
     let room = row.bytes().get() - there;
     let need = row.need().get();
     // Only when it was too little before. Whoever watches for changes hears of each one once.
@@ -144,7 +144,7 @@ pub fn write(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    lock::with(outside, me.worker, |locked| {
+    lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
@@ -180,7 +180,7 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
     let (first, rest) = parts(pipe, row.head().get(), count);
     first.take(stage.part(0, first.len()));
     rest.take(stage.part(first.len(), rest.len()));
-    me.add(row.head(), count as i32);
+    me.add_hot(row.head(), count as i32);
     wake_waiters(me, row.read_wait());
     Some(count)
 }

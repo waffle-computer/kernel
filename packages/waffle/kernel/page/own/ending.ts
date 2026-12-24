@@ -26,7 +26,10 @@ export interface LastSteps {
   readonly kill: Close
   /** Save the files, close their volume and end all Workers. */
   readonly save: Close
+  /** Another runtime may have the page. */
+  readonly leave: Close
 }
+const OVER = "Runtime is disposed"
 
 export class Ending {
   private readonly stopping = new AbortController()
@@ -44,11 +47,11 @@ export class Ending {
   }
   /** For a call that starts something new. */
   mustGoOn(): void {
-    if (this.hasBegun) throw new Error("Runtime is disposed")
+    if (this.hasBegun) throw new Error(OVER)
   }
   /** The same for a call about files. Whoever cleans up after the programs may still use them. */
   mustHaveFiles(): void {
-    if (this.isSaving) throw new Error("Runtime is disposed")
+    if (this.isSaving) throw new Error(OVER)
   }
   /** A group closes something of its own then. The programs are over by that time, and files can still be used. */
   onClose(close: Close): () => void {
@@ -63,7 +66,7 @@ export class Ending {
   end(last: LastSteps): Promise<void> {
     return (this.ended ??= this.run(last))
   }
-  private async run({ kill, save }: LastSteps): Promise<void> {
+  private async run({ kill, save, leave }: LastSteps): Promise<void> {
     const errors: unknown[] = []
     const attempt = async (step: Close): Promise<void> => {
       try {
@@ -72,12 +75,13 @@ export class Ending {
         errors.push(error)
       }
     }
-    this.stopping.abort()
+    this.stopping.abort(new Error(OVER))
     await attempt(kill)
     await this.groups.run(attempt)
     await this.hooks.run(attempt)
     this.isSaving = true
     await attempt(save)
+    await attempt(leave)
     if (errors.length === 1) throw errors[0]
     if (errors.length > 1) throw new AggregateError(errors, "Runtime disposal failed")
   }

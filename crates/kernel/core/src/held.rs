@@ -31,6 +31,11 @@ impl Step {
     pub fn is_late(self) -> bool {
         self.0 & step::LATE != 0
     }
+    /// It takes a signal for a handler.
+    #[inline(always)]
+    pub fn handles(self) -> bool {
+        self.0 & step::HANDLES != 0
+    }
     /// What it reads stays there for the next call.
     #[inline(always)]
     pub fn is_peek(self) -> bool {
@@ -75,8 +80,8 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
     if me.has_threads() && me.thread.uses().is(None) {
-        locked.set(me.thread.uses(), Some(file));
-        locked.add(file.row().refs(), 1);
+        locked.set_hot(me.thread.uses(), Some(file));
+        locked.add_hot(file.row().refs(), 1);
     }
 }
 
@@ -89,7 +94,7 @@ pub extern "C" fn let_go(caller: u32) -> Answer {
     if kept.iter().all(|word| word.is(None)) {
         return Answer::DONE;
     }
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);
         }
