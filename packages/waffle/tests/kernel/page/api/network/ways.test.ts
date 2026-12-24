@@ -7,6 +7,7 @@ import {
 } from "../../../../../browser/net/outbound.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import type { CommandResult } from "../../../../../kernel/page/types/commands.ts"
+import { DNS_PORT } from "../../../../../kernel/sockets/names.ts"
 import { Outside, SocketError } from "../../../../../kernel/sockets/outside.ts"
 import {
   Domain,
@@ -51,6 +52,8 @@ class Far {
 interface World extends Made {
   /** How many files are open, with those of the page. */
   open(): number
+  /** Where somebody listens, with the page. */
+  ports(): number[]
 }
 const made: Made[] = []
 afterEach(async () => {
@@ -71,7 +74,11 @@ function world(): World {
   })
   made.push(all)
   const open = (): number => new Kernel(place!.memory, place!.at, PAGE_OWNER).counts().files
-  return { ...all, open }
+  const ports = (): number[] => {
+    const { sockets } = addedTo(new Kernel(place!.memory, place!.at, PAGE_OWNER))
+    return sockets.listeners().map(({ port }) => port)
+  }
+  return { ...all, open, ports }
 }
 async function asked(kernel: Kernel, { slot, argv }: FakeProgram): Promise<string> {
   const { sockets } = addedTo(kernel)
@@ -124,6 +131,26 @@ test("each command has its own way, and one without it reaches nobody", async ()
   ])
   expect(north.asked).toEqual([`203.0.113.1:${PORT}`])
   expect(south.asked).toEqual([`203.0.113.2:${PORT}`])
+})
+test("a command without a way has none while another one with a way runs", async () => {
+  const { runtime, started } = world()
+  const far = new Far("far")
+  const other = runtime.spawn(SLEEP, [], { networkEgress: far.way })
+  await until(() => started.includes(SLEEP))
+  expect(said(await runtime.run(REACH, ["1", "x"]))).toEqual([
+    `errno ${NetErrno.NETUNREACH}`,
+    STARTED,
+  ])
+  expect(far.asked).toEqual([])
+  await other.kill()
+})
+test("the page's own name server isn't among the servers", async () => {
+  const { runtime, ports } = world()
+  const { connect } = new Far("far")
+  const resolve: NetworkEgress["resolve"] = () => Promise.reject(new Error("no names"))
+  await runtime.run(REACH, ["1", "x"], { networkEgress: { connect, resolve } })
+  expect(ports()).toEqual([DNS_PORT])
+  expect((await runtime.network()).getListenerSnapshot()).toEqual([])
 })
 test("a program hears why it can't be reached", async () => {
   const { runtime } = world()
