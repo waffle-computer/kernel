@@ -258,6 +258,8 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
     {
         me.set(row.outgoing(), None);
         close_end(me, pipe, End::Write);
+        // Another thread may wait in `send` until there is room.
+        wake_waiters(me, pipe.row().write_wait());
     }
     Ok(())
 }

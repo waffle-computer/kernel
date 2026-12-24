@@ -15,6 +15,7 @@ import { type Cases, Findings, runCases } from "./findings.ts"
 import { kill, setpgid, signal, threadKill } from "./programs.ts"
 import { Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
+import { socketCases } from "./repaired-sockets.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
 
@@ -165,7 +166,8 @@ const cases: Cases = {
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(chosen === Core.TYPESCRIPT ? turned(cases) : cases, () => false)
+const all = { ...cases, ...socketCases }
+await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */
 function turned(all: Cases): Cases {
