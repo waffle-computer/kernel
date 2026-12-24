@@ -81,3 +81,26 @@ export const CALL_CASES: Cases = ["pid", "stat", "open", "read4k", "read64k", "r
 export const attacks = (count: number): readonly string[] =>
   Array.from({ length: count }, (_, i) => `echo f > /work/f; echo ${i * 7919 + 1} > /work/seed; jsguest /work/attack.js > /dev/null 2>&1; :`)
 export const ATTACK_SCRIPT = ATTACK
+
+/** What the Worker sleeps on that answers all lanes, found as `ATTACK` finds it. */
+const FIND_BELL = `const { load } = Atomics; const seen = new Set(); Atomics.load = (words, at) => { seen.add(words); return load(words, at) }
+  os.read("/work/f"); Atomics.load = load; const bell = Array.from(seen).find(({ length }) => length === 16)`
+const RINGS_FOR_EVER = `echo f > /work/f; rm -f /work/up; ${js(`${FIND_BELL}; os.write("up\\n"); for (;;) bell.fill(0)`)} > /work/up`
+/** It writes into the bell without an end. The script goes on once it does, and has its number in `$!`. */
+export const RINGER = `${RINGS_FOR_EVER} & while ! [ -s /work/up ]; do :; done`
+const USUAL = js(`for (let i = 0; i < 20; i++) os.run(":"); os.write("still here\\n")`)
+/** What one program does to its own Worker, or to the one that answers, and how it goes on for all others. */
+export const HARM_CASES: Cases = [
+  // It writes once, while the other Worker sleeps.
+  [
+    `echo f > /work/f; ${js(`${FIND_BELL}; const end = os.now() + 100; while (os.now() < end); bell.fill(0); os.write("rang\\n")`)}; ${USUAL}`,
+    "rang\nstill here\n",
+  ],
+  [`${RINGER}; ${USUAL}; kill -9 $!; wait $!; echo $?; ${USUAL}`, "still here\n137\nstill here\n"],
+  // It ends its own Worker, and no message says so.
+  [`${js(`close(); return new Promise((done) => setTimeout(done, 50))`)}; echo $?`, "137\n"],
+  [`${js(`os.write("up\\n"); close(); os.write("on\\n"); return new Promise(() => {})`)}; echo $?`, "up\non\n137\n"],
+  // An error that nobody catches ends nothing, also before the first call.
+  [`${js(`setTimeout(() => { throw new Error("late") }, 10); return new Promise((done) => setTimeout(done, 100))`)}; echo $?`, "0\n"],
+  [USUAL, "still here\n"],
+]

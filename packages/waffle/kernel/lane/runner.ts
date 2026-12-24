@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
+import { holdLock } from "../../store/disk/web-locks.ts"
 import { wrapped } from "../abi/gate.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
@@ -9,7 +10,7 @@ import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
-import type { RunnerInit } from "./messages.ts"
+import type { RunnerLives, RunnerSetup } from "./messages.ts"
 import { report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
@@ -122,9 +123,16 @@ function leave(end: () => never): void {
     if (error !== LEAVE) throw error
   }
 }
-onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
+onmessage = ({ data: { lane, port, spins, lockName } }: MessageEvent<RunnerSetup>) => {
+  // No program begins before the page can see that this Worker lives, for the program could end it.
+  const lives = holdLock(navigator.locks, lockName).then(() =>
+    postMessage({ lives: true } satisfies RunnerLives),
+  )
   takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
-  port.onmessage = ({ data }: MessageEvent<RunnerStart>) => void run(caller, guest, data)
+  port.onmessage = async ({ data }: MessageEvent<RunnerStart>) => {
+    await lives
+    await run(caller, guest, data)
+  }
 }

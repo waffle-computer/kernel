@@ -3,6 +3,7 @@ import { LANES } from "../../../kernel/lane/runners.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 import type { Script } from "../suites/script-cases.ts"
+import { RINGER } from "../../../../../lab/threads/lane/cases.ts"
 
 /** These of `tests/programs/lane/ends.c` wait without another program. */
 const WAITS = ["accept", "accept-by-path", "epoll", "eventfd", "inotify"]
@@ -26,6 +27,8 @@ const STORM_REST_MS = 1000
 /** The share of Workers that are told before they are ended. */
 const MARKS = [1, 0]
 const LIMIT_MS = 50_000
+/** Workers that wait for a program. */
+const SPARE = 2
 
 interface Storm {
   readonly failures: readonly string[]
@@ -46,6 +49,10 @@ export async function endWorkers(
         name: `ends: programs that wait end with it, ${how}`,
         work: () => waitersEnd(page, path, mark === 1, scripts[0]!),
       },
+      {
+        name: `ends: new lanes work after a program that never stops to ring, ${how}`,
+        work: () => ringerEnds(page, mark === 1, scripts[0]!),
+      },
       { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
     ]
   })
@@ -54,7 +61,7 @@ export async function endWorkers(
   page = await KernelPage.open(run)
   const describe = (): Promise<string> => page.describe()
   for (const { name, work } of chosen) {
-    await page.again({ workers: 2, warm: 2, runners: 2, host: { lanes } })
+    await page.again({ workers: 2, warm: 2, runners: SPARE, host: { lanes } })
     await run.test(name, work, { limitMs: LIMIT_MS, describe })
   }
 }
@@ -81,14 +88,43 @@ async function waitersEnd(
   await page.call("start", LANES)
   return wrongAfter(page, script)
 }
-/** Whether so many processes are in lanes soon. One that comes only when the Worker is gone would wait for the next one. */
-async function haveLanes(page: KernelPage, count: number): Promise<boolean> {
+async function ringerEnds(
+  page: KernelPage,
+  isTold: boolean,
+  script: Script,
+): Promise<string | undefined> {
+  const ready = "rings\n"
+  await page.call("begin", `${RINGER}; echo rings; wait $!; echo $?`)
+  if (!(await isSoon(async () => (await page.call<string>("printed")) === ready)))
+    return "it did not begin"
+  await page.call("kill", LANES, isTold)
+  await page.call("start", LANES)
+  const wrong = await wrongAfter(page, script)
+  if (wrong) return wrong
+  const text = await page.call<string>("printed")
+  if (text !== `${ready}137\nstatus 0 `) return `the shell printed ${JSON.stringify(text)}`
+  const isAlone = await isSoon(async () => (await livingRunners(page)) === SPARE)
+  return isAlone ? undefined : "a Worker of the old lanes is still there"
+}
+/** Each Worker for one program has a Web Lock for as long as it lives. */
+const livingRunners = (page: KernelPage): Promise<number> =>
+  page.tab.evaluate(async () => {
+    const { held = [] } = await navigator.locks.query()
+    return held.filter(({ name }) => name?.includes("-lane-")).length
+  }, undefined)
+async function isSoon(isSo: () => Promise<boolean>): Promise<boolean> {
   for (const end = performance.now() + OVER_WITHIN_MS; performance.now() < end;) {
-    const where = await page.call<string>("whereabouts")
-    if ((where.match(IN_LANE)?.length ?? 0) >= count) return true
+    if (await isSo()) return true
     await Bun.sleep(LOOK_MS)
   }
   return false
+}
+/** Whether so many processes are in lanes soon. One that comes only when the Worker is gone would wait for the next one. */
+function haveLanes(page: KernelPage, count: number): Promise<boolean> {
+  return isSoon(async () => {
+    const where = await page.call<string>("whereabouts")
+    return (where.match(IN_LANE)?.length ?? 0) >= count
+  })
 }
 /** What is wrong once there are new lanes: with the output of a program behind one, or with the tables of the kernel, sockets, events and locks. */
 async function wrongAfter(page: KernelPage, [script, out]: Script): Promise<string | undefined> {

@@ -8,6 +8,7 @@ import {
   ATTACK_SCRIPT,
   attacks,
   CALL_CASES,
+  HARM_CASES,
   LANE_CASES,
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
@@ -67,6 +68,7 @@ const PARTS: Readonly<Record<string, Part>> = {
     lanes: ["jsguest"],
     groups: {
       attacks: attacks(ATTACKS).flatMap((script): Script[] => [[script, ""], ALIVE]),
+      harm: HARM_CASES,
       afterwards: LANE_CASES,
     },
   },

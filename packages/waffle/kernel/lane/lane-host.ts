@@ -5,7 +5,7 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN } from "../abi/wire.ts"
+import { EAGAIN, Signal } from "../abi/wire.ts"
 import {
   type BlockingImport,
   ENDLESS,
@@ -48,13 +48,21 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import type { RunnerInit } from "./messages.ts"
+import type { RunnerInit, RunnerLost } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
-/** Longest sleep without a break, and the one while a program is being compiled here. */
+/** Longest sleep while a program is being compiled here. */
 const LOADING_NAP_MS = 1
 /** How often messages get a turn while there is always something to do. */
 const TURN_MS = 5
+/**
+ * A program can make a ring go unheard, but only one that comes while this Worker is about to sleep. So its first sleep after
+ * something to do is short, and each further one is twice as long as the last.
+ */
+const FIRST_NAP_MS = 10
+const LONGEST_NAP_MS = 1000
+/** So many signal handlers inside each other fill the stack on Linux, whose frame for one has 1 to 3 KiB. */
+const MOST_HANDLERS = 2000
 const SPINS = 2000
 const CANNOT_START = 126
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
@@ -144,6 +152,9 @@ export class LaneHost extends Host {
   private turned = (): void => {}
   private readonly turns = new Turns(() => this.turned())
   private turnAt = 0
+  private workedAt = 0
+  /** How long the next sleep may be. */
+  private napMs = FIRST_NAP_MS
   private seenWake: number
   /**
    * This Worker itself woke one of its processes, or gave it a program. Only others change its wake word. True at first,
@@ -227,11 +238,16 @@ export class LaneHost extends Host {
     }
   }
 
-  /** The page has no Worker for this one. When there is no other, whoever waits for one ends, and the next program makes the page try again. */
-  lose(number: number): void {
+  /**
+   * One that has lived takes its program with it, or there will be another one. When the page could not make it and there is no
+   * other, whoever waits for one ends, and the next program makes the page try again.
+   */
+  lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
-    if (!lost || lost.began) return
+    if (!lost) return
+    if (hasLived && lost.task) return void this.kernel.kill(lost.task.pid, Signal.KILL)
     this.runners.splice(this.runners.indexOf(lost), 1)
+    if (hasLived) return this.keepSpare()
     const hasOther = this.runners.some(({ task }) => !task)
     for (const p of (lost.task ? [lost.task] : []).concat(
       hasOther ? [] : this.starting.splice(0),
@@ -253,15 +269,14 @@ export class LaneHost extends Host {
     this.keepSpare()
     for (;;) {
       const rings = Atomics.load(this.bell, Bell.Rings)
-      if (await this.work()) {
-        if (performance.now() - this.turnAt > TURN_MS) await this.turn()
+      if ((await this.work()) || this.isRung(rings)) {
+        if (this.workedAt - this.turnAt > TURN_MS) await this.turn()
         continue
       }
-      if (this.isRung(rings)) continue
       await this.turn()
       // What that turn brought, such as a program from the page, has rung no bell.
       if (await this.work()) continue
-      if (Atomics.load(this.bell, Bell.Rings) === rings) this.sleep(rings)
+      this.sleep(rings)
     }
   }
   private async work(): Promise<boolean> {
@@ -272,6 +287,7 @@ export class LaneHost extends Host {
       this.answer(runner)
     }
     const now = performance.now()
+    this.workedAt = now
     if (this.nextClock <= now) this.lookAtClocks(now)
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
@@ -284,7 +300,9 @@ export class LaneHost extends Host {
       found = true
       await undefined
     }
-    return this.place() || found
+    found = this.place() || found
+    if (found) this.napMs = FIRST_NAP_MS
+    return found
   }
   /** What comes with time wakes nobody. An alarm rings when somebody asks whether its process is gone. */
   private lookAtClocks(now: number): void {
@@ -320,16 +338,19 @@ export class LaneHost extends Host {
     let limit =
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
-        : Infinity
+        : this.napMs
+    this.napMs = Math.min(this.napMs * 2, LONGEST_NAP_MS)
     const now = performance.now()
     limit = Math.min(limit, this.nextClock - now)
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - now)
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
-    Atomics.store(bell, Bell.Asleep, Flag.Up)
-    if (limit > 0) sleep(bell, Bell.Rings, rings, limit)
-    Atomics.store(bell, Bell.Asleep, Flag.Down)
+    if (limit > 0 && !this.isNeeded) sleep(bell, Bell.Rings, rings, limit)
     kernel.doing(before)
+  }
+  /** Something came since this Worker looked. The bell should say so too, but programs write there. */
+  private get isNeeded(): boolean {
+    return this.kernel.workerWake !== this.seenWake || this.runners.some(({ asks }) => asks)
   }
   private turn(): Promise<void> {
     const { askTurn } = this.options
@@ -395,11 +416,11 @@ export class LaneHost extends Host {
   private perform(runner: Runner): void {
     const { words, wide } = runner
     const index = words[L.Import]!
-    if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
-    if (index === Special.Ended) return this.ended(runner)
-    const served = runner.served[index]
-    if (!served) return this.leave(runner, new Error(`call ${index}`))
     try {
+      if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
+      if (index === Special.Ended) return this.ended(runner)
+      const served = runner.served[index]
+      if (!served) return this.leave(runner, new Error(`call ${index}`))
       this.serve(runner, served, argumentsOf(served.shape, words, wide))
     } catch (error) {
       this.leave(runner, error)
@@ -530,6 +551,10 @@ export class LaneHost extends Host {
   }
   /** Signal handlers run in the program, while its call waits here. */
   private async dispatch(runner: Runner, p: Task): Promise<number> {
+    if (runner.handling.length >= MOST_HANDLERS) {
+      p.over ??= signaled(Signal.SEGV)
+      throw LEAVE
+    }
     this.kernel.critical(p.slot, 1)
     try {
       return await new Promise<number>((resolve) => {

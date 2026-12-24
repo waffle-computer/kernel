@@ -1,7 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import type { FromLaneWorker, RunnerLost, ToLaneWorker } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/lane/runners.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
@@ -16,7 +16,7 @@ export interface LaneStart {
   /** These programs run behind a lane. */
   readonly lanes: readonly string[]
 }
-export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown } | { lost: number }>
+export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown }> | RunnerLost
 export interface Failed {
   readonly failed: string
 }
@@ -53,7 +53,7 @@ function start({ memory, at, bell, image, lanes }: LaneStart): void {
 const admitter = async () =>
   (await import("../../../interrupt/rewriter-internal.ts")).rewriteInterruptsOwned
 onmessage = ({ data }: MessageEvent<ToLane>) => {
-  if ("lost" in data) host!.lose(data.lost)
+  if ("lost" in data) host!.lose(data)
   else if ("compiled" in data) host!.learn(data.compiled)
   else start(data)
 }

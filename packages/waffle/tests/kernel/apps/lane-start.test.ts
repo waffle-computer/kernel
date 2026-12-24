@@ -26,7 +26,7 @@ const plan: Plan = {
     const runner = new Worker(new URL("./lane-runner.ts", import.meta.url))
     workers.push(runner)
     tellClock(runner)
-    runner.onerror = () => send({ lost: number })
+    runner.onerror = () => send({ lost: number, hasLived: false })
     runner.postMessage(init, [init.port])
   },
 }

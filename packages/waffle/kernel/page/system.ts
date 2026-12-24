@@ -24,7 +24,7 @@ import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
+import type { AboutRunner, FromLaneWorker, RunnerLost, ToLaneWorker } from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
@@ -228,8 +228,6 @@ export class System {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     const { runner } = sourcesOf(options.sources)
-    const make = (): Worker => createModuleWorker(runner)
-    if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkTool = new ForkTool({
       url: () => new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
@@ -248,6 +246,15 @@ export class System {
     )
     this.locks = options.locks ?? navigator.locks
     this.lockNames.add(lifeLock(pageLock.name))
+    if (bell)
+      this.runners = new Runners(bell, {
+        make: () => createModuleWorker(runner),
+        spare: options.runners ?? 1,
+        spins: options.laneSpins,
+        locks: this.locks,
+        name: `${pageLock.name}-lane`,
+        ended: this.ended.signal,
+      })
   }
 
   static async boot(options: SystemOptions): Promise<System> {
@@ -401,9 +408,7 @@ export class System {
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
-      else if ("wanted" in data)
-        this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
-      else if ("spent" in data) this.runners!.end(data.spent)
+      else if ("wanted" in data || "spent" in data) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("asked" in data) this.pending.ask(data.asked)
@@ -494,9 +499,15 @@ export class System {
       if (remote.number === LANES) this.kernel.wakeWorker(remote.number)
     }
   }
-  /** The browser gives no Worker for a program behind a lane. */
-  private tellLost({ worker, number }: Remote, lost: number): void {
-    worker.postMessage({ lost } satisfies ToLaneWorker)
+  /** One that is being ended may still ask for Workers, and nobody would end those. */
+  private hearAboutRunner(remote: Remote, data: AboutRunner): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    if ("spent" in data) this.runners!.end(data.spent)
+    else this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))
+  }
+  /** There is no Worker for a program behind a lane, or none any more. */
+  private tellLost({ worker, number }: Remote, lost: RunnerLost): void {
+    worker.postMessage(lost satisfies ToLaneWorker)
     this.kernel.wakeWorker(number)
   }
   private shareMemory(shared: KnownMemory, from: number): void {
@@ -528,6 +539,7 @@ export class System {
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
     remote.settle(true)
+    if (number === LANES) this.runners!.stop()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
