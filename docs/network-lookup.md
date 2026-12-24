@@ -33,9 +33,10 @@ The steps are musl 1.2.6's `__lookup_name`, the code behind guest `getaddrinfo`:
 - **`/etc/hosts`.** Every line naming the host after its address, in file order, at most 48. Names
   match exactly and case-sensitively, and only with whitespace after them, so a last name with no
   newline after it does not match. Lines are read in pieces of up to 511 bytes and end at a NUL
-  byte, as musl's `fgets` and string calls read them. The file is read anew for each lookup. One
-  that is missing or cannot be opened, or a directory in its place, has no lines, so `localhost` is
-  then a name like any other. A file over 1 MiB fails the lookup with `EAI_SYSTEM`.
+  byte, as musl's `fgets` and string calls read them. The file is read anew for each lookup. A
+  start without the file makes one that names `localhost`. While it is missing or cannot be opened, or
+  a directory is in its place, it has no lines, and `localhost` is a name like any other. A file over
+  1 MiB fails the lookup with `EAI_SYSTEM`.
 - **DNS.** An A query, then an AAAA query, for the name without one trailing dot, sent to the
   `resolve` of `options.egress` and retried as a guest's resolver retries with musl's defaults,
   `timeout:5` and `attempts:2`. Both queries go out at once; a query with

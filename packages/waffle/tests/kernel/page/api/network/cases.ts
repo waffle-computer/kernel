@@ -11,6 +11,7 @@ import { type Client, Service } from "./service.ts"
 const DIALS = "/usr/bin/dials"
 const ADDRESSES = "/usr/bin/addresses"
 const HOSTS = "/etc/hosts"
+const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
 const IN_ORDER = ["::1", "127.0.0.1", "::ffff:127.0.0.2", "fe80::5", "2001:db8::1", "192.0.2.5"]
 const FAR = "203.0.113.7"
@@ -174,16 +175,24 @@ export const networkCases: readonly PageCase[] = [
   },
   {
     name: "a name has the same addresses in the same order for a program and for the page",
-    right: [IN_ORDER, IN_ORDER],
+    right: [LOCALHOST, LOCALHOST, IN_ORDER, IN_ORDER],
     async got({ runtime }) {
-      const lines = IN_ORDER.toReversed().map((address) => `${address} all.test\n`)
-      await runtime.filesystem.writeFile(HOSTS, lines.join(""))
-      try {
-        const { stdout } = await runtime.run(ADDRESSES, ["all.test"], { env: ENV })
-        const found = await (await runtime.network()).lookup("all.test")
+      const { filesystem } = runtime
+      const network = await runtime.network()
+      const both = async (name: string): Promise<string[][]> => {
+        const { stdout } = await runtime.run(ADDRESSES, [name], { env: ENV })
+        const found = await network.lookup(name)
         return [textOf(stdout.bytes).trim().split("\n"), found.map(({ address }) => address)]
+      }
+      // With the file that every system has.
+      const own = await filesystem.readText(HOSTS)
+      const local = await both("localhost")
+      const lines = IN_ORDER.toReversed().map((address) => `${address} all.test\n`)
+      await filesystem.writeFile(HOSTS, lines.join(""))
+      try {
+        return local.concat(await both("all.test"))
       } finally {
-        await runtime.filesystem.remove(HOSTS)
+        await filesystem.writeFile(HOSTS, own ?? "")
       }
     },
   },
