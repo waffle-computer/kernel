@@ -24,7 +24,12 @@ class FakeStorage implements SiteStorage {
   isClearing = false
   /** Comparisons that say `false` although nothing was cleared. */
   wrong = 0
+  estimated: StorageEstimate | Error = {}
 
+  async estimate(): Promise<StorageEstimate> {
+    if (this.estimated instanceof Error) throw this.estimated
+    return this.estimated
+  }
   async getDirectory(): Promise<Directory> {
     if (this.isClearing && this.opened > 0)
       throw new DOMException("Abort error when calling GetDirectory", "AbortError")
@@ -216,4 +221,16 @@ test("a lookup that fails around a clear does not make it look for the file by i
   expect(await file.isCurrent()).toBe(false)
   expect(file.isLost).toBe(false)
   expect(storage.calls).toEqual([])
+})
+
+test("a browser that does not say how much room there is leaves that open", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  expect(await file.bytesLeft()).toBeUndefined()
+  storage.estimated = new TypeError("not here")
+  expect(await file.bytesLeft()).toBeUndefined()
+  storage.estimated = { quota: 1000, usage: 400 }
+  expect(await file.bytesLeft()).toBe(600)
+  storage.estimated = { quota: 1000, usage: 1400 }
+  expect(await file.bytesLeft()).toBe(0)
 })

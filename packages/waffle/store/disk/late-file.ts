@@ -58,4 +58,7 @@ export class LateFile implements OpenFile {
   reopen(): Promise<boolean> {
     return this.real!.reopen()
   }
+  async bytesLeft(): Promise<number | undefined> {
+    return this.real!.bytesLeft?.()
+  }
 }

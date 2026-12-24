@@ -40,6 +40,7 @@ export interface Directory {
 }
 export interface SiteStorage {
   getDirectory(): Promise<Directory>
+  estimate(): Promise<{ readonly quota?: number; readonly usage?: number }>
 }
 interface Openable {
   createSyncAccessHandle(): Promise<DiskFile>
@@ -174,6 +175,16 @@ export class VolumeFile implements DiskFile {
       if (!(error instanceof HandleLost)) throw error
     }
     return false
+  }
+
+  /** How much more the browser would let this site store, or `undefined` when it does not say. */
+  async bytesLeft(): Promise<number | undefined> {
+    try {
+      const { quota, usage } = await this.storage.estimate()
+      return quota === undefined || usage === undefined ? undefined : Math.max(0, quota - usage)
+    } catch {
+      return undefined
+    }
   }
 
   /**

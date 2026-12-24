@@ -28,7 +28,8 @@ import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
-import { reasonOf, sourcesOf, type WorkerSources } from "./sources.ts"
+import { ForkTool } from "./fork-tool.ts"
+import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
@@ -39,8 +40,11 @@ import { PageFiles } from "./page-files.ts"
 import { fetchBytes, fetchJson } from "./runtime-files.ts"
 import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
+import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
+import type { ToolRequest } from "../worker/fork-tool.ts"
+import { reasonOf } from "../worker/script-error.ts"
 import {
   type ImageData,
   installImage,
@@ -84,8 +88,6 @@ export interface SystemOptions extends Sizes {
   readonly counted?: CountedMemory
   /** The volume is not this system's any more. Nothing is saved from then on. */
   readonly onLost?: (loss: OwnerLoss) => void
-  /** Hears of what no call can answer with. */
-  readonly onError?: (error: unknown) => void
   /**
    * How many Workers may run programs, and how many start at once. Without the first it is `mostWorkers`. One is enough
    * to begin with: another is added when programs compute side by side, and ends when it has rested for `restMs`.
@@ -106,6 +108,10 @@ export interface SystemOptions extends Sizes {
   readonly supplier?: Supplier
   /** The page's Web Locks. A test takes them away as a browser may. */
   readonly locks?: Locks
+  /** How long a `fork` waits for its tool at the most, for tests. */
+  readonly forkToolMs?: number
+  /** Hears of what no call can answer with. `console.error` when nobody listens. */
+  readonly onError?: (error: unknown) => void
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
   readonly onNeedsReload?: (error: NeedsReload) => void
 }
@@ -187,6 +193,7 @@ export class System {
   /** The Web Locks of all Workers that may still be there. */
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
+  private readonly forkTool: ForkTool
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
   private generation = 0
@@ -209,6 +216,11 @@ export class System {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
+    this.forkTool = new ForkTool({
+      url: () => new URL("/wafflify.wasm", location.href),
+      onError: options.onError ?? console.error,
+      limitMs: options.forkToolMs,
+    })
     this.files = new PageFiles(memory, at, options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
@@ -340,6 +352,7 @@ export class System {
     const { lanes, program } = sourcesOf(this.options.sources)
     const source = number === LANES ? lanes : program
     const worker = createModuleWorker(source)
+    tellClock(worker)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -374,6 +387,7 @@ export class System {
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
+      else if ("forkTool" in data) this.hearAboutTool(remote, data)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -407,9 +421,15 @@ export class System {
       if (!isReady) this.drop(remote)
     }
   }
+  /** A Worker that is being ended may still ask, but nobody waits there for the answer. */
+  private hearAboutTool(remote: Remote, request: ToolRequest): void {
+    if (this.stopped || this.remotes.get(remote.number) !== remote) return
+    this.forkTool.hear(remote.worker, request)
+  }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {
     remote.worker.terminate()
+    this.forkTool.forget(remote.worker)
     if (this.remotes.get(remote.number) === remote) this.remotes.delete(remote.number)
   }
   private send({ worker }: Remote, message: ToWorker): void {
@@ -456,6 +476,7 @@ export class System {
     const remote = this.remotes.get(number)!
     const { worker, lockName } = remote
     this.remotes.delete(number)
+    this.forkTool.forget(worker)
     this.sayRoom()
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
@@ -680,6 +701,7 @@ export class System {
     this.isCutShort = !isWhole
     for (const { worker, number } of remotes.values()) {
       worker.terminate()
+      this.forkTool.forget(worker)
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()

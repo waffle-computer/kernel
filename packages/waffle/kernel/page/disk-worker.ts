@@ -3,7 +3,7 @@
 import "../core-install.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import { openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
 import type { FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
@@ -33,7 +33,7 @@ async function serve(setup: OwnDiskSetup): Promise<void> {
       progressTeller(w, () => post({ moved: true })),
     )
     const started = performance.now()
-    const disk = openVolume(memory, at, STORE_OWNER, file, places)
+    const disk = await openWithRetries(memory, at, STORE_OWNER, file, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped

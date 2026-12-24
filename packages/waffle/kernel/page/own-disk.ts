@@ -5,7 +5,7 @@ import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
-import { reasonOf } from "./sources.ts"
+import { reasonOf } from "../worker/script-error.ts"
 import type { DiskTrouble, FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
