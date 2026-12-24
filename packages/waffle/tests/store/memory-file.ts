@@ -69,6 +69,8 @@ export class MemoryFile implements DiskFile {
   /** Sectors that the system takes for saved, although the disk has what it had before. */
   private readonly forgotten = new Set<number>()
   flushes = 0
+  /** Whoever waits for something that never comes flushes without end. After so many the test fails, before its memory is used up. */
+  protected readonly flushesMost: number = 100_000
   /** Bytes the browser lets this file have, as a quota does. */
   limit = Infinity
   /** The machine's own disk is full: the file's length says nothing about that, only a write does. */
@@ -109,6 +111,8 @@ export class MemoryFile implements DiskFile {
     return from.length
   }
   flush(): void {
+    if (this.flushes >= this.flushesMost)
+      throw new Error(`${this.flushes} flushes, and still no end`)
     if (this.isAllNew) this.saveAll()
     else this.savePending()
     this.isAllNew = false

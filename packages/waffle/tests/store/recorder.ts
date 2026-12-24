@@ -10,6 +10,8 @@ export interface Write {
 export class Recorder extends MemoryFile {
   /** The writes of each flush, and at the end those that no flush has covered. */
   readonly steps: Write[][] = [[]]
+  /** Fewer, because each one stays in memory. */
+  protected override readonly flushesMost = 5000
   constructor(readonly start = new MemoryFile()) {
     super(start)
   }
