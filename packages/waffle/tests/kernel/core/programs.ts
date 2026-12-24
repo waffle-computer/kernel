@@ -58,6 +58,14 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
   })
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
 }
+/** Writes `length` bytes that are not zero. */
+export function fill(h: Hand, fd: number, length: number): number {
+  const {
+    guest: { bytes },
+  } = placeOf(h.world)
+  for (let i = 0; i < length; i++) bytes[BUFFER + i] = 1 + (i % 251)
+  return write(h, fd, length)
+}
 /** What the last read brought, of one piece. */
 export function bytesOf(h: Hand): Uint8Array {
   const {

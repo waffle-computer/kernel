@@ -8,21 +8,20 @@
 //! A page that is only on disk is asked for as TypeScript does it, in the row that each process has for that. The disk Worker
 //! answers and wakes whoever waits.
 use crate::calls::{Caller, begin, is_called};
-use crate::held::{Step, opened};
+use crate::held::{Step, keep, opened};
+use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes::{self, wait_on};
-use abi::layout::{FileKind, FileType, LoadState, store, told};
+use abi::layout::{Device, FileKind, FileType, LoadState, told};
 use abi::{Refusal, Reply, Stop};
-use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{FileId, InodeId, PageId, Slot, WorkerId};
-use ground::lock::{self, Ending, Locked, Outside};
+use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::global;
-use ground::tables::store::{Inode, Load, PAGE_BYTES, PAGE_WORDS, Place, head};
+use ground::tables::store::{Inode, Load, PAGE_BYTES, Place, head};
 use ground::word::Word;
 
-const DIRECT: u32 = store::DIRECT_PAGES as u32;
 const TRIES: u32 = 64;
 
 /// Up to `bytes` onto the stage, and how many. `bytes` is all that the call still wants, which may be more than one step brings.
@@ -39,62 +38,58 @@ fn read_to_stage(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let file = opened(me, fd, step)?;
-    if !file.row().kind().is(FileKind::Regular) {
+    let row = opened(me, fd, step)?.row();
+    let kind = row.kind().get();
+    if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
         return pipes::read(outside, me, fd, bytes, step);
     }
-    // Another thread could close it meanwhile, and whoever watches files wants to hear of reads.
-    let is_usual = file.row().flags().get().may_read()
-        && me.is_alone()
-        && head().watched().get() & told::READ == 0;
+    // Whoever watches files wants to hear of reads.
+    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
     if !is_usual || is_called(me) {
         return Err(Refusal::NotHere.into());
     }
-    read_file(outside, me, file, bytes, step)
+    if kind == Some(FileKind::Device) {
+        return Ok(read_device(me, row.aux().get(), bytes)?);
+    }
+    read_file(outside, me, fd, bytes, step)
+}
+/// One that has nothing, or only zeros. JavaScript has the random ones.
+#[inline(always)]
+fn read_device(me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
+    match abi::Numbered::from_number(number) {
+        Some(Device::Null) => Ok(0),
+        Some(Device::Zero | Device::Full) => {
+            let count = bytes.min(STAGE_BYTES);
+            me.area().stage().part(0, count).clear();
+            Ok(count)
+        }
+        Some(Device::Random | Device::Urandom | Device::Tty) | None => Err(Refusal::NotHere),
+    }
 }
 
-/// Why a step has brought nothing.
-#[derive(Clone, Copy)]
-enum Halt {
-    Refused(Refusal),
-    /// Somebody was changing the file. Look again.
-    Torn,
-    /// This page of the file is only on disk.
-    Cold(u32),
-}
-impl From<Refusal> for Halt {
-    #[inline(always)]
-    fn from(refusal: Refusal) -> Halt {
-        Halt::Refused(refusal)
-    }
-}
-impl Ending for Halt {
-    #[inline(always)]
-    fn takes_back(self) -> bool {
-        true
-    }
-}
 #[inline(always)]
 fn read_file(
     outside: &mut Outside,
     me: Caller,
-    file: FileId,
+    fd: i32,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let reader = Reader::of(file)?;
-    let is_shared = file.row().refs().get() > 1;
     for _ in 0..TRIES {
-        let copied = if is_shared {
-            reader.step_shared(outside, me, bytes, step)
+        let file = opened(me, fd, step)?;
+        // Another thread may close it at any moment, and then the row is somebody else's.
+        let copied = if me.is_alone() && file.row().refs().is(1) {
+            Reader::of(file)?.step_alone(me, bytes)
         } else {
-            reader.step_alone(me, bytes)
+            step_shared(outside, me, fd, bytes, step)
         };
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
             Err(Halt::Torn) => {}
-            Err(Halt::Cold(page)) => ask(outside, me, reader, page, bytes)?,
+            // TypeScript holds the open file while a thread waits.
+            Err(Halt::Cold(_)) if !me.is_alone() => return Err(Refusal::NotHere.into()),
+            Err(Halt::Cold(page)) => ask(outside, me, Reader::of(file)?, page, bytes)?,
         }
     }
     Err(Refusal::NotHere.into())
@@ -142,31 +137,6 @@ impl Reader {
             .put(self.position.get() + count as f64);
         Ok(count)
     }
-    /// Nobody writes a file or moves its position while the lock is taken.
-    #[inline(always)]
-    fn step_shared(
-        self,
-        outside: &mut Outside,
-        me: Caller,
-        bytes: u32,
-        step: Step,
-    ) -> Result<u32, Halt> {
-        lock::with(outside, me.worker, |locked: Locked| {
-            let last = me.area().position();
-            if !self.is_file() {
-                return Err(Halt::Refused(Refusal::NotHere));
-            }
-            // Somebody else has read on.
-            if step.is_later() && self.position.get() != last.get() {
-                return Ok(0);
-            }
-            let count = self.copy(me.area().stage(), bytes)?;
-            let position = self.position.get() + count as f64;
-            locked.set(self.position, position);
-            last.put(position);
-            Ok(count)
-        })
-    }
     /// Copies what one step brings to `stage`, unless a page of it is only on disk. Marks the pages as used.
     #[inline(always)]
     fn copy(self, stage: &Bytes, bytes: u32) -> Result<u32, Halt> {
@@ -184,12 +154,12 @@ impl Reader {
         };
         let is_durable = head().is_durable().get();
         let mut index = page_index(from);
-        let mut offset = (from - index as f64 * PAGE_BYTES as f64) as u32 % PAGE_BYTES;
+        let mut offset = page_offset(from, index);
         let mut done = 0;
         while done < count {
             let part = (PAGE_BYTES - offset).min(count - done);
             let to = stage.part(done, part);
-            match self.page(index) {
+            match place_of(self.row, index) {
                 Place::OnDisk => return Err(Halt::Cold(index)),
                 Place::Hole => to.clear(),
                 Place::In(page) => {
@@ -205,35 +175,42 @@ impl Reader {
         }
         Ok(count)
     }
-    /// Where a part of the file is. The numbers on the way may be torn, so each is cut to one that exists.
-    #[inline(always)]
-    fn page(self, index: u32) -> Place {
-        if index < DIRECT {
-            return self.row.direct().at(index).get();
-        }
-        let rest = index - DIRECT;
-        if rest < PAGE_WORDS {
-            return within(self.row.indirect().get(), rest);
-        }
-        let rest = rest - PAGE_WORDS;
-        within(within(self.row.double().get(), rest / PAGE_WORDS), rest)
-    }
 }
+/// Nobody writes a file, moves its position or closes it while the lock is taken.
 #[inline(always)]
-fn page_index(position: f64) -> u32 {
-    (position / PAGE_BYTES as f64) as u32
-}
-/// What a page of places says at `index`, which is cut to one page. A hole has only holes, and so on.
-#[inline(always)]
-fn within(map: Place, index: u32) -> Place {
-    match map {
-        Place::Hole | Place::OnDisk => map,
-        Place::In(page) => page.map().at(index).get(),
-    }
+fn step_shared(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Halt> {
+    lock::with(outside, me.worker, |locked: Locked| {
+        let file = opened(me, fd, step)?;
+        let row = file.row();
+        let last = me.area().position();
+        if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
+            return Err(Halt::Refused(Refusal::NotHere));
+        }
+        let reader = Reader::of(file)?;
+        if !reader.is_file() {
+            return Err(Halt::Refused(Refusal::NotHere));
+        }
+        // Somebody else has read on.
+        if step.is_later() && reader.position.get() != last.get() {
+            return Ok(0);
+        }
+        let count = reader.copy(me.area().stage(), bytes)?;
+        keep(locked, me, file, step);
+        let position = reader.position.get() + count as f64;
+        locked.set(reader.position, position);
+        last.put(position);
+        Ok(count)
+    })
 }
 /// One that was just loaded for this very read has to be read once more before it counts. Only a hint for the disk Worker.
 #[inline(always)]
-fn mark_used(page: PageId) {
+pub fn mark_used(page: PageId) {
     let used = page.row().used();
     let before = used.get();
     if before <= 0 {
@@ -259,7 +236,7 @@ fn ask(
     ask_for(outside, me.worker, me.slot, reader.inode, first, count).unpack()
 }
 #[inline(never)]
-fn ask_for(
+pub fn ask_for(
     outside: &mut Outside,
     worker: WorkerId,
     slot: Slot,

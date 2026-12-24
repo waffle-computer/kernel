@@ -18,6 +18,10 @@ impl Step {
         self.0 & step::LATER != 0
     }
     #[inline(always)]
+    pub fn is_of_several(self) -> bool {
+        self.0 & (step::MORE | step::LATER) != 0
+    }
+    #[inline(always)]
     fn is_first_of_several(self) -> bool {
         self.0 & (step::MORE | step::LATER) == step::MORE
     }

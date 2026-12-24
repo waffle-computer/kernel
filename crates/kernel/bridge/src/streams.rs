@@ -125,10 +125,10 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
     }
     slow::fd_read(fd, pieces, count, out)
 }
+/// A call asks the disk for pages of its file this often. More means that they push each other out of memory.
+const MOST_LOADS: u32 = 32;
 #[inline(always)]
 fn read_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
-    /// A read of a file asks the disk this often. More means that its pages push each other out of memory.
-    const MOST_LOADS: u32 = 32;
     let mut done = 0;
     let mut loads = 0;
     let end = loop {
@@ -190,6 +190,7 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
 #[inline(always)]
 fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
     let mut done = 0;
+    let mut loads = 0;
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
@@ -213,7 +214,12 @@ fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
                 }
                 Ok(())
             }
-            Err(StopOf::NotYet(seen) | StopOf::FromDisk(seen)) => wait(done, seen),
+            Err(StopOf::NotYet(seen)) => wait(done, seen),
+            Err(StopOf::FromDisk(_)) if loads == MOST_LOADS => break None,
+            Err(StopOf::FromDisk(seen)) => {
+                loads += 1;
+                wait(done, seen)
+            }
             Err(StopOf::Refused(RefusalOf::Busy)) => {
                 host::wait_for_lock();
                 Ok(())
@@ -230,5 +236,8 @@ fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
             break Some(waited);
         }
     };
+    if loads > 0 {
+        kernel::file_over(caller());
+    }
     Moved { bytes: done, end }.settled(total)
 }

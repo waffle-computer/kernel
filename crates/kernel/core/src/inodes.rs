@@ -1,9 +1,10 @@
 //! What every change of a file does to its inode: its times, and that the disk Worker has to save it.
 use abi::Refusal;
-use abi::layout::{Errno, store};
+use abi::layout::{Errno, FileType, mode_flag, store};
 use ground::edit::Edit;
+use ground::ids::InodeId;
 use ground::lock::Quiet;
-use ground::tables::store::head;
+use ground::tables::store::{Inode, head};
 use ground::word::{Named, Word};
 
 /// The time that programs are told, and the one that no other change has. The same, unless the clock was put back.
@@ -61,4 +62,36 @@ pub fn dirty<Id: Named>(edit: Edit, is_kept: bool, link: &Word<i32>, list: &Word
         edit.set(link, list.get());
         edit.set(list, id.word());
     }
+}
+#[inline(always)]
+pub fn dirty_inode(edit: Edit, inode: InodeId) {
+    let row = inode.row();
+    let is_kept = is_kept(row.volume().get());
+    dirty(edit, is_kept, row.dirty(), head().dirty_inodes(), inode);
+}
+
+/// The bytes of a file changed, and with them its size. Its readers wait already.
+#[inline(always)]
+pub fn touch_file(edit: Edit, inode: InodeId, size: f64, times: Times) {
+    let row: &Inode = inode.row();
+    let mut notes = edit.notes();
+    let old_size = notes.note(row.size());
+    let modified = notes.note(row.modified());
+    let changed = notes.note(row.changed());
+    let contents = notes.note(row.contents());
+    let marked = notes.mark();
+    marked.put(old_size, size);
+    marked.put(modified, times.now);
+    marked.put(changed, times.latest);
+    marked.put(contents, times.latest);
+    let mode = row.mode().get();
+    if mode.has(mode_flag::OF_IMAGE) {
+        edit.set(row.mode(), mode.without(mode_flag::OF_IMAGE));
+    }
+    dirty_inode(edit, inode);
+}
+/// Whether it is a file with bytes, or one whose bytes are elsewhere.
+#[inline(always)]
+pub fn has_contents(row: &Inode) -> bool {
+    row.size().get() > 0.0 || row.mode().get().is(FileType::File) && !row.aux().is(0)
 }

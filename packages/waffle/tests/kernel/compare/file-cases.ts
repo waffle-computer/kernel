@@ -1,6 +1,22 @@
 /** Calls on files, names and descriptors. */
-import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, FOLLOW, STAT_BYTES } from "../core.ts"
+import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
+import {
+  COLD_MAP,
+  DiskState,
+  END,
+  FIRST_VOLUME,
+  InodeField,
+  ModeFlag,
+  MountField,
+  PAGE,
+  PageField,
+  PageState,
+  PLACES_LOST_LEAST,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
+import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { DupFlag, Errno, FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
 import { LONG } from "../world.ts"
 import {
   type Cases,
@@ -17,10 +33,58 @@ import {
   STRANGER,
   unlink,
 } from "./case.ts"
+import type { Program } from "./program.ts"
 
 const FAR = 0xffff_fff0
 const NOBODY_HAS = 60
 const MOST_FDS = 1024
+/** The first page of a file that isn't in its row, but on a page of the map. */
+const FIRST_MAPPED = 7 * PAGE
+/** The first one behind a page of such pages. */
+const SECOND_MAPPED = (7 + 1024) * PAGE
+
+/** Where the row of a file begins among the words of the store. */
+const rowOf = ({ world: { files } }: Program, path: string): number =>
+  files.at.inode + files.find(ROOT_INO, path, true) * InodeField.WORDS
+/** Files in this directory are only in memory. */
+const MEMORY = "/open/d"
+function mountMemory({ world: { files } }: Program): number {
+  const volume = new Volumes(files).mount(MEMORY)
+  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
+  return volume
+}
+/** A file of two pages, open for writing, that are on the disk and no more in memory. */
+function onlyOnDisk(p: Program, path: string): void {
+  open(p, path, { ...CREATE, mode: 0o666 })
+  p.world.calls.truncate(p.task, 0, 2 * PAGE)
+  const { w } = p.world.files
+  const first = rowOf(p, path) + InodeField.DIRECT
+  w[first] = w[first + 1] = COLD_MAP
+}
+/** The same in memory, where the pages count. The next place on disk that is lost has to be looked at. */
+function onlyOnDiskInMemory(p: Program): void {
+  const volume = mountMemory(p)
+  onlyOnDisk(p, `${MEMORY}/file`)
+  const { w } = p.world.files
+  for (const each of [volume, FIRST_VOLUME]) w[mountRow(each) + MountField.PAGES]! += 2
+  w[Head.PLACES_LOST] = PLACES_LOST_LEAST - 2
+}
+/** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
+function freezePages({ world: { files } }: Program): void {
+  const { w, at } = files
+  for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
+    const row = at.pageTable + page * PageField.WORDS
+    w[row + PageField.STATE] = PageState.FROZEN
+    page = w[row + PageField.NEXT]!
+  }
+  w[Head.DIRTY_PAGES] = END
+  w[Head.DIRTY_PAGE_COUNT] = 0
+}
+function writtenInMemory(p: Program): void {
+  mountMemory(p)
+  open(p, `${MEMORY}/file`, { ...CREATE, mode: 0o666 })
+  p.world.calls.seek(p.task, 0, FIRST_MAPPED - 100, Whence.SET)
+}
 
 export const FILE_CASES: Cases = {
   "open a file": { call: (p) => open(p.as(OWNER), "/home/u/file") },
@@ -69,8 +133,28 @@ export const FILE_CASES: Cases = {
     call: (p) => open(p.as(OWNER), "/open/other", { ...CREATE, fdflags: FdFlag.APPEND }),
   },
   "empty a file": {
-    notInRust: true,
     call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file of which the disk has some pages": {
+    prepare: (p) => {
+      p.world.files.w[rowOf(p, "/home/u/file") + InodeField.CUT] = 3
+    },
+    call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file whose pages only the disk has": {
+    prepare: (p) => onlyOnDisk(p, "/open/file"),
+    call: (p) => open(p, "/open/file", { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file in memory whose pages only the disk has": {
+    prepare: onlyOnDiskInMemory,
+    call: (p) => open(p, `${MEMORY}/file`, { flags: Open.TRUNC, rights: READ_WRITE }),
+  },
+  "empty a file in memory with a page of the map": {
+    prepare: (p) => {
+      writtenInMemory(p)
+      p.write(0, 200)
+    },
+    call: (p) => open(p, `${MEMORY}/file`, { flags: Open.TRUNC, rights: READ_WRITE }),
   },
   "look at a file": { call: (p) => stat(p.as(GROUP), "/homel/file") },
   "look at a file in vain": { call: (p) => stat(p.as(STRANGER), "/homel/file") },
@@ -147,10 +231,128 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, FAR, 1, 0),
   },
+  // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {
-    notInRust: true,
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE }),
-    call: (p) => p.write(0, 100, 5000),
+    call: (p) => p.write(0, 5000),
+  },
+  "write behind the first pages of a file in memory": {
+    prepare: writtenInMemory,
+    call: (p) => p.write(0, 200),
+  },
+  "write a file in memory when the cache gets full": {
+    prepare: (p) => {
+      writtenInMemory(p)
+      const { files } = p.world
+      const { w, at } = files
+      const isMissing = (): boolean => w[Head.PAGES_LEFT]! > at.pages / 4
+      for (let i = 0; isMissing(); i++) files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+      w[Head.DISK_IDLE] = DiskState.IDLE
+    },
+    call: (p) => p.write(0, 100),
+  },
+  // The disk Worker can keep pages of such files, but not their maps.
+  "write a file in memory when the maps of such files take half of the cache": {
+    prepare: (p) => {
+      const { w, at } = p.world.files
+      w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += at.pages
+      mountMemory(p)
+      for (let fd = 0; fd < at.pages / 4; fd++) {
+        open(p, `${MEMORY}/${fd}`, CREATE)
+        p.world.calls.seek(p.task, fd, SECOND_MAPPED + PAGE, Whence.SET)
+        p.write(fd, 10)
+        p.world.calls.truncate(p.task, fd, SECOND_MAPPED + 1)
+      }
+      const fd = open(p, `${MEMORY}/file`, CREATE)
+      if (fd !== 0) throw new Error(`open: ${fd}`)
+      p.world.calls.seek(p.task, p.word(), FIRST_MAPPED, Whence.SET)
+    },
+    call: (p) => p.write(p.world.files.at.pages / 4, 10),
+  },
+  // Some stay free for what the disk Worker brings.
+  "write a file when it may take no more pages": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      while (p.write(0, PAGE) === 0) p.world.files.w[Head.COMMITS]!++
+    },
+    call: (p) => p.write(0, PAGE),
+  },
+  "write over pages that only the disk has": {
+    prepare: (p) => onlyOnDisk(p, "/open/file"),
+    call: (p) => p.write(0, 2 * PAGE),
+  },
+  "write over pages of a file in memory that only the disk has": {
+    prepare: onlyOnDiskInMemory,
+    call: (p) => p.write(0, 2 * PAGE),
+  },
+  // Whoever has taken many pages leaves the last ones to others, until everything is saved.
+  "write a file when nearly all pages are in use, but the disk has just saved everything": {
+    prepare: (p) => {
+      const { files } = p.world
+      const { w } = files
+      open(p, "/open/file", CREATE)
+      for (let i = 0; i < 5; i++) p.write(0, PAGE)
+      for (let i = 0; w[Head.PAGES_LEFT]! > 14; i++) {
+        w[Head.COMMITS]!++
+        files.putNow(`/open/large${i}`, new Uint8Array(PAGE))
+      }
+      w[Head.COMMITS]!++
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write a file that the page made for a program": {
+    prepare: (p) => {
+      open(p, "/open/a", { rights: READ_WRITE })
+      p.world.files.w[rowOf(p, "/open/a") + InodeField.MODE]! |= ModeFlag.OF_IMAGE
+    },
+    call: (p) => p.write(0, 5000),
+  },
+  // It reads the page without the lock, so the write takes another one.
+  "write into a page that the disk Worker is at": {
+    prepare: (p) => {
+      p.write(open(p, "/open/a", { rights: READ_WRITE }) as number, 100)
+      freezePages(p)
+      p.world.calls.seek(p.task, 0, 0, Whence.SET)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write far behind the end of a file whose last page the disk Worker is at": {
+    prepare: (p) => {
+      open(p, "/open/file", CREATE)
+      p.write(0, 100)
+      freezePages(p)
+      p.world.calls.seek(p.task, 0, PAGE + 5, Whence.SET)
+    },
+    call: (p) => p.write(0, 100),
+  },
+  // It makes room for that, so TypeScript asks it.
+  "write a file when the disk is full": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a", { rights: READ_WRITE })
+      const { w } = p.world.files
+      w[Head.FULL] = Errno.NOSPC
+      w[Head.FULL_AT] = w[Head.CHANGES]!
+    },
+    call: (p) => p.write(0, 100),
+  },
+  "write a file that somebody watches": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a", { rights: READ_WRITE })
+      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+    },
+    call: (p) => {
+      let told = 0
+      p.world.files.witness = {
+        tell: () => {},
+        tellOpen: () => void told++,
+        tellGone: () => {},
+        spread: () => {},
+      }
+      p.write(0, 100)
+      return told
+    },
   },
   "write a file that is only read": {
     notInRust: true,

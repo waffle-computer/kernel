@@ -2,8 +2,10 @@
 //! changed: full tables, terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
 use crate::calls::{Caller, is_stored};
 use crate::create::{Maker, NewFile};
+use crate::inodes::has_contents;
 use crate::path::*;
 use crate::stat::Question;
+use crate::writes::{empty, is_long};
 use abi::Refusal;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
@@ -97,7 +99,7 @@ pub fn open(
     wanted: Wanted,
 ) -> Result<Fd, Refusal> {
     let wanted = wanted.sane();
-    let ms = if wanted.has(flag::CREAT) {
+    let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
     } else {
         0.0
@@ -168,7 +170,12 @@ impl Opening {
             target,
         } = self;
         let inode = match target {
-            Target::There(inode) => inode,
+            Target::There(inode) => {
+                if wanted.has(flag::TRUNC) && has_contents(inode.row()) {
+                    empty(edit, inode, ms);
+                }
+                inode
+            }
             Target::New(new) => {
                 let permissions = wanted.mode & !me.process.umask().get() & PERMISSIONS;
                 new.make(
@@ -247,9 +254,10 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     let is_plain = match kind {
         Some(FileType::Dir) => true,
         Some(FileType::Char) => is_plain_device(row.aux().get()),
-        // One whose bytes are in the system image, or still with the page, says so here.
+        // One whose bytes are in the system image, or still with the page, says so here. Of a long one it takes several changes to
+        // free the pages.
         Some(FileType::File) => {
-            row.aux().is(0) && !(wanted.has(flag::TRUNC) && row.size().get() > 0.0)
+            row.aux().is(0) && !(wanted.has(flag::TRUNC) && is_long(row.size().get()))
         }
         Some(FileType::Link | FileType::Fifo | FileType::Unknown) | None => false,
     };

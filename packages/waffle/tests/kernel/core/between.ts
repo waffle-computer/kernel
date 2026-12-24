@@ -1,19 +1,23 @@
 /**
- * Somebody else changes a file, or reads on in it, at every step of a read. The bytes must come from one state of the file,
- * and of two processes with one position no two may get the same bytes. It takes the build that pauses before loads too. The
+ * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
+ * come from one state of the file, and of two processes with one position no two may get the same bytes. It takes the build that pauses before loads too. The
  * TypeScript has no such pauses.
  */
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { Head, P, Task } from "../core.ts"
+import { F, Head, P, Task } from "../core.ts"
 import { copyOf, newWorker, OTHER, restore, tablesOf, WORKER } from "../world.ts"
-import { bytesOf, read } from "./programs.ts"
+import { bytesOf, read, write } from "./programs.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
-const LENGTH = 10_000
+const LENGTH = 40_000
 const WANTED = 5000
+/** More than one step of the module brings, and what it brings. */
+const LONG = 20_000
+const STEP = 8192
 const SHORT = 100
 const THEIRS = 3000
 const MOST_STEPS = 100_000
@@ -35,6 +39,7 @@ const has = (got: Uint8Array, want: Uint8Array): boolean =>
 
 /** What the other one does, and what the reader may have got then. */
 interface Act {
+  readonly wanted?: number
   prepare?(h: Hand): Task
   act(other: Hand, child: Task | undefined): Uint8Array | undefined
   right(got: Uint8Array, theirs: Uint8Array | undefined): boolean
@@ -44,6 +49,29 @@ function fill(h: Hand, path: string, content: Uint8Array): void {
   const written = fd < 0 ? fd : h.world.calls.write(h.task, fd, content)
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
+}
+/** What both get lies behind each other in the file. A long read may end after one of its steps when somebody else has read on. */
+function readOn(wanted: number): Act {
+  const whole = text(Kind.Old)
+  const isInOrder = (first: Uint8Array, second: Uint8Array): boolean =>
+    has(first, whole.subarray(0, first.length)) &&
+    has(second, whole.subarray(first.length, first.length + second.length))
+  return {
+    wanted,
+    prepare: (h) => {
+      const slot = h.world.kernel.fork(h.task.slot)
+      return new Task(slot, h.world.kernel.proc(slot, P.Pid))
+    },
+    act: (other, child) => {
+      const into = new Uint8Array(THEIRS)
+      const count = other.world.calls.read(child!, OWN, into)
+      return into.subarray(0, count)
+    },
+    right: (got, theirs = new Uint8Array()) => {
+      const isEnough = got.length === wanted || (theirs.length > 0 && got.length >= STEP)
+      return isEnough && (isInOrder(got, theirs) || isInOrder(theirs, got))
+    },
+  }
 }
 const acts: Readonly<Record<string, Act>> = {
   "write it anew": {
@@ -57,32 +85,16 @@ const acts: Readonly<Record<string, Act>> = {
     },
     right: (got) => has(got, text(Kind.Old, WANTED)) || has(got, text(Kind.New, SHORT)),
   },
-  "read on in it": {
-    prepare: (h) => {
-      const slot = h.world.kernel.fork(h.task.slot)
-      return new Task(slot, h.world.kernel.proc(slot, P.Pid))
-    },
-    act: (other, child) => {
-      const into = new Uint8Array(THEIRS)
-      const count = other.world.calls.read(child!, OWN, into)
-      return into.subarray(0, count)
-    },
-    right: (got, theirs) => {
-      const whole = text(Kind.Old)
-      if (!theirs) return has(got, whole.subarray(0, WANTED))
-      const isFirst =
-        has(got, whole.subarray(0, WANTED)) && has(theirs, whole.subarray(WANTED, WANTED + THEIRS))
-      return (
-        isFirst ||
-        (has(theirs, whole.subarray(0, THEIRS)) &&
-          has(got, whole.subarray(THEIRS, THEIRS + WANTED)))
-      )
-    },
-  },
+  "read on in it": readOn(WANTED),
+  "read on in it during a long read": readOn(LONG),
 }
 
 /** Answers at how many steps the other one could do it. While somebody has the lock, it would wait. */
-function tryAct(name: string, { prepare, act, right }: Act, bad: string[]): string {
+function tryAct(
+  name: string,
+  { wanted = WANTED, prepare, act, right }: Act,
+  bad: string[],
+): string {
   const hand = new Hand(false)
   const {
     kernel: { memory, words },
@@ -108,7 +120,7 @@ function tryAct(name: string, { prepare, act, right }: Act, bad: string[]): stri
       did.theirs = act(other, child)
     })
     hand.with(world).as(OWN)
-    const count = read(hand, OWN, WANTED)
+    const count = read(hand, OWN, wanted)
     if (count !== 0) bad.push(`${name}, at step ${step}: errno ${count}`)
     else if (!right(bytesOf(hand), did.theirs))
       bad.push(
@@ -119,8 +131,46 @@ function tryAct(name: string, { prepare, act, right }: Act, bad: string[]): stri
   throw new Error(`${name}: it never ends`)
 }
 
+/** They get all of a write over several pages, or nothing. While the file is changing they would wait. */
+function readWhileWritten(bad: string[]): string {
+  const h = new Hand(false)
+  const {
+    kernel: { memory },
+    at,
+    tasks,
+  } = h.world
+  fill(h, PATH, text(Kind.Old))
+  h.chmod(PATH, 0o666)
+  const reader = new Hand(false).with(newWorker(memory, at, OTHER, tasks)).as(SPARE)
+  const { files, kernel } = reader.world
+  const theirs = reader.open(PATH)
+  const handle = kernel.fileWord(kernel.file(reader.task.slot, theirs), F.Target)
+  const position = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
+  const look = (): string => {
+    files.w.fill(0, position, position + 2)
+    const count = read(reader, theirs, STEP)
+    return count === 0 ? bytesOf(reader).join() : `errno ${count}`
+  }
+  const sequence = files.at.inode + h.look(PATH).ino * InodeField.WORDS + InodeField.SEQ
+  const seen: string[] = []
+  const file = h.open(PATH, { write: true })
+  h.world.calls.seek(h.task, file, SHORT, Whence.SET)
+  const old = look()
+  const world = newWorker(memory, at, WORKER, tasks, () => {
+    if ((files.w[sequence]! & 1) === 0) seen.push(look())
+  })
+  const count = write(new Hand(false).with(world).as(OWN), file, STEP)
+  const now = look()
+  if (count !== 0 || now === old) bad.push(`write: errno ${count}`)
+  const torn = seen.filter((each) => each !== old && each !== now).length
+  if (torn > 0) bad.push(`${torn} of ${seen.length} looks during a write saw a part of it`)
+  if (!seen.includes(old)) bad.push("nobody looked before the write")
+  return `read while somebody writes: ${seen.length} times`
+}
+
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
+  said.push(readWhileWritten(bad))
   return { text: said.join("\n"), bad }
 }

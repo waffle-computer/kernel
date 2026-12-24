@@ -9,10 +9,13 @@ import { Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   Disposition,
+  F,
+  FileKind,
   FOLLOW,
   G,
   Job,
@@ -21,6 +24,7 @@ import {
   MaskChange,
   NONE,
   P,
+  PAGE_WORDS,
   PIPE_BUF,
   PROC_BASE,
   ProcState,
@@ -45,6 +49,7 @@ import {
   newWorker,
   type Tables,
   tablesOf,
+  unusedPages,
   USERS,
   type World,
 } from "../world.ts"
@@ -53,10 +58,10 @@ import { CheckedCore } from "./checked.ts"
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
 const CACHE_PAGES = 512
-const PAGE = 65536
+export const PAGE = 65536
 /** More than a pipe holds. */
-const GUEST_PAGES = 4
-const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
+export const GUEST_PAGES = 4
+export const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -70,6 +75,8 @@ const IMPORTS = {
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
+  stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
+  seek: [WASI, "fd_seek", "iIii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
@@ -80,7 +87,7 @@ const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
 
-class Dice {
+export class Dice {
   constructor(private state: number) {}
   below(n: number): number {
     this.state = (Math.imul(this.state, 0x6c078965) + 0x3039) | 0
@@ -114,6 +121,7 @@ interface Runner {
   busy: boolean
   /** Which that was, or the last one. */
   doing?: Name
+  args: readonly number[]
   /** How its last call ended. */
   said: string
   /** A call of its threw, and that ends a program. */
@@ -123,7 +131,7 @@ interface Runner {
 }
 
 /** One system. */
-class Side {
+export class Side {
   readonly workers: readonly World[]
   readonly runners = new Map<number, Runner>()
   /** Programs that wait, and what lets them go on. */
@@ -137,10 +145,11 @@ class Side {
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = answering.tables(at)
-    SharedStore.format(memory, at, false)
+    SharedStore.format(memory, at, habits.isDurable)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
     furnish(first.files)
+    if (habits.volume) new Volumes(first.files).mount(habits.volume.at, habits.volume)
     this.tables = tablesOf(first)
     for (const user of USERS) this.add(newTask(first.calls, user), first)
     first.kernel.beFirst(0)
@@ -181,6 +190,7 @@ class Side {
       place,
       worker,
       busy: false,
+      args: [],
       said: "",
       hasFailed: false,
       handled: [],
@@ -217,6 +227,7 @@ class Side {
     const runner = this.runners.get(slot)!
     runner.busy = true
     runner.doing = name
+    runner.args = args
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
       type === "I" ? BigInt(args[i]!) : args[i]!,
@@ -336,6 +347,25 @@ class Side {
       kernel.kill(kernel.proc(slot, P.Pid), Signal.KILL)
     }
   }
+  isFile(slot: number, fd: number): boolean {
+    const { kernel } = this.workers[0]!
+    const file = kernel.file(slot, fd)
+    return file !== NONE && kernel.fileWord(file, F.Kind) === FileKind.Regular
+  }
+  /** So many bytes has the longest write that waits for room where this descriptor leads. The first piece has most of a long one. */
+  waitingToWrite(slot: number, fd: number): number {
+    const { kernel } = this.workers[0]!
+    const targetOf = (slot: number, fd: number): number => {
+      const file = kernel.file(slot, fd)
+      return file === NONE ? NONE : kernel.fileWord(file, F.Target)
+    }
+    const target = targetOf(slot, fd)
+    const lengths = Array.from(this.runners.values())
+      .filter(({ busy, doing }) => busy && doing === "write")
+      .filter(({ task, args }) => targetOf(task.slot, args[0]!) === target)
+      .map(({ place }) => new DataView(place.memory!.buffer).getUint32(IOVS + 4, true))
+    return Math.max(0, ...lengths)
+  }
   startThread(slot: number): number {
     const { kernel } = this.runners.get(slot)!.worker
     const number = kernel.spawnThread(slot, 0, 0)
@@ -383,6 +413,7 @@ class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     return tables
   }
 }
@@ -392,7 +423,7 @@ class Side {
 /** What a kernel answers at once. A program gets its own answer later. */
 type Answer = number | void
 type Act = (side: Side) => Answer | Promise<Answer>
-interface Step {
+export interface Step {
   readonly text: string
   readonly run: Act
 }
@@ -444,18 +475,30 @@ function putPieces(
  * What the programs of a seed do. The two cores differ on purpose in a few places, and there Rust does what Linux does. No seed
  * may come to one, and the seeds together have the rest. `borders.ts` has cases for what is left out here.
  */
-interface Habits {
+export interface Habits {
   /** With threads the TypeScript core makes a call of each piece of a list, and Rust one of the whole list. */
   readonly hasThreads: boolean
   /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
   readonly hasHandlers: boolean
   /** Somebody makes a pipe non-blocking while another one waits to read it. When that one is stopped, it is as with `STOPS`. */
   readonly changesFlags: boolean
+  /** What changes is noted for a disk Worker, though there is none. */
+  readonly isDurable: boolean
+  /** Another volume, and how many pages it may have. */
+  readonly volume?: { readonly at: string; readonly pages?: number }
+}
+/** Chooses what the process `slot` does next. */
+export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
+/** What the random programs are about. */
+export interface Subject {
+  readonly habitsOf: (seed: number) => Habits
+  readonly choose: Choose
 }
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
   changesFlags: seed % 8 < 4,
+  isDurable: false,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
@@ -467,11 +510,20 @@ function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
     return piece
   })
 }
-/** A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a part of the list has. */
-function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces {
-  const count = hasThreads ? 1 : dice.of([1, 1, 1, 2, 3, 0])
-  if (count === 1)
-    return piecesFrom(dice, [Math.min(dice.of(LENGTHS), hasHandlers ? PIPE_BUF : Infinity)])
+/**
+ * A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a
+ * part of the list has. Each piece for a file is a change of its own there, and has its own time. The end of a longer write waits
+ * there until there is room for all of it. That shows when a second writer waits, for whom less is enough.
+ */
+function piecesToWrite(
+  dice: Dice,
+  { hasThreads, hasHandlers }: Habits,
+  isFile: boolean,
+  isAlone: boolean,
+): Pieces {
+  const count = hasThreads || isFile ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+  const most = hasHandlers || !isAlone ? PIPE_BUF : Infinity
+  if (count === 1) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), most)])
   let left: number = PIPE_BUF
   return piecesFrom(
     dice,
@@ -575,8 +627,11 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 13:
     case 14:
     case 15: {
-      const writes = dice.rarely(2)
-      const pieces = writes ? piecesToWrite(dice, side.habits) : piecesToRead(dice)
+      const waiting = side.waitingToWrite(slot, fd)
+      const writes = dice.rarely(2) && waiting <= PIPE_BUF
+      const pieces = writes
+        ? piecesToWrite(dice, side.habits, side.isFile(slot, fd), waiting === 0)
+        : piecesToRead(dice)
       const out = dice.rarely(80) ? GUEST_PAGES * PAGE - 2 : OUT
       return {
         text: `${writes ? "write" : "read"}(${fd}, ${JSON.stringify(pieces)})`,
@@ -720,6 +775,7 @@ interface Result {
   readonly inRust: string
 }
 async function run(
+  { habitsOf, choose: stepOf }: Subject,
   seed: number,
   steps: number,
   every: number,
@@ -793,6 +849,7 @@ async function run(
   return result(steps, [])
 }
 
+const PROCESSES_AND_PIPES: Subject = { habitsOf, choose: stepOf }
 /** So many seeds from `first` on. `choose` puts the Rust core in the place of the one in TypeScript. */
 export async function together(
   first: number,
@@ -800,14 +857,16 @@ export async function together(
   steps: number,
   choose: () => Promise<void>,
   tells = false,
+  subject = PROCESSES_AND_PIPES,
 ): Promise<PartResult> {
   const kinds: Record<string, number> = {}
   const bad: string[] = []
   let inRust = ""
   for (let seed = first; seed < first + count; seed++) {
-    let tried = await run(seed, steps, COMPARE_EVERY, 0, choose, tells)
+    let tried = await run(subject, seed, steps, COMPARE_EVERY, 0, choose, tells)
     if (tried.bad.length > 0) {
-      const again = await run(seed, tried.steps + 1, 1, tried.steps - COMPARE_EVERY, choose, tells)
+      const from = tried.steps - COMPARE_EVERY
+      const again = await run(subject, seed, tried.steps + 1, 1, from, choose, tells)
       if (again.bad.length > 0) tried = again
       bad.push(...tried.bad)
     }

@@ -1,13 +1,14 @@
 /**
  * What a change of the core's Rust costs: the calls that programs make most, each timed in two builds by turns. The builds are
- * directories as `build-kernel.ts` makes them, for the same tables.
+ * directories as `build-kernel.ts` makes them, for the same tables. `typescript` in the place of one is the core in TypeScript.
+ * `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its own.
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
-import { makeWorld, stopClock } from "../world.ts"
+import { AT_CWD, makeWorld, stopClock } from "../world.ts"
 import { Core } from "./builds.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -31,7 +32,7 @@ const mustBeDone = (what: string, got: number | undefined): void => {
 /** Everything that is timed, by its name. */
 function thingsOf(): Readonly<Record<string, Once>> {
   const h = new Hand(false).with(makeWorld(false, CACHE_PAGES))
-  const { files, five, kernel } = h.world
+  const { calls, files, five, kernel } = h.world
   files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), 0o666)
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), 0o666)
@@ -57,8 +58,27 @@ function thingsOf(): Readonly<Record<string, Once>> {
       mustBeDone("read", program.read(0))
     }
   }
-  const core = kernel.core as unknown as RustCore
+  const written = h.open("/open/written", { flags: Open.CREAT, write: true })
+  let end = 0
+  const writeFile = (size: number): Once => {
+    return () => {
+      if (end + size > FILE_BYTES) {
+        mustBeDone("seek", program.seekTo(written, 0))
+        end = 0
+      }
+      program.list([BUFFER, size])
+      mustBeDone("write", program.write(written))
+      end += size
+    }
+  }
+  const core = kernel.core as RustCore | undefined
   const { slot } = h.task
+  const forkAndEnd = (): void => {
+    if (!core) return void kernel.end(kernel.fork(slot), 0)
+    const child = core.fork(slot)
+    must("fork", child)
+    if (!core.end(child!, 0)) throw new Error("the end is not made in Rust")
+  }
   return {
     stat: () => must("stat", h.stat("/open/file")),
     "stat, five names": () => must("stat", h.stat(`${DEEP}/file`)),
@@ -67,12 +87,23 @@ function thingsOf(): Readonly<Record<string, Once>> {
     "signal mask": () => must("mask", Number(h.mask(BLOCK, 1n << BigInt(Signal.URG)))),
     "read 64 bytes of a file": readFile(64),
     "read 4 KiB of a file": readFile(4 * KIB),
+    "write 64 bytes into a file": writeFile(64),
+    "write 4 KiB into a file": writeFile(4 * KIB),
+    "write 5,000 bytes into a file": writeFile(5000),
+    "make and remove a file": () => {
+      mustBeDone("close", five.close(h.open("/open/made", { flags: Open.CREAT, write: true })))
+      must("unlink", calls.unlink(h.task, AT_CWD, "/open/made"))
+    },
+    "write 64 bytes and empty the file": () => {
+      mustBeDone("seek", program.seekTo(written, 0))
+      program.list([BUFFER, 64])
+      mustBeDone("write", program.write(written))
+      mustBeDone("close", five.close(h.open("/open/written", { flags: Open.TRUNC, write: true })))
+    },
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
     "fork, exit and wait": () => {
-      const child = core.fork(slot)
-      must("fork", child)
-      if (!core.end(child!, 0)) throw new Error("the end is not made in Rust")
+      forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))
     },
   }
@@ -92,9 +123,9 @@ function timed(once: Once): number {
 const median = (all: readonly number[]): number => all.toSorted((a, b) => a - b)[all.length >> 1]!
 
 /** What one build takes, in nanoseconds, by the name of the thing: its fastest round, because other work of the machine only adds. */
-async function timesOf(bytesOf: BytesOf, rounds: number): Promise<Times> {
+async function timesOf(core: Core, bytesOf: BytesOf, rounds: number): Promise<Times> {
   stopClock()
-  await chooseCore(Core.RUST, bytesOf)
+  await chooseCore(core, bytesOf)
   const things = Object.entries(thingsOf())
   const seen = new Map(things.map(([name]) => [name, [] as number[]]))
   for (let round = 0; round < rounds; round++)
@@ -104,8 +135,10 @@ async function timesOf(bytesOf: BytesOf, rounds: number): Promise<Times> {
 type Times = Readonly<Record<string, number>>
 const ROUNDS = 15
 /** Whoever comes second in a process finds code that the first one has shaped, and is up to a quarter slower. So each gets its own. */
-async function inItsOwnProcess(directory: string): Promise<Times> {
-  const child = Bun.spawn([process.execPath, import.meta.path, ONE, directory], {
+async function inItsOwnProcess(build: string): Promise<Times> {
+  const [directory = "", checkout] = build.split("@")
+  const script = checkout ? `${checkout}/${SCRIPT}` : import.meta.path
+  const child = Bun.spawn([process.execPath, script, ONE, directory], {
     stderr: "inherit",
   })
   const said = await new Response(child.stdout).text()
@@ -113,6 +146,7 @@ async function inItsOwnProcess(directory: string): Promise<Times> {
   return JSON.parse(said) as Times
 }
 const ONE = "--one"
+const SCRIPT = "packages/waffle/tests/kernel/core/two-builds.ts"
 const quarter = (all: readonly number[], of: number): number =>
   all.toSorted((a, b) => a - b)[Math.floor((all.length * of) / 4)]!
 
@@ -144,7 +178,8 @@ async function twoBuilds(before: string, after: string, pairs: number): Promise<
 const [first, second, third = "20"] = process.argv.slice(2)
 if (!first || !second) throw new Error("two directories, please: BEFORE AFTER [PAIRS]")
 if (first === ONE) {
-  const times = await timesOf(async (path) => Bun.file(`${second}/${path}`).bytes(), ROUNDS)
+  const core = second === Core.TYPESCRIPT ? second : Core.RUST
+  const times = await timesOf(core, async (path) => Bun.file(`${second}/${path}`).bytes(), ROUNDS)
   console.log(JSON.stringify(times))
 } else console.log(await twoBuilds(first, second, Number(third)))
 process.exit(0)

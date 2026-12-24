@@ -53,13 +53,19 @@ const NEEDS_NO_NOTE = /^((lock|undo|change)::fill|lock::fill_from|free::clear|lo
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
   "reads::mark_used": "a hint for the disk Worker",
+  "pages::take_page": "the same hint, for a page that no file names yet",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
   "create::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
-  "pipes::write_from_stage": "room in a pipe that its row does not count yet",
+  "pipes::write": "room in a pipe that its row does not count yet",
+  "pages::made_within": "a page that no file names yet",
+  "pages::find_page_to_write": "the same",
+  "writes::copy_in":
+    "a page that no file named before, or the only one of a write, which may be cut short",
+  "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */

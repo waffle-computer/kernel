@@ -2,7 +2,7 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -11,6 +11,7 @@ import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import {
   BLOCK_BYTES,
+  Device,
   Disposition,
   G,
   Head,
@@ -38,7 +39,7 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { pipe, read, wait, waits, write } from "./programs.ts"
+import { fill, pipe, read, wait, waits, write } from "./programs.ts"
 
 class Stopped extends Error {}
 
@@ -83,6 +84,18 @@ function takeBlocks(h: Hand): () => void {
   if (first === NONE) throw new Error("the blocks are not free")
   return () => kernel.releaseBlocks(first, bytes)
 }
+
+/** Opens a file for writing, and goes to `place`. */
+function openAt(h: Hand, path: string, place: number, flags = 0): number {
+  const fd = h.open(path, { flags, write: true })
+  const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
+  if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
+  return fd
+}
+/** The first pages of a file are in its row, and this is the first one that is on a page of the map. */
+const FIRST_MAPPED = 7 * 4096
+/** The first one behind a page of such pages. */
+const SECOND_MAPPED = (7 + 1024) * 4096
 
 /** The thread that a case has made. */
 const LAST = { at: NONE }
@@ -249,6 +262,100 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => read(h, 0, 4096),
     several: true,
+  },
+  "write within a page of a file": {
+    prepare: (h) => void openAt(h, "/open/a", 100),
+    call: (h) => fill(h, 0, 200),
+    inPlace: true,
+  },
+  "write behind the end of a file": {
+    prepare: (h) => void openAt(h, "/open/a", 4096),
+    call: (h) => fill(h, 0, 200),
+  },
+  "write over several pages of a file": {
+    prepare: (h) => void openAt(h, "/home/u/file", 1000),
+    call: (h) => fill(h, 0, 8192),
+  },
+  // On the disk's list the pages of before stay where they are, and are taken again.
+  "write over what was just written": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 8192)
+      openAt(h, "/open/a", 0)
+    },
+    call: (h) => fill(h, 1, 8192),
+  },
+  "write far behind the end of a file": {
+    prepare: (h) => void openAt(h, "/open/b", FIRST_MAPPED + 5),
+    call: (h) => fill(h, 0, 100),
+    inPlace: true,
+  },
+  "write what the largest map names": {
+    prepare: (h) => void openAt(h, "/open/a", SECOND_MAPPED - 50),
+    call: (h) => fill(h, 0, 100),
+  },
+  "append to a file": {
+    prepare: (h) => void h.open("/home/u/file", { write: true, appends: true }),
+    call: (h) => fill(h, 0, 100),
+    inPlace: true,
+  },
+  "write into a file in a thread": {
+    prepare: (h) => {
+      openAt(h, "/home/u/file", 4000)
+      thread(h, true)
+    },
+    // TypeScript keeps the open file for the time of the call, and that is a change too.
+    several: true,
+    call: (h) => fill(h, 0, 5000),
+  },
+  "write into a new file": {
+    prepare: (h) => void openAt(h, "/open/fresh", 0, Open.CREAT),
+    call: (h) => fill(h, 0, 5000),
+  },
+  "write into a file while the disk Worker sleeps": {
+    prepare: (h) => {
+      const { words, at } = h.world
+      openAt(h, "/open/a", 0)
+      words[at.base + Head.DISK_IDLE] = DiskState.IDLE
+    },
+    call: (h) => fill(h, 0, 4096),
+    several: true,
+  },
+  "empty a file with a map": {
+    prepare: (h) => {
+      openAt(h, "/open/a", FIRST_MAPPED - 4096)
+      fill(h, 0, 8192)
+      openAt(h, "/open/a", SECOND_MAPPED)
+      fill(h, 1, 100)
+      for (const fd of [0, 1]) h.world.five.close(fd)
+    },
+    // One step looks at so many pages, and the hole in this file is longer.
+    several: true,
+    call: (h) => h.open("/open/a", { flags: Open.TRUNC, write: true }),
+  },
+  "empty a file of some pages": {
+    prepare: (h) => {
+      openAt(h, "/open/a", FIRST_MAPPED - 4096)
+      fill(h, 0, 8192)
+      h.world.five.close(0)
+    },
+    call: (h) => h.open("/open/a", { flags: Open.TRUNC, write: true }),
+  },
+  "read a file in a thread": {
+    prepare: (h) => {
+      h.open("/home/u/file")
+      thread(h, true)
+    },
+    several: true,
+    call: (h) => read(h, 0, 5000),
+  },
+  "read zeros": {
+    prepare: (h) => {
+      h.world.files.device("/dev/zero", Device.ZERO)
+      h.open("/dev/zero")
+    },
+    call: (h) => read(h, 0, 5000),
+    quiet: true,
   },
   "read at the end": {
     prepare: (h) => {
