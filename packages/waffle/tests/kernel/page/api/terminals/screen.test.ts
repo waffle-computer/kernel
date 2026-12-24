@@ -62,6 +62,21 @@ test("whoever reads one terminal takes no news from another one", async () => {
   kernel.notice()
   expect(await Promise.race([read, Bun.sleep(1000)])).toEqual(Uint8Array.of(2))
 })
+test("a program that leaves while the page looks ends the output all the same", async () => {
+  const { kernel, screens } = start()
+  const screen = screens.attach(FIRST, new Typed(), true)
+  let isGone = false
+  kernel.isLeft = () => {
+    const answer = isGone
+    // Another Worker can do this between any two steps of the page.
+    if (!isGone) kernel.print(FIRST)
+    isGone = true
+    return answer
+  }
+  const read = screen.read().then(() => "over")
+  kernel.notice()
+  expect(await Promise.race([read, Bun.sleep(1000)])).toBe("over")
+})
 test("a key is in the kernel at once", () => {
   const { kernel, screens } = start()
   const typed = new Typed()

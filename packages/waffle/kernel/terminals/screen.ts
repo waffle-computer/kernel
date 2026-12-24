@@ -45,6 +45,8 @@ export class Screen {
   async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
     if (this.left <= 0) await this.nextShare()
     while (!this.isClosed) {
+      // Whoever prints or leaves after this sets it again. So it comes before both questions, or the last one leaves unseen.
+      this.screens.forget(this.terminal)
       // The last program may print before it leaves, so this question comes first.
       const isLast = this.endsWhenLeft && this.screens.terminals.isLeft(this.terminal)
       const bytes = this.screens.take(this.terminal)
@@ -125,9 +127,10 @@ export class Screens {
     this.leave?.()
     this.leave = undefined
   }
-  take(terminal: number): Uint8Array<ArrayBuffer> | undefined {
-    // What is printed after this sets it again.
+  forget(terminal: number): void {
     Atomics.and(this.words, G.Screens, ~(1 << terminal))
+  }
+  take(terminal: number): Uint8Array<ArrayBuffer> | undefined {
     const count = this.terminals.look(terminal, this.buffer)
     if (count === 0) return undefined
     this.sooner()

@@ -14,7 +14,7 @@ export interface Input {
 }
 
 export class Typed implements Input {
-  /** A ring. Most terminals never need it. */
+  /** A ring, there from the first key on. */
   private bytes = new Uint8Array(0)
   private from = 0
   private count = 0
