@@ -6,22 +6,18 @@ use abi::layout::{Errno, FileKind, FileType, access, fd_flag, open_flag, wire};
 use abi::{Answer, Refusal};
 use ground::ids::Fd;
 use ground::lock::{self, Locked, Outside};
-use ground::tables::files::{Descriptor, File, FileFlags};
+use ground::tables::files::{Descriptor, File};
 
 /// `fcntl(F_GETFD)`: whether `exec` closes it.
 #[unsafe(no_mangle)]
 pub extern "C" fn closes_with_exec(caller: u32, fd: i32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    match me.descriptor(fd) {
-        Some(descriptor) => Ok(descriptor.closes_with_exec()),
-        // TypeScript empties a place for a moment when `dup2` puts another file there, but not without the lock.
-        None if me.has_threads() => lock::with(&mut outside, me.worker, |_| {
-            let descriptor = me.descriptor(fd).ok_or(Errno::EBADF)?;
-            Ok::<_, Refusal>(descriptor.closes_with_exec())
-        }),
-        None => Err(Errno::EBADF.into()),
-    }
-    .into()
+    // One look without the lock is enough: a number that is in use leads to a file at every moment, also while `dup2` puts another
+    // one there.
+    Caller::of(caller)
+        .descriptor(fd)
+        .map(Descriptor::closes_with_exec)
+        .ok_or(Refusal::Errno(Errno::EBADF))
+        .into()
 }
 /// `fcntl(F_SETFD)`
 #[unsafe(no_mangle)]
@@ -116,11 +112,10 @@ fn type_of(kind: FileKind) -> i32 {
 /// `fcntl(F_SETFL)`. Everybody who shares the open file has the new flags.
 #[unsafe(no_mangle)]
 pub extern "C" fn set_flags(caller: u32, fd: i32, flags: i32) -> Answer {
-    const CHANGEABLE: i32 = fd_flag::APPEND | fd_flag::NONBLOCK;
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-        set_flags_of(locked, file, flags & CHANGEABLE)
+        set_flags_of(locked, file, flags & wire::CHANGEABLE_FLAGS)
     })
     .into()
 }
@@ -134,8 +129,9 @@ fn set_flags_of(me: Locked, file: &File, flags: i32) -> Result<(), Refusal> {
         let append = if appends { open_flag::APPEND } else { 0 };
         me.set(handle.flags(), others | append);
     }
-    let old: FileFlags = file.flags().get();
-    me.set(file.flags(), old.with(flags));
+    let old = file.flags().get();
+    let kept = old.flags() & !wire::CHANGEABLE_FLAGS;
+    me.set(file.flags(), old.with(kept | flags));
     Ok(())
 }
 

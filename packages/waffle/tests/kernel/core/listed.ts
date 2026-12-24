@@ -14,6 +14,11 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
+  condemn: ["tell another Worker to stop, and be lost"],
+  take_over: ["bury another Worker, and be lost"],
+  bury: ["bury another Worker, and be lost", "bury a Worker that was told to stop, and be lost"],
+  revive: ["give the number of a Worker to a new one, and be lost"],
+  end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   open: ["open a file", "make a file", "empty a file", "empty a file of some pages"],
   close: [
     "close one of two",
@@ -100,7 +105,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "rmdir where somebody works",
   ],
   reap: ["unlink of a file that takes several steps"],
-  let_go: ["read of several steps in a thread", "write of several steps in a thread"],
+  let_go: [
+    "read of several steps in a thread",
+    "write of several steps in a thread",
+    "let go of the two files of a call",
+  ],
+  close_program: ["close the program that was read"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
   end: [
@@ -156,6 +166,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   set_suspended: ["put a wait aside for a handler"],
   critical: ["begin a part that no signal cuts short", "end a part that no signal cuts short"],
   claim_signal: ["a signal to handle"],
+  take_signal: ["take a signal that waits"],
+  take_signal_into: ["take a signal that waits"],
   give_back: ["give a signal back"],
   wake_again: ["say again that a thread was woken"],
   stood_still: ["the last thread of a stopped program stands still"],
@@ -179,6 +191,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take_long: "bytes from the stage",
   file_over: "the row for questions to the disk, which is the process's own",
   is_called: "it only looks at the signals of the thread",
+  holds_back: "it only looks at the signals of the thread",
+  held_signals: "it only looks at the signals of the thread",
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",
@@ -197,6 +211,22 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
+  reserve_memory: "the same word",
+  set_memory_pages: "one word, which only the programs in the memory use",
+  grow_memory: "the same word",
+  begin_starving: "a bit of the Worker's own, which is cleared when somebody buries it",
+  end_starving: "the same bit",
+  be_ready: "one word of the Worker's own",
+  set_idle:
+    "two words of the Worker's own, and the one that is first says nothing without the other",
+  set_load: "one word of the Worker's own",
+  set_active: "one word of the Worker's own",
+  set_spare: "one word of the Worker's own",
+  set_running: "one word of the thread's own",
+  demand_worker: "the page looks once more",
+  set_room: "one word of the page's own",
+  allow: "one word of the page's own",
   runs: "what `/proc` tells about a process, whose sequence word is odd until the next change when this one is cut short",
 }
 

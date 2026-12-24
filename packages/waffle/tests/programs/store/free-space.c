@@ -27,8 +27,9 @@ static void write_file(const char *name) {
   int fd = open(name, O_CREAT | O_TRUNC | O_WRONLY, 0644);
   if (fd < 0) fail("open");
   if (write(fd, words, sizeof words) != sizeof words) fail("write");
-  if (fsync(fd) != 0) fail("fsync");
   close(fd);
+  /* Not fsync: btrfs counts what is written only with the next commit of all files. */
+  sync();
 }
 static int numbers_fit(void) {
   struct statvfs now;

@@ -18,8 +18,7 @@ export function eventsOf({ kernel, calls }: Pick<World, "kernel" | "calls">): Ev
   addEventCalls(calls, tables)
   return tables
 }
-// For the programs of kernels that have them by then.
-modules.imports.push((seat, guest, calls) => {
-  const tables = known.get(calls.kernel)
-  return tables ? eventImports(seat, guest, calls, tables) : {}
-})
+/** The programs of these kernels have the calls of `event-calls.ts` too, for whoever imports this. */
+modules.imports.push((seat, guest, calls) =>
+  eventImports(seat, guest, calls, eventsOf({ kernel: calls.kernel, calls })),
+)

@@ -3,19 +3,31 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, FdFlag, Open } from "../../../kernel/abi/wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import {
+  Access,
+  ChildCode,
+  Clock,
+  FdFlag,
+  Open,
+  Signal,
+  SignalMode,
+} from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
+import { LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, P, Signal, Task, WaitResult } from "../core.ts"
-import { stopClock, WORKER } from "../world.ts"
+import { Disposition, Errno, Head, P, Task, WaitResult } from "../core.ts"
+import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
+import { AT_CWD, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { kill, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -25,6 +37,7 @@ import { type Told, Watching } from "./watching.ts"
 const PIPE_BYTES = 65536
 const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
+const AN_HOUR_MS = 3_600_000
 const SHORT_SLEEP_MS = 20
 const TIMER_BYTES = 8
 const NS_PER_SECOND = 1_000_000_000
@@ -44,11 +57,18 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
   "an exception ends a wait, and the next one is for another word",
+  "every call looks at the clock when its turn is over, and goes on",
+  "a program that calls for more than one turn stays in Rust",
+  "a program that was told to end doesn't hear that it can't start a thread",
+  "a stop that comes between two calls holds before the next one comes back",
 ])
-/** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
+/** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
 
 const WAIT = "__waffle_wait32"
+const TAKE = "sigtimedwait"
+/** As the tables have the status of a program that has ended by itself. */
+const EXITED_WITH_3 = 3 << 8
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A second thread of the first process. */
@@ -80,6 +100,8 @@ function onFirstWait(program: Program, act: () => void): () => number {
   }
   return () => waits
 }
+/** A signal in a mask of the program. */
+const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
 /**
  * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
@@ -187,6 +209,18 @@ function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
   isInRust(f, h, WAIT)
 }
 const HANDLERS = "handlers"
+const CLOCK = "pause"
+/** What a call asks for when it sleeps, by what ends that. */
+const WAITS: ReadonlySet<string> = new Set(["wait", "wait_once", "wait_on"])
+/** The mask has a budget of its own. */
+const MASK = "runtime_proc.signal_mask"
+/** So many changes of the mask, or calls of others, are one turn of a program. */
+const A_TURN = 256
+/** No descriptor, process, clock or kind of anything has this number. */
+const UNKNOWN = 9999
+const FIRST_THREAD = 1
+/** SIGTSTP, which a program can hold back. The list for programs doesn't have it. */
+const STOP_FROM_KEYS = 20
 /** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
@@ -200,6 +234,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   let said: string[] = []
   const says = (what: string) => (): number => {
     said.push(what)
+    // Nobody wakes it, so the call would wait again and again.
+    if (WAITS.has(what)) throw new Asleep(what)
     return 0
   }
   const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
@@ -221,7 +257,14 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
       budget.value = most
       said = []
       // A text becomes a number of whatever type the argument has. Some calls have none.
-      call(...Array.from({ length: call.length }, (_, place) => (place === 0 ? `${first}` : "0")))
+      const given = Array.from({ length: call.length }, (_, place) =>
+        place === 0 ? `${first}` : "0",
+      )
+      try {
+        call(...given)
+      } catch (error) {
+        if (!(error instanceof Asleep)) throw error
+      }
       return said
     }
   }
@@ -506,6 +549,25 @@ const cases: Readonly<Record<string, Case>> = {
       isInRust(f, h, `fd_${name}`)
     }
   },
+  "a write to a file with O_SYNC waits for the disk"(f) {
+    for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC]) {
+      const h = new Hand(true)
+      const program = new Program(h)
+      const { files, calls } = h.world
+      const [path, mode] = ["/open/saved", 0o644]
+      const fd = calls.open(h.task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, mode)
+      const waits = onFirstWait(program, () => {
+        const wanted = Atomics.load(files.w, Head.SYNC_WANT)
+        f.isTrue("nobody asked the disk", wanted !== Atomics.load(files.w, Head.SYNC_DONE))
+        Atomics.store(files.w, Head.SYNC_DONE, wanted)
+      })
+      program.list([BUFFER, LITTLE])
+      f.equal(`write with flag ${flag}`, program.write(fd), 0)
+      f.equal(`write with flag ${flag}, its count`, program.moved, LITTLE)
+      f.equal(`write with flag ${flag}, its waits`, waits(), 1)
+      f.isWhole(h)
+    }
+  },
   "a handler is due, and runs before a call comes back"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -537,13 +599,245 @@ const cases: Readonly<Record<string, Case>> = {
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
     f.isWhole(h)
   },
+  "a handler ends a wait with another mask, and the own one is back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const mask = (): number => h.world.kernel.proc(h.task.slot, P.Blocked)
+    let inHandler: number | undefined
+    // `SA_RESTART` does nothing for this wait.
+    const handled = handles(h, program, RAN_AND_RESTARTS, () => void (inHandler = mask()))
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    const own = mask()
+    const waits = onFirstWait(program, () => send(h))
+    f.equal("the wait", program.suspend(bitOf(Signal.TERM)), -Errno.INTR)
+    f.equal("times that it slept", waits(), 1)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("the mask in the handler", inHandler, 1 << Signal.TERM)
+    f.equal("the mask after it", mask(), own)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
+  },
+  "a signal that was held back ends a wait whose mask lets it in"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    f.equal("signals that wait at first", program.pending(), 0n)
+    send(h)
+    f.equal("signals that wait", program.pending(), bitOf(Signal.INT))
+    f.equal("handlers that ran before the wait", handled(), 0)
+    f.equal("the wait", program.suspend(0n), -Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("signals that wait in the end", program.pending(), 0n)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
+    isInRust(f, h, "signal_pending")
+  },
+  "a program doesn't hear that pthread_cancel's signal waits"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.mask(MaskChange.Block, 1n << BigInt(LIBC_CANCEL - 1))
+    signal(h, LIBC_CANCEL, SignalMode.HANDLE)
+    threadKill(h, FIRST_THREAD, LIBC_CANCEL)
+    f.isTrue("it waits", (h.world.kernel.proc(h.task.slot, P.Pending) & 1) === 1)
+    f.equal("signals that wait", program.pending(), 0n)
+    f.isWhole(h)
+    isInRust(f, h, "signal_pending")
+  },
+  // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
+  "a signal that has come is handled before a wait that holds it back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    let atWait: number | undefined
+    program.onPark = () => {
+      atWait ??= handled()
+      throw new Asleep("it waits")
+    }
+    send(h)
+    f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
+    f.equal("handlers that ran before it slept", atWait, 1)
+  },
+  // The signal comes while it is stopped. Elsewhere its handler runs when the program goes on, before the next call.
+  "a program that is stopped handles what comes before a wait that holds it back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    const { calls, kernel } = h.world
+    const { pid, slot } = h.task
+    kernel.kill(pid, Signal.STOP)
+    // Here a Worker rests for as long as its program is stopped.
+    calls.spent = () => {
+      if (!kernel.isStopped(slot)) return false
+      send(h)
+      kernel.kill(pid, Signal.CONT)
+      return false
+    }
+    let atWait: number | undefined
+    program.onPark = () => {
+      atWait ??= handled()
+      throw new Asleep("it waits")
+    }
+    f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
+    f.equal("handlers that ran before it slept", atWait, 1)
+  },
+  "a stop holds before the mask that lets it in comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { calls, kernel } = h.world
+    // Such a stop holds only where a parent in another group can let it go on.
+    const child = childOf(h, h.task, WORKER)
+    const { pid, slot } = child
+    setpgid(h, pid, pid)
+    program.by = child
+    program.mask(MaskChange.Block, bitOf(STOP_FROM_KEYS))
+    kernel.kill(pid, STOP_FROM_KEYS)
+    let rests = 0
+    calls.spent = () => {
+      if (!kernel.isStopped(slot)) return false
+      rests++
+      kernel.kill(pid, Signal.CONT)
+      return false
+    }
+    f.equal("the change of the mask", program.mask(MaskChange.Unblock, bitOf(STOP_FROM_KEYS)), 0)
+    f.equal("rests before it came back", rests, 1)
+    f.isWhole(h)
+  },
+  "a stop that comes between two calls holds before the next one comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { calls, kernel } = h.world
+    const child = childOf(h, h.task, WORKER)
+    program.by = child
+    let rests = 0
+    calls.spent = () => {
+      if (!kernel.isStopped(child.slot)) return false
+      rests++
+      kernel.kill(child.pid, Signal.CONT)
+      return false
+    }
+    f.equal("a call", program.pipe(), 0)
+    f.equal("rests in it", rests, 0)
+    kernel.kill(child.pid, Signal.STOP)
+    f.equal("the next call", program.pipe(), 0)
+    f.equal("rests before it came back", rests, 1)
+    f.isWhole(h)
+    isInRust(f, h, "pipe2")
+  },
+  "a wait without a mask has the one of the thread"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    program.mask(MaskChange.Block, bitOf(Signal.TERM))
+    const { kernel } = h.world
+    let atWait: number | undefined
+    onFirstWait(program, () => {
+      atWait = kernel.proc(h.task.slot, P.Blocked)
+      send(h)
+    })
+    f.equal("the wait", program.suspend(), -Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("the mask while it waits", atWait, 1 << Signal.TERM)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
+  },
+  "a program ends in a wait whose mask lets the end in"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.mask(MaskChange.Block, bitOf(Signal.TERM))
+    h.world.kernel.kill(h.task.pid, Signal.TERM)
+    let end: unknown
+    try {
+      program.suspend(0n)
+    } catch (error) {
+      end = error
+    }
+    f.isTrue("the program goes on", end === LEAVE)
+  },
+  "a wait for a signal takes one that is held back, and no other"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { pid } = h.task
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    kill(h, pid, Signal.TERM)
+    const waits = onFirstWait(program, () => send(h))
+    f.equal("the wait", program.takeSignal(bitOf(Signal.INT)), 0)
+    f.equal("what it took", program.taken.join(), [Signal.INT, 0, 0, 0].join())
+    f.equal("times that it slept", waits(), 1)
+    f.equal("signals that still wait", program.pending(), bitOf(Signal.TERM))
+    f.equal("a wait that asks nothing", program.takeSignal(bitOf(Signal.TERM), 0n, false), 0)
+    f.equal("what it says", program.taken.join(), [Signal.TERM, -1, -1, -1].join())
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a wait for a signal hears which child has ended, and how"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.mask(MaskChange.Block, bitOf(Signal.CHLD))
+    const child = childOf(h, h.task)
+    h.world.kernel.end(child.slot, EXITED_WITH_3)
+    f.equal("the wait", program.takeSignal(bitOf(Signal.CHLD)), 0)
+    f.equal("the child", program.taken.join(), [Signal.CHLD, ChildCode.EXITED, child.pid, 3].join())
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a handler for another signal ends a wait for one"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    // `SA_RESTART` does nothing for this wait.
+    const handled = handles(h, program, RAN_AND_RESTARTS)
+    const waits = onFirstWait(program, () => send(h))
+    f.equal("the wait", program.takeSignal(bitOf(Signal.TERM)), -Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("times that it slept", waits(), 1)
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a wait for a signal is over with its time"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    let sleeps = 0
+    program.onPark = () => {
+      sleeps = sleepsFor(h.task)
+      throw new Asleep("it waits")
+    }
+    const time = BigInt(LONG_SLEEP_MS) * BigInt(NS_PER_SECOND / 1000)
+    f.equal("a long wait", program.takeSignal(bitOf(Signal.INT), time), undefined)
+    f.isTrue(`it sleeps for ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS))
+    f.equal("a wait for no time", program.takeSignal(bitOf(Signal.INT), 0n), -Errno.AGAIN)
+    let waits = 0
+    program.onPark = () => void waits++
+    const begin = sharedNow()
+    const short = BigInt(SHORT_SLEEP_MS) * BigInt(NS_PER_SECOND / 1000)
+    f.equal("a short wait", program.takeSignal(bitOf(Signal.INT), short), -Errno.AGAIN)
+    f.isTrue("it was over too soon", sharedNow() - begin > SHORT_SLEEP_MS - 0.01)
+    f.isTrue("it did not wait", waits > 0)
+    f.equal("a wait for less than no time", program.takeSignal(0n, -1n), -Errno.INVAL)
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a program that was told to end doesn't hear that it can't start a thread"(f) {
+    const h = new Hand(false)
+    const { kernel, calls } = h.world
+    calls.spawnThread = (p, argument) => kernel.spawnThread(p.slot, 0, argument)
+    const program = new Program(h, 1, threadsMemory())
+    f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
+    kernel.kill(h.task.pid, Signal.TERM)
+    let heard: unknown
+    try {
+      heard = program.startThread(2)
+    } catch (error) {
+      heard = error
+    }
+    f.isTrue("the program goes on", heard === LEAVE)
+  },
   // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
   "a quiet change of the mask runs no handler, and the next call does"(f) {
     const h = new Hand(false)
     const program = new Program(h)
     program.pipe()
     const handled = handles(h, program, RAN)
-    const signal = 1n << BigInt(Signal.INT - 1)
+    const signal = bitOf(Signal.INT)
     const change = (what: string, how: number, runs: number): void => {
       f.equal(what, program.mask(how, signal), 0)
       f.equal(`handlers that ran after ${what}`, handled(), runs)
@@ -561,8 +855,10 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     handles(h, new Program(h), RAN)
     const offered = await besideAlone(h)
+    // Whoever is asked for a wait runs them before it, see `handlesEarly`.
     const isEnd = (said: readonly string[]): boolean =>
-      said.at(-1) === HANDLERS && said.indexOf(HANDLERS) === said.length - 1
+      WAITS.has(said.at(-1) ?? "") ||
+      (said.at(-1) === HANDLERS && said.indexOf(HANDLERS) === said.length - 1)
     for (const [name, call] of Object.entries(offered)) {
       f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
       send(h)
@@ -574,13 +870,61 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.isTrue("there are no calls", Object.keys(offered).length > 0)
     send(h)
-    const mask = offered["runtime_proc.signal_mask"]!
+    const mask = offered[MASK]!
     f.equal(
       "a mask for which none may run",
       mask(BUDGETS[0], NO_DISPATCH).includes(HANDLERS),
       false,
     )
     f.isWhole(h)
+  },
+  // Nothing to add here either.
+  async "every call looks at the clock when its turn is over, and goes on"(f) {
+    const offered = await besideAlone(new Hand(false))
+    for (const [name, call] of Object.entries(offered)) {
+      if (name === MASK) continue
+      // Also when it finds at once that there is nothing to do.
+      for (const first of [0, UNKNOWN]) {
+        const [inTurn, after] = BUDGETS.map((budget) => call(budget, first).join())
+        f.equal(`${name} with ${first}`, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
+      }
+    }
+    const mask = offered[MASK]!
+    const said = Array.from({ length: 2 * A_TURN }, () => mask(BUDGETS[0]).join())
+    f.equal(
+      "what changes of the mask say",
+      said.filter((what) => what !== "").join(),
+      "pause,pause",
+    )
+  },
+  "a program that calls for more than one turn stays in Rust"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { budget } = program
+    let looks = 0
+    h.world.calls.tick = () => {
+      looks++
+      budget.value = A_TURN
+      return 0
+    }
+    budget.value = 0
+    program.pipe()
+    for (let calls = 0; calls < 3 * A_TURN; calls += 2) {
+      writes(f, program, 1, OLD)
+      reads(f, program, 0, OLD)
+    }
+    f.equal("looks at the clock", looks, 4)
+    // The bytes that a call moves count too, so this one is over its turn in the middle.
+    const fd = h.open(FILES.old, { flags: Open.CREAT, write: true })
+    f.equal("a file", h.world.calls.truncate(h.task, fd, 2 * PIPE_BYTES), 0)
+    budget.value = 2
+    program.list([BUFFER, PIPE_BYTES], [BUFFER, PIPE_BYTES])
+    f.equal("a long read", program.read(fd), 0)
+    f.equal("its count", program.moved, 2 * PIPE_BYTES)
+    f.equal("looks at the clock after it", looks, 5)
+    f.isWhole(h)
+    isInRust(f, h, "fd_write")
+    isInRust(f, h, "fd_read")
   },
   "a thread waits for a word until another one wakes it"(f) {
     const h = new Hand(false)
@@ -707,9 +1051,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no time at all", program.sleep(Clock.MONOTONIC, 0, true), 0)
     f.equal("a time long ago", program.sleep(Clock.REALTIME, 1000.5, false), 0)
     f.equal("waits for that", waits, 0)
-    const now = (): number => performance.timeOrigin + performance.now()
     for (const isLong of [true, false])
       for (const clock of [Clock.REALTIME, Clock.MONOTONIC]) {
+        const now = clock === Clock.REALTIME ? wallNow : sharedNow
         const begin = now()
         waits = 0
         const time = isLong ? SHORT_SLEEP_MS : begin + SHORT_SLEEP_MS
@@ -717,12 +1061,42 @@ const cases: Readonly<Record<string, Case>> = {
         f.equal(what, program.sleep(clock, time, isLong), 0)
         // Its nanoseconds are cut to whole ones.
         f.isTrue(`${what}: it was over too soon`, now() - begin > SHORT_SLEEP_MS - 0.01)
+        f.isTrue(`${what}: it was over too late`, now() - begin < LONG_SLEEP_MS)
         f.isTrue(`${what}: it did not wait`, waits > 0)
         f.equal(`${what}: what it had left`, program.left, undefined)
       }
     isInRust(f, h, "clock_nanosleep")
     f.equal("a clock that is none", program.sleep(7 as Clock, 0, true), -Errno.INVAL)
     f.isWhole(h)
+  },
+  "a sleep until a time asks the clock that it names"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    let length = 0
+    handles(h, program, RAN_AND_RESTARTS)
+    // Somebody has set the computer's clock back by an hour since the page began.
+    setShared(performance.timeOrigin + AN_HOUR_MS)
+    try {
+      for (const [clock, now] of [
+        [Clock.REALTIME, wallNow],
+        [Clock.MONOTONIC, sharedNow],
+      ] as const) {
+        length = 0
+        // Nobody sleeps here: the wait says how long it would be, and a signal ends it.
+        onFirstWait(program, () => {
+          length = sleepsFor(h.task)
+          send(h)
+        })
+        const answer = program.sleep(clock, now() + LONG_SLEEP_MS, false)
+        f.equal(`until on clock ${clock}`, answer, -Errno.INTR)
+        const isRight = Math.abs(length - LONG_SLEEP_MS) < 10_000
+        f.isTrue(`on clock ${clock} it would sleep ${length} ms`, isRight)
+      }
+    } finally {
+      setShared(performance.timeOrigin)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "clock_nanosleep")
   },
   "a sleep for a time that is none"(f) {
     const h = new Hand(false)
@@ -758,7 +1132,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue(`it has ${left} ms left`, left > LONG_SLEEP_MS - 10_000 && left <= LONG_SLEEP_MS)
     f.equal("the rest that the handler finds", onHandler, undefined)
     onFirstWait(program, () => send(h))
-    const until = performance.timeOrigin + performance.now() + LONG_SLEEP_MS
+    const until = wallNow() + LONG_SLEEP_MS
     f.equal("until a time", program.sleep(Clock.REALTIME, until, false), -Errno.INTR)
     f.equal("the rest of that", program.left, undefined)
     f.isWhole(h)

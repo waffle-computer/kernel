@@ -94,7 +94,7 @@ pub extern "C" fn socket(domain: i32, kind: i32, protocol: i32, out: u32) -> Don
 }
 #[inline(always)]
 fn make(domain: i32, kind: i32, protocol: i32, out: u32) -> Here<()> {
-    turns(0)?;
+    turns(0);
     let Some(out) = Span::of(out, WORD) else {
         return Some(Err(Errno::EFAULT.into()));
     };
@@ -133,7 +133,7 @@ pub extern "C" fn socketpair(domain: i32, kind: i32, protocol: i32, out: u32) ->
 #[inline(always)]
 fn make_pair(domain: i32, kind: i32, out: u32) -> Here<()> {
     const BYTES: u32 = 8;
-    turns(0)?;
+    turns(0);
     let Some(out) = Span::of(out, BYTES) else {
         return Some(Err(Errno::EFAULT.into()));
     };
@@ -216,7 +216,7 @@ pub extern "C" fn bind(fd: i32, at: u32, bytes: u32) -> Done {
 }
 #[inline(always)]
 fn bind_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     let staged = staged_address(at, bytes);
     once_free(|| kernel::bind(caller(), fd, staged))
 }
@@ -234,7 +234,7 @@ pub extern "C" fn getpeername(fd: i32, at: u32, bytes: u32) -> Done {
 }
 #[inline(always)]
 fn tell_name(fd: i32, at: u32, bytes: u32, of_peer: bool) -> Here<()> {
-    turns(0)?;
+    turns(0);
     let Some(place) = NamePlace::of(at, bytes) else {
         return no_place(fd);
     };
@@ -246,7 +246,8 @@ fn tell_name(fd: i32, at: u32, bytes: u32, of_peer: bool) -> Here<()> {
 
 #[unsafe(export_name = "runtime_net.listen")]
 pub extern "C" fn listen(fd: i32, backlog: i32) -> Done {
-    let listening = turns(0).and_then(|()| once_free(|| kernel::listen(caller(), fd, backlog)));
+    turns(0);
+    let listening = once_free(|| kernel::listen(caller(), fd, backlog));
     told(Call::Listen, listening, || slow::listen(fd, backlog))
 }
 #[unsafe(export_name = "runtime_net.connect")]
@@ -257,7 +258,7 @@ pub extern "C" fn connect(fd: i32, at: u32, bytes: u32) -> Done {
 }
 #[inline(always)]
 fn connect_to(fd: i32, at: u32, bytes: u32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     Tries::new(Handled::Restarts).until_over(|how| {
         // Others use the stage while this one waits, so the address goes there each time.
         let staged = staged_address(at, bytes);
@@ -272,7 +273,7 @@ pub extern "C" fn accept4(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) ->
 }
 #[inline(always)]
 fn accept(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Here<()> {
-    turns(0)?;
+    turns(0);
     let (Some(place), Some(out)) = (NamePlace::of(at, bytes), Span::of(out, WORD)) else {
         return no_place(fd);
     };
@@ -287,7 +288,8 @@ fn accept(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Here<()> {
 }
 #[unsafe(export_name = "runtime_net.shutdown")]
 pub extern "C" fn shutdown(fd: i32, how: i32) -> Done {
-    let ended = turns(0).and_then(|()| once_free(|| kernel::shutdown(caller(), fd, how)));
+    turns(0);
+    let ended = once_free(|| kernel::shutdown(caller(), fd, how));
     told(Call::Shutdown, ended, || slow::shutdown(fd, how))
 }
 
@@ -305,7 +307,7 @@ pub extern "C" fn getsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32
 /// The value, or as much of it as the program has room for.
 #[inline(always)]
 fn option(fd: i32, level: i32, name: i32, at: u32, length_at: u32) -> Here<()> {
-    turns(0)?;
+    turns(0);
     let Some(length) = Span::of(length_at, WORD) else {
         return no_place(fd);
     };
@@ -329,7 +331,7 @@ pub extern "C" fn setsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32
 }
 #[inline(always)]
 fn set_option(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     // One that is not in the memory is as wrong as one without a value.
     let staged = Span::of(at, bytes).map_or(0, |value| {
         value.first(LONGEST_VALUE).to_stage();

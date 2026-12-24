@@ -2,7 +2,7 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{Caller, begin};
-use crate::ends::{can_drop, drop_from};
+use crate::ends::{can_drop, drop_use};
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
@@ -80,21 +80,21 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// The call is over. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
+/// The call is over. Rust keeps one file for a call, and one that TypeScript makes may have a second. `NOT_HERE` when nobody else has
+/// one of them any more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let files = [me.thread.uses(), me.thread.uses_too()];
-    if files[0].is(None) && files[1].is(None) {
+    let kept = [me.thread.uses(), me.thread.uses_too()];
+    if kept.iter().all(|word| word.is(None)) {
         return Answer::DONE;
     }
     lock::with(&mut outside, me.worker, |locked| {
-        let quiet = locked.quiet();
-        if !can_drop(quiet, files[0].get()) || !can_drop(quiet, files[1].get()) {
+        if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);
         }
-        for kept in files {
-            drop_from(locked, kept);
+        for word in kept {
+            drop_use(locked, me.thread, word);
         }
         Ok(())
     })

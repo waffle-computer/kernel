@@ -92,6 +92,10 @@ impl Word<u32> {
     pub(crate) fn set_bits(&self, bits: u32) {
         self.atomic().fetch_or(bits as i32, SeqCst);
     }
+    #[inline(always)]
+    pub(crate) fn clear_bits(&self, bits: u32) {
+        self.atomic().fetch_and(!bits as i32, SeqCst);
+    }
 }
 impl Word<i32> {
     #[inline(always)]
@@ -171,10 +175,18 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     pub fn store(self, value: T::Written) {
         self.0.store(value);
     }
-    /// Stores `to` if it is `from`.
+    /// Stores `to` if it is `from`, and says whether it was.
     #[inline(always)]
-    pub fn replace(self, from: T::Written, to: T::Written) {
-        self.0.exchange(from, to);
+    pub fn replace(self, from: T::Written, to: T::Written) -> bool {
+        self.0.exchange(from, to)
+    }
+}
+impl<T: Count> WithoutLock<'_, T> {
+    /// Adds so many, and answers what it says then.
+    #[inline(always)]
+    pub fn count(self, more: i32) -> i32 {
+        let before = self.0.raw().atomic().fetch_add(more, SeqCst);
+        before.wrapping_add(more)
     }
 }
 impl WithoutLock<'_, i32> {

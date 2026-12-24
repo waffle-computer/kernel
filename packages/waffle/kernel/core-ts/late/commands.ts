@@ -5,6 +5,7 @@
  * The one thread of a process writes its row without the lock, because nobody else does. Whoever makes a process has the lock,
  * and so has each of several threads. A reader takes no lock: the sequence word is odd while the row changes.
  */
+import { sharedNow } from "../../../store/clock.ts"
 import { COMMAND_BASE, COMMAND_WORDS, NONE } from "../combined/kernel/layout.ts"
 
 export enum C {
@@ -38,7 +39,6 @@ export interface Runs {
   /** Where the name of the process comes from, which is the last part. It can be that of a script. */
   readonly name: string
 }
-const now = (): number => performance.timeOrigin + performance.now()
 
 export class Commands {
   private readonly bytes: Uint8Array
@@ -58,7 +58,7 @@ export class Commands {
   born(parent: number, slot: number): void {
     this.change(slot, (row) => {
       const { words } = this
-      this.f64[(row + C.Started) >> 1] = now()
+      this.f64[(row + C.Started) >> 1] = sharedNow()
       if (parent === NONE) return void words.fill(0, row + C.Name, row + C.Text)
       const from = COMMAND_BASE + parent * COMMAND_WORDS
       const used = C.Text + ((words[from + C.PathBytes]! + words[from + C.ArgumentBytes]! + 3) >> 2)

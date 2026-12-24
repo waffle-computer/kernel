@@ -102,7 +102,7 @@ function played(tries: readonly Try[]): readonly string[] {
       wait: wait(false),
       wait_once: wait(true),
       now: () => now().at,
-      origin: () => ORIGIN,
+      of_shared: (moment: number) => moment - ORIGIN,
     },
     turns: { budget: new WebAssembly.Global({ value: "i32", mutable: true }, BUDGET) },
   } as unknown as Imports

@@ -1,18 +1,23 @@
 /** Calls on files, names and descriptors. */
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
+  Change,
   COLD_MAP,
   DiskState,
+  DupFlag,
+  Errno,
   FIRST_VOLUME,
+  FOLLOW,
+  Head,
   InodeField,
   ModeFlag,
   MountField,
+  mountRow,
   PAGE,
   PLACES_LOST_LEAST,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { DupFlag, Errno, FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
+  ROOT_INO,
+  STAT_BYTES,
+} from "../core.ts"
 import { LONG } from "../world.ts"
 import {
   type Cases,
@@ -192,6 +197,14 @@ export const FILE_CASES: Cases = {
     call: (p) => close(p, 0),
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
+  "close the last while somebody watches": {
+    notInRust: true,
+    prepare: (p) => {
+      open(p, "/open/a")
+      p.world.files.w[Head.WATCHED] = Change.WRITTEN
+    },
+    call: (p) => close(p, 0),
+  },
   "close the last of an unlinked file": {
     notInRust: true,
     prepare: (p) => {

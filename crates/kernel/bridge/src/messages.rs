@@ -5,7 +5,7 @@ use crate::sockets::{NamePlace, no_place, staged_address};
 use crate::streams::{
     EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_pieces,
 };
-use crate::turns::{Call, Done, caller, elsewhere, finish, spend, turns};
+use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::Tried;
 use crate::{Here, host, once_free};
 use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
@@ -166,7 +166,7 @@ fn send_from(
     out: u32,
 ) -> Here<u32> {
     const KNOWN: i32 = message::DONTWAIT | message::NOSIGNAL;
-    turns(0)?;
+    turns(0);
     let is_stream = match type_of(fd)? {
         Ok(kind) => kind == SocketType::Stream as u32,
         Err(failure) => return Some(Err(failure)),
@@ -205,6 +205,7 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
     let mut tries =
         tries_for(bytes > WRITE_AT_ONCE).saying(late_if(flags & message::DONTWAIT != 0));
     let moved = write_pieces(&mut tries, fd, Pieces::one(from), bytes);
+    tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
     if is_broken && flags & message::NOSIGNAL == 0 {
         // The handler makes calls of its own, and it may jump away.
@@ -213,7 +214,6 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
     }
     let Some(end) = moved.end else {
         tries.hand_over(moved.bytes, fd);
-        spend(moved.bytes);
         return None;
     };
     Some(ended(moved.bytes, end))
@@ -221,7 +221,6 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
 /// What a call has moved stays so, and then it did not fail.
 #[inline(always)]
 fn ended(bytes: u32, end: Result<(), Failure>) -> Result<u32, Failure> {
-    spend(bytes);
     if bytes > 0 {
         Ok(bytes)
     } else {
@@ -261,11 +260,11 @@ fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32) -> Here<()> {
             Tried::NotHere => return None,
         }
         if done == total {
-            spend(total);
+            tries.spend(total);
             return Some(Ok(()));
         }
         pieces = ahead;
-        tries.has_done_a_part();
+        tries.has_done_a_part(done);
     }
 }
 /// `write` with a socket for datagrams, whose list the caller has looked at. Not for here if it is something else.
@@ -400,7 +399,7 @@ fn receive_to(
         | message::DONTWAIT
         | message::NOSIGNAL
         | message::CLOEXEC;
-    turns(0)?;
+    turns(0);
     let is_stream = match type_of(fd)? {
         Ok(kind) => kind == SocketType::Stream as u32,
         Err(failure) => return Some(Err(failure)),
@@ -472,11 +471,11 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32) -> Here<u32> {
     let moved = read_pieces(&mut tries, list, bytes, ends_with, |done, wanted, how| {
         kernel::peek(caller(), fd, wanted, how, done)
     });
+    tries.spend(moved.bytes);
     let Some(end) = moved.end else {
         // Whoever only looks begins anew.
         let done = if is_peek { 0 } else { moved.bytes };
         tries.hand_over(done, fd);
-        spend(done);
         return None;
     };
     Some(ended(moved.bytes, end))
@@ -503,6 +502,8 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
     const LENGTH: u32 = (1 << PORT) - 1;
     let mut tries = tries_for(total > READ_AT_ONCE).saying(saying);
     let (mut done, mut left) = (0, pieces);
+    // With those of a datagram that somebody else has taken in the middle of it.
+    let mut moved = 0;
     loop {
         let reply = kernel::receive(caller(), fd, total - done, tries.how(), done);
         let form = reply.words().0.number();
@@ -525,11 +526,12 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
             return Some(Err(Errno::EFAULT.into()));
         }
         done += came;
+        moved += came;
         if done == wanted {
-            spend(done);
+            tries.spend(moved);
             return Some(Ok(Came { length, port, form }));
         }
-        tries.has_done_a_part();
+        tries.has_done_a_part(moved);
     }
 }
 /// `read` with a socket for datagrams, whose list the caller has looked at. Not for here if it is something else.
