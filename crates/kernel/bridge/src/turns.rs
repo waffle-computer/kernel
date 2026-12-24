@@ -163,6 +163,11 @@ pub enum Call {
     Session = 25,
     SetGroup = 26,
     NewSession = 27,
+    Signal = 28,
+    ThreadId = 29,
+    ThreadIdOf = 30,
+    ThreadKill = 31,
+    ThreadExit = 32,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

@@ -42,8 +42,8 @@ const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
 const LAST_LIMIT = 15
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
-const SPACE_CHILD_STOP = 0x100
-const SPACE_CHILD_WAIT = 0x200
+export const SPACE_CHILD_STOP = 0x100
+export const SPACE_CHILD_WAIT = 0x200
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
 const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 

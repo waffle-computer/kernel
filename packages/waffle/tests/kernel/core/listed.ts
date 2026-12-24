@@ -77,6 +77,9 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   kill_group: ["kill a group"],
   setpgid: ["setpgid"],
   setsid: ["setsid"],
+  dispose: ["handle SIGCHLD", "take the handler from a signal that waits"],
+  thread_kill: ["send a thread a signal"],
+  retire: ["the last call of a thread"],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -97,6 +100,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getppid: "it only reads",
   getpgid: "it only reads",
   getsid: "it only reads",
+  disposition: "it only reads",
+  thread_id: "it only reads",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

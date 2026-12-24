@@ -2,7 +2,7 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
@@ -54,6 +54,7 @@ import {
   joinApp,
   kill,
   killGroup,
+  leaves,
   link,
   mkdir,
   pipe,
@@ -62,7 +63,10 @@ import {
   rmdir,
   setpgid,
   setsid,
+  signal,
   symlink,
+  threadExit,
+  threadKill,
   unlink,
   wait,
   waits,
@@ -615,6 +619,30 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => killGroup(h, LAST.pid, Signal.INT),
     several: true,
     wakes: true,
+  },
+  "handle SIGCHLD": { call: (h) => signal(h, Signal.CHLD, SignalMode.HANDLE) },
+  "take the handler from a signal that waits": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      kernel.setProc(h.task.slot, P.Blocked, 1 << Signal.INT)
+      kernel.kill(h.task.pid, Signal.INT)
+      kernel.setProc(h.task.slot, P.Blocked, 0)
+    },
+    call: (h) => leaves(() => signal(h, Signal.INT, SignalMode.DEFAULT)),
+  },
+  "send a thread a signal": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+      h.world.kernel.setProc(LAST.at, P.Blocked, 1 << Signal.INT)
+    },
+    call: (h) => threadKill(h, 2, Signal.INT),
+  },
+  "the last call of a thread": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+    },
+    call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
   },
   setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
   setsid: {

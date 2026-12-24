@@ -11,7 +11,12 @@
  */
 import { AREA, KEPT } from "../kernel/core/area.ts"
 import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
-import { EVERYBODY, LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import {
+  EVERYBODY,
+  LIBC_CANCEL,
+  SPACE_CHILD_STOP,
+  SPACE_CHILD_WAIT,
+} from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -266,7 +271,11 @@ const program: readonly Numbers[] = [
   states("Whence", wire.Whence),
   states("Clock", wire.Clock),
   values("set_time", wire.SetTime),
-  values("signal_mode", wire.SignalMode),
+  values("signal_mode", {
+    ...wire.SignalMode,
+    NO_CHILD_STOP: SPACE_CHILD_STOP,
+    NO_CHILD_WAIT: SPACE_CHILD_WAIT,
+  }),
   values("wire", {
     ...withoutErrnos(constantsOf(wire)),
     FOLLOW,

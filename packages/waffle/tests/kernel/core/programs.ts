@@ -1,7 +1,8 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
-import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -30,6 +31,9 @@ const WANTED = [
   [PROC, "kill_group"],
   [PROC, "setpgid"],
   [PROC, "setsid"],
+  [PROC, "signal"],
+  [PROC, "thread_kill"],
+  [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
 ] as const
@@ -113,6 +117,11 @@ export const killGroup = (h: Hand, group: number, signal: number): number =>
 export const setpgid = (h: Hand, pid: number, group: number): number =>
   made(h, PROC, "setpgid", pid, group)
 export const setsid = (h: Hand): number => made(h, PROC, "setsid")
+export const signal = (h: Hand, number: number, mode: SignalMode): number =>
+  made(h, PROC, "signal", number, mode)
+export const threadKill = (h: Hand, thread: number, number: number): number =>
+  made(h, PROC, "thread_kill", thread, number)
+export const threadExit = (h: Hand): number => made(h, PROC, "thread_exit")
 // ---- Names ----
 
 /** Puts a text into the memory of the program, and answers what a call says of it. */
@@ -137,6 +146,16 @@ export const link = (h: Hand, from: string, to: string): number =>
 export const rename = (h: Hand, from: string, to: string): number =>
   made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
 
+/** Makes a call that ends the program. */
+export function leaves(call: () => number): void {
+  try {
+    call()
+  } catch (error) {
+    if (error === LEAVE) return
+    throw error
+  }
+  throw new Error("the program goes on")
+}
 /** Makes a call that has to wait, and leaves it there. */
 export function waits(call: () => number): void {
   try {

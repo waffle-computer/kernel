@@ -1,6 +1,6 @@
 /** Calls on pipes, signals and processes. */
 import { Signal, SignalMode, WaitOption } from "../../../kernel/abi/wire.ts"
-import { G, Job, MaskChange, P, THREAD_OVER } from "../core.ts"
+import { G, Job, MaskChange, P, Task, THREAD_OVER } from "../core.ts"
 import {
   as,
   type Cases,
@@ -346,6 +346,128 @@ const KILLS: Cases = {
   "ask for nobody": { call: (p) => p.call("probe_process", NOBODY) },
 }
 
+const CANCEL = 33
+/** The caller has held back SIGINT, and one has come. */
+function heldBack(p: Program): void {
+  mask(p, MaskChange.Block, Signal.INT)
+  p.kernel.kill(p.task.pid, Signal.INT)
+}
+/** What each signal does now. */
+const asked = (p: Program): string =>
+  [Signal.INT, Signal.CHLD, CANCEL].map((signal) => isOwn(p, signal, SignalMode.QUERY)).join()
+const changed =
+  (signal: number, mode: number) =>
+  (p: Program): string =>
+    `${isOwn(p, signal, mode)}: ${asked(p)}`
+/** The second thread of the caller makes its last call. */
+function retire(p: Program): unknown {
+  const { task, kernel } = p
+  const result = p
+    .as(new Task(kernel.threadOf(task.slot, 2), task.pid, task.slot))
+    .call("thread_exit")
+  p.as(task)
+  return result
+}
+const numbers = (p: Program): string =>
+  [p.call("thread_id"), ...[1, 2, 3, 4].map((one) => p.call("thread_id_of", one))].join()
+const HANDLERS: Cases = {
+  "handle a signal": { call: changed(Signal.INT, SignalMode.HANDLE) },
+  "ignore a signal": { call: changed(Signal.INT, SignalMode.IGNORE) },
+  "handle a signal no more": {
+    prepare: (p) => isOwn(p, Signal.INT, SignalMode.HANDLE),
+    call: changed(Signal.INT, SignalMode.DEFAULT),
+  },
+  "ignore a signal that was handled": {
+    prepare: (p) => isOwn(p, Signal.INT, SignalMode.HANDLE),
+    call: changed(Signal.INT, SignalMode.IGNORE),
+  },
+  "handle the end of a thread": { call: changed(CANCEL, SignalMode.HANDLE) },
+  "handle SIGCHLD, but not when a child stops": {
+    call: changed(Signal.CHLD, SignalMode.HANDLE | 0x100),
+  },
+  "leave no ended children": { call: changed(Signal.CHLD, SignalMode.DEFAULT | 0x200) },
+  "handle SIGKILL": { call: changed(Signal.KILL, SignalMode.HANDLE) },
+  "handle a signal of real time": {
+    notInRust: true,
+    call: (p) => isOwn(p, 40, SignalMode.HANDLE),
+  },
+  "do something with a signal that there is not": {
+    notInRust: true,
+    call: (p) => p.call("signal", Signal.INT, 77),
+  },
+  "ignore a signal that waits": {
+    prepare: heldBack,
+    call: changed(Signal.INT, SignalMode.IGNORE),
+  },
+  "take the handler from a signal that waits": {
+    prepare: (p) => {
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      heldBack(p)
+    },
+    call: changed(Signal.INT, SignalMode.DEFAULT),
+  },
+  "raise a signal": { call: (p) => isOwn(p, Signal.TERM, SignalMode.RAISE) },
+  "raise a signal that is held back": {
+    prepare: (p) => mask(p, MaskChange.Block, Signal.TERM),
+    call: (p) => isOwn(p, Signal.TERM, SignalMode.RAISE),
+  },
+  "raise a signal that is ignored": {
+    prepare: (p) => isOwn(p, Signal.TERM, SignalMode.IGNORE),
+    call: (p) => isOwn(p, Signal.TERM, SignalMode.RAISE),
+  },
+  "raise a stop": {
+    prepare: (p) => isOwn(p, Signal.CONT, SignalMode.HANDLE),
+    call: (p) => isOwn(p, Signal.STOP, SignalMode.RAISE),
+  },
+  "raise a signal in a thread": {
+    prepare: (p) => {
+      mask(p, MaskChange.Block, Signal.TERM)
+      thread(p)
+    },
+    call: (p) => isOwn(p, Signal.TERM, SignalMode.RAISE),
+  },
+}
+
+const THREADS: Cases = {
+  "the numbers of threads": { prepare: (p) => [thread(p), thread(p, false)], call: numbers },
+  "the number of a thread below 1": {
+    notInRust: true,
+    call: (p) => p.call("thread_id_of", 0),
+  },
+  "send a thread a signal": {
+    prepare: (p) => thread(p),
+    call: (p) => p.call("thread_kill", 2, Signal.TERM),
+  },
+  "send a thread a signal that all hold back": {
+    prepare: (p) => {
+      mask(p, MaskChange.Block, Signal.TERM)
+      thread(p)
+    },
+    call: (p) => p.call("thread_kill", 2, Signal.TERM),
+  },
+  "ask whether a thread is there": {
+    prepare: (p) => thread(p),
+    call: (p) => [p.call("thread_kill", 2, 0), p.call("thread_kill", 3, 0)].join(),
+  },
+  "send a thread a signal that there is not": {
+    notInRust: true,
+    prepare: (p) => thread(p),
+    call: (p) => p.call("thread_kill", 2, 40),
+  },
+  "the last call of a thread": {
+    prepare: (p) => thread(p),
+    call: (p) => `${retire(p)}: ${numbers(p)}`,
+  },
+  "the last call of a thread that has to end": {
+    prepare: (p) => {
+      thread(p)
+      p.kernel.kill(p.task.pid, Signal.TERM)
+    },
+    call: retire,
+  },
+  "the last call of a thread, made by the first": { call: (p) => p.call("thread_exit") },
+}
+
 const moved = (p: Program, pid: number, to: number): unknown => p.call("setpgid", pid, to)
 const GROUPS: Cases = {
   "the own number": { call: (p) => [p.call("getpid"), p.call("process_id")].join() },
@@ -629,6 +751,8 @@ export const PROCESS_CASES: Cases = {
   ...PIPES,
   ...SIGNALS,
   ...KILLS,
+  ...HANDLERS,
+  ...THREADS,
   ...GROUPS,
   ...PROCESSES,
   ...ENDS,

@@ -23,6 +23,7 @@ mod registers;
 mod signals;
 mod sleeps;
 mod streams;
+mod threads;
 mod turns;
 mod waits;
 

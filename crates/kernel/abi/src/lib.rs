@@ -216,6 +216,12 @@ impl Small for () {
         answer::DONE as u32
     }
 }
+impl Small for layout::Disposition {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
 impl Small for bool {
     #[inline(always)]
     fn small(self) -> u32 {

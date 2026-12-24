@@ -34,6 +34,11 @@ export const CALLS = [
   "getsid",
   "setpgid",
   "setsid",
+  "signal",
+  "thread_id",
+  "thread_id_of",
+  "thread_kill",
+  "thread_exit",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

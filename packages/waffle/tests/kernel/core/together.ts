@@ -7,7 +7,15 @@ import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import {
+  Clock,
+  FdFlag,
+  Open,
+  Signal,
+  SignalMode,
+  WaitId,
+  WaitOption,
+} from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -15,7 +23,6 @@ import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
-  Disposition,
   F,
   FileKind,
   FOLLOW,
@@ -86,6 +93,9 @@ const IMPORTS = {
   session: [PROC, "getsid", "i"],
   setpgid: [PROC, "setpgid", "ii"],
   setsid: [PROC, "setsid", ""],
+  signal: [PROC, "signal", "ii"],
+  thread: [PROC, "thread_id_of", "i"],
+  threadKill: [PROC, "thread_kill", "ii"],
   stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
@@ -112,6 +122,7 @@ const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
   "session",
   "setpgid",
   "setsid",
+  "thread",
 ])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
@@ -636,38 +647,32 @@ function watchStep(dice: Dice, fd: number, through: Through): Step {
     }
   }
 }
-/** A program chooses what a signal does, or which ones wait. */
-function signalStep(dice: Dice, side: Side, through: Through): Step {
-  const [signal, how, noWait, noStop] = [
-    dice.of(SIGNALS),
-    dice.of(
-      [Disposition.Default, Disposition.Ignore].concat(
-        side.habits.hasHandlers ? [Disposition.Handle, Disposition.Handle] : [],
-      ),
-    ),
-    dice.rarely(6),
-    dice.rarely(6),
-  ] as const
+type Call = (name: Name, ...args: number[]) => Step
+/** A program chooses what a signal does or which ones wait, or sends itself one. */
+function signalStep(dice: Dice, side: Side, call: Call, through: Through): Step {
+  const signal = dice.of(SIGNALS)
   const change = dice.of([MaskChange.Block, MaskChange.Unblock])
   if (dice.rarely(3))
     return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
       kernel.changeMask(slot, change, 1 << signal),
     )
-  return through(`dispose ${signal} ${how} ${noWait} ${noStop}`, ({ kernel }, { slot }) =>
-    kernel.dispose(slot, signal, how, noWait, noStop),
+  if (dice.rarely(5)) return call("threadKill", dice.below(5), dice.of([0, signal]))
+  if (dice.rarely(5)) return call("signal", signal, dice.of([SignalMode.RAISE, SignalMode.QUERY]))
+  const how = dice.of(
+    [SignalMode.DEFAULT, SignalMode.IGNORE].concat(
+      side.habits.hasHandlers ? [SignalMode.HANDLE, SignalMode.HANDLE] : [],
+    ),
   )
+  const [noWait, noStop] = [dice.rarely(6) ? 0x200 : 0, dice.rarely(6) ? 0x100 : 0]
+  return call("signal", signal, how | noWait | noStop)
 }
 /** Who a program and the others are, and which groups and sessions they make. */
-function groupStep(
-  dice: Dice,
-  side: Side,
-  { slot }: Task,
-  call: (name: Name, ...args: number[]) => Step,
-): Step {
+function groupStep(dice: Dice, side: Side, { slot }: Task, call: Call): Step {
   const pids = Array.from(side.runners.values(), ({ task }) => task.pid)
   const one = dice.of([0, NOBODY].concat(pids))
   if (dice.rarely(3)) return call(dice.of(["group", "session"]), one)
   if (dice.rarely(4)) return call(dice.of(["pid", "parent"]))
+  if (dice.rarely(6)) return call("thread", dice.below(5))
   if (dice.rarely(4) && slot !== 0) return call("setsid")
   return call("setpgid", one, dice.of([0, 0, -1, dice.of(pids)]))
 }
@@ -680,7 +685,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   )
   const pidOf = ({ task }: Runner): number => task.pid
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9)
-  const call = (name: Name, ...args: number[]): Step => ({
+  const call: Call = (name, ...args) => ({
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
@@ -795,7 +800,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       return call(dice.rarely(3) ? "killGroup" : "kill", target, signal)
     }
     case 22:
-      return signalStep(dice, side, through)
+      return signalStep(dice, side, call, through)
     case 23:
       return groupStep(dice, side, task, call)
     case 24: {

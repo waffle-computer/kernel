@@ -11,7 +11,8 @@ use ground::word::Word;
 
 const STOPS: SignalSet =
     SignalSet::all_of(&[Signal::STOP, Signal::TSTP, Signal::TTIN, Signal::TTOU]);
-const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
+/// No program can handle, ignore or hold back these.
+pub const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 /// Signals without effect unless handled.
 const DISCARDED: SignalSet = SignalSet::all_of(&[
     Signal::CHLD,
@@ -113,6 +114,12 @@ fn drop(me: Locked, waiting: &Word<SignalSet>, signals: SignalSet) {
         me.set(waiting, before.without(signals));
     }
 }
+/// Send a signal to one thread, for which no other of its process takes it.
+pub fn send_to_thread(me: Locked, slot: Slot, signal: Signal) {
+    let row = slot.row();
+    replaces(me, row.home().get(), signal);
+    send_to(me, slot, signal, row.pending());
+}
 /// Send a signal through one thread, to be kept in `keeps` if it cannot be handled now.
 fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
     let row = slot.row();
@@ -180,7 +187,7 @@ pub fn comes_first(row: &Process, first: Signal, signal: Signal) -> bool {
     signal == Signal::KILL || !row.stopped().is(None) && taken_first(both) == Some(signal)
 }
 /// A pending signal may now be fatal.
-fn settle(me: Locked, row: &Process) {
+pub fn settle(me: Locked, row: &Process) {
     let home = row.home().get();
     let process = home.row();
     // What waits now is for the next program, which has a mask of its own.
