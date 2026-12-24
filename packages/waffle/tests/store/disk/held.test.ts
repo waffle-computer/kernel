@@ -217,7 +217,7 @@ test("nothing is refused for lack of room while blocks are held back", () => {
   for (let i = 0; i < 400; i++) {
     const path = `/f${i % 7}`
     if (i % 3 === 0) store.unlink(ROOT_INO, path)
-    const errno = put(store, path, 1, 1 + (i % 5) * 64)
+    const errno = put(store, path, 1, 1 + (i % 5) * 128)
     if (errno === 0) continue
     refused++
     expect([errno, disk.volume.held.count]).toEqual([-Errno.NOSPC, 0])
@@ -227,19 +227,18 @@ test("nothing is refused for lack of room while blocks are held back", () => {
   allRight({ store, disk })
 })
 
-test("a tree that is finished after the disk was found full makes room for whoever asks next", () => {
+test("a long log makes room before a full disk refuses anything", () => {
   const file = new MemoryFile()
   file.limit = 24 * SEGMENT
   const { store, disk } = volume(file)
   disk.checkpointAt = Infinity
-  // The log gets longer than the file that is refused later.
-  while (disk.log.segments.length < 4) save(store, "/a", 1)
+  while (disk.log.segments.length < 6) save(store, "/a", 1)
   let made = 0
   while (put(store, `/f${made}`, 2, MIB) === 0) made++
-  expect(put(store, `/f${made}`, 2, MIB)).toBe(-Errno.NOSPC)
-  disk.checkpointAt = 1
-  while (disk.step());
-  expect(put(store, `/f${made}`, 2, MIB)).toBe(0)
+  expect(disk.log.segments.length).toBe(2)
+  // All but the pages in memory, and four segments for the log.
+  expect(made).toBeGreaterThan(24 - SIZES.pages / MIB - 4 - 2)
+  expect(store.unlink(ROOT_INO, `/f${made}`)).toBe(0)
   expect(store.sync()).toBe(0)
   allRight({ store, disk })
 })
