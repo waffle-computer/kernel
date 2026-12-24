@@ -15,8 +15,8 @@ let isGone = false
 const NEVER: Waiting = { async: true, value: new Promise(() => {}) }
 
 globalThis.addEventListener?.("pagehide", (event) => {
-  // A page that is kept for the back button goes on where it was.
-  if ((event as PageTransitionEvent).persisted) return
+  // A script on the page may send one of its own. A page that is kept for the back button goes on where it was.
+  if (!event.isTrusted || (event as PageTransitionEvent).persisted) return
   isGone = true
   for (const { words, at } of waits) Atomics.notify(words, at)
 })

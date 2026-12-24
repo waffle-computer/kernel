@@ -1,0 +1,158 @@
+/** What a page does with its volume while nobody looks at it. A person's eyes and the disk Worker are played here. */
+import { afterEach, expect, test } from "bun:test"
+import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
+import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { fileState, setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { DiskHold, FileState, Head } from "../../../core.ts"
+import { machineOf } from "./machine.ts"
+
+type Park = "auto" | "hidden" | "never"
+const ends: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const end of ends.splice(0)) await end().catch(() => {})
+})
+
+class Eyes implements PageView {
+  private readonly listeners = new Set<(sight: Sight) => void>()
+  constructor(
+    private isOn = true,
+    private readonly isPhone = false,
+  ) {}
+  get listening(): number {
+    return this.listeners.size
+  }
+  isHidden(): boolean {
+    return !this.isOn
+  }
+  isStoppedWhenHidden(): boolean {
+    return this.isPhone
+  }
+  listen(listener: (sight: Sight) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  see(sight: Sight): void {
+    if (sight === Sight.Hidden) this.isOn = false
+    if (sight === Sight.Visible) this.isOn = true
+    for (const listener of Array.from(this.listeners)) listener(sight)
+  }
+}
+const saved = (park?: Park): RuntimeOptions => ({
+  filesystem: { storage: "opfs" },
+  workspaceOwnership: { park },
+})
+async function running(eyes: Eyes, options: RuntimeOptions) {
+  const machine = machineOf()
+  const runtime = createRuntime(options, () => Promise.resolve(machine), eyes)
+  ends.push(() => runtime.dispose())
+  await runtime.filesystem.ready()
+  const { w } = machine.files
+  const isAway = (): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO
+  return { runtime, w, isAway }
+}
+
+test.each([
+  { park: "hidden", isPhone: false, parks: true },
+  { park: "auto", isPhone: true, parks: true },
+  { park: "auto", isPhone: false, parks: false },
+  { park: undefined, isPhone: true, parks: true },
+  { park: "never", isPhone: true, parks: false },
+] as const)("a hidden page with %p", async ({ park, isPhone, parks }) => {
+  const eyes = new Eyes(true, isPhone)
+  const { isAway } = await running(eyes, saved(park))
+  expect(isAway()).toBe(false)
+  eyes.see(Sight.Hidden)
+  expect(isAway()).toBe(parks)
+  eyes.see(Sight.Visible)
+  expect(isAway()).toBe(false)
+})
+test("a page that is left hurries its disk Worker, whatever it was told, and has its files again when somebody goes back", async () => {
+  const eyes = new Eyes()
+  const { w, isAway } = await running(eyes, saved("never"))
+  // The page only waits as long as the file is open.
+  setFileState(w, FileState.CLOSING)
+  eyes.see(Sight.Left)
+  expect(isAway()).toBe(true)
+  eyes.see(Sight.Restored)
+  expect(isAway()).toBe(false)
+})
+test("a page that is left does not wait for good for a disk that hangs", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved())
+  eyes.see(Sight.Left)
+  expect(fileState(w)).toBe(FileState.OPEN)
+})
+test("a window that is used again looks whether its site was cleared", async () => {
+  const eyes = new Eyes()
+  const { w } = await running(eyes, saved())
+  const before = Atomics.load(w, Head.FILE_DOUBTS)
+  eyes.see(Sight.Focused)
+  expect(Atomics.load(w, Head.FILE_DOUBTS)).toBe(before + 1)
+})
+test("files in memory are nothing to give away, so nobody listens", async () => {
+  const eyes = new Eyes()
+  await running(eyes, { workspaceOwnership: { park: "hidden" } })
+  expect(eyes.listening).toBe(0)
+})
+
+function starting(eyes: Eyes, options: RuntimeOptions) {
+  const { promise, resolve, reject } = Promise.withResolvers<Machine>()
+  let starts = 0
+  const start = (_: RuntimeOptions, _onError: unknown, { signal }: Life): Promise<Machine> => {
+    starts++
+    signal.addEventListener("abort", () => reject(signal.reason))
+    return promise
+  }
+  const runtime = createRuntime(options, start, eyes)
+  ends.push(() => runtime.dispose())
+  const readiness = runtime.filesystem.ready().then(
+    () => "ready",
+    (error: unknown) => String(error),
+  )
+  return { runtime, readiness, resolve, starts: () => starts }
+}
+const HIDDEN = "Error: The page was hidden while its persistent filesystem was opening"
+
+test("a start is over when its page is hidden, if it would have to give the volume away", async () => {
+  const eyes = new Eyes()
+  const { readiness } = starting(eyes, saved("hidden"))
+  eyes.see(Sight.Hidden)
+  expect(await readiness).toBe(HIDDEN)
+  expect(eyes.listening).toBe(0)
+})
+test("a page that is hidden already does not even begin", async () => {
+  const { readiness, starts } = starting(new Eyes(false, true), saved())
+  expect(await readiness).toBe(HIDDEN)
+  expect(starts()).toBe(0)
+})
+test("a page that keeps its volume when it is hidden also starts like that", async () => {
+  const eyes = new Eyes(false)
+  const { readiness, resolve } = starting(eyes, saved())
+  eyes.see(Sight.Hidden)
+  resolve(machineOf())
+  expect(await readiness).toBe("ready")
+})
+
+test("a runtime that ends does not take its volume back, and nobody listens after it", async () => {
+  const eyes = new Eyes()
+  const { runtime, isAway } = await running(eyes, saved("hidden"))
+  eyes.see(Sight.Hidden)
+  const ending = runtime.dispose()
+  eyes.see(Sight.Visible)
+  expect(isAway()).toBe(true)
+  await ending
+  expect(eyes.listening).toBe(0)
+})
+test("while a runtime ends, only a page that is left hurries its disk Worker", async () => {
+  const eyes = new Eyes()
+  const { runtime, w, isAway } = await running(eyes, saved("hidden"))
+  setFileState(w, FileState.CLOSING)
+  const ending = runtime.dispose()
+  eyes.see(Sight.Hidden)
+  expect(isAway()).toBe(false)
+  eyes.see(Sight.Left)
+  expect(isAway()).toBe(true)
+  await ending
+})

@@ -717,8 +717,7 @@ export class SuspendHost extends Host {
     for (let failures = 0; !program.isWhole && !this.calls.gone(p) && failures < COPY_TRIES;) {
       this.awaitCompanion(p, program)
       await this.wait(p)
-      if (!program.companionFailed) continue
-      program.companionFailed = false
+      if (this.takeForkFailure(program, p) === 0) continue
       this.kernel.blockUntil(p.slot)
       p.deadline = performance.now() + COPY_RETRY_MS * 2 ** failures++
       await this.wait(p)
