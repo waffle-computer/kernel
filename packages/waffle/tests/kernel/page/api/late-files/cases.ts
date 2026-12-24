@@ -24,6 +24,8 @@ const TOOL = Uint8Array.fromHex(
     "0a040102000b",
 )
 const LARGE = 3_000_001
+/** What the page keeps open itself: two folders, and the directory where stages wait. */
+const HELD = 3
 const TEXT = "brought later\n"
 const visible = { durability: "visible" } as const
 const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
@@ -247,7 +249,7 @@ export const lateFileCases: readonly PageCase[] = [
   },
   {
     name: "the page has nothing open of what has come",
-    right: [6, 1, 1],
+    right: [6, HELD, HELD],
     async got(place) {
       await place.runtime.dispose()
       const { runtime, open } = counted()
@@ -261,9 +263,9 @@ export const lateFileCases: readonly PageCase[] = [
           const lease = await runtime.filesystem.directoryHandle("/work")
           lease.release()
         }
-        // The first one opens the directory where stages wait, which stays.
+        // The first one also opens the directory where stages wait.
         await turn()
-        const before = await open(1)
+        const before = await open(HELD)
         for (let turns = 0; turns < 5; turns++) await turn()
         const after = await open(before)
         return [store.asked.length, before, after]
