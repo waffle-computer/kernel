@@ -259,7 +259,9 @@ fn change_mask(
         None => old,
     }
     .without(UNCATCHABLE);
-    if uncovers(me, next) {
+    // A signal that this thread let through before is not held back now: its handler runs first.
+    let held = old.within(next);
+    if uncovers(me, held) {
         return Err(Refusal::NotHere);
     }
     if next == old {
@@ -267,11 +269,11 @@ fn change_mask(
     }
     // Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its look at
     // the mask until it has written down what follows: in `pending` or `kill`, or in `shared` or `stopped` of the process. This
-    // stores the mask first and looks then, so one of the two sees the other.
+    // stores the mask first and looks then, so one of the two sees the other. The lock comes first: who has given it back has
+    // written everything else before.
     mask.without_lock().store(next);
-    let lets_in = !old.without(next).is_empty();
-    let holds_back = !next.without(old).is_empty();
-    if lets_in && uncovers(me, next) || holds_back && is_sending(me) {
+    let holds_more = !next.without(old).is_empty();
+    if holds_more && lock::is_taken() || uncovers(me, held) {
         mask.without_lock().store(old);
         return Err(Refusal::NotHere);
     }
@@ -291,10 +293,4 @@ pub fn is_called(me: Caller) -> bool {
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {
     me.thread.kill().load().is_some() || me.process.stopped().load().is_some()
-}
-/// Whether somebody may have looked at the mask before it changed, and end or stop the process for it. The lock comes first:
-/// who has given it back has written `kill` or `stopped` before.
-#[inline(always)]
-fn is_sending(me: Caller) -> bool {
-    lock::is_taken() || has_to_stop(me)
 }

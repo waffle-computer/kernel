@@ -3234,6 +3234,9 @@ branch hints and collapsing nonempty, gap-free uniform `route()` tables change `
 Prepared programs from wafflify revision 7 require `waffleHostInterface` 10. Continuation ABI 2
 defers lazy rewind copies out of `main.wasm` into an on-demand companion module synthesized from
 `main`'s normal bodies and its `wafflify.rewind_map` custom section.
+Prepared programs from wafflify revision 8 require `waffleHostInterface` 11. Checking for a signal
+only in loops, once on every circle of calls and where many calls hang under a function, and filling
+and copying large ranges in pieces of 1 MiB, change `process()` output.
 
 Runtime instances that share memory must be the same build. A host page and a worker bundled
 with its own copy of `@waffle-os/runtime` (for example a prebundled shell worker) exchange pipe
