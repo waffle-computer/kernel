@@ -27,18 +27,17 @@ const QUIET_MS = 4
 const CALM = "calm"
 
 class RealFile implements DiskFile {
-  private readonly directory = mkdtempSync(`${tmpdir()}/late-disk-`)
   private readonly fd: number
-  /** Empty, or a copy of the volume at `from`. */
+  /** Empty, or a copy of the volume at `from`. It has no name once it is open, so nothing is left of it however the process ends. */
   constructor(from?: string) {
-    const path = `${this.directory}/volume`
+    const directory = mkdtempSync(`${tmpdir()}/late-disk-`)
+    const path = `${directory}/volume`
     if (from) execFileSync("cp", ["--reflink=auto", "--sparse=always", from, path])
     this.fd = openSync(path, from ? "r+" : "w+")
-    process.on("exit", () => this.close())
+    rmSync(directory, { recursive: true })
   }
   close(): void {
     closeSync(this.fd)
-    rmSync(this.directory, { recursive: true })
   }
   read(into: Uint8Array, { at }: { at: number }): number {
     return readSync(this.fd, into, 0, into.length, at)
