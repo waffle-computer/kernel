@@ -81,6 +81,41 @@ function wipedUpTo(whole: Recorder, end: number): void {
   }
 }
 
+// ---- A commit whose flush never returned ----
+
+/** By then everything of that commit is on the disk for sure. */
+const QUIET_MOST = 2 * APART
+/**
+ * The Worker ends before the flush of its last commit returns. The next one finds that commit, but a power cut can still
+ * take it back until some flushes more have returned. So long the block that it gave up has to stay as it is. It is the
+ * first one of the volume, where a mount begins to look for room.
+ */
+function unflushedCommit(): void {
+  const { file, store } = settled()
+  const written = file.steps.length
+  save(store, "/old", 2)
+  for (let quiet = 0; quiet <= QUIET_MOST; quiet++)
+    contentsAfter(quiet, replayed(file, file.steps.slice(0, written)))
+}
+/** So many saves without contents come before the first one with some. The power is cut before that one's flush returns. */
+function contentsAfter(quiet: number, file: Recorder): void {
+  const store = storeOn(file)
+  for (let i = 0; i < quiet; i++) make(store, [`/empty${i}`])
+  save(store, "/new", 30)
+  const last = lastStep(file) - 1
+  const sure = firstLoose(last)
+  for (const row of rowsOf([true, false], last + 1 - sure)) {
+    const left = file.after((step) => step < sure || row[step - sure] === true)
+    const old = look(storeOn(left), "/old")
+    if (old !== 1 && old !== 2)
+      fails(
+        FixedCheck.SAVED,
+        "a saved file cannot be read",
+        `/old = ${old}, after ${quiet} saves without contents, of the last flushes came: ${row.join(", ")}`,
+      )
+  }
+}
+
 // ---- A tree that is written once more ----
 
 const Part = { NOTHING: "nothing", TREE: "the tree", ALL: "all" } as const
@@ -251,6 +286,7 @@ interface FixedHistory {
 }
 const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   [FixedSearch.WIPED_COMMIT]: { checks: [FixedCheck.GONE], run: wipedCommit },
+  [FixedSearch.UNFLUSHED_COMMIT]: { checks: [FixedCheck.SAVED], run: unflushedCommit },
   [FixedSearch.TREE_WRITTEN_TWICE]: { checks: [FixedCheck.GONE], run: treeWrittenTwice },
   [FixedSearch.LOST_BEGINNING]: { checks: [FixedCheck.GONE], run: lostBeginning },
   [FixedSearch.BIG_COMMIT]: { checks: [FixedCheck.SAVED, FixedCheck.TOLD], run: bigCommit },

@@ -23,16 +23,17 @@ const LAST_WORD_LOST: SuiteMutant = {
   private arrive(`,
   caughtBy: LateCheck.STAYS,
 }
-/** Faults that the volume really had. Each of these takes a repair away again. All but the last two. */
+const ONE_FLUSH_LESS: SuiteMutant = {
+  name: "freed-block-waits-for-one-flush-less",
+  file: HELD,
+  find: "from: this.flushes + 1 + APART })",
+  replace: "from: this.flushes + APART })",
+  caughtBy: LateCheck.STATE,
+}
+/** Faults that the volume really had. Each of these but the last takes a repair away again. */
 export const lateMutants: readonly SearchMutant[] = [
   { ...FREED_BLOCK_USED, caughtBy: LateCheck.STATE },
-  {
-    name: "freed-block-waits-for-one-flush-less",
-    file: HELD,
-    find: "from: this.flushes + 1 + APART })",
-    replace: "from: this.flushes + APART })",
-    caughtBy: LateCheck.STATE,
-  },
+  ONE_FLUSH_LESS,
   {
     // The place that leads to the old tree is written over before the new tree is there for sure.
     name: "both-root-records-at-once",
@@ -70,14 +71,6 @@ export const lateMutants: readonly SearchMutant[] = [
     file: LOG,
     find: "    if (told && here.group >= told.after && here.group < told.seen) return undefined\n",
     replace: "",
-    caughtBy: LateCheck.STATE,
-  },
-  {
-    // As if one flush more had returned since the last commit.
-    name: "blocks-wait-one-flush-less-after-a-mount",
-    file: VOLUME,
-    find: "  held.fit()\n",
-    replace: "  held.flushed()\n  held.fit()\n",
     caughtBy: LateCheck.STATE,
   },
   LAST_WORD_LOST,
@@ -151,6 +144,16 @@ export const fixedMutants: readonly FixedMutant[] = [
     replace: "    if (this.here.group < 0) block.set(",
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.WIPED_COMMIT,
+  },
+  { ...ONE_FLUSH_LESS, caughtBy: FixedCheck.SAVED, foundIn: FixedSearch.UNFLUSHED_COMMIT },
+  {
+    // As if one flush more had returned since the last commit.
+    name: "blocks-wait-one-flush-less-after-a-mount",
+    file: VOLUME,
+    find: "  held.fit()\n",
+    replace: "  held.flushed()\n  held.fit()\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.UNFLUSHED_COMMIT,
   },
   {
     // The next save has nothing new to write, and clears the error before the program has read it.
