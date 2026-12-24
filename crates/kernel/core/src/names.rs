@@ -290,8 +290,9 @@ fn add_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(me)?, other.by(me)?);
-        let found = find_node(quiet, first)?;
+        let found = find_node(quiet, given.by(me)?)?;
+        // An empty second path counts only when the first one leads somewhere, as on Linux.
+        let second = other.by(me)?;
         text.lay_out();
         let (parent, name) = new_name(quiet, second, false)?;
         let inode = match found {
@@ -358,9 +359,10 @@ fn move_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(me)?, other.by(me)?);
+        let first = given.by(me)?;
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
+        let second = other.by(me)?;
         let Node::Stored(from) = source.parent else {
             let first = match source.last {
                 Last::Name(_) => source.why_not(quiet, first, Errno::EPERM),
