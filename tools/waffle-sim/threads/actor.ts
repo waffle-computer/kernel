@@ -45,6 +45,7 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
     },
     receive: (use) => void (realm.receive = use),
     pause: () => baton.step(C.ATOMIC_ODDS),
+    busy: (ms) => baton.busy(ms),
     beMainThread: () => realm.beMainThread(),
     terminate: (actor) => {
       baton.step(C.ATOMIC_ODDS)
@@ -70,7 +71,7 @@ async function run(actor: Actor): Promise<void> {
     readText(words, C.CASE, control.case),
   ) as SharedCase
   const baton = new Baton(control, me, timing)
-  const realm = enter(new Realm(baton, memories, new Mail(words, control.mail)))
+  const realm = enter(new Realm(baton, memories, new Mail(words, control.mail), outsider.isQuiet))
   running = realm
   realm.watch = outsider.watch?.({ note: (kind, a, b, d) => realm.note(kind, a, b, d) })
   tell(words, C.READY)

@@ -37,17 +37,21 @@ const addressOf = ({ $first, $scale }: Mark, index: number): number =>
 function get(target: Elements, index: number): number {
   const id = target.$id
   if (id === undefined) return target[index]!
+  const address = addressOf(target, index)
+  if (realm.isQuiet(id, address)) return target[index]!
   realm.baton.step(C.PLAIN_ODDS)
   const value = target[index]!
-  realm.saw(Op.READ, id, addressOf(target, index), wordOf(value))
+  realm.saw(Op.READ, id, address, wordOf(value))
   return value
 }
 function set(target: Elements, index: number, value: number): number {
   const id = target.$id
   if (id === undefined) return (target[index] = value)
+  const address = addressOf(target, index)
+  if (realm.isQuiet(id, address)) return (target[index] = value)
   realm.baton.step(C.PLAIN_ODDS)
   target[index] = value
-  realm.saw(Op.WRITE, id, addressOf(target, index), wordOf(value))
+  realm.saw(Op.WRITE, id, address, wordOf(value))
   return value
 }
 export const accesses = {

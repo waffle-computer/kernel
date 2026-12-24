@@ -74,9 +74,14 @@ export class Sleepers {
     this.hasGoneOn(actor)
     if (since !== undefined) this.woken.set(actor, since)
   }
-  /** The page has made up for whatever this actor did not come to. */
+  /**
+   * The page has made up for whatever this actor did not come to, and whoever sleeps for the lock hears of it. A writer that
+   * stepped aside does not. It sleeps for a short time only.
+   */
   forget(actor: number): void {
+    const counted = this.counting.get(actor)
     this.hasGoneOn(actor)
+    if (counted !== undefined) this.counting.set(actor, counted)
   }
 
   /** Whoever sleeps for the lock now, unless its time limit is over. */

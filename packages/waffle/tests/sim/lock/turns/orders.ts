@@ -33,6 +33,7 @@ const planWith = (writers: number, waiters: number, more: Partial<TurnsPlan> = {
   steps: 3,
   times: 1,
   rests: 0,
+  inside: 0,
   calls: [],
   rounds: 1,
   ...more,
@@ -273,23 +274,25 @@ export async function tryOrders(
   { mutant, seconds = Infinity }: OrdersOptions = {},
 ): Promise<OrdersReport> {
   const runner = await ThreadRunner.open(lockTurns, mutant)
-  const search: Search = searches[name]
+  try {
+    return tryAll(runner, searches[name], performance.now() + seconds * 1000)
+  } finally {
+    runner.close()
+  }
+}
+function tryAll(runner: ThreadRunner<TurnsPlan>, search: Search, until: number): OrdersReport {
   const reached = new Set<string>()
-  const until = performance.now() + seconds * 1000
-  let [runs, isWhole] = [0, true]
-  let failure: RunReport | undefined
+  const missing = () => search.reaches.filter((state) => !reached.has(state))
+  let runs = 0
   for (const one of new Orders(runner, search).all()) {
-    isWhole = performance.now() < until
-    if (!isWhole) break
+    if (performance.now() >= until)
+      return { runs, isWhole: false, failure: undefined, missing: missing() }
     const seed = ++runs
     const report = runner.runCase(BigInt(seed), { ...one, seed })
     for (const state of Object.keys(report.coverage.sometimes)) reached.add(state)
-    if (report.violation) failure = report
-    if (failure) break
+    if (report.violation) return { runs, isWhole: false, failure: report, missing: missing() }
   }
-  runner.close()
-  const missing = search.reaches.filter((state) => !reached.has(state))
-  return { runs, isWhole: isWhole && !failure, failure, missing }
+  return { runs, isWhole: true, failure: undefined, missing: missing() }
 }
 export interface OrdersOptions {
   readonly mutant?: string | undefined

@@ -10,7 +10,7 @@ export enum Happened {
    * its time limit can help.
    */
   MISSED = -2,
-  /** The system took the processor away from `actor` for `a` microseconds. */
+  /** The system took the processor away from `actor` for `a` microseconds, or it did something else, see `Context.busy`. */
   HELD = -3,
 }
 /** Something that the scheduler, a program or a `Watch` has written down. */
@@ -36,6 +36,8 @@ export interface Context<Plan> {
   receive(use: (from: number, data: unknown) => void): void
   /** A step that touches no memory under test: others may go on here, and this actor may end. */
   pause(): void
+  /** Its thread does something else for so long, and nothing of this program. */
+  busy(ms: number): void
   /** This actor is a page, so `Atomics.wait` throws from now on. */
   beMainThread(): void
   /** `terminate()` on another actor, and when it is proven gone. */
@@ -63,6 +65,11 @@ export interface Subject<Plan> {
   setUp?(memories: readonly SharedArrayBuffer[], plan: Plan): void
   act(context: Context<Plan>): void | Promise<void>
   check(rules: Rules, finished: Finished<Plan>): void
+  /**
+   * Whether plain accesses to this word are no steps: nobody comes in between, no actor ends there, and no trace has them. For
+   * words of which the suite tests nothing, when there are so many of them that hardly any step would be one that matters.
+   */
+  isQuiet?(memory: number, address: number): boolean
   /** Sees what an actor does to the first memory. Made anew in each actor's thread for every run. */
   watch?(watching: Watching): Watch
   /** What stands at an address, and what a kind of note means, for a trace that people read. */

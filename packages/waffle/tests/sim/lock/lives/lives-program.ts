@@ -178,6 +178,8 @@ export const subject: Subject<LivesPlan> = {
     return new Page(context).run()
   },
   watch: (watching) => new LockWatch(watching),
+  // To undo what one Worker has done, the page reads all tables of the kernel. Nobody else uses them here.
+  isQuiet: (_memory, address) => address < AT.base && address !== FIRST && address !== SECOND,
   check(rules, { plan, memories: [memory], notes }) {
     const kernel = new Kernel(memory!, AT, PAGE_OWNER)
     const w = storeWords(memory!)

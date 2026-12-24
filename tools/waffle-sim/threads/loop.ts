@@ -4,8 +4,8 @@ import { below, C, Status } from "./control.ts"
 import { type Realm, Wake } from "./realm.ts"
 
 export async function live(realm: Realm, program: () => void | Promise<void>): Promise<void> {
-  const running = program()
-  if (!running) return
+  // Also when it is through at once: a promise that it has left behind may fail only after that.
+  const running = Promise.resolve(program())
   const { baton } = realm
   let isOver = false
   running.then(

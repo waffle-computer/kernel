@@ -21,6 +21,8 @@ interface Aside {
   readonly isMarked: boolean
   /** The page had asked, whatever the word says. */
   readonly isAsked: boolean
+  /** Which mark of the page was there then. */
+  readonly marks: number
   /** The mark of the page was there at some time since then. */
   isForPage: boolean
   /** Who slept for the lock. */
@@ -79,13 +81,26 @@ export class Asides {
     if (kind === N.ON) this.goOn(note)
   }
   /** A sleeper looks again only when it is woken. */
-  private look({ actor, kind, a: old, b: now }: Note): void {
+  private look(note: Note): void {
+    const { actor, kind, a: old, b: now } = note
     const own = this.asides.get(actor)
     if (own && kind !== Seen.WAKES && kind !== N.ASIDE) own.isLooking = false
     const isTakenBack = kind === Seen.TURNS && (old & ~now & PAGE_WAITS) !== 0
     if (!isTakenBack || actor >= this.who.writers) return
+    if (own) this.takeBack(own, note)
     if (Array.from(this.asides.values()).some(({ isLooking }) => isLooking))
       this.rules.sometimes(TAKEN_BACK_EARLY)
+  }
+  /** From here on nobody waits for the page. That is right only when it was given its time. */
+  private takeBack({ at: since, isAsked, marks }: Aside, { actor, at, step }: Note): void {
+    const isSame = isAsked && marks === this.asks.marks
+    const took = at - since + ROUNDED
+    this.rules.always(
+      TurnProperty.KEPT,
+      !isSame || took >= ASIDE_FOR_PAGE,
+      "a writer takes back the mark of the page, which still had time to come",
+      `${placeOf(actor, step)} after ${took / MICROSECONDS} ms`,
+    )
   }
   private hold(actor: number, us: number): void {
     const aside = this.asides.get(actor)
@@ -132,6 +147,7 @@ export class Asides {
       step,
       isMarked: (old & LOCK_WAITERS) !== 0,
       isAsked: this.asks.isAsking,
+      marks: this.asks.marks,
       isForPage: this.asks.hasMark,
       sleepers: this.lock.sleepers.forLock(at),
       isLooking: (old & LOCK_WAITERS) !== 0 && this.asks.hasMark,
@@ -217,7 +233,9 @@ export class Asides {
     if (aside.hadTurn) return rules.always(TurnProperty.KEPT, true, "")
     if (aside.isCounted) return rules.sometimes(Moment.OLD_TURN)
     const took = at - aside.at + ROUNDED
-    const isPagePassed = aside.isAsked && this.asks.isAsking && took < ASIDE_FOR_PAGE
+    // The writer only knows of the page when the lock says that somebody waits. The next look of the page sees to that.
+    const isPagePassed =
+      aside.isMarked && aside.isAsked && this.asks.isAsking && took < ASIDE_FOR_PAGE
     const isPassed = isPagePassed || (aside.wakes > 0 && took < ASIDE)
     rules.always(
       TurnProperty.KEPT,

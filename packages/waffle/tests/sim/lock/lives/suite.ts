@@ -44,18 +44,21 @@ function busyLives(dice: Dice): readonly (readonly Life[])[] {
   )
   return [many].concat(Array.from({ length: dice.between(1, 2) }, () => [busyLife(dice, true)]))
 }
-const diskOf = (dice: Dice): DiskPlan => ({
-  times: dice.between(1, 8),
-  restMs: dice.pick(RESTS_MS),
-  ...(dice.chance(0.4) && { afterSteps: dice.between(1, 200) }),
-})
+/** Accesses of the disk Worker for each of its changes, about. */
+const DISK_STEPS = 10
+function diskOf(dice: Dice): DiskPlan {
+  const times = dice.between(1, 8)
+  const restMs = dice.pick(RESTS_MS)
+  if (dice.chance(0.5)) return { times, restMs }
+  return { times, restMs, afterSteps: dice.between(1, times * DISK_STEPS) }
+}
 function planOf(dice: Dice): LivesPlan {
   const lives = dice.chance(0.5) ? anyLives(dice) : busyLives(dice)
   return {
     isChecked: dice.chance(0.5),
     lives,
     ...(dice.chance(0.5) && { disk: diskOf(dice) }),
-    ...(dice.chance(0.25) && { stopMs: dice.between(0, 12) }),
+    ...(dice.chance(0.3) && { stopMs: dice.pick([0, 1, 1, 2, 5, 12]) }),
   }
 }
 
@@ -103,7 +106,8 @@ export const lockLives: ThreadSuite<LivesPlan> = {
     actors: 0.8,
     odds: [0, 0.02],
     oddsAtRisk: [0.1, 0.3, 0.6],
-    ms: [0.1, 1, 5, 30],
+    // The longest is longer than a sleeper sleeps before it looks at the lock by itself.
+    ms: [0.1, 1, 5, 60],
   },
   plan: planOf,
   actorsOf,

@@ -88,7 +88,7 @@ export interface Access {
   /** Which one of the actor's own, as scripts, deaths and pauses count them. */
   readonly own: number
 }
-/** Only real time stops a scheduler that has lost its turn. */
+/** Only real time tells that a thread is gone. Under `bun test`, Bun ends one at the first rejection that nobody handles. */
 const HANG_MS = 30_000
 const FAIR = 2 ** 32 - 1
 const MICROSECONDS = 1000
@@ -199,7 +199,7 @@ export class Lab<Plan> {
       if (seen !== before) end = performance.now() + HANG_MS
       if (performance.now() > end)
         throw new Error(
-          `the scheduler hangs: ready ${words[C.READY]}, parked ${words[C.PARKED]}, ${this.describe()}`,
+          `a thread does not go on, or Bun has ended it: ready ${words[C.READY]}, parked ${words[C.PARKED]}, ${this.describe()}`,
         )
     }
   }

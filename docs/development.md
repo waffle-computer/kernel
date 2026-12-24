@@ -113,7 +113,8 @@ The commands above run these suites too, for example `bun run sim --suite lock-t
 A suite's program exports a `Subject`, see `tests/sim/threads.ts`: what each actor does, what to write down
 when a word of the memory changes, and the checks that read these notes after the run. Its suite draws the
 plans, and lists the few lines that differ from the code that ships, such as how often a Worker looks at the
-lock before it sleeps. Two rules keep the checks honest:
+lock before it sleeps. When most steps of a run would be plain reads of words that the suite tests nothing
+about, `isQuiet` names those words, and nobody comes in between there. Two rules keep the checks honest:
 
 - A check compares what a program says with what the scheduler has seen. Code under test that says it has
   the lock proves nothing.
@@ -124,10 +125,11 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 
 ### Run the simulator for hours
 
-`bun run sim:long` is for a new version of the volume or of its lock. It runs many more seeds of
-every disk suite, every pair of torn root records, and every fixed case again with one more crash or
-failure at each of its first 100 steps. That is about five hours of work for one process. It stops at the first
-failure and prints the seed or the case, and the command that repeats it.
+`bun run sim:long` is for a new version of the volume, of its lock or of the kernel's lock. It runs many
+more seeds of every suite, every order of the kernel's lock, every pair of torn root records, and every fixed
+case of the disk again with one more crash or failure at each of its first 100 steps. That is about @HOURS@
+hours of work for one process. It stops at the first failure and prints the seed or the case, and the command
+that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--list` prints the parts, `--only` runs some of
@@ -137,8 +139,8 @@ them, and `--seconds 60` shows each for a minute.
 
 Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
 change touches such a line, the suite says that it cannot find the text. Write the new line into the
-list in the same commit. `test:sim` plants all of them but one. `left-out-commits-come-back` shows in
-about one seed of a hundred, so only `sim:long` plants it.
+list in the same commit. `test:sim` plants all of them but a few that show in too few seeds. Those are
+planted by `sim:long`: the ones that `disk/long.ts` and `lock/long.ts` name.
 
 ## Run the browser suites
 

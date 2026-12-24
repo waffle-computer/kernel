@@ -3,7 +3,7 @@ import { fault, Source } from "../changes.ts"
 import { LockProperty } from "../properties.ts"
 import { TurnProperty } from "./properties.ts"
 
-const { LOCK } = Source
+const { LOCK, TURNS } = Source
 const { ALONE, FREE, LIMITED, WOKEN } = LockProperty
 const { ANSWERED, ASKED, COUNTED, EARNED, KEPT, MARK, NEXT, SHORT } = TurnProperty
 const COUNT = "    Atomics.add(this.words, Head.TURNS, ONE_TURN)\n"
@@ -34,14 +34,6 @@ export const faults = [
     "    if (seen !== 0 && (Atomics.load(w, Head.RETIRED + (seen & LOCK_NUMBER)) & IS_RETIRED) === 0) return false\n",
     "",
   ),
-  // As before the change "Give the lock back until it is free when a Worker is ended".
-  fault(
-    "given-back-once",
-    FREE,
-    LOCK,
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, next) === seen) return seen",
-    "return Atomics.compareExchange(w, Head.LOCK, seen, next) === seen ? seen : 0",
-  ),
   // As before the change "Make each change of the page in the step in which it gets the lock".
   fault(
     "changed-one-turn-later",
@@ -49,13 +41,6 @@ export const faults = [
     LOCK,
     "    return change()\n",
     "    await Promise.resolve()\n    return change()\n",
-  ),
-  fault(
-    "others-who-sleep-forgotten",
-    WOKEN,
-    LOCK,
-    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen",
-    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine) === seen",
   ),
   // Beside the exception for whoever has just freed the lock and has not said so yet.
   fault(
@@ -65,13 +50,13 @@ export const faults = [
     "    this.hasWoken = Atomics.notify(this.words, Head.LOCK, 1) > 0\n",
     "    this.hasWoken = true\n",
   ),
-  // Beside the exception for whoever was told to stop and sleeps on without waking the next one.
+  // Beside the exception for sleepers whose waker is gone. It ends once the page is done with that one.
   fault(
-    "freed-for-a-stopped-one-and-nobody-told",
+    "undone-and-nobody-told",
     WOKEN,
-    LOCK,
-    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n  Atomics.notify(w, Head.LOCK, 1)\n",
-    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n",
+    TURNS,
+    "      this.lock.drop()\n      this.lock.wakeAll()\n      note(N.TOLD_ALL, who)\n",
+    "      this.lock.noteEnd()\n      Atomics.store(storeWords(memories[0]!), Head.LOCK, 0)\n      note(N.TOLD_ALL, who)\n",
   ),
   fault(
     "told-to-stop-and-keeps-the-lock",

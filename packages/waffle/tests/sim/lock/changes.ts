@@ -11,6 +11,8 @@ export const Source = {
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
   CARE: join(PACKAGE, "kernel", "page", "care.ts"),
   BURIAL: join(PACKAGE, "kernel", "page", "burial.ts"),
+  /** The page's side there is written after `BURIAL`. */
+  TURNS: join(import.meta.dir, "turns", "turns-program.ts"),
   INTRINSICS: join(PACKAGE, "proc", "intrinsics", "core.ts"),
 } as const
 

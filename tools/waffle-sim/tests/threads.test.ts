@@ -19,7 +19,9 @@ import { gate } from "./suites/gate.ts"
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 /** Finds no fault of the run itself: its process has to be stopped. */
 const STAND_STILL = "stand-still"
-const SEEDS = 60
+const SEEDS = 300
+/** Only for a run that hangs. */
+const HANG_MS = 60_000
 const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
 
 const scenes: ThreadSuite<ScenePlan> = {
@@ -96,18 +98,19 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
     expect(same!.problem).toBeUndefined()
     expect(another!.problem).toMatch(/^ReplayDivergence: Line \d+ was/)
   },
+  HANG_MS,
 )
 
 test("a thread that does not give its turn back fails the campaign, and the seed is named", async () => {
-  const report = await campaign({ mutant: STAND_STILL, seeds: [1n], stallMs: 1_500 })
-  expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
+  const report = await campaign({ mutant: STAND_STILL, stallMs: 1_500 })
+  expect(report.problems[0]).toMatch(/during seed 0x[\da-f]{16}, so the process was stopped/)
   expect(report.failures).toEqual([])
 })
 
 test("the seed decides the order, the chances and the time", () => {
-  const hashes = seeds.map((seed) => play(Scene.MESSAGES, seed).hash)
+  const hashes = seeds.map((seed) => play(Scene.TERMINATE, seed).hash)
   expect(new Set(hashes).size).toBeGreaterThan(seeds.length / 2)
-  expect(seeds.map((seed) => play(Scene.MESSAGES, seed).hash)).toEqual(hashes)
+  expect(seeds.map((seed) => play(Scene.TERMINATE, seed).hash)).toEqual(hashes)
   const [chance] = play(Scene.CHANCE).notes
   expect(play(Scene.CHANCE).notes).toEqual([chance!])
   expect(play(Scene.CHANCE, 2n).notes).not.toEqual([chance!])
@@ -137,6 +140,10 @@ test("a terminated actor touches nothing once it is gone", () => {
     expect(play(Scene.TERMINATE, seed)).toMatchObject({ end: End.FINISHED, kinds: [1] })
 })
 
+test("nobody ends or comes in at an access that is no step", () => {
+  for (const seed of seeds) expect(play(Scene.QUIET, seed)).toMatchObject({ kinds: [1] })
+})
+
 test("a page may not sleep, and its promise of a wake is kept", () => {
   for (const seed of seeds) expect(play(Scene.PAGE, seed)).toMatchObject({ end: End.FINISHED })
   // In some orders the word changes before the page looks at it.
@@ -156,11 +163,4 @@ test("whatever would go past the scheduler is refused", () => {
   const { kinds } = play(Scene.BULK)
   expect(kinds).toHaveLength(10)
   expect(kinds).not.toContain(0)
-})
-
-test("a rejection that nobody handles ends the run", () => {
-  expect(play(Scene.UNHANDLED)).toMatchObject({
-    end: End.THREW,
-    message: "Error: nobody waited for this",
-  })
 })

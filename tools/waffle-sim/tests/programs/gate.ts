@@ -45,10 +45,12 @@ function leave(words: Int32Array, me: number): void {
   if (Atomics.compareExchange(words, Word.HOLDER, me, NOBODY) !== me) return
   if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)
 }
-async function keep({ plan, gone, note }: Context<GatePlan>, words: Int32Array): Promise<void> {
+async function keep(context: Context<GatePlan>, words: Int32Array): Promise<void> {
+  const { plan, gone, note, receive } = context
   if (!plan.isMortal) return
   const mortal = plan.adds.length
-  await gone(mortal)
+  const survives = new Promise<boolean>((resolve) => receive(() => resolve(true)))
+  if (await Promise.race([gone(mortal), survives])) return
   // It may have been about to sleep or to leave, and nobody else would wake the next one.
   if (Atomics.load(words, Word.HOLDER) === mortal) note(Said.FREED_FOR_ANOTHER)
   leave(words, mortal)
@@ -57,7 +59,7 @@ async function keep({ plan, gone, note }: Context<GatePlan>, words: Int32Array):
 export const subject: Subject<GatePlan> = {
   sizes: [Word.COUNT * Int32Array.BYTES_PER_ELEMENT],
   act(context) {
-    const { me, plan, memories } = context
+    const { me, plan, memories, post } = context
     const words = new Int32Array(memories[0]!)
     if (me === KEEPER) return keep(context, words)
     for (let i = 0; i < plan.adds[me - 1]!; i++) {
@@ -65,6 +67,7 @@ export const subject: Subject<GatePlan> = {
       words[Word.SUM]! += 1
       leave(words, me)
     }
+    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")
   },
   watch: ({ note }: Watching) => ({
     changed(address, old, now) {

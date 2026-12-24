@@ -11,7 +11,7 @@ export const Scene = {
   TOLD_CHANGE: "told change",
   BULK: "bulk",
   CHANCE: "chance",
-  UNHANDLED: "unhandled",
+  QUIET: "quiet",
 } as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
 export interface ScenePlan {
@@ -22,6 +22,8 @@ type Play = (context: Context<ScenePlan>, words: Int32Array) => void | Promise<v
 /** Longer than any of these scenes takes otherwise. */
 const LONG_MS = 1000
 const SIZE = 64
+/** Plain accesses to this word are no steps. */
+const QUIET = SIZE - 1
 const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 function changeAfterAWhile(words: Int32Array, isTold: boolean): void {
@@ -99,9 +101,11 @@ const first: Readonly<Record<Scene, Play>> = {
   [Scene.CHANCE]({ note }) {
     note(Math.floor(Math.random() * 2 ** 30), Date.now() / LONG_MS)
   },
-  async [Scene.UNHANDLED]() {
-    void Promise.reject(new Error("nobody waited for this"))
-    await later(1)
+  async [Scene.QUIET]({ note, terminate, gone }, words) {
+    while (Atomics.load(words, 0) === 0) await later(1)
+    terminate(1)
+    await gone(1)
+    note(words[QUIET]! - 2 * Atomics.load(words, 0))
   },
 }
 const second: Partial<Record<Scene, Play>> = {
@@ -110,6 +114,17 @@ const second: Partial<Record<Scene, Play>> = {
   },
   [Scene.TERMINATE](_context, words) {
     for (;;) Atomics.add(words, 0, 1)
+  },
+  // It ends at an atomic step, so after the quiet one before that, and before the one that comes then.
+  [Scene.QUIET](_context, words) {
+    for (;;) {
+      words[QUIET]! += 1
+      try {
+        Atomics.add(words, 0, 1)
+      } finally {
+        words[QUIET]! += 1
+      }
+    }
   },
   [Scene.PAGE]: (_context, words) => changeAfterAWhile(words, true),
   [Scene.SILENT_CHANGE]: (_context, words) => changeAfterAWhile(words, false),
@@ -123,4 +138,5 @@ export const subject: Subject<ScenePlan> = {
     return plays[context.plan.scene]?.(context, new Int32Array(context.memories[0]!))
   },
   check() {},
+  isQuiet: (_memory, address) => address === QUIET,
 }

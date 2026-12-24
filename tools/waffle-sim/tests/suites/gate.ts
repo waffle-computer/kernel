@@ -8,6 +8,7 @@ const PROGRAM = join(import.meta.dir, "..", "programs", "gate.ts")
 const ENTER = "if (holder === NOBODY) break"
 const ADD = "words[Word.SUM]! += 1"
 const WAKE = "if (Atomics.load(words, Word.SLEEPERS) > 0) Atomics.notify(words, Word.HOLDER, 1)"
+const THROUGH = '    if (plan.isMortal && me === plan.adds.length) post(KEEPER, "through")\n'
 
 function defect(name: string, caughtBy: string, find: string, replace: string): SuiteMutant {
   return { name, file: PROGRAM, find, replace, caughtBy }
@@ -22,9 +23,11 @@ export const gate: ThreadSuite<GatePlan> = {
     defect(
       "look-then-take",
       "gate.alone",
-      "    const holder = Atomics.compareExchange(words, Word.HOLDER, NOBODY, me)",
-      `    const holder = Atomics.load(words, Word.HOLDER)
-    if (holder === NOBODY) Atomics.store(words, Word.HOLDER, me)`,
+      "    if (Atomics.compareExchange(words, Word.HOLDER, NOBODY, me) === NOBODY) return",
+      `    if (Atomics.load(words, Word.HOLDER) === NOBODY) {
+      Atomics.store(words, Word.HOLDER, me)
+      return
+    }`,
     ),
     defect(
       "add-outside",
@@ -33,12 +36,23 @@ export const gate: ThreadSuite<GatePlan> = {
       `      leave(words, me)\n      ${ADD}`,
     ),
     defect("wake-nobody", ThreadProperty.PROGRESS, WAKE, ""),
-    defect("ask-for-ever", ThreadProperty.PROGRESS, ENTER, "if (holder === me) break"),
+    defect(
+      "look-for-ever",
+      ThreadProperty.PROGRESS,
+      ENTER,
+      `${ENTER}\n    while (holder !== me) Atomics.load(words, Word.HOLDER)`,
+    ),
     defect(
       "throw",
       ThreadProperty.NO_ERROR,
       ENTER,
       `${ENTER}\n    if (me === 2) throw new Error("no place")`,
+    ),
+    defect(
+      "leave-a-rejection",
+      ThreadProperty.NO_ERROR,
+      THROUGH,
+      `    void Promise.reject(new Error("nobody waits for this"))\n${THROUGH}`,
     ),
     defect("copy", ThreadProperty.NO_ERROR, ADD, `${ADD}\n      new Int32Array(4).set(words)`),
     // Takes the thread and never gives it back, so no check of the run itself can name it.
@@ -47,7 +61,7 @@ export const gate: ThreadSuite<GatePlan> = {
   changes: [],
   actors: 4,
   length: 200,
-  limit: 20_000,
+  limit: 4_000,
   holdups: { seeds: 0.3, actors: 0.5, odds: [0.02, 0.2], oddsAtRisk: [0], ms: [1, 50] },
   plan: (dice) => ({
     adds: Array.from({ length: dice.between(1, 3) }, () => dice.between(1, 4)),

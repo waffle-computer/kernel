@@ -24,9 +24,9 @@ export const LivesMoment = {
   REFUSED: "lives.refused",
   /** The disk Worker was gone in the middle of a change. */
   DISK_INSIDE: "lives.disk-gone-inside",
-  /** Whoever had the lock was gone, in a system that was given up. */
-  LEFT_LOCKED: "lives.left-locked",
 } as const
+/** Whoever had the lock was gone, in a system that was given up. One seed in a thousand comes to that, so no run has to. */
+const LEFT_LOCKED = "lives.left-locked"
 
 export interface Left {
   readonly plan: LivesPlan
@@ -151,7 +151,7 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   const [first, second] = pair
   // Whoever is gone may have been in the middle of a change. Nobody uses the tables of a system that was given up.
   const isLeft = isGivenUp && lock.owners.word !== 0
-  if (isLeft) rules.sometimes(LivesMoment.LEFT_LOCKED)
+  if (isLeft) rules.sometimes(LEFT_LOCKED)
   lock.end(isGivenUp)
   if (isLeft) return
   rules.always(

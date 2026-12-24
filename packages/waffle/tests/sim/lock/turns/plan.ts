@@ -25,6 +25,11 @@ export interface End {
   readonly isTold: boolean
   readonly afterMs: number
 }
+/** After it has asked so many times, the page has something else to do for so long. */
+export interface Busy {
+  readonly asks: number
+  readonly ms: number
+}
 export interface TurnsPlan extends Checked {
   /** Each takes the lock again and again, and steps aside after each time. */
   readonly writers: number
@@ -33,9 +38,12 @@ export interface TurnsPlan extends Checked {
   readonly waiters: number
   readonly times: number
   readonly rests: number
+  /** So many steps in the middle of each change of theirs, so that others fall asleep meanwhile. */
+  readonly inside: number
   /** The page makes all of them at once, and then the same again. */
   readonly calls: readonly PageCall[]
   readonly rounds: number
+  readonly busy?: Busy | undefined
   readonly end?: End | undefined
   /** This Worker may end by itself, and the page finds that out. */
   readonly lost?: number | undefined

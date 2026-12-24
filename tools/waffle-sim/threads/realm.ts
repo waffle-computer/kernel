@@ -2,7 +2,7 @@
 import type { Baton } from "./baton.ts"
 import { C, MAX_TRACED, Result, TRACE_AT, TRACE_WORDS } from "./control.ts"
 import type { Mail } from "./mail.ts"
-import type { Watch } from "./subject.ts"
+import type { Subject, Watch } from "./subject.ts"
 
 /** What an access does to a word. */
 export enum Op {
@@ -54,6 +54,7 @@ export class Realm {
     readonly baton: Baton,
     private readonly buffers: readonly SharedArrayBuffer[],
     readonly mail: Mail,
+    private readonly quiet: Subject<unknown>["isQuiet"],
   ) {
     const words = buffers.map((buffer) => new Int32Array(buffer))
     baton.peek = (memory, address) => words[memory - 1]![address]!
@@ -64,6 +65,12 @@ export class Realm {
     return at < 0 ? undefined : at + 1
   }
 
+  /** Whether a plain access is no step, see `Subject.isQuiet`. Whoever is over makes no such access either. */
+  isQuiet(id: number, address: number): boolean {
+    const { baton, quiet } = this
+    if (baton.over) throw baton.over
+    return quiet?.(id - 1, address) ?? false
+  }
   /** Notes an access that was made. Equal hashes stand for equal runs. */
   saw(op: Op, id: number, address: number, value: number): void {
     const { c, me, steps } = this.baton

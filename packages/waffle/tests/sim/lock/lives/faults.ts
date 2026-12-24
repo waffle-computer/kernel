@@ -1,9 +1,11 @@
+import { ThreadProperty } from "../../engine.ts"
 import { fault, Source } from "../changes.ts"
 import { LockProperty } from "../properties.ts"
 import { LivesProperty } from "./rules.ts"
 
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 const { CLEARED, STOPPED } = LivesProperty
+const { PROGRESS } = ThreadProperty
 const { BURIAL, CARE, DISK_STATE, KERNEL, LAYOUT, LOCK } = Source
 
 export const faults = [
@@ -17,6 +19,14 @@ export const faults = [
     this.chaos?.()
     Atomics.store(this.words, Head.LOCK, this.mine | LOCK_WAITERS)
 `,
+  ),
+  // As before the change "Give the lock back until it is free when a Worker is ended". The lock stays with one that is gone.
+  fault(
+    "given-back-once",
+    PROGRESS,
+    LOCK,
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, next) === seen) return seen",
+    "return Atomics.compareExchange(w, Head.LOCK, seen, next) === seen ? seen : 0",
   ),
   fault(
     "number-without-its-count",
@@ -47,15 +57,20 @@ export const faults = [
     "    const undone = heldLock ? this.mend() : 0\n",
     "    const undone = 0\n    this.words[this.count] = 0\n",
   ),
-  // Beside the exception for sleepers whose waker is gone: once the page is done with that one, there is no excuse.
   fault(
-    "recovered-and-nobody-told",
+    "others-who-sleep-forgotten",
     WOKEN,
-    KERNEL,
-    `    else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)
-    this.wakeEveryone()
-`,
-    "    else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)\n",
+    LOCK,
+    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen",
+    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine) === seen",
+  ),
+  // Beside the exception for whoever was told to stop and sleeps on without waking the next one.
+  fault(
+    "freed-for-a-stopped-one-and-nobody-told",
+    WOKEN,
+    LOCK,
+    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n  Atomics.notify(w, Head.LOCK, 1)\n",
+    "  if (replaceOwner(w, number, 0, chaos) === 0) return false\n",
   ),
   fault(
     "number-free-with-its-mark",

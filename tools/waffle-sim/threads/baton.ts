@@ -158,11 +158,19 @@ export class Baton {
     c[at + 2] = Math.round(ms * MICROSECONDS)
     c[C.PAUSES] = n + 1
   }
-  /** The others go on meanwhile, and find whatever it was in the middle of. */
   private stopFor(ms: number, step: number): void {
+    this.recordPause(step, ms)
+    this.standStill(ms, step)
+  }
+  /** The program itself says that its thread has something else to do. */
+  busy(ms: number): void {
+    this.note(this.me, Happened.HELD, Math.round(ms * MICROSECONDS))
+    this.standStill(ms, this.count())
+  }
+  /** The others go on meanwhile, and find whatever it was in the middle of. */
+  private standStill(ms: number, step: number): void {
     const { c, t, row, me } = this
     c[row + A.STATUS] = Status.PAUSED
-    this.recordPause(step, ms)
     t[T.DEADLINE + me] = this.clock + ms
     this.giveTo(this.successor(step), step)
     t[T.DEADLINE + me] = Infinity

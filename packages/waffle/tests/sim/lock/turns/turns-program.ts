@@ -3,7 +3,7 @@
  * gives up, and ends one of them. Two words change together under the lock, so whoever comes in while they differ sees a
  * change that is only half done.
  */
-import { Files, PAGE_OWNER, SharedLock, WORD_BYTES } from "../../../kernel/core.ts"
+import { Files, Head, PAGE_OWNER, SharedLock, WORD_BYTES } from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { LockWatch, Seen } from "../watch.ts"
@@ -16,6 +16,7 @@ enum Pair {
   SECOND = 1,
   WORDS = 2,
 }
+/** The real one looks less often after ten milliseconds. */
 const POLL_MS = 1
 /** The page asks again for as long as the real one. */
 const LOCK_LIMIT_MS = 2000
@@ -23,12 +24,13 @@ const LOCK_LIMIT_MS = 2000
 class Refused extends Error {}
 
 /** What everybody does with the lock in hand. */
-function change({ memories, note }: Context<TurnsPlan>): void {
+function change({ memories, note, pause }: Context<TurnsPlan>, steps = 0): void {
   const pair = new Int32Array(memories[1]!)
   note(N.ENTER)
   const [first, second] = [pair[Pair.FIRST]!, pair[Pair.SECOND]!]
   if (first !== second) note(N.TORN, first, second)
   pair[Pair.FIRST] = first + 1
+  for (let step = 0; step < steps; step++) pause()
   pair[Pair.SECOND] = first + 1
   note(N.LEAVE)
 }
@@ -47,7 +49,7 @@ function write(context: Context<TurnsPlan>): void {
   const lock = lockOf(context)
   for (let step = 0; step < plan.steps; step++) {
     lock.take()
-    change(context)
+    change(context, plan.inside)
     lock.drop()
     note(N.ASIDE)
     lock.stepAside()
@@ -59,7 +61,7 @@ function want(context: Context<TurnsPlan>): void {
   const lock = lockOf(context)
   for (let time = 0; time < plan.times; time++) {
     lock.take()
-    change(context)
+    change(context, plan.inside)
     lock.drop()
     for (let rest = 0; rest < plan.rests; rest++) pause()
   }
@@ -77,10 +79,13 @@ class Page {
     this.lock.mayPark = false
     this.lock.chaos = context.atRisk
     const { nextLook } = SharedLock.prototype
+    const { busy } = context.plan
+    let asks = 0
     this.lock.nextLook = (begin) => {
       context.note(N.ASKS)
       const next = nextLook.call(this.lock, begin)
       context.note(N.ASKED)
+      if (++asks === busy?.asks) context.busy(busy.ms)
       return next
     }
     this.survival = new Promise((resolve) => context.receive(() => resolve(false)))

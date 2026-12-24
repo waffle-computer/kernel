@@ -7,6 +7,8 @@ import { faults } from "./faults.ts"
 import { Call, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { Moment, TurnProperty } from "./properties.ts"
 
+/** A writer waits for the page for ten milliseconds. */
+const BUSY_MS = [2, 5, 15, 60] as const
 const [MOST_WRITERS, MOST_WAITERS, MOST_CALLS] = [2, 3, 3] as const
 const CALLS = [
   Call.CHANGE,
@@ -37,8 +39,10 @@ function planOf(dice: Dice): TurnsPlan {
     steps: dice.between(2, 10),
     times: dice.between(1, 4),
     rests: dice.pick([0, 0, 10, 100]),
+    inside: dice.pick([0, 3, 20]),
     calls: Array.from({ length: calls }, () => callOf(dice)),
     rounds: dice.between(1, 4),
+    ...(dice.chance(0.4) && { busy: { asks: dice.between(1, 4), ms: dice.pick(BUSY_MS) } }),
     ...(dice.chance(0.5) && { end }),
     ...(dice.chance(0.4) && { lost: anyone() }),
   }
@@ -52,7 +56,7 @@ function withoutLast(plan: TurnsPlan): readonly TurnsPlan[] {
   return writers > 1 ? [{ ...plan, writers: writers - 1 }] : []
 }
 function smaller(plan: TurnsPlan): readonly TurnsPlan[] {
-  const { steps, times, rests, calls, rounds, end, lost } = plan
+  const { steps, times, rests, inside, calls, rounds, busy, end, lost } = plan
   const plans: TurnsPlan[] = []
   if (end) plans.push({ ...plan, end: undefined })
   if (lost !== undefined) plans.push({ ...plan, lost: undefined })
@@ -62,6 +66,8 @@ function smaller(plan: TurnsPlan): readonly TurnsPlan[] {
   if (times > 1) plans.push({ ...plan, times: times - 1 })
   if (steps > 1) plans.push({ ...plan, steps: steps - 1 })
   if (rests > 0) plans.push({ ...plan, rests: 0 })
+  if (inside > 0) plans.push({ ...plan, inside: 0 })
+  if (busy) plans.push({ ...plan, busy: undefined })
   return plans
 }
 
