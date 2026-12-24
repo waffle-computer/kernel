@@ -32,7 +32,7 @@ async function ready(count: number): Promise<void> {
   workers[count - 1]!.onmessage!(READY)
 }
 /** With two Workers for programs. */
-async function boot(options: SystemOptions = {}): Promise<void> {
+async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {}): Promise<void> {
   const program = (): Worker => {
     const worker = new PlayedWorker()
     workers.push(worker)
@@ -41,7 +41,7 @@ async function boot(options: SystemOptions = {}): Promise<void> {
   const booting = System.boot({
     warm: 2,
     workers: 2,
-    locks: new PlayedLocks(),
+    locks,
     sources: { program, lanes: program },
     onError: (error) => failures.push(String(error)),
     ...options,
@@ -119,20 +119,21 @@ test("a Worker that ends in the moment in which its system ends is not replaced"
 })
 test("a browser that ends the page's wait for a lock says nothing about the Worker", async () => {
   const all = new PlayedLocks()
-  const waits: (() => void)[] = []
+  const ends: (() => void)[] = []
+  const asked = new Set<string>()
   // As WebKit does when it suspends the page.
   const locks: Locks = {
-    request: (name, options, use) =>
-      Promise.race([
-        all.request(name, options, use),
-        new Promise<never>((_, reject) =>
-          waits.push(() => reject(new DOMException("suspended", "AbortError"))),
-        ),
-      ]),
+    request: (name, options, use) => {
+      asked.add(name)
+      const suspended = Promise.withResolvers<never>()
+      ends.push(() => suspended.reject(new DOMException("suspended", "AbortError")))
+      return Promise.race([all.request(name, options, use), suspended.promise])
+    },
   }
   await boot({ locks })
-  for (const end of waits.splice(0)) end()
-  await until(() => waits.length >= 2)
+  asked.clear()
+  for (const end of ends.splice(0)) end()
+  await until(() => numbers().every((number) => asked.has(system.remotes.get(number)!.lockName)))
   expect({ failures, numbers: numbers() }).toEqual({ failures: [], numbers: [HOME, SECOND] })
   workers[SECOND]!.vanish()
   await until(() => failures.length > 0)
