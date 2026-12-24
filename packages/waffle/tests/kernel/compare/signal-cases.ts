@@ -380,6 +380,13 @@ const ALARMS: Cases = {
     prepare: (p) => overdue(p, { slot: thread(p) }),
     call: ring,
   },
+  "the alarm rings in a thread when the first one has left": {
+    prepare: (p) => {
+      overdue(p, { slot: thread(p) })
+      p.kernel.end(p.task.slot, THREAD_OVER)
+    },
+    call: (p) => ringAlarm(p.kernel, second(p)),
+  },
   "an alarm that isn't due doesn't ring": { prepare: (p) => alarm(p), call: ring },
   "the thread leaves that sees to the alarm": {
     prepare: (p) => alarm(p, { slot: thread(p) }),
