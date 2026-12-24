@@ -1629,6 +1629,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/file-rules.ts
           bun packages/waffle/tests/kernel/core/long-writes.ts
           bun packages/waffle/tests/kernel/core/needs.ts
+          bun packages/waffle/tests/kernel/core/repaired.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/times.ts
@@ -1643,6 +1644,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/file-rules.ts
           bun packages/waffle/tests/kernel/core/long-writes.ts
           bun packages/waffle/tests/kernel/core/needs.ts
+          bun packages/waffle/tests/kernel/core/repaired.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/second-module.ts
