@@ -286,6 +286,31 @@ static void sleep_and_stop(void) {
   printf("it ends in time, without a new beginning: %d\n", goes_on);
 }
 
+/* Many timers, each with a time of its own that is hours away. What watches one of them changes none of the others. */
+enum { TIMERS = 12, HOUR_S = 3600 };
+static int keep_times(const int *timers) {
+  struct itimerspec left;
+  int right = 0;
+  for (int at = 0; at < TIMERS; at++) {
+    const int hours = at + 2;
+    sure(timerfd_gettime(timers[at], &left), "timerfd_gettime");
+    right += left.it_value.tv_sec >= (hours - 1) * HOUR_S && left.it_value.tv_sec <= hours * HOUR_S &&
+             left.it_interval.tv_sec == hours * HOUR_S && ready(timers[at], POLLIN, 0) == 0;
+  }
+  return right;
+}
+static void neighbours(void) {
+  int timers[TIMERS];
+  struct epoll_event event = {.events = EPOLLIN};
+  for (int at = 0; at < TIMERS; at++) timers[at] = new_timer((at + 2) * HOUR_S * 1000, (at + 2) * HOUR_S * 1000, 0);
+  int events = sure(epoll_create1(0), "epoll_create1");
+  printf("before: %d of %d\n", keep_times(timers), TIMERS);
+  sure(epoll_ctl(events, EPOLL_CTL_ADD, timers[0], &event), "epoll_ctl");
+  printf("one is watched: %d of %d\n", keep_times(timers), TIMERS);
+  for (int at = 1; at < TIMERS; at++) sure(epoll_ctl(events, EPOLL_CTL_ADD, timers[at], &event), "epoll_ctl");
+  printf("all are watched: %d of %d, and %d ring\n", keep_times(timers), TIMERS, epoll_wait(events, &event, 1, 0));
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"ticks", ticks},
@@ -299,6 +324,7 @@ int main(int count, char **args) {
       {"alarm-and-stop", alarm_and_stop},
       {"sleep-and-stop", sleep_and_stop},
       {"sooner", sooner},
+      {"neighbours", neighbours},
   };
   begin();
   strcpy(self, path_of(args[0]));

@@ -67,7 +67,6 @@ const cases: readonly Case[] = [
       "the wait in the handler: woken, and the one around it ends too",
       "each handler came to its end: 1, and each raised its own signal: 1",
     ),
-    fails: { new: "the wait in the handler counts as the one around it, so its own wake is lost" },
   },
   {
     name: "waits of 32 and 64 bits on one word are in one queue",
