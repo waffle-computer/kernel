@@ -301,7 +301,9 @@ export class System {
     try {
       await untilNeeded(this.files.w, at, this.ended.signal)
       if (this.stopped) return
-      this.disk = await startDisk({ memory, at, life, pageLock: life, places, bell }, pageLock)
+      const setup: MemorySetup = { memory, at, life, pageLock: life, places, bell }
+      this.disk = await startDisk(setup, pageLock, this.ended.signal)
+      if (!this.disk) return
       await whenReleased(locks, lifeLock(life))
     } catch (error) {
       if (error instanceof NeedsReload) this.tellReload(error)
@@ -694,9 +696,14 @@ async function openFiles(
   if (options.startDisk) return options.startDisk(setup)
   return startDisk(setup, pageLock)
 }
-async function startDisk(setup: DiskSetup | MemorySetup, pageLock: KeptLock): Promise<Worker> {
+/** Undefined when `signal` ended the page before. Its lock is free then, as if it had only lost it for a moment. */
+async function startDisk(
+  setup: DiskSetup | MemorySetup,
+  pageLock: KeptLock,
+  signal?: AbortSignal,
+): Promise<Worker | undefined> {
   let disk: Worker | undefined
-  while (!disk) disk = await tryDisk(setup, pageLock)
+  while (!disk && !signal?.aborted) disk = await tryDisk(setup, pageLock)
   return disk
 }
 /** Undefined when it has to be tried again, because this page had just lost its lock. */

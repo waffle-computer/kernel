@@ -3,6 +3,7 @@ import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { DiskSleep } from "../../store/disk/disk-loop.ts"
 import { Index } from "../../store/disk/index.ts"
 import { Tree } from "../../store/disk/tree.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import {
   DiskHold,
   DiskState,
@@ -101,7 +102,7 @@ export class MemoryKeeper {
       return this.cache.hasRoom(count)
     } catch (error) {
       // The browser gives no more memory. For programs that is a full disk, and what is there stays.
-      if (error instanceof RangeError) return Atomics.load(this.w, Head.PAGES_LEFT) >= count
+      if (isFailedAllocation(error)) return Atomics.load(this.w, Head.PAGES_LEFT) >= count
       throw error
     }
   }
@@ -115,7 +116,7 @@ export class MemoryKeeper {
     } catch (error) {
       // Memory is asked for before anything changes. After any other error this Worker ends, and whoever finds it gone
       // sees by the lock that a change was under way.
-      if (error instanceof RangeError) this.lock.drop()
+      if (isFailedAllocation(error)) this.lock.drop()
       throw error
     }
   }

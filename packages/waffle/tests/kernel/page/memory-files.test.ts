@@ -10,6 +10,8 @@ import {
   layoutOf,
   LOAD_NAMES,
   LOAD_ROOM,
+  LoadField,
+  LoadState,
   MemoryPlaces,
   newStat,
   OpenFlag,
@@ -28,11 +30,14 @@ const MAKE = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 
 /** As when the browser has no more memory after so many pages. */
 class ShortPlaces extends MemoryPlaces {
-  constructor(private readonly most: number) {
+  constructor(
+    private readonly most: number,
+    private readonly refusal: unknown,
+  ) {
     super(LIMIT)
   }
   override put(row: number, index: number, page: Uint8Array): number {
-    if (this.used >= this.most) throw new RangeError("Array buffer allocation failed")
+    if (this.used >= this.most) throw this.refusal
     return super.put(row, index, page)
   }
 }
@@ -92,6 +97,21 @@ test("a file gets every page of the limit, again and again, and keeps what is in
   expect(places.used).toBeLessThan(LIMIT)
 })
 
+test("a stretch of places that nobody needs gives its memory back at once", () => {
+  const places = new MemoryPlaces(LIMIT)
+  const all = Array.from({ length: LIMIT }, (_, index) =>
+    places.put(1, index, new Uint8Array(PAGE)),
+  )
+  const buffers = Array.from(new Set(all.map((place) => places.page(place).buffer)))
+  const sizes = (): number[] => buffers.map(({ byteLength }) => byteLength)
+  const [first, second] = sizes()
+  all.slice(1).forEach((place) => places.free(place))
+  expect(sizes()).toEqual([first!, 0])
+  expect(second).toBeGreaterThan(0)
+  places.free(all[0]!)
+  expect(sizes()).toEqual([0, 0])
+})
+
 test("the Worker gives its memory back when files go", () => {
   const { store, keeper, places, fill } = world()
   fill("/a")
@@ -101,8 +121,10 @@ test("the Worker gives its memory back when files go", () => {
   expect([places.used, places.last]).toEqual([0, 0])
 })
 
-test("when the browser has no more memory, programs find a full disk and lose nothing", () => {
-  const { store, places, fill, wrongPages } = world(new ShortPlaces(150))
+// Firefox throws nothing but this text.
+const REFUSALS = [new RangeError("Array buffer allocation failed"), "out of memory"]
+test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing: %p", (refusal) => {
+  const { store, places, fill, wrongPages } = world(new ShortPlaces(150, refusal))
   const { pages, answer } = fill("/a")
   expect(answer).toBe(-Errno.NOSPC)
   expect(pages).toBeGreaterThan(150)
@@ -155,6 +177,27 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   fill("/more", SIZES.pages / 4)
   expect(w[Head.PAGES_LEFT]).toBeGreaterThan(0)
   await needed
+})
+
+test("a full table of files needs the Worker too, also while there are pages enough", async () => {
+  const { w, at, store, keeper } = world()
+  const waits = new Error("it waits")
+  const waitForEver = (): never => {
+    throw waits
+  }
+  const askRoom = (pages: number): number => askLoad(w, PROGRAMS, 0, LOAD_ROOM, pages, waitForEver)
+  store.loader = { load: waitForEver, names: waitForEver, room: askRoom }
+  const needed = untilNeeded(w, at, new AbortController().signal)
+  const fillTable = (): void => {
+    for (let made = 0; store.mkdir(ROOT_INO, `/d${made}`, 0o755) === 0; made++);
+  }
+  expect(fillTable).toThrow(waits)
+  expect(w[Head.PAGES_LEFT]).toBeGreaterThan(SIZES.pages / 2)
+  await needed
+  keeper.turn()
+  const answer = Head.LOADS + PROGRAMS * LoadField.WORDS
+  expect(w[answer + LoadField.STATE]).toBe(LoadState.DONE)
+  expect(w[answer + LoadField.ERRNO]).toBe(-Errno.NOSPC)
 })
 
 test("a page that ends stops the wait for a need, and the Worker", async () => {

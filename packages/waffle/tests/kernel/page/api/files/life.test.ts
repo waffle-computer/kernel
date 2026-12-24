@@ -144,8 +144,10 @@ test("a full disk never says that something is saved", async () => {
 })
 test("files in memory have nothing to wait for, and are not durable", async () => {
   const { runtime, filesystem } = await fileRuntime()
+  // The root, `/dev/shm` and `/proc`.
   const all = await filesystem.sync()
-  expect(new Set(all.map(({ kind }) => kind))).toEqual(new Set(["volatile"]))
+  expect(all.map(({ kind }) => kind)).toEqual(["volatile", "volatile", "volatile"])
+  expect(filesystem.state).toEqual({ status: "ready" })
   expect(await errnoOf(filesystem.writeFile("/work/x", "x", { durable: true }))).toBe(Errno.ENOTSUP)
   expect(await filesystem.stat("/work/x")).toBeUndefined()
   await runtime.dispose()

@@ -117,7 +117,8 @@ test("stat says what a program sees", async () => {
   files.symlink("file", ROOT_INO, "/work/link")
   const stat = (await filesystem.stat("/work/link"))!
   expect(stat).toMatchObject({ kind: "file", size: 5, mode: 0o640, nlink: 1 })
-  expect(stat.dev).toBe(FileSystem.FILES)
+  // The first number is that of a volume which is saved.
+  expect(stat.dev).toBe(FileSystem.FILES + 1)
   for (const time of [stat.atime, stat.mtime, stat.ctime]) {
     expect(time).toBeGreaterThanOrEqual(before)
     expect(time).toBeLessThanOrEqual(Date.now() + 1)

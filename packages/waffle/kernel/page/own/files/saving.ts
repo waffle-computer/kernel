@@ -1,7 +1,16 @@
 /** What the disk has of the page's files. */
 import { fileState } from "../../../../store/disk/disk-hold.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { type Files, FileState, FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
+import {
+  type Files,
+  FileState,
+  FIRST_VOLUME,
+  Head,
+  ROOT_INO,
+  StoreErrno,
+  volumeIn,
+  volumesOf,
+} from "../../../core.ts"
 import type { Notices } from "../notices.ts"
 import { failure, type Steps } from "./steps.ts"
 
@@ -24,8 +33,13 @@ export class Saving {
     private readonly steps: Steps,
   ) {}
 
+  /** Whether there is a saved volume. The files of a page without one have a Worker too, but it saves nothing. */
   get isDurable(): boolean {
-    return this.files.isDurable
+    return this.files.isDurable && this.rootVolume === FIRST_VOLUME
+  }
+  private get rootVolume(): number {
+    const { w, at } = this.files
+    return volumeIn(w, at, ROOT_INO)
   }
   /** Whether the files of this volume are still there after the page. */
   keeps(volume: number): boolean {
@@ -36,8 +50,8 @@ export class Saving {
     const { files, isDurable } = this
     const through = Atomics.load(files.w, Head.CHANGES) >>> 0
     const commits = isDurable ? await this.sync() : 0
-    const others = volumesOf(files.w).length
-    return { isDurable, commits, through, volatile: isDurable ? others : others + 1 }
+    const volumes = new Set(volumesOf(files.w).concat(this.rootVolume))
+    return { isDurable, commits, through, volatile: isDurable ? volumes.size - 1 : volumes.size }
   }
   /** Settled once the disk has all that was written before the call. Answers how many commits there were by then. */
   sync(): Promise<number> {

@@ -44,6 +44,7 @@ import {
   Task,
   type ThreadEntry,
 } from "../core.ts"
+import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import { nsAt } from "../../store/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
@@ -435,7 +436,7 @@ export abstract class Host implements Lifecycle {
         this.slots.give(image)
         throw new RangeError("no memory left")
       } catch (error) {
-        if (error instanceof RangeError && tries < ROOM_TRIES) {
+        if (isFailedAllocation(error) && tries < ROOM_TRIES) {
           this.counters.starved++
           this.slots.makeRoom()
           this.kernel.starve(ROOM_WAIT_MS)

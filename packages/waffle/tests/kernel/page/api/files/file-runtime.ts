@@ -7,16 +7,19 @@ import {
   SystemImage,
 } from "../../../../../kernel/late/system-image.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
+import { MemoryKeeper } from "../../../../../kernel/page/memory-keeper.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
+  DISK_OWNER,
   Files,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
+  MemoryPlaces,
   newMemory,
   PAGE_OWNER,
-  SharedStore,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -61,6 +64,19 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
   const row: ProgramRow = { id: "tool", path: "/bin/tool", aliases: [] }
   return new SystemImage(await loadImage([row], () => Promise.resolve(tool)))
 }
+/** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. */
+function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): void {
+  formatInMemory(memory, at, pages)
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  const keeper = new MemoryKeeper(w, at, DISK_OWNER + 1, new MemoryPlaces(pages))
+  const kernel = new Kernel(memory, at, DISK_OWNER)
+  keeper.onAnswered = () => kernel.wakeDiskWaiters()
+  const turn = (): void => {
+    while (keeper.turn());
+    setTimeout(turn, 1).unref()
+  }
+  turn()
+}
 export async function fileRuntime({
   disk = Disk.NONE,
   file,
@@ -70,7 +86,7 @@ export async function fileRuntime({
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
-  if (disk === Disk.NONE) SharedStore.format(memory, at, false)
+  if (disk === Disk.NONE) keepInMemory(memory, at, pages)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const files = new Files(memory, at, PAGE_OWNER + 1)
@@ -86,7 +102,7 @@ export async function fileRuntime({
       image,
       watches: () => addedTo(kernel).watches,
       prepare: () => Promise.resolve(),
-      stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
+      stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
     }),
   )
   return {

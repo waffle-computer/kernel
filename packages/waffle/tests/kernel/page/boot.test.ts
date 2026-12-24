@@ -1,6 +1,6 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { Head, SharedStore } from "../core.ts"
+import { Head, PAGE, SharedStore } from "../core.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
@@ -28,6 +28,8 @@ const QUIET_MS = 20
 /** Longer than a system waits for a lock that nobody gives back. */
 const PATIENT_MS = 15_000
 const STUCK = 99
+/** Of the files. One that has them all needs a disk Worker. */
+const PAGES = 512
 const ENDED = "the disk Worker has ended"
 
 /** A start that waits for its first program Worker, which says nothing. */
@@ -83,3 +85,20 @@ test(
   },
   PATIENT_MS,
 )
+
+test("a page without a volume that is given up while its disk Worker starts makes no other one", async () => {
+  const locks = new PlayedLocks()
+  const booting = System.boot({ locks, pages: PAGES })
+  while (workers.length === 0) await Bun.sleep(1)
+  workers[0]!.onmessage!({ data: { ready: true } })
+  const system = await booting
+  system.files.putNow("/large", new Uint8Array((PAGES - PAGES / 8) * PAGE))
+  while (workers.length === 1) await Bun.sleep(1)
+  const stopped = system.stop()
+  await Bun.sleep(QUIET_MS)
+  // It says so because the lock of the page is free.
+  workers[1]!.onmessage!({ data: { otherLocks: true } })
+  await stopped
+  await Bun.sleep(QUIET_MS)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+})

@@ -56,7 +56,7 @@ Files in `/tmp`, or all files of a page without storage, lie in the shared pages
 room. When fewer than a quarter of the pages are free, the disk Worker moves those that nobody has
 used lately into its own memory. A read that needs one waits until it is back. The Worker's memory
 grows and shrinks with the files. Without storage, that Worker starts only when the pages run low
-for the first time, so a page with small files never has it.
+or the table of files is full for the first time, so a page with few small files never has it.
 
 ## GPU service reader lifetime
 

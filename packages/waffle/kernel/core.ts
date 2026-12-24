@@ -112,7 +112,7 @@ export {
 export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
-export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
+export { mountRow, volumeIn, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
 export { NameCache } from "./core-ts/files/src/shared/names.ts"
 export { PageCache } from "./core-ts/files/src/shared/page-cache.ts"
 export {

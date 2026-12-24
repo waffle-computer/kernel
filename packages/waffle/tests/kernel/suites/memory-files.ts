@@ -38,6 +38,15 @@ const PROGRAMS_PUT = 0o755
 /** More than any program that we know. */
 const LARGE_BYTES = 100 * MIB
 
+interface Counted {
+  Worker: typeof Worker
+  madeForDisk: number
+}
+/** How long the site takes to answer when a page asks for the script of the disk Worker. */
+interface SlowScript {
+  ms: number
+}
+
 // These run in the page.
 const countLocks = async (prefix: string): Promise<number> =>
   (await navigator.locks.query()).held!.filter(({ name }) => name!.startsWith(prefix)).length
@@ -53,6 +62,19 @@ async function putLarge([bytes, mode]: readonly [number, number]): Promise<void>
   const { lab } = globalThis as unknown as { lab(...call: unknown[]): Promise<void> }
   await lab("put", "/work/large", large, mode)
 }
+
+/** Counts the Workers for the disk that this page makes from here on, whether they ever get to their first line or not. */
+function countMade(): void {
+  const counted = globalThis as unknown as Counted
+  counted.madeForDisk = 0
+  counted.Worker = class extends Worker {
+    constructor(script: string | URL, options?: WorkerOptions) {
+      super(script, options)
+      if (String(script).includes("disk-worker")) counted.madeForDisk++
+    }
+  }
+}
+const readMade = (): number => (globalThis as unknown as Counted).madeForDisk
 
 const workers = (page: KernelPage): Promise<number> => page.tab.evaluate(countLocks, DISK_LOCK)
 const untilWorkers = (page: KernelPage, wanted: number): Promise<void> =>
@@ -80,7 +102,7 @@ const numbers = (file: string): Step =>
 interface MemoryCase {
   readonly name: string
   readonly options?: BootOptions
-  work(page: KernelPage): Promise<string>
+  work(page: KernelPage, script: SlowScript): Promise<string>
 }
 /** Fills everything twice: what a removed file had is there for the next one, to the last page. */
 const fillsUp =
@@ -106,6 +128,11 @@ const STORM = [
   ["f=l$$; seq 1 400000 | cat >$f; cat $f | cksum; rm $f", "2852415605 2688895\n"],
   ["d=c$$; cp -r /tree $d & wait; find $d -type f | wc -l; rm -r $d", "40\n"],
 ] as const
+/** Rows of the table of files, and how many the system may have itself. */
+const FILE_ROWS = 4096
+const OWN_FILES = 256
+const SLOW_MS = 400
+const QUIET_MS = 1500
 const STOPS = 12
 const STOP_STEP_MS = 15
 /** Longer than a new start takes. A lock that nobody gives back takes five seconds. */
@@ -209,6 +236,33 @@ const CASES: readonly MemoryCase[] = [
     },
   },
   {
+    name: "a full table of files is an error, also while nobody has needed the Worker yet",
+    async work(page) {
+      const { out } = await page.sh(
+        "i=0; while true >f$i; do i=$((i+1)); done 2>/dev/null; echo $i; ls | wc -l; mkdir d 2>/dev/null || echo full; rm f0 f1; mkdir d && echo made",
+      )
+      const [made, listed, ...rest] = out.split("\n")
+      const isMany = Number(made) > FILE_ROWS - OWN_FILES
+      return isMany && listed === made && rest.join() === "full,made," ? "" : out
+    },
+  },
+  {
+    name: "a page that is given up while the Worker starts makes no other one",
+    options: TIGHT,
+    async work(page, script) {
+      await page.tab.evaluate(countMade, undefined)
+      const made = (): Promise<number> => page.tab.evaluate(readMade, undefined)
+      script.ms = SLOW_MS
+      await page.call("begin", "while :; do head -c 20000000 /dev/zero >a; done")
+      await untilObserved(async () => (await made()) === 1, "a Worker that starts")
+      await page.boot(TIGHT)
+      script.ms = 0
+      await Bun.sleep(QUIET_MS)
+      const all = await made()
+      return all === 1 ? "" : `${all} Workers`
+    },
+  },
+  {
     name: "a page that ends takes the Worker with it, whatever that does",
     options: TIGHT,
     async work(page) {
@@ -226,11 +280,17 @@ const CASES: readonly MemoryCase[] = [
 async function memoryFiles(run: TestRun): Promise<void> {
   const chosen = run.choose(CASES)
   if (chosen.length === 0) return
-  const page = await KernelPage.open(run)
+  const script: SlowScript = { ms: 0 }
+  const page = await KernelPage.open(run, {
+    respond: (path) =>
+      path.includes("disk-worker") && script.ms > 0
+        ? Bun.sleep(script.ms).then(() => undefined)
+        : undefined,
+  })
   for (const { name, options = {}, work } of chosen) {
     const bootAndWork = async (): Promise<string> => {
       await page.boot(options)
-      return work(page)
+      return work(page, script)
     }
     await page.test(name, bootAndWork, LIMIT_MS)
   }
