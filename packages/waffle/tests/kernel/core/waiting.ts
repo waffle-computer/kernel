@@ -1022,6 +1022,23 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
+  "an open of a FIFO for nothing but its name waits for nobody, and is no end of it"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    other.by = childOf(h, h.task, WORKER)
+    program.list([BUFFER, 1])
+    for (const rights of [Rights.READ, Rights.WRITE]) {
+      f.equal("open", program.open(FIFO, rights, 0, Open.PATH), 0)
+      f.equal("its descriptor", program.opened, 0)
+      f.equal("read", program.read(0), Errno.BADF)
+      const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+      f.equal("nobody reads", written, ENXIO)
+      f.equal("close", program.close(0), 0)
+    }
+    isInRust(f, h, "path_open_mode")
+    f.isWhole(h)
+  },
   "somebody comes and goes while an open of a FIFO waits"(f) {
     const h = new Hand(false)
     makeFifo(h.world)
