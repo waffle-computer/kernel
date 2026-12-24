@@ -81,6 +81,12 @@ const IMPORTS = {
   stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
+  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  rmdir: [WASI, "path_remove_directory", "iii"],
+  unlink: [WASI, "path_unlink_file", "iii"],
+  symlink: [WASI, "path_symlink", "iiiii"],
+  link: [WASI, "path_link", "iiiiiii"],
+  rename: [WASI, "path_rename", "iiiiii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }

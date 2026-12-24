@@ -83,7 +83,7 @@ export default cases
 
 ## A call in both versions of the core
 
-While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts`, `compare/name-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
 
 ```ts
 "rename a file onto another": {

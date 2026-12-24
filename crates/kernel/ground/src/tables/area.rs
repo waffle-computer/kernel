@@ -89,6 +89,11 @@ impl Area {
         };
         piece(self, first, area::PATH_ROOM)
     }
+    /// Room for the second text of a call, where no walk writes.
+    #[inline(always)]
+    pub fn aside(&self) -> &Bytes {
+        piece(self, area::ASIDE, area::PATH_ROOM)
+    }
     /// A path that this Worker remembers. The number is cut to how many there are.
     #[inline(always)]
     pub fn kept(&self, index: u32) -> &Kept {

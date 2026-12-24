@@ -10,10 +10,13 @@
 mod calls;
 mod create;
 mod ends;
+mod entries;
 mod files;
 mod held;
 mod inodes;
+mod leaf;
 mod loads;
+mod names;
 mod pages;
 mod path;
 mod pipes;

@@ -250,14 +250,22 @@ impl Path {
     /// Puts a long one onto the stage. A walk under the lock writes over it there, so it goes before each call of the kernel.
     #[inline(always)]
     pub fn send(self) {
+        self.send_to(0);
+    }
+    /// The same for the second one of a call, which goes behind the room for the first.
+    #[inline(always)]
+    pub fn send_second(self) {
+        self.send_to(area::PATH_BYTES);
+    }
+    #[inline(always)]
+    fn send_to(self, offset: u32) {
         if self.bytes > REGISTERS {
-            send_whole(self.room);
+            send_whole(self.room, offset);
         }
     }
 }
 #[inline(never)]
-fn send_whole(mut path: Span) {
-    let mut offset = 0;
+fn send_whole(mut path: Span, mut offset: u32) {
     while !path.is_empty() {
         put_whole(offset, path.split_off(REGISTERS));
         offset += REGISTERS;

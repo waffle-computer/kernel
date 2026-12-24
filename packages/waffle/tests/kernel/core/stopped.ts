@@ -10,6 +10,8 @@ import {
   DiskState,
   InodeField,
   PAGE,
+  PAGE_WORDS,
+  STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
@@ -39,6 +41,7 @@ import {
   clock,
   copyOf,
   differences,
+  LONG,
   newWorker,
   OTHER,
   restore,
@@ -46,7 +49,20 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { fill, pipe, read, wait, waits, write } from "./programs.ts"
+import {
+  fill,
+  link,
+  mkdir,
+  pipe,
+  read,
+  rename,
+  rmdir,
+  symlink,
+  unlink,
+  wait,
+  waits,
+  write,
+} from "./programs.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -471,6 +487,64 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => read(h, 0, 100),
     quiet: true,
   },
+  mkdir: { call: (h) => mkdir(h, "/open/more") },
+  "mkdir with a long name, where others were": {
+    prepare: (h) => {
+      for (const path of ["/open/one", "/open/two"]) mkdir(h, path)
+      for (const path of ["/open/one", "/open/two"]) rmdir(h, path)
+    },
+    call: (h) => mkdir(h, `/open/${LONG}2`),
+  },
+  symlink: { call: (h) => symlink(h, "a", "/open/link") },
+  "symlink with a long text": { call: (h) => symlink(h, LONG.repeat(5), "/open/link") },
+  link: { call: (h) => link(h, "/home/u/file", `/open/${LONG}2`) },
+  "link into an empty directory": { call: (h) => link(h, "/open/a", "/open/d/a") },
+  rename: { call: (h) => rename(h, "/open/a", "/open/c") },
+  "rename of a directory into another": { call: (h) => rename(h, "/open/d", "/home/u/d") },
+  "rename within a long path": {
+    call: (h) => rename(h, `/open/${"./".repeat(99)}a`, `/home/u/${"./".repeat(99)}a`),
+  },
+  "rename onto another": { call: (h) => rename(h, "/home/u/file", "/open/a") },
+  "rename onto one that somebody has open": {
+    prepare: (h) => void h.open("/open/a"),
+    call: (h) => rename(h, "/open/b", "/open/a"),
+  },
+  "rename onto an empty directory": { call: (h) => rename(h, "/home", "/open/d") },
+  unlink: { call: (h) => unlink(h, "/home/u/file") },
+  "unlink of a link": {
+    prepare: (h) => void symlink(h, LONG.repeat(5), "/open/link"),
+    call: (h) => unlink(h, "/open/link"),
+  },
+  "unlink of a long name": { call: (h) => unlink(h, `/open/${LONG}`) },
+  "unlink of one of two names": {
+    prepare: (h) => void link(h, "/open/a", "/open/c"),
+    call: (h) => unlink(h, "/open/a"),
+  },
+  "unlink of a file that is open": {
+    prepare: (h) => void h.open("/open/a"),
+    call: (h) => unlink(h, "/open/a"),
+  },
+  "unlink of a file whose bytes are not here": { call: (h) => unlink(h, "/bin/tool") },
+  // One step looks at so many places of the maps, and nearly all of these are holes.
+  "unlink of a file that takes several steps": {
+    prepare: (h) => {
+      for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+        openAt(h, "/open/a", SECOND_MAPPED + i * PAGE_WORDS * PAGE)
+        fill(h, 0, 1)
+        h.world.five.close(0)
+      }
+    },
+    call: (h) => unlink(h, "/open/a"),
+    several: true,
+  },
+  rmdir: { prepare: (h) => void mkdir(h, "/open/more"), call: (h) => rmdir(h, "/open/more") },
+  "rmdir where somebody works": {
+    prepare: (h) => {
+      h.open("/open/d")
+      mkdir(h, "/open/d/more")
+    },
+    call: (h) => rmdir(h, "/open/d/more"),
+  },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
     call: (h) => wait(h),
@@ -760,6 +834,19 @@ const KEEPS_FIRST = [
   "read of a timer that has to wait",
 ]
 
+/** It frees what nobody names any more in a change of its own, after the one that takes the name away. */
+const FREES_LATER = [
+  "rename onto another",
+  "rename onto an empty directory",
+  "unlink",
+  "unlink of a link",
+  "unlink of a long name",
+  "unlink of a file whose bytes are not here",
+  "rmdir",
+  "rmdir where somebody works",
+]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER))
+
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
   let total = 0
@@ -769,7 +856,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const isInRust = new Hand(false).world.kernel.core !== undefined
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
-    const several = stop.several ?? (!isInRust && KEEPS_FIRST.includes(name))
+    const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     for (const durable of [false, true]) {
       const tried = tryAll(name, { ...stop, several }, durable, ({ kernel }) =>
         epollsOf(kernel).audit(),

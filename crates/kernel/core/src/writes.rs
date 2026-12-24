@@ -262,10 +262,12 @@ fn clear_past_end(
 pub fn is_long(size: f64) -> bool {
     size > (store::STEP_PAGES * store::PAGE_BYTES) as f64
 }
-/// Takes a file's bytes away, for `O_TRUNC`. It is not a long one.
+/// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left.
 #[inline(always)]
-pub fn empty(edit: Edit, inode: InodeId, ms: f64) {
+pub fn empty(edit: Edit, inode: InodeId, ms: f64) -> u32 {
     edit.open(inode);
-    cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
-    touch_file(edit, inode, 0.0, Times::take(edit.quiet(), ms));
+    let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
+    let size = left as f64 * PAGE_BYTES as f64;
+    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    left
 }

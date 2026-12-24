@@ -216,6 +216,12 @@ impl Small for () {
         answer::DONE as u32
     }
 }
+impl Small for bool {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
 
 /// An errno on its way to the program. Nobody there has to know which it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
