@@ -234,6 +234,25 @@ static int first_ends(void) {
   pthread_exit(NULL);
 }
 
+/* The signal has come, and then the program ends or another one takes its place. */
+static void on_last(int signal) {
+  (void)signal;
+  write(STDOUT_FILENO, "handled\n", 8);
+}
+static int last(char *name, const char *way) {
+  pthread_t thread;
+  char *next[] = {name, "nothing", NULL};
+  signal(SIGUSR1, on_last);
+  pthread_create(&thread, NULL, sends, NULL);
+  change(SIG_UNBLOCK);
+  is_ready = 1;
+  while (!is_sent) continue;
+  spin(MOMENT);
+  if (strcmp(way, "exits") == 0) _exit(0);
+  if (strcmp(way, "becomes-another") == 0) execvp(name, next);
+  return 0;
+}
+
 /*
  * Two threads let the signal through. One of them waits, and the other one, which would take it, ends or blocks it at
  * about the time when it comes. Then the one that waits has to take it.
@@ -281,6 +300,7 @@ static int passes_on(int blocked_only) {
 
 int main(int count, char **words) {
   if (count != 2) return 2;
+  if (strcmp(words[1], "nothing") == 0) return 0;
   if (strcmp(words[1], "first-ends") == 0) return first_ends();
   if (strcmp(words[1], "passes-on-at-end") == 0) return passes_on(0);
   if (strcmp(words[1], "passes-on") == 0) return passes_on(1);
@@ -291,6 +311,8 @@ int main(int count, char **words) {
   sigaddset(&set, SIGUSR2);
   pthread_sigmask(SIG_BLOCK, &set, NULL);
   if (strcmp(words[1], "events-inside") == 0) return events_inside();
+  if (strcmp(words[1], "exits") == 0 || strcmp(words[1], "returns") == 0 || strcmp(words[1], "becomes-another") == 0)
+    return last(words[0], words[1]);
   is_stopped_first = strcmp(words[1], "stopped-first") == 0;
   is_stopped = is_stopped_first || strcmp(words[1], "stopped") == 0;
   return hold(is_stopped ? "blocks" : words[1]);

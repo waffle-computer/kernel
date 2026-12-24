@@ -176,6 +176,7 @@ const FOR_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
     "path_open",
     "path_readlink",
     "poll_oneoff",
+    "proc_exit",
   ],
   runtime_fs: [
     "inotify_add_watch",
