@@ -17,9 +17,10 @@ import {
   signaled,
   type Task,
 } from "../core.ts"
-import { Host, type ProgramFile, resumeJob } from "./host.ts"
+import { Host, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
+import type { ProgramFile } from "./program-file.ts"
 import {
   arenaOf,
   type Image,
@@ -459,22 +460,28 @@ export class SuspendHost extends Host {
   /** What `p` has become runs here. Undefined while that is still compiled. */
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
-    const bytes = this.image.bytesOf(program.id)
-    return this.compileFor(p, program, { handle: 0, bytes, at: bytes.length })
+    this.resumed()
+    void this.launchLater(p, program, this.image.bytesOf(program.id))
+    return undefined
   }
   protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
     this.resumed()
     void this.startLater(p, program, file)
   }
   private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
-    let missing = this.bring(p, file)
-    while (missing === BLOCK && !this.calls.gone(p)) {
+    let bytes = file.readAll(p.slot)
+    while (bytes === BLOCK && !this.calls.gone(p)) {
       await this.pause(p)
-      missing = this.bring(p, file)
+      bytes = file.readAll(p.slot)
     }
-    const isMissing = (): boolean => !(program.same ?? program).module && !program.failure
-    while (missing === 0 && isMissing() && !this.calls.gone(p)) {
-      this.load(program, file.bytes)
+    this.kernel.closeProgram(p.slot)
+    await this.launchLater(p, program, bytes)
+  }
+  /** Start `p` once `program` is compiled from these bytes, or can't be. An errno says why they are not there. */
+  private async launchLater(p: Task, program: Program, bytes: Uint8Array | number): Promise<void> {
+    const isMissing = (): boolean => !program.toRun.module && !program.failure
+    while (typeof bytes !== "number" && isMissing() && !this.calls.gone(p)) {
+      this.load(program, bytes)
       this.waitFor(p, program)
       await this.pause(p)
     }

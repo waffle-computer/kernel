@@ -5,7 +5,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { P, ROOT_INO, THREAD_OVER } from "../core.ts"
+import { OpenFlag, P, ROOT_INO, THREAD_OVER } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -226,8 +226,11 @@ const cases: Readonly<Record<string, Case>> = {
       isThrown(() => void program.write(1)),
       true,
     )
-    h.world.calls.actFor(h.task.slot)
-    f.equal("the program opens", h.world.calls.openProgram(h.task.slot, ROOT_INO, "/bin/tool"), 0)
+    const { calls, files } = h.world
+    calls.actFor(h.task.slot)
+    const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
+    f.equal("the program is kept", calls.keepProgram(h.task.slot, opened), 0)
+    files.close(opened)
     f.isWhole(h)
   },
   "a write threw, and a call with two open directories follows"(f) {
