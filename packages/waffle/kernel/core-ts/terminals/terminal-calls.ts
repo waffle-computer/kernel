@@ -1,5 +1,5 @@
 /** The system calls on terminals, for both sides of one. */
-import { BLOCK, type Stat } from "../abi/calls.ts"
+import { BLOCK, GONE, type Stat } from "../abi/calls.ts"
 import { Restart, type Seat } from "../abi/placement.ts"
 import { EFAULT, EINTR, EINVAL, ENOTTY, ENXIO, FT_CHAR, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls, FileCalls } from "../combined/calls.ts"
@@ -24,12 +24,14 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
   const { kernel } = calls
   const ioctl: FileCalls["ioctl"] = (p, file, request, arg, view) => {
     try {
-      return terminals.ioctl(p.slot, file, request, arg, view)
+      return unlessGone(p, terminals.ioctl(p.slot, file, request, arg, view))
     } catch (error) {
       if (error instanceof RangeError && String(error).includes("bounds")) return -EFAULT
       throw error
     }
   }
+  /** A hang-up may have ended the program while it made this call. Then it gets no answer. */
+  const unlessGone = (p: Task, result: number): number => (result < 0 && result !== BLOCK && calls.gone(p) ? GONE : result)
   /** The same for a descriptor and for the name in `/dev/pts`, by which `ttyname` knows that they are one. */
   const describe = (terminal: number, out: Stat): void => {
     out.ino = TTY_INODES + terminal
@@ -47,7 +49,8 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
       const count = terminals.read(p.slot, file, nonblocking, into, state)
       if (count !== BLOCK) {
         reads.delete(p)
-        return count
+        // To a `read` that begins after it, a hang-up looks like the end of a file.
+        return count <= 0 && calls.gone(p) ? GONE : count
       }
       reads.set(p, state)
       p.deadline = state.until
@@ -58,7 +61,7 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
       const terminal = kernel.fileWord(file, F.Target)
       if (terminals.isWriting(p.slot, terminal)) p.endWrite ??= () => terminals.endWrite(p.slot, terminal)
       else p.endWrite = undefined
-      return count
+      return unlessGone(p, count)
     },
     ioctl,
   }
