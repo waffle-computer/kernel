@@ -245,19 +245,21 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     })
     await first.page.close()
   },
-  /** Frozen by the browser when the site is cleared, so it hears of it only much later, when a new tab has files already. */
-  async "cleared while frozen"(t, volume) {
-    if (t.engine !== Engine.Chromium) return
+  /** Its page is busy when the site is cleared, so it hears of it only much later, when a new tab has files already. */
+  async "cleared while its page stands still"(t, volume) {
     const first = await t.open(volume)
     await t.record(first)
     await first.call("hidden", true)
     await t.until(first, "away")
-    const cdp = await t.context.newCDPSession(first.page)
-    await cdp.send("Page.setWebLifecycleState", { state: "frozen" })
+    const goOn = await t.standStill(first)
+    let hasAnswered = false
+    const answer = t.state(first).then(() => (hasAnswered = true))
     const page = await t.visit(CLEAR)
     const fresh = await t.open(volume)
     await t.sh(fresh, "echo new >/work/new; sync")
-    await cdp.send("Page.setWebLifecycleState", { state: "active" })
+    const stoodStill = !hasAnswered
+    await goOn()
+    await answer
     await first.call("hidden", false)
     await t.until(first, "cleared")
     await t.sh(fresh, "echo more >/work/more; sync")
@@ -265,10 +267,9 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await t.ready(fresh.page)
     await t.inTime("open again", fresh.call("open", volume))
     const { out } = await t.sh(fresh, "cat /work/new /work/more")
-    t.check("a tab that was frozen during a clear does no harm later", out === "new\nmore\n", {
-      out,
-      story: (await t.state(first)).story,
-    })
+    const isRight = stoodStill && out === "new\nmore\n"
+    const { story } = await t.state(first)
+    t.check("a tab that hears late of a clear does no harm", isRight, { stoodStill, out, story })
     await first.page.close()
     await fresh.page.close()
     await page.close()
