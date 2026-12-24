@@ -9,6 +9,7 @@ import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/l
 import {
   COLD_MAP,
   DiskState,
+  IS_RETIRED,
   InodeField,
   PAGE,
   PAGE_WORDS,
@@ -1162,7 +1163,10 @@ const ends: Readonly<Record<string, End>> = {
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
 export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
-/** Neither how often somebody was woken counts, nor what is noted about the lost Worker. Of a wait that has moved away, nobody asks the row. */
+/**
+ * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away.
+ * Of a wait that has moved away, nobody asks the row.
+ */
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
@@ -1170,6 +1174,8 @@ function comparable(live: Tables): Tables {
   for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
+  for (let number = 0; number < MAX_WORKERS; number++)
+    copy.store[Head.RETIRED + number]! &= IS_RETIRED
   for (const word of [
     G.OverWake,
     G.Demand,
