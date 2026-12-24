@@ -47,6 +47,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "an exception ends a wait, and the next one is for another word",
   "every call looks at the clock when its turn is over, and goes on",
   "a program that calls for more than one turn stays in Rust",
+  "a program that was told to end doesn't hear that it can't start a thread",
 ])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
@@ -647,6 +648,21 @@ const cases: Readonly<Record<string, Case>> = {
       end = error
     }
     f.isTrue("the program goes on", end === LEAVE)
+  },
+  "a program that was told to end doesn't hear that it can't start a thread"(f) {
+    const h = new Hand(false)
+    const { kernel, calls } = h.world
+    calls.spawnThread = (p, argument) => kernel.spawnThread(p.slot, 0, argument)
+    const program = new Program(h, 1, threadsMemory())
+    f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
+    kernel.kill(h.task.pid, Signal.TERM)
+    let heard: unknown
+    try {
+      heard = program.startThread(2)
+    } catch (error) {
+      heard = error
+    }
+    f.isTrue("the program goes on", heard === LEAVE)
   },
   // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
   "a quiet change of the mask runs no handler, and the next call does"(f) {

@@ -50,6 +50,7 @@ export const CALLS = [
   "umask",
   "sigsuspend",
   "signal_pending",
+  "thread-spawn",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

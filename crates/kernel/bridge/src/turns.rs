@@ -186,6 +186,8 @@ pub enum Call {
     Umask = 40,
     Suspend = 41,
     Pending = 42,
+    #[cfg(feature = "shared")]
+    SpawnThread = 43,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

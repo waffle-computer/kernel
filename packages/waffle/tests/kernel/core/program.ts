@@ -206,6 +206,9 @@ export class Program {
     const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
   }
+  startThread(argument: number): number | undefined {
+    return this.call("wasi", "thread-spawn", argument)
+  }
   /** Waits until another thread wakes `address`, while the word there is `expected`. The time is in nanoseconds. */
   waitAt(address: number, expected = 0, timeout = FOR_EVER): number | undefined {
     return this.call(PROC, WAIT32, address, expected, timeout, 0)
