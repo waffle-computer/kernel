@@ -6,10 +6,12 @@ import {
   type BellOf,
   Kernel,
   DISK_OWNER,
+  FilesInRust,
   G,
   HOME,
   NONE,
   PAGE_OWNER,
+  PageCore,
   type KernelLayout,
   kernelLayout,
   type BytesOf,
@@ -182,6 +184,8 @@ const copiesOf = ({ companions = [] }: Compiled): number => companions.length
 
 export class System {
   readonly kernel: Kernel
+  /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
+  readonly core: PageCore | undefined
   readonly files: PageFiles
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
@@ -226,14 +230,17 @@ export class System {
     readonly bell: BellOf | undefined,
   ) {
     addFeatures()
+    const { host: { core } = {}, onError = console.error } = options
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.forkTool = new ForkTool({
       url: () => new URL("/wafflify.wasm", location.href),
-      onError: options.onError ?? console.error,
+      onError,
       limitMs: options.forkToolMs,
     })
-    this.files = new PageFiles(memory, at, options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS))
+    const lastCalls = options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS)
+    this.core = core && new PageCore(this.kernel, core, onError)
+    this.files = new PageFiles(memory, at, lastCalls, this.core && new FilesInRust(this.core))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
     this.kernel.mutex.mayPark = false

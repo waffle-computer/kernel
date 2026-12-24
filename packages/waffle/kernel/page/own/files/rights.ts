@@ -7,12 +7,12 @@
  */
 import { BLOCK } from "../../../abi/calls.ts"
 import {
+  type FileFacts,
   type Files,
   FileType,
   newStat,
   ROOT_INO,
   StoreErrno,
-  type StoreStat,
   USER,
 } from "../../../core.ts"
 import { above, bare, straight } from "./paths.ts"
@@ -21,7 +21,7 @@ export const ROOT = 0
 /** The mode of a directory that not only its owner can change. */
 const WRITABLE_BY_OTHERS = 0o022
 
-export const isSameFile = (one: StoreStat, other: StoreStat): boolean =>
+export const isSameFile = (one: FileFacts, other: FileFacts): boolean =>
   one.volume === other.volume && one.ino === other.ino
 
 export class Rights {
@@ -43,7 +43,7 @@ export class Rights {
     return errno === 0 && files.pathOf(parent.row) === straight(directory) ? ROOT : USER
   }
   /** To take a name away or to change its file, when it is still the name of this one. */
-  toTake(name: string, file: StoreStat): number {
+  toTake(name: string, file: FileFacts): number {
     const user = this.atName(name)
     const errno = user < 0 ? user : this.look(name)
     if (errno < 0) return errno

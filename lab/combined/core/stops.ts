@@ -28,6 +28,8 @@ export interface Stop {
   readonly inPlace?: boolean
   /** It wakes somebody when the change is done. Of a Worker that is lost before that, whoever buries it wakes everybody, and nobody buries it here. */
   readonly wakes?: boolean
+  /** The number of the one that ends, when it isn't a Worker for programs. */
+  readonly worker?: number
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
@@ -130,14 +132,14 @@ interface Tried { readonly steps: number; readonly old: number; readonly done: n
 
 /** Takes the lock from the lost Worker, takes back what it left, and gives the lock back. A test puts the Rust version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
 export const repair = {
-  with: ({ files }: World): void => {
-    if (!files.lock.takeOver(WORKER + 1)) return
+  with: ({ files }: World, gone: number): void => {
+    if (!files.lock.takeOver(gone + 1)) return
     files.mend()
     files.lock.drop()
   },
 }
 /** `look` answers what else is wrong with the tables. */
-export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
+export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false, worker = WORKER }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
   const { kernel: { memory }, at, tasks } = hand.world
@@ -161,7 +163,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const run = (steps: number): boolean => {
     restore(live, before)
     left = Infinity
-    const doomed = newWorker(memory, at, WORKER, tasks, step)
+    const doomed = newWorker(memory, at, worker, tasks, step)
     view(witness)
     left = steps
     relics.length = 0
@@ -182,7 +184,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
-    if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
+    if (judge.files.lock.holder === worker + 1) repair.with(judge, worker)
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge).concat(look(judge))) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))

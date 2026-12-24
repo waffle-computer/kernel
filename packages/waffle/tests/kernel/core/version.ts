@@ -79,6 +79,7 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   now: never,
   of_shared: never,
   of_wall: never,
+  may_sleep: never,
   wait_for_lock: never,
   let_go: never,
   broken_pipe: never,

@@ -3,6 +3,9 @@ import { terminalsOf, watchesFor } from "../../packages/waffle/kernel/core-ts/te
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus } from "../combined/driver.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import type { Stat } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { newStat, ROOT_INO, Time } from "../../packages/waffle/kernel/core.ts"
+import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { addDevices, addNameFiles } from "./devices.ts"
 import { ENV } from "./env.ts"
@@ -29,6 +32,17 @@ export function screens(): Screens {
   screensOf.set(system, known)
   return known
 }
+async function told(files: System["files"], ask: (into: Stat) => number): Promise<string> {
+  const into = newStat()
+  const errno = await files.patient(() => {
+    files.actFor(0, 0)
+    return ask(into)
+  })
+  const { ino, volume, type, mode, uid, gid, nlink, size, times } = into
+  // The last time is the store's own version of the contents. No program learns that, so Rust doesn't tell it.
+  const known = times.subarray(0, Time.CONTENTS)
+  return errno < 0 ? `errno ${-errno}` : [ino, volume, type, mode, uid, gid, nlink, size, ...known].join(" ")
+}
 export const place: Place = {
   async open(argv, env = ENV, gateway = 0) {
     const all = screens()
@@ -45,6 +59,13 @@ export const place: Place = {
   },
   watch: (path, options) => (screens(), pageWatches!).watch(path, options),
   outside: () => Outside.start(current().kernel),
+  async facts(path, follow) {
+    const system = current()
+    const { files } = system
+    const typescript = await told(files, (into) => files.stat(ROOT_INO, path, follow, into))
+    if (!pageCore.core) return { typescript }
+    return { typescript, rust: await told(files, (into) => system.files.inRust!.stat(path, follow, into)!) }
+  },
 }
 const idle: Talk[] = []
 const heard = { events: 0, overflows: 0 }

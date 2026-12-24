@@ -24,7 +24,8 @@ const suite: Suite = {
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
   parts: shares(6),
-  limitMs: 5 * MINUTE_MS,
+  /** A part takes four to six minutes on a busy machine. */
+  limitMs: 15 * MINUTE_MS,
   when: When.Night,
   site: () => Site.Core,
   build: buildCorePage,

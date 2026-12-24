@@ -17,6 +17,7 @@ export type Waits = Readonly<
     | "now"
     | "of_shared"
     | "of_wall"
+    | "may_sleep"
     | "wait_for_lock"
     | "let_go"
     | "broken_pipe"
@@ -82,6 +83,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     now: (() => performance.now()) as WebAssembly.ImportValue,
     of_shared: ofShared as WebAssembly.ImportValue,
     of_wall: ofWall as WebAssembly.ImportValue,
+    may_sleep: (() => 1) as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {

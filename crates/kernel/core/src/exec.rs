@@ -118,7 +118,7 @@ pub extern "C" fn replace(
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
     // If this Worker is ended before it is through, whoever buries it goes on from here.
-    me.set(row.worker(), Lives::In(me.worker()));
+    me.set(row.worker(), Lives::from(me.worker()));
     // Closing its files can send it a signal, and that must not end it once more in the middle of this.
     me.set(row.first_left(), false);
     me.savepoint();

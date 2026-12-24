@@ -17,7 +17,7 @@ use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
 use ground::free::{Free, Fresh};
 use ground::host;
-use ground::ids::{Fd, FileId, HandleId, InodeId, WorkerId};
+use ground::ids::{Fd, FileId, HandleId, InodeId, Owner};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Led, Side};
 use ground::tables::files::{Descriptor, File, FileFlags};
@@ -547,7 +547,7 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> 
 #[inline(never)]
 fn replace(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     process: &'static Process,
     place: Fd,
     from: i32,
