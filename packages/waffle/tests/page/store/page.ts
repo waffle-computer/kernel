@@ -1,8 +1,9 @@
 /** An application's page that starts runtimes on a disk where something may be wrong. A case calls it through `storePage`. */
 import { images } from "../../../kernel/page/api/images.ts"
-import type { KernelRuntime, StartMachine } from "../../../kernel/page/api/page.ts"
+import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
+import type { Runtime } from "../../../runtime.ts"
 import { type Files, ROOT_INO } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, type Trouble } from "./trouble.ts"
 
@@ -53,7 +54,7 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
     return { name: String(name), code, errno, message: String(message) }
   }
 }
-let runtime: KernelRuntime | undefined
+let runtime: Runtime | undefined
 /** The runtime's own store. The page's calls cannot set the mode of a file yet. */
 let store: Files | undefined
 const start: StartMachine = async (options, onError) => {

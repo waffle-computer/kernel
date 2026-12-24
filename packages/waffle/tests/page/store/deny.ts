@@ -101,4 +101,4 @@ addEventListener("message", (event: MessageEvent<Partial<Gate>>) => {
   event.stopImmediatePropagation()
   setGate(event.data.gate)
 })
-troubles[globalThis.name as Trouble]()
+troubles[self.name as Trouble]()

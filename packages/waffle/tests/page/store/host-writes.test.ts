@@ -1,6 +1,6 @@
 /** Writes of the page that have to wait, and what the tree looks like when they get their turn. */
 import { afterEach, expect, test } from "bun:test"
-import type { KernelRuntime } from "../../../kernel/page/api/page.ts"
+import type { Runtime } from "../../../runtime.ts"
 import {
   Files,
   Kernel,
@@ -20,13 +20,13 @@ const SOME_MS = 20
 const encoder = new TextEncoder()
 
 interface Scene {
-  readonly runtime: KernelRuntime
+  readonly runtime: Runtime
   /** A program in another Worker, which gets on while the page waits. */
   readonly rival: Files
   /** Starts `write` while the rival has the lock, and does `change` the moment that it gives it back. */
   during(change: () => void, write: () => Promise<unknown>): Promise<unknown>
 }
-const open: KernelRuntime[] = []
+const open: Runtime[] = []
 afterEach(async () => {
   for (const runtime of open.splice(0)) await runtime.dispose()
 })
@@ -65,7 +65,7 @@ const isLink = (files: Files, path: string): boolean => {
   const stat = newStat()
   return files.stat(ROOT_INO, path, false, stat) === 0 && stat.type === FileType.LINK
 }
-const textOf = ({ filesystem }: KernelRuntime, path: string): Promise<string | undefined> =>
+const textOf = ({ filesystem }: Runtime, path: string): Promise<string | undefined> =>
   filesystem.readText(path)
 
 test("a write follows the link that is there when it gets its turn", async () => {

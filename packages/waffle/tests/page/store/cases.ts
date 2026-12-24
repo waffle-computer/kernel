@@ -67,11 +67,6 @@ const LOOKUPS: readonly Ill[] = [
 /** Nothing is wrong with the volume itself, so it opens afterwards. */
 const CURABLE = [HELD, UNREADABLE].concat(LOOKUPS)
 
-export interface PageCase {
-  readonly name: string
-  readonly known?: string
-  work(t: Tabs, volume: string): Promise<void>
-}
 const starts = CURABLE.concat(DAMAGED, NEWER).flatMap((ill): PageCase[] => [
   {
     name: `a start on a volume ${ill.about} fails and changes nothing`,
