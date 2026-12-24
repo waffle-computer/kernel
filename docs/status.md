@@ -1,13 +1,13 @@
 # Release status
 
-As of 2026-12-23 the runtime on npm and the source tree share host interface 10. The program
-packages on npm are older and don't match either. Take programs from a
-[program release](program-release.md) instead, and use the
+As of 2026-12-24 the runtime on npm has host interface 10 and the source tree has 11: a program
+prepared for one is refused by the other. The program packages on npm are older and don't match
+either. Take programs from a [program release](program-release.md) instead, and use the
 [version matrix](reference/compatibility.md) to match a release and sysroot to a runtime.
 
 | Component               | Published                                                                                                                                                | This checkout                                                                                |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Runtime                 | [0.0.212](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.212) on npm, host interface 10                                                          | Host interface 10, with unreleased changes                                                   |
+| Runtime                 | [0.0.212](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.212) on npm, host interface 10                                                          | Host interface 11, with unreleased changes                                                   |
 | Programs                | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10                                      | Built in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
 | Program packages on npm | [`@waffle-os/base` 0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25) and its families, interface 4. They don't run on the current runtime. | Not published from this repository                                                           |
 | C library               | Waffle libc 0.4.34                                                                                                                                       | [0.4.34](wasi-libc.md) with WASI SDK 35.0                                                    |

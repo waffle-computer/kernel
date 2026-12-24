@@ -63,7 +63,7 @@ use core::ops::Range;
 use std::collections::BTreeSet;
 use wafflify::abi::{self, Mode, chunk, header};
 use wafflify::arena;
-use wafflify::interrupt;
+use wafflify::interrupt::{self, InterruptOptions, Policy};
 use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wafflify::rewind_map::{ClosureKind, RewindMap};
 use wafflify::runtime::{self, PAGE_BYTES, PAGE_SHIFT};
@@ -1664,20 +1664,74 @@ pub struct Targets {
     pub over_counted: u32,
 }
 
+/// How many bytes shorter each defined function is than one with a check at its entry: nothing
+/// for a function that has one.
+fn missing_checks(processed: &[u8], options: &InterruptOptions) -> Vec<usize> {
+    let mut fatal = 0;
+    let mut functions = 0;
+    let mut globals = 0;
+    let mut bodies = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(processed) {
+        match payload.expect("parse") {
+            wasmparser::Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    let import = import.expect("import");
+                    if import.name == wafflify::interrupt::FATAL_IMPORT {
+                        fatal = functions;
+                    }
+                    functions += u32::from(matches!(import.ty, wasmparser::TypeRef::Func(_)));
+                    globals += u32::from(matches!(import.ty, wasmparser::TypeRef::Global(_)));
+                }
+            }
+            wasmparser::Payload::GlobalSection(reader) => globals += reader.count(),
+            wasmparser::Payload::CodeSectionEntry(body) => bodies.push(body),
+            _ => {}
+        }
+    }
+    let countdown = globals - 1;
+    let bytes = |value: u32| (32 - (value | 1).leading_zeros()).div_ceil(7) as usize;
+    let interval = (33u32 - options.interval.leading_zeros()).div_ceil(7) as usize;
+    // Four times the countdown, the interval, the call and 17 bytes that are always the same.
+    let check = 17 + 4 * bytes(countdown) + bytes(fatal) + interval;
+    // A start function has its host check, of four instructions, before it.
+    let has_check = |body: &wasmparser::FunctionBody<'_>| {
+        let operators = body.get_operators_reader().expect("a body");
+        let first: Vec<_> = operators.into_iter().take(5).flatten().collect();
+        let counts = |at: usize| {
+            matches!(first.get(at), Some(wasmparser::Operator::GlobalGet { global_index })
+                if *global_index == countdown)
+        };
+        let gate = matches!(first.first(), Some(wasmparser::Operator::Call { function_index })
+            if *function_index == fatal);
+        counts(if gate { 4 } else { 0 })
+    };
+    bodies
+        .iter()
+        .map(|body| match options.policy {
+            Policy::Circles if !has_check(body) => check,
+            _ => 0,
+        })
+        .collect()
+}
+
 /// Checks every body `transformed` sized against `processed`, the module instrumentation made
-/// of it. A body comes to exactly the size the transform gave it, except that each index operand
-/// the transform sized at its widest takes 1 to 5 bytes, so the body may come to up to 4 bytes
-/// less for each; a growth model that misses anything instrumentation adds fails here. A body
-/// over its limit was sized over it: the transform could not cut it under.
+/// of it. A body comes to exactly the size the transform gave it, with two exceptions. Each index
+/// operand the transform sized at its widest takes 1 to 5 bytes, so the body may come to up to 4
+/// bytes less for each. And the transform cannot know which functions check in at their entry, so
+/// it counts that for all. A growth model that misses anything instrumentation adds fails here. A
+/// body over its limit was sized over it: the transform could not cut it under.
 pub fn check_targets(
     transformed: &wafflify::Transformed,
-    processed: &[u8],
+    processed: &wafflify::Processed,
+    options: &InterruptOptions,
 ) -> Result<Targets, String> {
-    let after = body_sizes(processed);
+    let helpers = processed.interrupt.helpers as usize;
+    let after = &body_sizes(&processed.bytes)[helpers..];
+    let missing = &missing_checks(&processed.bytes, options)[helpers..];
     let mut targets = Targets::default();
     for target in &transformed.targets {
         let (body, limit) = (target.body as usize, target.bytes as usize);
-        let (size, sized) = (after[body].1, target.sized as usize);
+        let (size, sized) = (after[body].1, target.sized as usize - missing[body]);
         let fewest = sized.saturating_sub(4 * target.widest as usize);
         if !(fewest..=sized).contains(&size) {
             return Err(format!(
@@ -1687,7 +1741,7 @@ pub fn check_targets(
             ));
         }
         if size > limit {
-            if sized <= limit {
+            if target.sized as usize <= limit {
                 return Err(format!(
                     "body {body} sized within its {limit} came to {size}"
                 ));
