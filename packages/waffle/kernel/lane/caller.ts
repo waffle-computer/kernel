@@ -17,7 +17,6 @@ import {
 } from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
-import { folderInPieces } from "./folders.ts"
 import {
   endsWaits,
   Flag,
@@ -65,7 +64,6 @@ const SUBSCRIPTION_BYTES = 48
 const EVENT_BYTES = 32
 const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
-const READDIR = "wasi_snapshot_preview1.fd_readdir"
 const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
 const MASK_BYTES = 8
@@ -298,7 +296,6 @@ export class Caller implements LaneCalls, Cut {
       for (const part of parts) if (!this.place(part, args)) return failureOf(key, E2BIG)
       return this.pull(index)
     }
-    if (key === READDIR) return folderInPieces(this.guest, call) as Import
     return inPieces(this.guest, this, key, call) as Import
   }
   /** Puts one or two arguments into the lane. False when the window has no room for what they lead to. */
@@ -334,8 +331,6 @@ export class Caller implements LaneCalls, Cut {
     environ: StringBlock,
   ): Readonly<Record<string, (index: number) => Import>> {
     const { guest } = this
-    // The Worker may have waited for this program before.
-    const began = now()
     const spec: Readonly<Record<string, (index: number) => unknown>> = {
       "wasi_snapshot_preview1.args_sizes_get": () => (count: number, size: number) =>
         sizes(guest, argv, count, size),
@@ -345,12 +340,12 @@ export class Caller implements LaneCalls, Cut {
         sizes(guest, environ, count, size),
       "wasi_snapshot_preview1.environ_get": () => (pointers: number, at: number) =>
         strings(guest, environ, pointers >>> 0, at >>> 0),
-      // Its Worker runs nothing else, so the time since the program began is near enough to its CPU time.
+      // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get":
         () => (clock: number, _precision: bigint, out: number) => {
           const errno = clockErrno(guest, clock, out)
           if (errno !== 0) return errno
-          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? timeOf(clock) : now() - began)
+          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? timeOf(clock) : now())
           return 0
         },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) =>
