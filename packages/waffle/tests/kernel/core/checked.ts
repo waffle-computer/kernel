@@ -48,6 +48,8 @@ export const CALLS = [
   "fd_fdstat_set_flags",
   "fd_renumber",
   "umask",
+  "sigsuspend",
+  "signal_pending",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

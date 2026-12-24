@@ -1,5 +1,5 @@
 //! What a thread lets through: its signal mask, the depth of parts that no signal may cut short, and the signal that it handles next.
-use crate::calls::{Caller, begin, uncovers};
+use crate::calls::{Caller, begin, due, uncovers};
 use crate::signals::{UNCATCHABLE, drop, pass_on, settle};
 use abi::layout::{Job, MaskChange, claimed};
 use abi::{Answer, Numbered, Refusal, Reply, Small};
@@ -78,8 +78,29 @@ fn put_mask(me: Locked, caller: Caller, next: SignalSet) {
     settle(me, row);
     pass_on(me, row.home().get(), next.without(old));
 }
+/// The signals that wait because this thread holds them back, for itself or for its process. A program hears nothing of the one
+/// that `pthread_cancel` sends.
+#[unsafe(no_mangle)]
+pub extern "C" fn held_signals(caller: u32) -> u32 {
+    let me = Caller::of(caller);
+    let waiting = me.thread.pending().load().and(me.process.shared().load());
+    let held = waiting.within(me.thread.blocked().get());
+    held.without(SignalSet::of(Signal::CANCEL)).bits()
+}
 
 // Another mask for as long as a call waits
+
+/// Whether handlers are due and this mask would let none of their signals through. Also when the process is stopped, because it
+/// runs its handlers when it goes on. Then all that comes before a call that waits with this mask: nothing interrupts a program,
+/// so a signal that has come would wait as long as the call does.
+#[unsafe(no_mangle)]
+pub extern "C" fn holds_back(caller: u32, bits: u32) -> bool {
+    let me = Caller::of(caller);
+    let due = due(me);
+    let next = SignalSet::from_bits(bits);
+    // The signals come first: a stop may come or go between the two looks, and what has come before must not be missed.
+    !due.is_empty() && due.without(next).is_empty() || me.process.stopped().load().is_some()
+}
 
 /// Puts this mask in place of the thread's own one until [`end_suspend`], or leaves that one when `has_mask` is 0. It does nothing
 /// when the call is made again.

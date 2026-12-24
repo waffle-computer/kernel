@@ -3,14 +3,15 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, FdFlag, Open } from "../../../kernel/abi/wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Clock, FdFlag, Open, Signal } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, P, Signal, Task, WaitResult } from "../core.ts"
+import { Disposition, Errno, P, Task, WaitResult } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -82,6 +83,8 @@ function onFirstWait(program: Program, act: () => void): () => number {
   }
   return () => waits
 }
+/** A signal in a mask of the program. */
+const bitOf = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
 /**
  * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
@@ -544,13 +547,91 @@ const cases: Readonly<Record<string, Case>> = {
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
     f.isWhole(h)
   },
+  "a handler ends a wait with another mask, and the own one is back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const mask = (): number => h.world.kernel.proc(h.task.slot, P.Blocked)
+    let inHandler: number | undefined
+    // `SA_RESTART` does nothing for this wait.
+    const handled = handles(h, program, RAN_AND_RESTARTS, () => void (inHandler = mask()))
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    const own = mask()
+    const waits = onFirstWait(program, () => send(h))
+    f.equal("the wait", program.suspend(bitOf(Signal.TERM)), -Errno.INTR)
+    f.equal("times that it slept", waits(), 1)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("the mask in the handler", inHandler, 1 << Signal.TERM)
+    f.equal("the mask after it", mask(), own)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
+  },
+  "a signal that was held back ends a wait whose mask lets it in"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    f.equal("signals that wait at first", program.pending(), 0n)
+    send(h)
+    f.equal("signals that wait", program.pending(), bitOf(Signal.INT))
+    f.equal("handlers that ran before the wait", handled(), 0)
+    f.equal("the wait", program.suspend(0n), -Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("signals that wait in the end", program.pending(), 0n)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
+    isInRust(f, h, "signal_pending")
+  },
+  // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
+  "a signal that has come is handled before a wait that holds it back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    let atWait: number | undefined
+    program.onPark = () => {
+      atWait ??= handled()
+      throw new Asleep("it waits")
+    }
+    send(h)
+    f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
+    f.equal("handlers that ran before it slept", atWait, 1)
+  },
+  "a wait without a mask has the one of the thread"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN)
+    program.mask(MaskChange.Block, bitOf(Signal.TERM))
+    const { kernel } = h.world
+    let atWait: number | undefined
+    onFirstWait(program, () => {
+      atWait = kernel.proc(h.task.slot, P.Blocked)
+      send(h)
+    })
+    f.equal("the wait", program.suspend(), -Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("the mask while it waits", atWait, 1 << Signal.TERM)
+    f.isWhole(h)
+    isInRust(f, h, "sigsuspend")
+  },
+  "a program ends in a wait whose mask lets the end in"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.mask(MaskChange.Block, bitOf(Signal.TERM))
+    h.world.kernel.kill(h.task.pid, Signal.TERM)
+    let end: unknown
+    try {
+      program.suspend(0n)
+    } catch (error) {
+      end = error
+    }
+    f.isTrue("the program goes on", end === LEAVE)
+  },
   // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
   "a quiet change of the mask runs no handler, and the next call does"(f) {
     const h = new Hand(false)
     const program = new Program(h)
     program.pipe()
     const handled = handles(h, program, RAN)
-    const signal = 1n << BigInt(Signal.INT - 1)
+    const signal = bitOf(Signal.INT)
     const change = (what: string, how: number, runs: number): void => {
       f.equal(what, program.mask(how, signal), 0)
       f.equal(`handlers that ran after ${what}`, handled(), runs)

@@ -22,6 +22,8 @@ const WANTED = [
   [FS, "path_filestat_ext"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
+  [PROC, "sigsuspend"],
+  [PROC, "signal_pending"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
@@ -39,6 +41,8 @@ const SEEK_OUT = 264
 const TIME = 272
 const TIME_LEFT = 288
 const MASK = 304
+const MASK_BYTES = 8
+const PENDING = 312
 const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
@@ -149,6 +153,17 @@ export class Program {
   mask(how: number, set: bigint): number | undefined {
     this.view.setBigUint64(MASK, set, true)
     return this.call(PROC, "signal_mask", how, MASK, 0)
+  }
+  /** Waits for a signal with this mask, or with its own one. */
+  suspend(set?: bigint): number | undefined {
+    this.view.setBigUint64(MASK, set ?? 0n, true)
+    return this.call(PROC, "sigsuspend", MASK, set === undefined ? 0 : MASK_BYTES)
+  }
+  /** The signals that wait, as the program sees them. */
+  pending(): bigint {
+    this.view.setBigUint64(PENDING, -1n, true)
+    this.call(PROC, "signal_pending", PENDING)
+    return this.view.getBigUint64(PENDING, true)
   }
   read(fd: number): number | undefined {
     return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)
