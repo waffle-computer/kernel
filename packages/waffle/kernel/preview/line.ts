@@ -1,6 +1,6 @@
 /** One connection from the page to a server in here, for code that is called back instead of waiting. */
 import type { ConnectionSink } from "../../preview/connection.ts"
-import { Errno, NetErrno, newAddress, Option } from "../core.ts"
+import { Errno, NetErrno, newAddress, Option, Shut, Socket } from "../core.ts"
 import { type Connection, type Outside, SocketError } from "../sockets/outside.ts"
 
 /** One listener. Its number is never used again, so it tells it from another one that has the port later. */
@@ -94,13 +94,26 @@ export class Line {
       if (this.isClosed()) return
       const isHeard = this.state === State.Open
       if (!bytes) {
+        await this.wasReset(connection)
+        if (this.state !== State.Open) return
         this.isTold = true
-        if (isHeard) this.sink.end()
+        this.sink.end()
         return
       }
       // A server that can't send may not read what is still on its way to it.
       if (isHeard) await this.sink.data(bytes)
     }
+  }
+  /** The kernel tells of a reset once. When a write has heard of it, whoever reads finds a plain end, and this throws it. */
+  private async wasReset(connection: Connection): Promise<void> {
+    const { sockets } = this.outside
+    const shut = await this.outside.on(connection, (file) =>
+      sockets.get(sockets.socketOf(file), Socket.Shut),
+    )
+    if ((shut & Shut.READ) === 0) return
+    // No write waits any longer.
+    const lost = await this.sending.catch((error: unknown) => error)
+    if (lost instanceof SocketError && lost.errno === NetErrno.CONNRESET) throw lost
   }
   private fail(error: unknown): void {
     if (this.isClosed()) return
