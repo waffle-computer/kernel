@@ -171,8 +171,8 @@ for (const isSpent of [false, true])
     expect(signal.handled).toBe(1)
   })
 
-/** A signal is due that nobody takes, and every call has to wait once. `dispatch` is the program's dispatcher. */
-function untaken(dispatch?: () => number) {
+/** From the wait `from` on, a signal is due that nobody takes. `dispatch` is the program's dispatcher. */
+function untaken(dispatch?: () => number, from = 0) {
   const did = { asked: 0, waits: 0, ticks: 0 }
   const seat = newSeat<Proc>({ name: "a" })
   if (dispatch)
@@ -182,7 +182,7 @@ function untaken(dispatch?: () => number) {
     }
   const calls = {
     ...quiet,
-    deliverable: () => true,
+    deliverable: () => did.waits >= from,
     tick() {
       did.ticks++
       return 0
@@ -200,20 +200,31 @@ function twice(more: Partial<BlockingImport> = {}): BlockingImport {
 const CUT = -27
 const NEVER_ENDS = { restart: Restart.NOINTR, interrupted: never }
 const leaves = (): number => 0
+/** How a program makes a call that may wait, in each placement. */
+const begins = {
+  placement: run,
+  parked: (call: WebAssembly.ImportValue) => call as unknown as (...args: unknown[]) => unknown,
+}
 describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s", (kind) => {
   test.each([Restart.SYS, Restart.NOHAND])(
     "ends a wait without a dispatcher, %p",
     async (restart) => {
       const { did, seat, placements } = untaken()
       const spec = once(0, { restart, interrupted: () => CUT })
-      expect(await run(placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
+      expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
       expect(did.waits).toBe(0)
     },
   )
+  test("ends the wait in which it comes", async () => {
+    const { did, seat, placements } = untaken(undefined, 1)
+    const spec = once(0, { restart: Restart.SYS, interrupted: () => CUT })
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
+    expect(did.waits).toBe(1)
+  })
   test("lets a call wait that goes on for every signal", async () => {
     const { did, seat, placements } = untaken()
     const placement = placements[kind]
-    expect(await run(placement.blocking(seat, twice()))(0, 0)).toBe(5)
+    expect(await begins[kind](placement.blocking(seat, twice()))(0, 0)).toBe(5)
     expect(did.waits).toBe(1)
     const seldom = placement.plain(seat, once(0).call as never, "ii", NEVER_ENDS)
     expect(await run(seldom)(1, 2)).toBe(12)
@@ -222,7 +233,7 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
   test("lets every call wait when the dispatcher leaves it", async () => {
     const { did, seat, placements } = untaken(leaves)
     const spec = twice({ restart: Restart.SYS })
-    expect(await run(placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
     expect(did.waits).toBe(1)
   })
   test("gives way each time that a dispatcher leaves it", async () => {

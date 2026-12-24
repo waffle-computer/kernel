@@ -1,6 +1,6 @@
 /*
- * What calls do while a signal is due that has a handler in the kernel, and nobody in the program takes it. It comes again
- * and again. `begin` says how, because on Linux a signal can't stay so.
+ * What calls do while a signal is due that has a handler in the kernel, and nobody in the program takes it. `begin` says why
+ * nobody does. On Linux a signal can't stay so, and there it comes again and again.
  */
 #include <errno.h>
 #include <signal.h>
@@ -18,6 +18,12 @@ enum { EVERY_US = 10000, SLEEP_MS = 200, COMPUTE_MS = 100, YIELDS = 1000, MS_NS 
 enum { HANDLE = 2 };
 /* `sigaction` would bring the dispatcher of the C library along. */
 __attribute__((import_module("runtime_proc"), import_name("signal"))) extern int32_t proc_signal(int32_t signal, int32_t mode);
+static void repeat(void) { kill(getpid(), SIGALRM); }
+#else
+static void repeat(void) {
+  struct itimerval often = {{0, EVERY_US}, {0, EVERY_US}};
+  setitimer(ITIMER_REAL, &often, NULL);
+}
 #endif
 static void begin(void);
 
@@ -34,8 +40,7 @@ static void say(const char *what, long result) {
 int main(void) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   begin();
-  struct itimerval often = {{0, EVERY_US}, {0, EVERY_US}};
-  setitimer(ITIMER_REAL, &often, NULL);
+  repeat();
 
   int64_t from = now_ms();
   struct timespec time = {0, SLEEP_MS * MS_NS};

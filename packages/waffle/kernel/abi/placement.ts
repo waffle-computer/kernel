@@ -350,9 +350,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
         }
         if (isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
-        const isDue = calls.deliverable(seat.proc)
-        const ran = isDue ? await handlers(seat) : 0
-        isLeft = isDue && !(ran & RAN) && calls.deliverable(seat.proc)
+        const isUp = calls.deliverable(seat.proc)
+        const ran = isUp ? await handlers(seat) : 0
+        isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         // Made again before that wait, because what it waits for may have come meanwhile.
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
@@ -593,9 +593,9 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         }
         if (isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
         if (calls.gone(seat.proc)) throw LEAVE
-        const isDue = calls.deliverable(seat.proc)
-        const ran = isDue ? handlers(seat) : 0
-        isLeft = isDue && !(ran & RAN) && calls.deliverable(seat.proc)
+        const isUp = calls.deliverable(seat.proc)
+        const ran = isUp ? handlers(seat) : 0
+        isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
           : spec.interrupted(a, b, c, d, e)
