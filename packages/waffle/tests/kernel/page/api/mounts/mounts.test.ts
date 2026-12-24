@@ -6,7 +6,15 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { type Files, FIRST_VOLUME, MountField, mountRow, ROOT_INO, USER } from "../../../core.ts"
+import {
+  type Files,
+  FIRST_VOLUME,
+  LockTaken,
+  MountField,
+  mountRow,
+  ROOT_INO,
+  USER,
+} from "../../../core.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { machineOf } from "../life/machine.ts"
 import { asRoot, endAll, read, start, write } from "../rooted/product.ts"
@@ -175,6 +183,19 @@ test("only a directory can be covered, and no program says where", async () => {
   expect(await at("/proc/self")).toBe(Errno.EACCES)
   const info = await mounts.mount({ at: "/trusted", type: "tmpfs" })
   expect(placeOf(info)).toBe("/work/dir")
+})
+test("a mount says where it is also when others have the lock just then", async () => {
+  const { runtime, files } = await start()
+  const { mounts } = runtime
+  await asRoot(files, () => files.mkdir(ROOT_INO, "/real", 0o755))
+  await asRoot(files, () => files.symlink("/real", ROOT_INO, "/link"))
+  const pathOf = files.pathOf.bind(files)
+  files.pathOf = (row) => {
+    if (files.lock.held()) return pathOf(row)
+    throw new LockTaken()
+  }
+  expect(placeOf(await mounts.mount({ at: "/link", type: "tmpfs" }))).toBe("/real")
+  expect(mounts.list().map(placeOf)).toContain("/real")
 })
 test("the system's own come back as they were", async () => {
   const { runtime, filesystem } = await start()
