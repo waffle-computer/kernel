@@ -10,7 +10,7 @@ import { modules } from "../modules.ts"
 import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
-import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
+import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -1413,7 +1413,7 @@ export class Kernel {
   private tellNews(row: number, events: number, out: Int32Array, keep: boolean): boolean {
     const { words } = this
     const news: ChildNews = words[row + P.News]!
-    if (news === ChildNews.NONE || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
+    if (news === ChildNews.NONE || news === ChildNews.STOPPING || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
     out[0] = words[row + P.Pid]!
     out[1] = news === ChildNews.STOPPED ? stoppedBy(words[row + P.NewsSignal]!) : CONTINUED
     if (!keep) this.set(row + P.News, ChildNews.NONE)
@@ -1806,7 +1806,11 @@ export class Kernel {
     const home = words[row + P.Home]!
     this.set(rowOf(home) + P.CpuPast, words[rowOf(home) + P.CpuPast]! + words[row + P.Cpu]!)
     let before = home
-    while (this.nextThread(before) !== slot) before = this.nextThread(before)
+    for (let next = this.nextThread(home); next !== slot; next = this.nextThread(next)) {
+      // Else it would look for ever, and nobody else would get the lock.
+      if (next === NONE) throw new Error(`thread ${slot} is not in the list of process ${home}`)
+      before = next
+    }
     this.set(rowOf(before) + P.NextThread, words[row + P.NextThread]!)
     this.set(rowOf(home) + P.Threads, words[rowOf(home) + P.Threads]! - 1)
     this.unqueue(row)
@@ -1838,6 +1842,7 @@ export class Kernel {
     // A `fork` may be waiting until this one runs no more.
     if (words[process + P.Still] !== 0) this.wakeThreads(home)
     this.finishWhenLeft(home)
+    standsStill(this, home)
   }
   /** Whoever takes the last thread away ends the process, or lets it go on with its next program. */
   private finishWhenLeft(home: number): void {
@@ -1894,11 +1899,15 @@ export class Kernel {
     if (after !== Job.None && words[row + P.HeldBy] !== 0) return
     // If this Worker is ended before it is through, whoever buries it goes on from here.
     this.set(row + P.Worker, this.worker)
+    // What follows closes files. If the process has both ends of its terminal, that sends it a signal, which must not end it once more in the middle of this.
+    this.set(row + P.FirstLeft, 0)
     if (after === Job.None) return this.endLocked(home, status)
     this.savepoint()
     this.prepareExecLocked(home)
+    // Such a signal has ended it, so nothing follows.
+    if (words[row + P.After] === Job.None) return this.endLocked(home, words[row + P.Exit]! - 1)
     this.freeMemoryOf(home)
-    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
+    for (const field of [P.After, P.Exit, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
     this.set(row + P.Shared, 0)
     this.set(row + P.Blocked, words[row + P.AfterMask]!)
@@ -1998,9 +2007,22 @@ export class Kernel {
     if (state === Futex.Waiting) this.countWaiters(rowOf(this.words[row + P.Home]!), -1)
     this.set(row + P.Futex, Futex.None)
   }
-  /** A signal handler ran during the wait, which is over then. */
-  endWaitAt(slot: number): void {
-    if (this.proc(slot, P.Futex) !== Futex.None) this.change(this, this.stopWaiting, slot)
+  /**
+   * The thread does not wait any more, although nobody woke it. Before a signal handler runs this comes first: the handler
+   * may wait for something else, and a thread waits in one place. Answers whether the thread had been woken after all,
+   * which `wakeAgain` gives back to the wait.
+   */
+  endWaitAt(slot: number): boolean {
+    // No lock when it does not wait. Only the thread itself begins to.
+    return this.proc(slot, P.Futex) !== Futex.None && this.change(this, this.endWaitAtLocked, slot)
+  }
+  private endWaitAtLocked(slot: number): boolean {
+    const wasWoken = this.words[rowOf(slot) + P.Futex] === Futex.Woken
+    this.stopWaiting(slot)
+    return wasWoken
+  }
+  wakeAgain(slot: number): void {
+    this.change(this, this.set, rowOf(slot) + P.Futex, Futex.Woken)
   }
   /** Wakes up to `count` threads that wait for `address`, the one that waits longest first. Answers how many. */
   wakeAt(caller: number, address: number, count: number): number {
@@ -2072,6 +2094,13 @@ export class Kernel {
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
   }
+  /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
+  stoodStill(home: number): void {
+    if (this.proc(home, P.News) === ChildNews.STOPPING) this.change(this, this.stoodStillLocked, home)
+  }
+  private stoodStillLocked(home: number): void {
+    standsStill(this, home)
+  }
   /** Whether the threads of this process may not go on. */
   mustHold(home: number): boolean {
     return this.proc(home, P.Still) !== 0
@@ -2094,10 +2123,10 @@ export class Kernel {
     for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
-  /** A thread that must hold has stopped. */
-  tellHolder(home: number): void {
-    const holder = this.proc(home, P.Still) - 1
-    if (holder !== NONE) this.wakeProcess(holder)
+  /** The thread `slot` stands still, and whoever holds the threads of its process looks again. The holder itself waits for the others. */
+  tellHolder(slot: number): void {
+    const holder = this.proc(this.proc(slot, P.Home), P.Still) - 1
+    if (holder !== NONE && holder !== slot) this.wakeProcess(holder)
   }
   /** Lets the other threads go on, when it was `caller` who held them. */
   releaseThreads(caller: number): void {
