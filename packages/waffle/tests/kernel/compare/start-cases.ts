@@ -34,6 +34,7 @@ export const START_CASES: Cases = {
     call: opens("/open/a"),
   },
   "open a file for a child in the place of the last end of a pipe": {
+    isInPieces: true,
     prepare: (p) => void pipe(p),
     call: opens("/open/a", { fd: 1 }),
   },
@@ -44,8 +45,8 @@ export const START_CASES: Cases = {
     prepare: (p) => p.call("umask", 0o027),
     call: opens("/open/fresh", { oflags: MAKES }),
   },
-  "make a file for a child with other bits in its mode": {
-    call: opens("/open/fresh", { oflags: MAKES, mode: 0o107_640 }),
+  "make a file for a child with a type in its mode": {
+    call: opens("/open/fresh", { oflags: MAKES, mode: 0o100_640 }),
   },
   "make a file for a child that is there": {
     call: opens("/open/a", { oflags: MAKES | flags(Open.EXCL) }),

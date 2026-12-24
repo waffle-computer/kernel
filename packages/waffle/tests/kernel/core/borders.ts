@@ -125,16 +125,19 @@ const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
   readAlarm(kernel, slot, now)
   return now
 }
-/** The process has one thread that sees to its alarm and leaves, and then two others. `begun` says which of them has a Worker. */
-function leaveOneRunning(f: Findings, what: string, begun: readonly [boolean, boolean]): void {
+/** The process has one thread that sees to its alarm and leaves, and then two others. One of them waits for a Worker again. */
+function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
   const h = new Hand(false)
   const { kernel } = h.world
   const process = childOf(h, h.task)
   const setter = thread(h, process, true)
-  const others = begun.map((isBegun) => thread(h, process, isBegun))
-  const running = others[begun.indexOf(true)]!
-  const waiting = others[begun.indexOf(false)]!
-  const keepers = (): string => others.filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+  const [older, newer] = [thread(h, process, true), thread(h, process, true)]
+  const [waiting, running] = isOlderWaiting ? [older, newer] : [newer, older]
+  const job = { kind: Job.Thread, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+  kernel.dispatchJob(waiting, job, true)
+  const keepers = (): string =>
+    [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+  const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
   setLater(h, setter)
   kernel.end(process.slot, THREAD_OVER)
   kernel.end(setter, THREAD_OVER)
@@ -632,8 +635,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const order of ORDERS) for (const setter of order) leaveWithAlarm(f, order, setter)
   },
   "the alarm goes to a thread that runs, and not to one that still waits for a Worker"(f) {
-    leaveOneRunning(f, "an older one waits", [false, true])
-    leaveOneRunning(f, "a newer one waits", [true, false])
+    for (const isOlderWaiting of [false, true]) leaveOneRunning(f, isOlderWaiting)
   },
   "a child begins without an alarm"(f) {
     const h = new Hand(false)
