@@ -211,6 +211,19 @@ test("wrong words about it throw, and nothing has begun", () => {
   expect(stages).toEqual([])
   expect(runtimeAvailability().state).toBe("free")
 })
+test("a server that never sends what starts the Workers ends the start, and names who has asked for it", async () => {
+  const runtime = createRuntime(
+    {},
+    startWith(() => new Promise(() => {}), { limitMs: 40 }),
+  )
+  ends.push(() => runtime.dispose())
+  expect(await reasonOf(runtime.filesystem.ready())).toMatchObject({
+    name: "RuntimeFileError",
+    url: new URL("../../../../../kernel/page/api/start.ts", import.meta.url).href,
+    reason: "unreachable",
+    cause: { message: "nothing came from the server for 0.04 s" },
+  })
+})
 test("a runtime ends while its page still loads what starts the Workers, and that starts nothing then", async () => {
   const loading = Promise.withResolvers<Awaited<ReturnType<Parameters<typeof startWith>[0]>>>()
   const runtime = createRuntime(

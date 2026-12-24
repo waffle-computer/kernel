@@ -14,6 +14,10 @@ const LIMIT_MS = 2 * MINUTE_MS
 const PROGRAMS = "/worker.js"
 const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
+/** What starts the Workers. The page asks for it when a runtime starts. */
+const MACHINE = "/machine.js"
+/** Has asked for it. The browser doesn't say which file it waits for. */
+const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
@@ -166,19 +170,23 @@ const firstIsSilent =
     )
   }
 /** The start says what it waited for, and the page can try again. */
-const listNeverComes = (bench: Bench): Promise<string | undefined> =>
-  held(bench, MANIFEST, 1, async () => {
-    const { tab, server } = bench
-    const why = await tab.evaluate(begin, SAVED)
-    if (!why?.includes(MANIFEST)) return `the start says ${why}, and doesn't name ${MANIFEST}`
-    const ended = await tab.evaluate(end, undefined)
-    server.behave()
-    const again = await tab.evaluate(begin, SAVED)
-    return unlike(
-      [ended, again, await tab.evaluate(end, undefined)],
-      [undefined, undefined, undefined],
-    )
-  })
+const neverComes =
+  (path: string, named = path) =>
+  (bench: Bench): Promise<string | undefined> =>
+    held(bench, path, 1, async () => {
+      const { tab, server } = bench
+      const why = await tab.evaluate(begin, SAVED)
+      if (!why?.includes(named)) return `the start says ${why}, and doesn't name ${named}`
+      const ended = await tab.evaluate(end, undefined)
+      server.behave()
+      // A page that asks for a module again waits for the same request.
+      if (path === MACHINE) await tab.reload()
+      const again = await tab.evaluate(begin, SAVED)
+      return unlike(
+        [ended, again, await tab.evaluate(end, undefined)],
+        [undefined, undefined, undefined],
+      )
+    })
 /** All of it takes longer than a server may be silent. */
 const PIECES = 12
 const PIECE_MS = 2000
@@ -286,7 +294,8 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
     { name: "a disk Worker that stays silent", work: firstIsSilent(DISK) },
-    { name: "a server that never answers", work: listNeverComes },
+    { name: "a server that never answers", work: neverComes(MANIFEST) },
+    { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
     { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     {

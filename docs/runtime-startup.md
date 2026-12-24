@@ -11,7 +11,8 @@
 A start gives up on what stays silent, and `ready()` then rejects. The limits don't count time in which the browser has stopped the page.
 
 - **The server.** If it sends nothing for 20 seconds, for none of the programs, the error is a `RuntimeFileError` with the `reason` `UNREACHABLE` and the `url` of a file that is missing. A large file on a slow line may take longer, as long as pieces of it come.
-- **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, the start fails.
+- **The script that starts the Workers.** A build that splits files loads it only when a runtime starts. It has 20 seconds in all, because the browser doesn't tell of its pieces. The browser doesn't name it either, so the `url` of the error is that of the script that has asked for it. A page that tries again waits for the same request. Loading the page again makes a new one.
+- **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, or the first one can't be ended in that time, the start fails.
 - **The disk.** It has 20 seconds to answer once the workspace is open. How long a start waits for a workspace that another page holds is up to `onBusy`, `reloadGraceMs` and `handoffTimeoutMs`.
 
 A Worker that programs ask for later has the same limit. They share the others until another one comes, and `onError` hears of it.
