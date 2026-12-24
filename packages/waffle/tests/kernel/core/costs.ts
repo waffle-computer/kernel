@@ -5,7 +5,15 @@
  */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { Jspi, parkPlacement } from "../../../kernel/abi/placement.ts"
-import { Clock, Open, Signal, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import {
+  Clock,
+  Open,
+  Signal,
+  SignalMode,
+  WaitId,
+  WaitOption,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, loadCore, wordsOf } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -20,6 +28,7 @@ import {
   P,
   SharedStore,
   Task,
+  THREAD_OVER,
 } from "../core.ts"
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
@@ -42,6 +51,10 @@ const WANTED = [
   [WASI, "fd_seek"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
+  [PROC, "signal"],
+  [PROC, "claim_signal"],
+  [PROC, "sigtimedwait"],
+  [PROC, "__waffle_wait32"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
@@ -68,13 +81,16 @@ async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
 }
 
 const PROGRAM_PAGES = 4
+/** The memory of a program with threads. */
+const sharedMemory = (): WebAssembly.Memory =>
+  new WebAssembly.Memory({ initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES, shared: true })
 const [FIRST_PLACE, ALIGNED] = [1024, 64]
 /** A program of a process. What its calls need in its memory gets a place there. */
 class Program {
   private next = FIRST_PLACE
   private readonly place
   readonly memory: WebAssembly.Memory
-  constructor(calls: CombinedCalls, task: Task, onPark: () => void) {
+  constructor(calls: CombinedCalls, task: Task, onPark: () => void, shared?: WebAssembly.Memory) {
     this.place = makePlace(
       {
         wanted: WANTED.map(([module, name]) => ({ module, name })),
@@ -83,6 +99,7 @@ class Program {
       calls,
       parkPlacement(calls as Calls<Task>, onPark),
       calls.kernel.core as RustCore | undefined,
+      shared,
     )
     this.memory = this.place.memory!
     this.place.guest.bind(this.memory)
@@ -114,6 +131,19 @@ class Program {
     const [module] = WANTED.find(([, its]) => its === name)!
     return { call: this.place.imports[module]![name]!, args }
   }
+  /** Wakes one thread that waits for a word, as `memory.atomic.notify` does. */
+  wakes(word: number, into?: number): Made {
+    const { beside, wake } = this.place
+    const call = (beside?.wake ?? wake) as WebAssembly.ImportValue
+    return { call, args: [word, 1, 0], ...(into === undefined ? {} : { into }) }
+  }
+  /** What runs when a signal has a handler. */
+  handles(run: () => void): void {
+    this.place.seat.dispatch = () => {
+      run()
+      return RAN
+    }
+  }
   once(...calls: readonly Made[]): void {
     const wrong = callerOf(this.memory, { calls })(1)
     if (wrong !== 0) throw new Error(`a call that prepares: ${wrong}`)
@@ -124,15 +154,18 @@ class Program {
 }
 
 const STAT_BYTES = 96
+/** What a program's dispatcher answers after a handler. */
+const RAN = 1
 const FOLLOW = 1
 const [READ, READ_WRITE] = [0x2n, 0x42n]
 const MODE = 0o666
 /** Everything that is timed, by its name. */
-function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<string, Turns>>] {
+function costsOf(calls: CombinedCalls): readonly Costs[] {
   const { files, kernel } = calls
   const task = newTaskIn(calls)
   // Before a file is open, because one that a child has too is read in another way.
-  const threaded = new Program(calls, childWithThreads(calls, task), () => {})
+  const [first, second] = childWithThreads(calls, task)
+  const threaded = new Program(calls, first, () => {})
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
   const waker = new Program(calls, task, () => {})
@@ -192,6 +225,7 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     program.call("path_rename", AT_CWD, ...from, AT_CWD, ...to)
   const unlink = (path: readonly [number, number]): Made =>
     program.call("path_unlink_file", AT_CWD, ...path)
+  const signals = signalsOf(new Program(calls, childOf(calls, task), () => {}))
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
     "stat, five names": stat(`${DEEP}/file`),
@@ -245,10 +279,84 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
         program.call("waitid", WaitId.ALL, 0, WaitOption.EXITED, out),
       ],
     },
+    "thread, started and over": {
+      calls: [{ call: threadAndEnd(kernel, first.slot) as WebAssembly.ImportValue, args: [] }],
+    },
   }
-  return [program, costs]
+  return [
+    { memory: program.memory, costs },
+    { memory: signals.memory, costs: signals.costs },
+    wordsOfThreads(calls, first, second),
+  ]
+}
+/** What is timed in one program. */
+interface Costs {
+  readonly memory: WebAssembly.Memory
+  readonly costs: Readonly<Record<string, Turns>>
+}
+/** Signals that a program sends to itself. */
+function signalsOf(program: Program): Costs {
+  const [info, claimed, set] = [program.room(SIGINFO_BYTES), program.room(4), program.room(8)]
+  const signal = (number: number, mode: number): Made => program.call("signal", number, mode)
+  const claims = callerOf(program.memory, {
+    calls: [{ ...program.call("claim_signal", info), into: claimed }],
+  })
+  program.once(signal(Signal.INT, SignalMode.HANDLE))
+  program.handles(() => {
+    if (claims(1) !== 0 || program.word(claimed) !== Signal.INT) throw new Error("no signal")
+  })
+  new DataView(program.memory.buffer).setBigUint64(set, 1n << BigInt(Signal.TERM - 1), true)
+  program.once(program.call("signal_mask", BLOCK, set, 0))
+  const costs: Record<string, Turns> = {
+    "signal, sent and handled": { calls: [signal(Signal.INT, SignalMode.RAISE)] },
+    "signal, sent and waited for": {
+      calls: [
+        signal(Signal.TERM, SignalMode.RAISE),
+        program.call("sigtimedwait", set, claimed, info, 0),
+      ],
+    },
+    "signals put off and let in": {
+      calls: [signal(0, SignalMode.CRITICAL_ENTER), signal(0, SignalMode.CRITICAL_EXIT)],
+    },
+  }
+  return { memory: program.memory, costs }
+}
+/** Two threads that wait for a word of their memory, as locks do. */
+function wordsOfThreads(calls: CombinedCalls, first: Task, second: Task): Costs {
+  const memory = sharedMemory()
+  let wake = (): void => {}
+  const waits = new Program(calls, first, () => wake(), memory)
+  const wakes = new Program(calls, second, () => {}, memory)
+  const [word, woken] = [waits.room(4), waits.room(4)]
+  const wakesOne = callerOf(memory, { calls: [wakes.wakes(word, woken)] })
+  wake = () => {
+    if (wakesOne(1) !== 0 || waits.word(woken) !== 1) throw new Error("no thread is woken")
+  }
+  const costs: Record<string, Turns> = {
+    "word, a wait that is woken": {
+      calls: [waits.call("__waffle_wait32", word, 0, FOR_EVER, 0)],
+    },
+    "word, a wake that nobody waits for": { calls: [waits.wakes(word)] },
+  }
+  return { memory, costs }
+}
+/** A thread starts and is over, while its process goes on. */
+function threadAndEnd(kernel: Kernel, home: number): () => number {
+  const core = kernel.core as RustCore | undefined
+  return () => {
+    if (kernel.spawnThread(home, 0, 0) < 0) throw new Error("no thread")
+    const slot = kernel.nextJob()
+    kernel.finishJob(slot)
+    if (!core) kernel.end(slot, THREAD_OVER)
+    else if (core.end(slot, THREAD_OVER) === undefined)
+      throw new Error("the end is not made in Rust")
+    return 0
+  }
 }
 const BLOCK = 0
+const SIGINFO_BYTES = 24
+/** As a wait of a program says it. */
+const FOR_EVER = -1n
 /** Its own pipe, which begins where `before` bytes have left it. A program with threads keeps its open file over a call of several steps. */
 function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
   const [ends, count] = [program.room(8), program.room(4)]
@@ -264,18 +372,26 @@ function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
   if (before > 0) program.once(...thereAndBack(before))
   return { calls: thereAndBack(bytes) }
 }
-/** A process with two threads, of which the first makes the calls. */
-function childWithThreads({ kernel }: CombinedCalls, parent: Task): Task {
+function childOf({ kernel }: CombinedCalls, parent: Task): Task {
   const slot = kernel.fork(parent.slot)
   kernel.setProc(slot, P.Worker, WORKER)
+  return new Task(slot, kernel.proc(slot, P.Pid))
+}
+/** A process with two threads. */
+function childWithThreads(
+  calls: CombinedCalls,
+  parent: Task,
+): readonly [first: Task, second: Task] {
+  const { kernel } = calls
+  const first = childOf(calls, parent)
   kernel.addModule(0, Job.Thread)
   kernel.begin()
   kernel.setIdle(false)
-  if (kernel.spawnThread(slot, 0, 0) < 0) throw new Error("no thread")
-  kernel.finishJob(kernel.nextJob())
-  const task = new Task(slot, kernel.proc(slot, P.Pid))
-  task.threaded = true
-  return task
+  if (kernel.spawnThread(first.slot, 0, 0) < 0) throw new Error("no thread")
+  const slot = kernel.nextJob()
+  kernel.finishJob(slot)
+  first.threaded = true
+  return [first, new Task(slot, first.pid, first.slot, kernel.proc(slot, P.Thread))]
 }
 function newTaskIn(calls: CombinedCalls): Task {
   calls.files.makeDirs("/open")
@@ -286,11 +402,12 @@ const ROUNDS = 15
 export type Times = Readonly<Record<string, number>>
 /** Nanoseconds for each thing. */
 export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
-  const [{ memory }, costs] = costsOf(await newKernel(core, bytesOf))
-  const things = Object.entries(costs).map(([name, turns]) => {
-    const run = callerOf(memory, turns)
-    return { name, most: turns.most ?? 1, rounds: new Rounds(name, Jspi.promising?.(run) ?? run) }
-  })
+  const things = costsOf(await newKernel(core, bytesOf)).flatMap(({ memory, costs }) =>
+    Object.entries(costs).map(([name, turns]) => {
+      const run = callerOf(memory, turns)
+      return { name, most: turns.most ?? 1, rounds: new Rounds(name, Jspi.promising?.(run) ?? run) }
+    }),
+  )
   for (let round = 0; round < ROUNDS; round++) for (const { rounds } of things) await rounds.next()
   return Object.fromEntries(
     things.map(({ name, most, rounds }) => [name, (rounds.fastest * 1e6) / most]),
