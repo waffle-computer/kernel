@@ -24,6 +24,7 @@ import {
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
+import { Rounds } from "./rounds.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
@@ -162,9 +163,6 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
   program.once(program.call("pipe2", out, 0))
   const [from, into] = [program.word(out), program.word(out + 4)]
-  const throughPipe = (bytes: number): Turns => ({
-    calls: [moved("fd_write", into, bytes), moved("fd_read", from, bytes)],
-  })
   const wakes = callerOf(waker.memory, {
     calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
   })
@@ -209,8 +207,10 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
         close,
       ],
     },
-    "pipe, 1 byte there and back": throughPipe(1),
-    "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    "pipe, 1 byte there and back": throughOwnPipe(program, 1),
+    "pipe, 4 KiB there and back": throughOwnPipe(program, 4 * KIB),
+    // Some engines copy more slowly when the two places aren't aligned alike.
+    "pipe, 4 KiB from an odd place": throughOwnPipe(program, 4 * KIB, 1),
     "pipe, 8 KiB there and back": throughOwnPipe(program, 8 * KIB),
     "pipe, 8 KiB with two threads": throughOwnPipe(threaded, 8 * KIB),
     // Without what an engine needs to put a program aside.
@@ -228,17 +228,20 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   return [program, costs]
 }
 const BLOCK = 0
-/** A program with threads keeps its open file over a call of several steps. */
-function throughOwnPipe(program: Program, bytes: number): Turns {
-  const [ends, moved, list] = [program.room(8), program.room(4), program.piece(bytes)]
+/** Its own pipe, which begins where `before` bytes have left it. A program with threads keeps its open file over a call of several steps. */
+function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
+  const [ends, count] = [program.room(8), program.room(4)]
   program.once(program.call("pipe2", ends, 0))
   const [from, into] = [program.word(ends), program.word(ends + 4)]
-  return {
-    calls: [
-      program.call("fd_write", into, list, 1, moved),
-      program.call("fd_read", from, list, 1, moved),
-    ],
+  const thereAndBack = (size: number): Made[] => {
+    const list = program.piece(size)
+    return [
+      program.call("fd_write", into, list, 1, count),
+      program.call("fd_read", from, list, 1, count),
+    ]
   }
+  if (before > 0) program.once(...thereAndBack(before))
+  return { calls: thereAndBack(bytes) }
 }
 /** A process with two threads, of which the first makes the calls. */
 function childWithThreads({ kernel }: CombinedCalls, parent: Task): Task {
@@ -258,44 +261,17 @@ function newTaskIn(calls: CombinedCalls): Task {
   return newTask(calls, USERS[0]!)
 }
 
-/** One round of one thing. Long enough for the clock of every engine. */
-const ROUND_MS = 10
 const ROUNDS = 15
-const MOST_FASTER = 10
-type Run = (times: number) => number | Promise<number>
-/** Milliseconds. */
-async function took(name: string, run: Run, times: number): Promise<number> {
-  const start = performance.now()
-  const answer = await run(times)
-  if (answer !== 0) throw new Error(`${name}: ${answer}`)
-  return performance.now() - start
-}
-/** So many times take a round. The engine has made the code fast by then. */
-async function timesInRound(name: string, run: Run): Promise<number> {
-  for (let times = 1; ;) {
-    const ms = await took(name, run, times)
-    if (ms >= ROUND_MS) return times
-    times = Math.ceil(times * Math.min(MOST_FASTER, (1.2 * ROUND_MS) / Math.max(ms, 0.1)))
-  }
-}
 export type Times = Readonly<Record<string, number>>
-/** Nanoseconds for each thing: its fastest round, because other work of the machine only adds. */
+/** Nanoseconds for each thing. */
 export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
   const [{ memory }, costs] = costsOf(await newKernel(core, bytesOf))
-  const things = await Promise.all(
-    Object.entries(costs).map(([name, turns]) => {
-      const run = callerOf(memory, turns)
-      return { name, most: turns.most ?? 1, run: Jspi.promising?.(run) ?? run }
-    }),
+  const things = Object.entries(costs).map(([name, turns]) => {
+    const run = callerOf(memory, turns)
+    return { name, most: turns.most ?? 1, rounds: new Rounds(name, Jspi.promising?.(run) ?? run) }
+  })
+  for (let round = 0; round < ROUNDS; round++) for (const { rounds } of things) await rounds.next()
+  return Object.fromEntries(
+    things.map(({ name, most, rounds }) => [name, (rounds.fastest * 1e6) / most]),
   )
-  const counts = new Map<string, number>()
-  for (const { name, run } of things) counts.set(name, await timesInRound(name, run))
-  const fastest = new Map(things.map(({ name }) => [name, Infinity]))
-  for (let round = 0; round < ROUNDS; round++)
-    for (const { name, most, run } of things) {
-      const times = counts.get(name)!
-      const each = ((await took(name, run, times)) * 1e6) / (times * most)
-      fastest.set(name, Math.min(fastest.get(name)!, each))
-    }
-  return Object.fromEntries(fastest)
 }

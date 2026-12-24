@@ -3,7 +3,7 @@
  * JavaScript or to another module isn't what it costs JavaScript to call either, so whoever times a call lets this one make it.
  */
 const Section = { TYPES: 1, IMPORTS: 2, FUNCTIONS: 3, EXPORTS: 7, CODE: 10 } as const
-const Type = { I32: 0x7f, I64: 0x7e, V128: 0x7b } as const
+const Type = { I32: 0x7f, I64: 0x7e } as const
 type Type = (typeof Type)[keyof typeof Type]
 const Op = {
   LOOP: 0x03,
@@ -12,7 +12,6 @@ const Op = {
   RETURN: 0x0f,
   BR_IF: 0x0d,
   CALL: 0x10,
-  DROP: 0x1a,
   GET: 0x20,
   SET: 0x21,
   TEE: 0x22,
@@ -22,11 +21,9 @@ const Op = {
   I64_CONST: 0x42,
   I32_LESS: 0x48,
   I32_SUB: 0x6b,
-  VECTOR: 0xfd,
 } as const
 const EMPTY = 0x40
 const FUNCTION = 0x60
-const V128_LOAD = 0
 const WORD_ALIGNED = 2
 const NO_OFFSET = 0
 const [IS_FUNCTION, IS_MEMORY] = [0, 2]
@@ -56,32 +53,24 @@ const section = (id: number, items: readonly (readonly number[])[]): number[] =>
 const named = (name: string): number[] =>
   unsigned(name.length).concat(Array.from(name, (letter) => letter.charCodeAt(0)))
 
-/** A number is an i32 and a BigInt an i64. The other two are in the program's memory at that address. */
-export type Argument = number | bigint | { readonly word: number } | { readonly vector: number }
+/** A number is an i32 and a BigInt an i64. A word is in the program's memory at that address. */
+export type Argument = number | bigint | { readonly word: number }
 export interface Made {
   readonly call: WebAssembly.ImportValue
   readonly args: readonly Argument[]
-  /** How many i64 it returns behind its answer. */
-  readonly more?: number
   /** Its answer is an errno, so all but 0 is a mistake. With `into` it is a number that goes there, or a mistake below 0. */
   readonly into?: number
 }
-function typeOf(argument: Argument): Type {
-  if (typeof argument === "number" || typeof argument === "bigint")
-    return typeof argument === "bigint" ? Type.I64 : Type.I32
-  return "word" in argument ? Type.I32 : Type.V128
-}
+const typeOf = (argument: Argument): Type => (typeof argument === "bigint" ? Type.I64 : Type.I32)
 function pushed(argument: Argument): number[] {
   if (typeof argument === "bigint") return [Op.I64_CONST as number].concat(signed(argument))
   if (typeof argument === "number") return [Op.I32_CONST as number].concat(signed(BigInt(argument)))
-  if ("word" in argument)
-    return pushed(argument.word).concat([Op.I32_LOAD, WORD_ALIGNED, NO_OFFSET])
-  return pushed(argument.vector).concat([Op.VECTOR, V128_LOAD, 0, NO_OFFSET])
+  return pushed(argument.word).concat([Op.I32_LOAD, WORD_ALIGNED, NO_OFFSET])
 }
 /** The locals of the function. */
 const [TIMES, ANSWER, LEFT] = [0, 1, 2]
 /** Makes one call and returns its answer when that is a mistake. */
-function oneCall({ args, more = 0, into }: Made, index: number): number[] {
+function oneCall({ args, into }: Made, index: number): number[] {
   const isWrong = into === undefined ? [] : [Op.I32_CONST, 0, Op.I32_LESS]
   const kept =
     into === undefined
@@ -90,7 +79,6 @@ function oneCall({ args, more = 0, into }: Made, index: number): number[] {
   return args.flatMap(pushed).concat(
     [Op.CALL],
     unsigned(index),
-    Array.from({ length: more }, () => Op.DROP),
     [Op.TEE, ANSWER],
     isWrong,
     [Op.IF, EMPTY, Op.GET, ANSWER, Op.RETURN, Op.END],
@@ -117,10 +105,10 @@ export function callerOf(
   { calls, most = 1, after = [] }: Turns,
 ): (times: number) => number {
   const made = calls.concat(after)
-  const types = made.map(({ args, more = 0 }) =>
+  const types = made.map(({ args }) =>
     [FUNCTION].concat(
       listed(args.map((argument) => [typeOf(argument)])),
-      listed(Array.from({ length: 1 + more }, (_, at) => [at === 0 ? Type.I32 : Type.I64])),
+      listed([[Type.I32]]),
     ),
   )
   const imports = made.map((_, index) =>
