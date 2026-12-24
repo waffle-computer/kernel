@@ -167,6 +167,19 @@ class Watch {
   }
 }
 
+/** The Worker that should run a program does not take it. For the page the program has begun by then, so it is killed. */
+const REFUSED = "signaled 9"
+/** The page itself refuses a program that does not fit its receipt, with the number of `ENOEXEC`. */
+const NOT_STARTED = "start-failed 8"
+/**
+ * What this `grep` finds in a file that has the word, or how it ended. Without a shell, because that one reads a program
+ * that is refused as a script.
+ */
+async function searchWith({ runtime }: Place, file: string): Promise<string> {
+  const { exit, stdout } = await runtime.run(file, ["alpha", "/tmp/text"])
+  return exit!.code === 0 ? textOf(stdout.bytes) : `${exit!.kind} ${exit!.code}`
+}
+
 const preparedCases: readonly PageCase[] = [
   {
     name: "a released program runs with its receipt, as in the quickstart",
@@ -211,27 +224,27 @@ const preparedCases: readonly PageCase[] = [
   },
   {
     name: "a copy of a program with a receipt runs, and one with a changed byte is a stranger",
-    right: ["alpha\n", "refused\n", "refused\n"],
+    right: ["alpha\n", REFUSED, REFUSED],
     got: (place) =>
       without("grep", place, async (own) => {
         const { filesystem } = own.runtime
-        const search = (file: string): Promise<string> =>
-          own.sh(`echo alpha | ${file} alpha 2>/dev/null || echo refused`).then(({ out }) => out)
         await installPrograms(own.runtime, [await released("grep")])
-        await own.sh("grep a /dev/null; cp /usr/bin/grep /tmp/copy; chmod 755 /tmp/copy")
-        const copy = await search("/tmp/copy")
+        await own.sh("echo alpha >/tmp/text; grep a /tmp/text; cp /usr/bin/grep /tmp/copy")
+        const copy = await searchWith(own, "/tmp/copy")
         const bytes = (await filesystem.readFile("/usr/bin/grep"))!
         // The last byte belongs to a section that no engine reads.
         bytes[bytes.length - 1]! ^= 1
-        await filesystem.writeFile("/tmp/changed", bytes, { mode: 0o755 })
-        const changed = await search("/tmp/changed")
-        await filesystem.writeFile("/usr/bin/grep", bytes, { mode: 0o755 })
-        return [copy, changed, await search("/usr/bin/grep")]
+        await filesystem.writeFile("/tmp/page", bytes)
+        // The copy may be run, and its new contents don't change that.
+        await own.sh("cp /usr/bin/grep /tmp/changed; cat /tmp/page >/tmp/changed")
+        const changed = await searchWith(own, "/tmp/changed")
+        await filesystem.writeFile("/usr/bin/grep", bytes)
+        return [copy, changed, await searchWith(own, "/usr/bin/grep")]
       }),
   },
   {
     name: "a prepared program without its receipt is refused, and a wrong receipt too",
-    right: ["refused\n", "refused\n"],
+    right: [REFUSED, NOT_STARTED],
     got: (place) =>
       without("grep", place, async (own) => {
         const { prepared: other } = (await released("sed")).programs[0]!
@@ -239,7 +252,8 @@ const preparedCases: readonly PageCase[] = [
         for (const prepared of [undefined, other]) {
           const pkg = await released("grep", { prepared })
           const installation = await installPrograms(own.runtime, [pkg])
-          seen.push((await own.sh("echo a | grep a 2>/dev/null || echo refused")).out)
+          await own.sh("echo alpha >/tmp/text")
+          seen.push(await searchWith(own, "/usr/bin/grep"))
           await installation.dispose()
         }
         return seen

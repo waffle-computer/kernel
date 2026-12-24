@@ -76,7 +76,7 @@ test("a program that arrives cut off is refused, and loaded again by the next st
   let loads = 0
   const source = async (): Promise<Uint8Array> => parts[loads++] ?? whole
   await installPrograms(world.runtime, [one("tool", { source })])
-  for (const _ of parts)
+  while (loads < parts.length)
     expect(await world.exit("/bin/tool")).toMatchObject({ kind: "start-failed", error: "ENOEXEC" })
   expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
   expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(whole)
