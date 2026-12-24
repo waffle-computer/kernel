@@ -6,7 +6,7 @@ import { core, coreMember, library, member } from "./members.ts"
 
 const RESERVE = "reserve"
 const never = new AbortController().signal
-const whole = (): Uint8Array =>
+const whole = (): Uint8Array<ArrayBuffer> =>
   mergeLinked({
     core: coreMember(core()),
     libraries: [member("library", library())],
