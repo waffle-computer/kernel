@@ -289,6 +289,7 @@ export function makeRuntime(
     watches: () => addedTo(kernel).watches,
     bring,
     stop: () => {
+      pending.stop()
       worker.stop()
       return Promise.resolve(true)
     },

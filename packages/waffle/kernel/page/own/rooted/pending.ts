@@ -72,7 +72,6 @@ export async function createPending(
 export interface FillParts {
   readonly session: Session
   readonly bring: Machine["bring"]
-  readonly isPending: (stat: StoreStat) => boolean
 }
 /** A file that waits for its contents, open so that it stays. */
 interface Held {
@@ -154,6 +153,7 @@ class Search {
     }
     return undefined
   }
+  /** The page may know the contents from elsewhere. Its caller need not know that. */
   private isWanted(stat: StoreStat): boolean {
     const { file, content } = inodeVersion(stat)
     const { version } = this.file
@@ -162,7 +162,8 @@ class Search {
       content === version.content &&
       stat.ino === this.ino &&
       stat.nlink > 0 &&
-      this.parts.isPending(stat)
+      stat.type === FileType.FILE &&
+      stat.aux !== 0
     )
   }
   private async hasNameBelow({ row }: StoreStat): Promise<boolean> {

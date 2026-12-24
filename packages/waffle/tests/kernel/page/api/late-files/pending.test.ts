@@ -190,5 +190,6 @@ test("a runtime ends while a handler never answers", async () => {
   await soon(() => asked !== undefined)
   await runtime.dispose()
   expect(["killed", "over"]).toContain(await reading)
+  expect(asked!.aborted).toBe(true)
   expect(() => filesystem.servePending(forever)).toThrow()
 })

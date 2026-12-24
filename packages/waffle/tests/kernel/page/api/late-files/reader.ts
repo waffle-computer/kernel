@@ -10,6 +10,7 @@ import {
   type Files,
   newStat,
   OpenFlag,
+  PAGE_OWNER,
   type Question,
   ROOT_INO,
   type StoreStat,
@@ -30,6 +31,8 @@ const What = { CAT: "cat", STAT: "stat", EMPTY: "empty" } as const
 type What = (typeof What)[keyof typeof What]
 
 export interface Reader extends Pick<Made, "pending"> {
+  /** How many files the page has open for itself. Those of programs that never came to their end stay in the tables. */
+  readonly open: () => number
   readonly runtime: Runtime
   readonly filesystem: Runtime["filesystem"]
   /** As programs have them. */
@@ -43,11 +46,10 @@ export interface Reader extends Pick<Made, "pending"> {
 const made: Reader[] = []
 /** Each file of tests calls this after each test. No runtime leaves a download or an open file. */
 export async function endAll(): Promise<void> {
-  for (const { runtime, pending } of made.splice(0)) {
+  for (const { runtime, pending, open } of made.splice(0)) {
     await runtime.dispose()
-    pending.stop()
     for (let look = 0; look < 100 && pending.running > 0; look++) await Bun.sleep(1)
-    expect(pending.running).toBe(0)
+    expect([pending.running, open()]).toEqual([0, 0])
   }
 }
 
@@ -81,7 +83,8 @@ export async function start(): Promise<Reader> {
     return exit.code === 0 ? decoder.decode(stdout.bytes) : nameOf(exit.code)
   }
   const { filesystem } = runtime
-  const reader = { runtime, filesystem, pending, files: await own.promise, program, questions: () => asked.length }
+  const open = (): number => all.files.orphansOf(PAGE_OWNER).length
+  const reader = { runtime, filesystem, pending, open, files: await own.promise, program, questions: () => asked.length }
   made.push(reader)
   await filesystem.ready()
   return reader

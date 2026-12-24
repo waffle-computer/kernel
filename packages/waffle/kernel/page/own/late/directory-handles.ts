@@ -5,9 +5,13 @@ import type { DirectoryHandleLease } from "../../types/files.ts"
 import { toStore } from "../files/paths.ts"
 import { Steps } from "../files/steps.ts"
 
+interface Lease {
+  readonly handle: number
+}
+
 export class DirectoryHandles {
   private readonly steps: Steps
-  private readonly open = new Set<number>()
+  private readonly open = new Set<Lease>()
 
   constructor(files: PageFiles) {
     this.steps = new Steps(files)
@@ -19,21 +23,22 @@ export class DirectoryHandles {
       const name = toStore(path)
       const flags = OpenFlag.DIRECTORY | OpenFlag.PATH
       const handle = await this.steps.step(name, () => files.open(ROOT_INO, name, flags, 0))
-      this.open.add(handle)
-      return { handle, release: () => this.release(handle) }
+      const lease = { handle }
+      this.open.add(lease)
+      return { handle, release: () => this.release(lease) }
     })
   }
   /** Only the end of the runtime can refuse it, and that closes all. */
-  private release(handle: number): void {
-    this.steps.admit(() => this.close(handle)).catch(() => {})
+  private release(lease: Lease): void {
+    this.steps.admit(() => this.close(lease)).catch(() => {})
   }
   /** Once, because another file may have the number after that. */
-  private async close(handle: number): Promise<void> {
-    if (!this.open.delete(handle)) return
-    await this.steps.step("", () => this.steps.files.close(handle))
+  private async close(lease: Lease): Promise<void> {
+    if (!this.open.delete(lease)) return
+    await this.steps.step("", () => this.steps.files.close(lease.handle))
   }
   async end(): Promise<void> {
     await this.steps.end()
-    for (const handle of Array.from(this.open)) await this.close(handle)
+    for (const lease of Array.from(this.open)) await this.close(lease)
   }
 }
