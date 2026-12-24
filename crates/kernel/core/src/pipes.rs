@@ -6,7 +6,7 @@ use crate::files::{bind, new_file};
 use crate::held::{Step, keep, opened};
 use crate::sockets;
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
+use abi::layout::{Errno, FileKind, access, kept_rows, kernel};
 use abi::{Answer, Refusal, Reply, Small, Stop};
 use ground::bytes::Bytes;
 use ground::free::Fresh;

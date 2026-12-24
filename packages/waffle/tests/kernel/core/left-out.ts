@@ -80,10 +80,9 @@ function isLongForIpv4(call: Call): boolean {
 /** An option that only some kinds have. */
 function isOfOtherKind(call: Call): boolean {
   const [, level] = call.args
-  if (level === (OptionLevel.IPV6 as number)) return true
-  return (
-    level === (OptionLevel.TCP as number) && (!isStream(call) || domainOf(call) === Domain.UNIX)
-  )
+  if (level === (OptionLevel.SOCKET as number)) return false
+  if (level === (OptionLevel.IPV6 as number) || domainOf(call) === Domain.UNIX) return true
+  return level === (OptionLevel.TCP as number) && !isStream(call)
 }
 
 const receives: Differs = (call) =>
