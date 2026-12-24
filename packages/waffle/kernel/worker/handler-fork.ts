@@ -24,9 +24,12 @@ const ACCESS = [
 const accessOf = ({ exports }: Image, name: string): Access =>
   (exports as unknown as Record<string, Access>)[name]!
 
-/** What the program was doing with its stack when its handler came back. */
-export const modeOf = ({ exports }: Image): number =>
-  direct(() => exports.__wafflify_state?.() ?? Mode.NORMAL)
+/**
+ * What the program was doing with its stack when its handler came back. One that cannot fork is not asked: a user can make
+ * such a program, and nothing would end a function of it that the kernel calls.
+ */
+export const modeOf = ({ program, exports }: Image): number =>
+  program.fork ? direct(() => exports.__wafflify_state!()) : Mode.NORMAL
 
 /** Ends the saving of a handler's stack. Answers where it is. */
 export const endSaving = (image: Image, map: RewindMap): number =>

@@ -16,6 +16,7 @@ import {
   Signal,
   signaled,
   type Task,
+  type ThreadEntry,
 } from "../core.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, type ProgramFile, resumeJob } from "./host.ts"
@@ -531,10 +532,12 @@ export class SuspendHost extends Host {
     p.borrowed = false
     const copy = this.copyApart(image, p, (child) => {
       copyGlobals(image, child, map)
-      const enter = this.entrance.dispatch(goOnInHandler(child, map, arena))
+      // Its own start puts its stack back. If the program has broken what it saved, the child ends by that.
+      const goOn = (): Promise<number> =>
+        this.throughForks(child, this.entrance.dispatch(goOnInHandler(child, map, arena)))
       const leave = (): void => this.cannotLeave(child)
       child.start = () =>
-        this.throughForks(child, enter).then(leave, (error: unknown) => {
+        goOn().then(leave, (error: unknown) => {
           // `longjmp` to a function that only its parent is in.
           if (!(error instanceof WebAssembly.Exception)) throw error
           leave()
@@ -714,14 +717,21 @@ export class SuspendHost extends Host {
     p.forkResult = -EAGAIN
     const child = this.calls.gone(p)
       ? undefined
-      : this.copyApart(image, p, (copy, { entry }) => rewind(copy, arena, entry, this.entrance))
+      : this.copyApart(image, p, (copy, { entry }) => this.goOnFrom(copy, arena, entry))
     this.kernel.releaseThreads(p.slot)
-    rewind(image, arena, p.entry, this.entrance)
+    this.goOnFrom(image, arena, p.entry)
     if (child) {
       this.resumed()
       this.enter(child)
     }
     this.enter(image)
+  }
+  /** Puts the stack at `arena` back when `image` starts. If the program has broken what it saved, it ends by that. */
+  private goOnFrom(image: Image, arena: number, entry: ThreadEntry | undefined): void {
+    image.start = () => {
+      rewind(image, arena, entry, this.entrance)
+      return image.start()
+    }
   }
   protected started(child: Task): void {
     const image = this.launch(child)

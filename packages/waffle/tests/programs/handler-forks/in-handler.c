@@ -3,7 +3,7 @@
 #include <setjmp.h>
 #include <sys/time.h>
 
-enum { TIMES = 3, DEEP = 40, STATUS = 7 };
+enum { TIMES = 3, DEEP = 40, STATUS = 7, MIB = 1 << 20, KEPT = 6 * MIB / sizeof(unsigned) };
 static const char *what;
 static volatile sig_atomic_t handled, inner, is_child;
 static pid_t children[TIMES];
@@ -11,6 +11,18 @@ static sigjmp_buf out;
 static int is(const char *word, const char *other) { return strcmp(word, other) == 0; }
 
 static void count(int signal) { inner++; }
+/* More memory than the program begins with. Volatile, or the compiler leaves it out. */
+static volatile unsigned *kept;
+static void keep(void) {
+  kept = malloc(KEPT * sizeof *kept);
+  if (!kept) give_up("malloc");
+  for (unsigned at = 0; at < KEPT; at++) kept[at] = at * 7;
+}
+static int is_kept(void) {
+  for (unsigned at = 0; at < KEPT; at++)
+    if (kept[at] != at * 7) return 0;
+  return 1;
+}
 /* What a program has in its hands when it forks, many calls deep. */
 __attribute__((noinline)) static double fork_below(int depth, long long whole, double part) {
   volatile char room[100];
@@ -38,10 +50,17 @@ static void end_child(void) {
   }
   if (is(what, "fork")) {
     pid_t child = checked(fork());
-    if (child == 0) _exit(3);
+    if (child == 0) _exit(is_kept() ? 3 : 9);
     int status = 0;
     while (waitpid(child, &status, 0) < 0 && errno == EINTR) continue;
     _exit(WIFEXITED(status) ? 10 + WEXITSTATUS(status) : 0);
+  }
+  if (is(what, "heap")) {
+    /* What it gets now must not lie in what it has. */
+    void *volatile more = malloc(4 * MIB);
+    if (!more) _exit(8);
+    memset(more, 0xee, 4 * MIB);
+    _exit(is_kept() ? STATUS : 9);
   }
   /* Its memory is its own. */
   handled = 100;
@@ -99,6 +118,8 @@ int main(int count, char **args) {
   begin();
   what = args[2];
   handle(SIGALRM, forks, 0, 0);
+  int is_large = is(what, "heap") || is(what, "fork");
+  if (is_large) keep();
   int held[2];
   pipe(held);
   dup2(held[0], 0);
@@ -107,6 +128,7 @@ int main(int count, char **args) {
   if (!is(args[1], "raise")) alarm_every(3000);
   int is_right = is_interrupted_in(args[1]);
   alarm_every(0);
+  if (is_large && !is_kept()) is_right = 0;
   if (is_child) _exit(is_right ? 8 : 9);
   printf("the program goes on %s", is_right ? "rightly" : "wrongly");
   printf(jumps ? ", after %d jumps\n" : "\n", jumps);
