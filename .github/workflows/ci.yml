@@ -311,6 +311,7 @@ jobs:
               - "packages/waffle/interrupt/**"
               - "packages/waffle/memory/**"
               - "packages/waffle/browser/**"
+              - "packages/waffle/preview/**"
               - "packages/waffle/group/**"
               - "packages/waffle/link/**"
               - "packages/waffle/runtime.ts"
@@ -505,6 +506,7 @@ jobs:
               - "packages/waffle/package.json"
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
+              - "packages/waffle/preview/preview-protocol.ts"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{page,programs}/**/*.ts"
