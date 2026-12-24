@@ -135,6 +135,33 @@ function jumpOut(
   }
   f.equal("a file that the thread still keeps", kept(h), 0)
 }
+/** The thread `other` ends in the middle of the next long call. */
+const endsSoon =
+  ({ world: { kernel } }: Hand, other: number) =>
+  (): void =>
+    atSecondCopy(() => kernel.end(other, THREAD_OVER))
+/** The same write, whose process loses its other thread before it waits. The handler comes back, and the write says what it has moved. */
+function waitsAlone(
+  f: Findings,
+  handlerOf: (h: Hand, writer: Program) => () => void,
+): { h: Hand; reader: Program } {
+  const h = new Hand(false)
+  const [writer, reader] = [new Program(h), new Program(h)]
+  const other = begin(h, writer)
+  handles(h, writer, handlerOf(h, writer))
+  reader.by = childOf(h, h.task, WORKER)
+  interrupt(h, writer, reader, endsSoon(h, other))
+  f.equal("what the write says", writer.moved, ROOM)
+  f.equal("a file that the thread still keeps", kept(h), 0)
+  f.isWhole(h)
+  return { h, reader }
+}
+function startsProgram(f: Findings, { task: { slot }, world: { calls, files } }: Hand): void {
+  calls.actFor(slot)
+  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
+  f.equal("the program is kept", calls.keepProgram(slot, opened), 0)
+  files.close(opened)
+}
 /** What a write of `LONG` new bytes to `fd` says, and how many of them come out of `from`. */
 function writesOn(
   f: Findings,
@@ -235,7 +262,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [writer, reader] = [new Program(h), new Program(h)]
     const other = begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
-    jumpOut(f, h, writer, reader, () => atSecondCopy(() => h.world.kernel.end(other, THREAD_OVER)))
+    jumpOut(f, h, writer, reader, endsSoon(h, other))
     h.world.kernel.end(reader.by.slot, 0)
     reader.by = undefined
     h.world.five.close(1)
@@ -245,24 +272,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
   [`${ALONE}: its handler makes a long write of its own`](f) {
-    const h = new Hand(false)
-    const [writer, reader] = [new Program(h), new Program(h)]
-    const other = begin(h, writer)
-    writer.pipe()
-    reader.by = childOf(h, h.task, WORKER)
-    handles(h, writer, () => {
-      writer.list([BUFFER, LONG])
-      f.equal("the write of the handler", writer.write(3), 0)
-      f.equal("its count", writer.moved, LONG)
+    const { h, reader } = waitsAlone(f, (_, writer) => {
+      writer.pipe()
+      return () => {
+        writer.list([BUFFER, LONG])
+        f.equal("the write of the handler", writer.write(3), 0)
+        f.equal("its count", writer.moved, LONG)
+      }
     })
-    interrupt(h, writer, reader, () =>
-      atSecondCopy(() => h.world.kernel.end(other, THREAD_OVER)),
-    )
-    f.equal("what the first write says", writer.moved, ROOM)
     reader.list([BUFFER, PIPE_BYTES])
     f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
-    f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
+  },
+  [`${ALONE}: its handler starts a program from a file`](f) {
+    waitsAlone(f, (h) => () => startsProgram(f, h))
+  },
+  [`${ALONE}: its handler begins a thread and makes a call with two open directories`](f) {
+    const { h } = waitsAlone(f, (h, writer) => {
+      const [from, to] = [h.open("/open"), h.open("/open/d")]
+      return () => {
+        thread(h, h.task, true)
+        f.equal("the rename", writer.rename(from, "a", to, "moved"), 0)
+      }
+    })
+    f.equal("the file in its new place", h.stat("/open/d/moved"), 0)
   },
   "a write was left, the other thread ended, and a read of a file follows"(f) {
     const h = new Hand(false)
@@ -305,11 +338,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, reader] = [new Program(h), new Program(h)]
     begin(h, program)
     jumpOut(f, h, program, reader)
-    const { calls, files } = h.world
-    calls.actFor(h.task.slot)
-    const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-    f.equal("the program is kept", calls.keepProgram(h.task.slot, opened), 0)
-    files.close(opened)
+    startsProgram(f, h)
     f.isWhole(h)
   },
   "a write was left, and a call with two open directories follows"(f) {

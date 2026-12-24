@@ -14,8 +14,12 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
-  /** What a program does to those of the other Worker. */
-  [TWO_WORKERS]: { workers: 2, warm: 2, host: { spread: "none" } },
+  /** What a program does to those of the other Worker. Its turns are so long that only its calls take the lock. */
+  [TWO_WORKERS]: {
+    workers: 2,
+    warm: 2,
+    host: { spread: "none", sliceMs: MINUTE_MS, sharedSliceMs: MINUTE_MS, wakeSliceMs: MINUTE_MS },
+  },
 }
 const LIMIT_MS = 45_000
 const INTERRUPT = 2
@@ -49,12 +53,15 @@ async function beside(page: KernelPage, guest: string): Promise<string | undefin
 const OTHER_WORKER = 1
 const BROKEN = 1
 const LONG_AFTER_MS = 500
+const MOST_WAIT_MS = 15_000
 /** The call of a program breaks down with the lock. The program can't go on, and a shell in the first Worker gets the lock. */
 async function besideBroken(page: KernelPage): Promise<string | undefined> {
   const ended = page.call<{ code: number }>("on", OTHER_WORKER, "brokenCall")
   await Promise.race([ended, Bun.sleep(LONG_AFTER_MS)])
-  const { out } = await page.sh(": >beside && echo went on")
-  if (out !== "went on\n") return `the shell printed ${JSON.stringify(out)}`
+  const shell = page.sh(": >beside && echo went on")
+  const answer = await Promise.race([shell, Bun.sleep(MOST_WAIT_MS)])
+  if (!answer) return "the shell still waits for the lock"
+  if (answer.out !== "went on\n") return `the shell printed ${JSON.stringify(answer.out)}`
   const { code } = await ended
   return code === BROKEN ? undefined : `the program ended with ${code}`
 }
