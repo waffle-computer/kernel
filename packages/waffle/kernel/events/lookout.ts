@@ -37,6 +37,8 @@ export class Lookout {
     if (this.isStopped) return
     const seen = Atomics.load(this.words, this.word)
     this.look()
+    // What it found may have been the last that anybody wanted.
+    if (this.isStopped) return
     const waiting = waitOnPage(this.words, this.word, seen)
     if (waiting.async) void waiting.value.then(() => this.listen())
     else queueMicrotask(() => this.listen())
