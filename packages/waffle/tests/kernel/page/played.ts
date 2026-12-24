@@ -2,36 +2,35 @@
 import { spyOn } from "bun:test"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
+import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
 
-/** Whoever asks waits for all who have asked before. */
+/** The model of a browser's locks that all tests share, and what a test sees of them. */
 export class PlayedLocks implements Locks {
   /** Those of the page that is played now. Its Workers have the same ones. */
   static ofPage: Locks | undefined
-  private readonly last = new Map<string, Promise<unknown>>()
+  private readonly all = new FakeLocks()
   /** The names of those that somebody has now. */
   readonly held = new Set<string>()
   /** A browser may need a moment before it gives a lock. */
   constructor(private readonly slowMs = 0) {
     PlayedLocks.ofPage = this
   }
-  async request<T>(
+  request<T>(
     name: string,
-    { ifAvailable }: LockOptions,
+    options: LockOptions,
     use: (lock: Lock | null) => T,
   ): Promise<Awaited<T>> {
-    if (ifAvailable && this.held.has(name)) return await use(null)
-    const before = this.last.get(name)
-    const mine = Promise.withResolvers<void>()
-    this.last.set(name, mine.promise)
-    await before
-    if (this.slowMs > 0) await Bun.sleep(this.slowMs)
-    this.held.add(name)
-    try {
-      return await use({ name, mode: "exclusive" })
-    } finally {
-      this.held.delete(name)
-      mine.resolve()
+    const given = async (lock: Lock | null): Promise<Awaited<T>> => {
+      if (this.slowMs > 0) await Bun.sleep(this.slowMs)
+      if (!lock) return await use(lock)
+      this.held.add(name)
+      try {
+        return await use(lock)
+      } finally {
+        this.held.delete(name)
+      }
     }
+    return this.all.request(name, options, given) as Promise<Awaited<T>>
   }
 }
 
