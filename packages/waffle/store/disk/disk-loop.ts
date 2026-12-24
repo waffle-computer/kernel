@@ -39,7 +39,7 @@ const ROOM_MS = 5000
 const ASK_AGAIN_MS = 5
 const ASK_AGAIN_MOST_MS = 3000
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
-const LOSSES_MOST = 3
+export const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
 const PAGE_LIMIT_MS = 10_000
 
@@ -158,6 +158,7 @@ class DiskLoop {
   private asking: Promise<void> | undefined
   askRoom(): void {
     const { disk, file } = this.job
+    disk.space.isMostOutdated = false
     const answer = file.bytesLeft?.().then((bytes) => {
       if (bytes !== undefined) disk.learnRoom(bytes)
     })
@@ -180,6 +181,7 @@ class DiskLoop {
   private async work(wake: number): Promise<void> {
     const { w, disk } = this.job
     if (disk.isTight && !(await this.growFirst())) return
+    if (disk.space.isMostOutdated) this.askRoom()
     const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
     // needed or too many changed pages should. But on a full disk the next change can give room.

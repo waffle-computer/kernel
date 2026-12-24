@@ -228,7 +228,8 @@ entries are fine. The runtime checks execute permission and mount policy on each
 On first use of a file revision it hashes the leased bytes and selects the receipt by
 `output.sha256`. Links and byte-identical copies work without path registration. Unknown
 bytes go through ordinary admission. A matching receipt that fails validation stops the
-launch with `ENOEXEC`. Registering a command separately grants no trust to files.
+launch with `ENOEXEC`. Once a registered command with a receipt has loaded, files with the same bytes
+are trusted too.
 
 The receipt records:
 
@@ -3540,54 +3541,42 @@ reports as `DT_SOCK`, as it does filetype 5 (`SOCKET_DGRAM`).
 `struct statfs`, 88 little-endian bytes, and requires `buf_len == 88`; any other length returns
 `EINVAL` without writing any destination byte. A span outside guest memory returns `EFAULT`.
 
-| Offset | Field       | Meaning                                                                                   |
-| ------ | ----------- | ----------------------------------------------------------------------------------------- |
-| 0      | `f_type`    | The filesystem's magic number (below)                                                     |
-| 4      | `f_bsize`   | Block size in bytes                                                                       |
-| 8      | `f_blocks`  | u64 total blocks                                                                          |
-| 16     | `f_bfree`   | u64 free blocks                                                                           |
-| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                                                |
-| 32     | `f_files`   | u64 total inodes                                                                          |
-| 40     | `f_ffree`   | u64 free inodes                                                                           |
-| 48     | `f_fsid`    | Two u32 words: the low and high halves of the device number the filesystem's files report |
-| 56     | `f_namelen` | Longest file name, 255                                                                    |
-| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                                         |
-| 64     | `f_flags`   | `ST_VALID` (`0x20`) and the mount's `ST_RDONLY` (1), `ST_NODEV` (4) and `ST_NOEXEC` (8)   |
-| 68     | spare       | Zero, with the padding to 88 bytes                                                        |
+| Offset | Field       | Meaning                                                                  |
+| ------ | ----------- | ------------------------------------------------------------------------ |
+| 0      | `f_type`    | The filesystem's magic number (below)                                    |
+| 4      | `f_bsize`   | Block size in bytes                                                      |
+| 8      | `f_blocks`  | u64 total blocks                                                         |
+| 16     | `f_bfree`   | u64 free blocks                                                          |
+| 24     | `f_bavail`  | u64 blocks free to an unprivileged process                               |
+| 32     | `f_files`   | u64 total inodes, always 0: the kernel keeps no count of them            |
+| 40     | `f_ffree`   | u64 free inodes, always 0 too                                            |
+| 48     | `f_fsid`    | Two u32 words, always 0                                                  |
+| 56     | `f_namelen` | Longest file name, 255                                                   |
+| 60     | `f_frsize`  | Fragment size, equal to `f_bsize`                                        |
+| 64     | `f_flags`   | `ST_VALID` (`0x20`) alone, also for a volume that programs can only read |
+| 68     | spare       | Zero, with the padding to 88 bytes                                       |
 
-The filesystem that holds the inode answers, through its driver's `statfs` hook, and the mount
-supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_flags` do:
+The volume that holds the inode answers:
 
-- tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
-  budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
+- a volume in memory reports `TMPFS_MAGIC` (`0x01021994`) and its limit in 4096-byte blocks. `/dev` is
+  one, and so are the names in `/dev/pts`, where Linux says devpts;
 - a saved volume reports `0x46464157` (the bytes `WAFF`) and
-  [its room](storage.md#room-on-the-disk) in 4096-byte blocks. Both inode counts are zero because
-  there is no fixed inode pool;
-- procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
-- devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
-  every node beneath it, with zero counts and `ST_RDONLY`;
-- a host mount reports the host filesystem's own answer;
-- a filesystem without the hook answers `ENOSYS`.
+  [its room](storage.md#room-on-the-disk) in 4096-byte blocks;
+- `/proc` reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts.
 
 `path_statfs` takes `path_filestat_ext`'s arguments. `lookupflags` bit 0 follows a final symbolic
 link; any other bit returns `EINVAL`. `dirfd` must hold `RIGHT_PATH_FILESTAT_GET`. A followed
 descriptor name such as `/proc/self/fd/N` or `/dev/fd/N` reports what `fd_statfs` reports for
-descriptor N. A name the runtime makes, such as a synthetic `/etc` file, answers `ENOSYS` whether
-or not the final link is followed, as its descriptor does. A lazily provided path is materialized
-before the kernel answers, as for `path_filestat_ext`.
+descriptor N. A lazily provided path is materialized before the kernel answers, as for
+`path_filestat_ext`.
 
 `fd_statfs` requires `RIGHT_FD_FILESTAT_GET`. A file or directory reports its filesystem as
 `path_statfs` does. A descriptor with no inode reports the pseudo filesystem Linux gives its kind,
-with zero counts, zero `f_fsid` and only `ST_VALID`: a pipe `PIPEFS_MAGIC` (`0x50495045`), a
+with zero counts: a pipe `PIPEFS_MAGIC` (`0x50495045`), a
 socket `SOCKFS_MAGIC` (`0x534f434b`), and an event, timer, signal or epoll descriptor
 `ANON_INODE_FS_MAGIC` (`0x09041934`). A FIFO opened by name reports the filesystem that holds the
-FIFO. A terminal reports the devfs path it came from: a pseudoterminal slave devpts, a master or
-`/dev/tty` descriptor `/dev`. The null device reports `/dev`. A synthetic `/etc` file and a host
-stream answer `ENOSYS`.
-
-Both use the filesystem kernel's `STATFS_AT` request. It takes the directory descriptor and the
-path, or the descriptor alone with `StatFlagBit.EMPTY_PATH`, and returns the 88-byte record in the
-payload.
+FIFO. An open terminal, of either side, reports `DEVPTS_SUPER_MAGIC` (`0x1cd1`) with zero counts. The
+null device reports `/dev`.
 
 `sysinfo` is Linux's `sysinfo(2)`. It writes Linux's 32-bit `struct sysinfo`, 64 little-endian
 bytes, and requires `buf_len == 64`, with the same `EINVAL` and `EFAULT` rules. It reads the

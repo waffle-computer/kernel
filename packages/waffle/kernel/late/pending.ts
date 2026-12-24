@@ -81,11 +81,8 @@ export class Pending {
     if (source) return this.bringContents(ino, source, signal)
     return name === undefined ? -Errno.IO : this.bringName(ino, what, name, signal)
   }
-  private async bringContents(
-    ino: number,
-    source: Int32Array,
-    signal: AbortSignal,
-  ): Promise<number> {
+  /** Fills one file. The page calls it too, for the first file of a program that it has just loaded. */
+  async bringContents(ino: number, source: Int32Array, signal: AbortSignal): Promise<number> {
     const { files, supplier } = this
     if (!supplier.contents) return -Errno.IO
     const handle = await files.patient(() => files.hold(ino, source))

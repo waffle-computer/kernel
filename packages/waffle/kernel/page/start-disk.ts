@@ -5,7 +5,7 @@ import { Files, Kernel, DISK_OWNER, type KernelLayout, MEMORY_PLACES } from "../
 import { installNow, SystemImage } from "../late/system-image.ts"
 import { VolumeFile } from "../../store/disk/disk-file.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import { openWithRetries } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { LateFile } from "../../store/disk/late-file.ts"
 import { mark, marks } from "../worker/marks.ts"
@@ -63,7 +63,7 @@ async function start({
     kernel = tables
     const late = isNew ? new LateFile() : undefined
     const file = late ?? (await opening)
-    const disk = openVolume(memory, at, STORE_OWNER, file, MEMORY_PLACES)
+    const disk = await openWithRetries(memory, at, STORE_OWNER, file, MEMORY_PLACES)
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
     mark("disk: read the volume")

@@ -109,9 +109,10 @@ next start begins anew, so the site works as soon as there is room. Nothing is l
 never held anything.
 
 After a power cut, the last few saves can be missing from the disk, also those that `fsync` has
-confirmed: some browsers don't say in which order a disk writes them. For a volume that had no more than
-a few saves in its life, those can be the ones with both records. A start without a record looks at the
-rest of the file:
+confirmed: some browsers don't say in which order a disk writes them. For a volume that was saved no more
+than four times in its life, those can be the ones with both records. What counts is the number of saves,
+not how old the volume is or how often it was opened. A start without a record looks at the rest of the
+file:
 
 | The file has                                           | The start                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------- |
@@ -120,8 +121,9 @@ rest of the file:
 | No record, and any save after the first four           | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 
-So a power cut never leaves a new site that can't start, and a volume that has been in use is never begun
-anew. When only its records are gone, its files are still there for a rescue.
+So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
+is never begun anew. When only its records are gone, the contents of its files are still in there, but a
+rescue needs a whole record too, so there is no call yet that gets them out.
 
 ## Erase a corrupt named root
 
