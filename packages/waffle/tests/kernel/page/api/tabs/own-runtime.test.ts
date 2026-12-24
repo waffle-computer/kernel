@@ -1,5 +1,6 @@
 /** What a tab does with its own runtime: when it starts, parks, comes back, loses its volume, fails and ends. */
 import { afterEach, expect, spyOn, test } from "bun:test"
+import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { LOCK, PlayedSite, quiet, until } from "./played-site.ts"
 
@@ -145,6 +146,29 @@ test("a tab waits with its start until the page's runtime before it has ended", 
   await a.leads()
   expect(a.starts).toBe(1)
 })
+const FAULT = { reason: OwnerLossReason.Fault, message: "the one before" } as const
+test.each<[string, VolumeNews]>([
+  ["ends", { fate: Fate.Ended }],
+  ["fails", { fate: Fate.Lost, loss: FAULT }],
+  ["parks", { fate: Fate.Away }],
+])(
+  "a tab that waits until the page's runtime before it is gone goes on when that one %s",
+  async (_, news) => {
+    const a = site().open("a")
+    const { promise, resolve } = Promise.withResolvers<void>()
+    a.held = promise
+    // Such an app says nothing that would put right what the tab believes.
+    a.app = ({ signal }) => a.startOne({ signal, onStartupStage: () => {} })
+    await a.waits("retirement")
+    a.tell(news)
+    expect(a.presence.state).toEqual({ role: "starting", wait: "retirement" })
+    a.held = undefined
+    resolve()
+    await a.leads()
+    await quiet()
+    expect([a.story.at(-1), a.starts, a.runtimes[0]!.hasVolume]).toEqual(["leader", 1, true])
+  },
+)
 test("a tab whose page gets the next runtime right after the last one waits for that too", async () => {
   const a = site().open("a")
   const [first, second] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
@@ -300,6 +324,33 @@ test("an app that tells no stages leads once its start has answered", async () =
   going.resolve()
   await a.leads()
 })
+test.each([
+  ["is parked", false, "parked"],
+  ["leads", true, "leader"],
+])(
+  "an app that tells no stages %s when it was hidden before its start has answered and is seen again: %p",
+  async (_, isSeen, role) => {
+    const a = site().open("a", { parks: true })
+    const going = Promise.withResolvers<void>()
+    a.app = async ({ signal }) => {
+      const runtime = await a.startOne({ signal, onStartupStage: () => {} })
+      await going.promise
+      return runtime
+    }
+    await until(() => a.runtimes[0]?.hasVolume === true, "the volume")
+    a.hide()
+    if (isSeen) a.show()
+    await quiet()
+    going.resolve()
+    await until(() => a.role === role, role)
+    await quiet()
+    const { lease } = a.presence
+    expect([a.role, a.runtimes[0]!.hasVolume, lease !== undefined]).toEqual([role, isSeen, isSeen])
+    a.show()
+    await a.leads()
+    expect(a.starts).toBe(1)
+  },
+)
 
 test("leaving ends the runtime, and then the volume is free and nothing is left", async () => {
   const all = site()
