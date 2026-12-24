@@ -6,15 +6,19 @@ use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{free_block, new_block};
+use crate::whole_path::TextBytes;
 use abi::layout::{Errno, FileKind, ProcEntry};
-use abi::{Refusal, Reply, Stop};
+use abi::times::Moment;
+use abi::{Answer, Refusal, Reply, Stop};
 use ground::host;
-use ground::ids::{BlockId, FileId, Node, ProcId};
+use ground::ids::{BlockId, FileId, HandleId, Node, ProcId};
 use ground::lock::{self, Locked, Outside};
+use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::{BlockOwner, File, KeptText};
 use ground::tables::store::Handle;
 use ground::text::Text;
+use ground::word::Named;
 
 /// What the open file of a call is about.
 #[inline(always)]
@@ -27,11 +31,14 @@ fn subject_of(
         return Err(Refusal::NotHere);
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    let Some(Node::Computed(node)) = handle.node().get() else {
+    Ok((handle, subject_in(handle)?))
+}
+#[inline(always)]
+fn subject_in(handle: &Handle) -> Result<Subject, Refusal> {
+    let Some(Node::Computed(file)) = handle.node().get() else {
         return Err(Refusal::NotHere);
     };
-    let subject = Subject::of(node).ok_or(Refusal::NotHere)?;
-    Ok((handle, subject))
+    Subject::of(file).ok_or(Refusal::NotHere)
 }
 
 /// For `read`: from the position of the open file on, which moves.
@@ -66,9 +73,8 @@ fn read_text(
         let from = place as u32;
         let count = match kept_text(file.row(), handle, from) {
             KeptText::Nothing => {
-                let all = Text::begin(me.worker);
-                contents(locked, subject, all, now)?;
-                first_part(locked, me, file, from, bytes)?
+                let TextBytes(size) = text_on_stage(locked, subject, now).unpack()?;
+                first_part(locked, me, file, size, from, bytes)?
             }
             KeptText::Over => 0,
             KeptText::In(block) => next_part(locked, me, file, block, from, bytes),
@@ -98,19 +104,16 @@ fn kept_text(row: &File, handle: &Handle, from: u32) -> KeptText {
     }
     row.text().get()
 }
-/// Leaves up to `bytes` of a new text on the stage, from `from` on, and keeps it when that is not the last of it.
+/// Leaves up to `bytes` of the new text there on the stage, from `from` on, and keeps it when that is not the last of it.
 #[inline(always)]
 fn first_part(
     locked: Locked,
     me: Caller,
     file: FileId,
+    size: u32,
     from: u32,
     bytes: u32,
 ) -> Result<u32, Refusal> {
-    let size = Text::of(me.worker).bytes();
-    if size > STAGE_BYTES {
-        return Err(Refusal::NotHere);
-    }
     let from = from.min(size);
     let count = (size - from).min(bytes);
     let stage = me.area().stage();
@@ -167,23 +170,44 @@ fn went_to(locked: Locked, file: FileId, kept: KeptText, end: u32) {
     }
 }
 
-/// Writes what a file says. One that was open when its process ended may have nothing to say any more.
-#[inline(always)]
-fn contents(
+/// All that a file of `/proc` says now, onto the stage. For the page, which opens files without a descriptor and has looked then
+/// whether it may read this one. `handle` is the row of what it has open.
+#[unsafe(no_mangle)]
+pub extern "C" fn whole_text(caller: u32, handle: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let now = host::moment(&mut outside);
+    lock::with(&mut outside, me.worker, |locked| {
+        let handle = HandleId::from_word(handle).ok_or(Refusal::NotHere)?;
+        text_on_stage(locked, subject_in(handle.row())?, now).unpack()
+    })
+    .into()
+}
+/// Writes what a file says, and answers how long that is. One that was open when its process ended may have nothing to say any
+/// more.
+#[inline(never)]
+fn text_on_stage(
     locked: Locked,
     subject: Subject,
-    all: Text,
-    now: abi::times::Moment,
-) -> Result<(), Errno> {
+    now: Moment,
+) -> Packed<Result<TextBytes, Refusal>> {
+    Packed::new(new_text(locked, subject, now))
+}
+#[inline(always)]
+fn new_text(locked: Locked, subject: Subject, now: Moment) -> Result<TextBytes, Refusal> {
+    let text = Text::begin(locked.worker());
     if subject.is_about_machine() {
-        text::say_machine(locked, all, subject.entry(), now.0);
-        return Ok(());
+        text::say_machine(locked, text, subject.entry(), now.0);
+    } else {
+        let row = subject.row(locked.quiet()).ok_or(Errno::ESRCH)?;
+        if subject.is_left(row.row().home().get()) {
+            text::say_process(locked.quiet(), text, subject.entry(), row);
+        }
     }
-    let row = subject.row(locked.quiet()).ok_or(Errno::ESRCH)?;
-    if subject.is_left(row.row().home().get()) {
-        text::say_process(locked.quiet(), all, subject.entry(), row);
+    let size = text.bytes();
+    if size > STAGE_BYTES {
+        return Err(Refusal::NotHere);
     }
-    Ok(())
+    Ok(TextBytes(size))
 }
 
 /// Whether somebody can look for its end, which is at 0 then, because no file of `/proc` says how long it is.

@@ -4,6 +4,7 @@ import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { FileType, type Stat } from "../core-ts/files/src/store.ts"
 import { FROM_ROOT, PAGE_ITSELF, type PageCore } from "./page.ts"
+import { VolumesInRust } from "./volumes-in-rust.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<
@@ -27,10 +28,14 @@ const TIME_WORDS = 6
 const WORD_BYTES = 4
 
 export class FilesInRust {
+  /** For `Volumes`. */
+  readonly volumes: VolumesInRust
   constructor(
     private readonly core: PageCore,
     private readonly slot: number = PAGE_ITSELF,
-  ) {}
+  ) {
+    this.volumes = new VolumesInRust(core)
+  }
 
   /** As `Files.stat` with a path from the root. `undefined` when TypeScript has to make the call, with nothing changed. */
   stat(path: string, follow: boolean, into: FileFacts): number | undefined {
@@ -43,6 +48,10 @@ export class FilesInRust {
     if (errno === undefined || errno === BLOCK) return errno
     if (errno === 0) this.tell(into)
     return -errno
+  }
+  /** All that a file of `/proc` says, or a negative errno. `handle` is what the page has open there, with a look at its rights. */
+  textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
+    return this.core.ask((core) => core.textOf(handle))
   }
   private tell(into: FileFacts): void {
     const { view, answer } = this.core

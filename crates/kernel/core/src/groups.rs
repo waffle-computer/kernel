@@ -167,7 +167,7 @@ impl Group {
         self.session == other.session && self.group != other.group
     }
 }
-fn is_alive(row: &Process) -> bool {
+pub fn is_alive(row: &Process) -> bool {
     matches!(
         row.state().get(),
         Some(ProcessState::Running | ProcessState::Ready)

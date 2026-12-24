@@ -7,7 +7,6 @@ import { coreNamed, modulesFor } from "../../core/builds.ts"
 import { coreFile } from "../../core/files.ts"
 import {
   type CoreModules,
-  FilesInRust,
   type Kernel,
   type KernelLayout,
   kernelLayout,
@@ -28,13 +27,10 @@ export function memoryFor(at: KernelLayout): TestMemory {
   const core = { ...compiled, tables: newTables(at) }
   return { memory: wordsOf(core), core }
 }
-/** As `System` makes them. Here a core that doesn't start is an error of the test. */
-export function filesInRust(
-  kernel: Kernel,
-  core: CoreModules | undefined,
-): FilesInRust | undefined {
+/** As `System` makes it. Here a core that doesn't start is an error of the test. */
+export function pageCoreOf(kernel: Kernel, core: CoreModules | undefined): PageCore | undefined {
   const fail = (error: unknown): never => {
     throw error
   }
-  return core && new FilesInRust(new PageCore(kernel, core, fail))
+  return core && new PageCore(kernel, core, fail)
 }

@@ -13,6 +13,7 @@ import {
   exited,
   F,
   Files,
+  FilesInRust,
   FileType,
   hasBegun,
   Kernel,
@@ -24,13 +25,14 @@ import {
   OpenFlag,
   P,
   PAGE_OWNER,
+  QuestionsInRust,
   ROOT_INO,
   SharedStore,
   signaled,
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
-import { filesInRust, memoryFor } from "./memory.ts"
+import { memoryFor, pageCoreOf } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -263,7 +265,8 @@ export function makeRuntime(
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls, filesInRust(kernel, core))
+  const inRust = pageCoreOf(kernel, core)
+  const files = new PageFiles(memory, at, lastCalls, inRust && new FilesInRust(inRust))
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.
@@ -274,8 +277,12 @@ export function makeRuntime(
   own.handles = ownFiles
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
+  const pending = new Pending(
+    kernel,
+    files,
+    supplies,
+    (ino, source, bytes) => files.patient(() => files.fillContents(ino, source, bytes)),
+    inRust && new QuestionsInRust(inRust),
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring

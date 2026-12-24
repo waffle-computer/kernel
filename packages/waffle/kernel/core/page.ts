@@ -172,6 +172,15 @@ export class PageCore {
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     return process === undefined ? undefined : this.run(instance, process, call)
   }
+  /**
+   * The same for a call that no program has: `call` gets the core itself, for whom it says itself. Nothing in it may wait, but for
+   * the lock.
+   */
+  ask<T>(call: (core: RustCore) => T): T | undefined {
+    if (this.kernel.mutex.held()) return undefined
+    const instance = this.instance ?? this.start()
+    return instance && call(instance.core)
+  }
   private run(
     { core, calls, enter }: Instance,
     slot: number,

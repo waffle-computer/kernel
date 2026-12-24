@@ -68,7 +68,7 @@ export class Zones {
   private async mount(): Promise<void> {
     const { root } = this
     const { files } = root
-    await root.act(ZONES, () => new Volumes(files).mount(ZONES))
+    await root.act(ZONES, () => new Volumes(files, files.inRust?.volumes).mount(ZONES))
     await root.act(ZONES, () => files.awaitNames(ZONES))
   }
   private async link(): Promise<void> {

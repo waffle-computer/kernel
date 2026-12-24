@@ -2,7 +2,6 @@
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
 import {
-  type Files,
   FileType,
   newStat,
   OpenFlag,
@@ -12,6 +11,7 @@ import {
   type StoreStat,
   Time,
 } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import { above, fromStore, toStore } from "./paths.ts"
 import { isSameFile, ROOT } from "./rights.ts"
 import type { Saving } from "./saving.ts"
@@ -64,7 +64,7 @@ export class Contents {
   private lastWhole: Promise<unknown> = Promise.resolve()
 
   constructor(
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly steps: Steps,
     private readonly tree: Tree,
     private readonly saving: Saving,
@@ -121,11 +121,14 @@ export class Contents {
   }
   /** A file of `/proc` is made when somebody reads it, and says before that its size is 0. */
   private async readComputed(handle: number, name: string): Promise<Uint8Array<ArrayBuffer>> {
-    const { computed } = this.files
+    const { computed, inRust } = this.files
     if (!(computed instanceof Proc)) throw failure(StoreErrno.NOSYS, name)
     let parts: Uint8Array[] = []
     const length = await this.steps.step(name, () => {
-      parts = []
+      const text = inRust?.textOf(handle)
+      if (typeof text === "number") return text
+      parts = text ? [text] : []
+      if (text) return text.length
       for (let all = 0; ;) {
         const part = new Uint8Array(STEP)
         const count = computed.readAt(handle, part, all)

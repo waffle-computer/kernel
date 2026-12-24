@@ -6,14 +6,16 @@
 //! thread has one at a time. A signal handler that asks for something else meanwhile takes the row, and the call that waited before
 //! asks again.
 use crate::calls::{Caller, begin};
+use crate::groups::is_alive;
 use crate::waits::wait_alone;
 use abi::layout::{Errno, store};
 use abi::{Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::host;
 use ground::ids::InodeId;
-use ground::lock::Outside;
+use ground::lock::{self, Outside};
 use ground::tables::area::{Area, Wanted};
+use ground::tables::processes::Pid;
 use ground::tables::store::{Ask, Inode, head};
 
 const NOTHING: i32 = 0;
@@ -101,4 +103,27 @@ pub extern "C" fn asked_over(caller: u32) {
     let me = Caller::of(caller);
     me.area().asker().put(None);
     me.slot.ask().state().without_lock().store(NOTHING);
+}
+
+// For the page
+
+/// The page's answer to question `number` of the caller: 0 when the name is there now, or an errno below that. Whether the thread
+/// still waits for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn answer(caller: u32, number: i32, errno: i32) -> bool {
+    let (me, mut outside) = begin(caller);
+    let is_heard = me.slot.ask().state().without_lock().replace(number, errno);
+    if is_heard {
+        lock::wake_one(&mut outside, me.worker, me.slot);
+    }
+    is_heard
+}
+/// Whether the thread with this number is there and waits for the answer to its question `number`.
+#[unsafe(no_mangle)]
+pub extern "C" fn still_asks(caller: u32, pid: i32, number: i32) -> bool {
+    let Caller { slot, thread, .. } = Caller::of(caller);
+    is_alive(thread)
+        && thread.pid().is(Pid(pid))
+        && thread.kill().is(None)
+        && slot.ask().state().load() == number
 }

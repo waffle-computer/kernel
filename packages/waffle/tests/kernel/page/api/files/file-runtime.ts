@@ -10,6 +10,7 @@ import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   Files,
+  FilesInRust,
   isDirty,
   Kernel,
   type KernelLayout,
@@ -20,7 +21,7 @@ import {
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
-import { filesInRust, memoryFor } from "../memory.ts"
+import { memoryFor, pageCoreOf } from "../memory.ts"
 import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
@@ -76,7 +77,8 @@ export async function fileRuntime({
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, resolve } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls, filesInRust(kernel, core))
+  const inRust = pageCoreOf(kernel, core)
+  const files = new PageFiles(memory, at, lastCalls, inRust && new FilesInRust(inRust))
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)

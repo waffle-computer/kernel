@@ -89,6 +89,7 @@ export interface KernelExports {
   mount(caller: number, mode: number, pages: number, bytes: number): number
   unmount(caller: number, bytes: number): number
   sweep(caller: number, from: number): number
+  whole_text(caller: number, handle: number): number
   condemn(caller: number, gone: number, now: number): number
   take_over(caller: number, gone: number): number
   bury(caller: number, gone: number, now: number): number
@@ -112,6 +113,8 @@ export interface WithoutLock {
   demand_worker(): undefined
   set_room(workers: number): undefined
   allow(worker: number, birth: number): undefined
+  answer(caller: number, number: number, errno: number): number
+  still_asks(caller: number, pid: number, number: number): number
 }
 
 /** Only programs wait for the disk, so none of the calls here may need it. */
@@ -428,6 +431,22 @@ export abstract class HostCalls {
     if (path.length > AREA.LONGEST_PATH) return -Errno.NAMETOOLONG
     for (let at = 0; at < path.length; at++) this.stage[at] = path.charCodeAt(at)
     return 0
+  }
+
+  // What only the page does.
+
+  /** What a file of `/proc` says that the page has open: a copy of all of it, or a negative errno. `handle` is its row in the store. */
+  textOf(handle: number): Uint8Array<ArrayBuffer> | number | undefined {
+    const bytes = this.orThere("whole_text", this.caller(HOME), handle)
+    return bytes === undefined || bytes < 0 ? bytes : this.stage.slice(0, bytes)
+  }
+  /** Answers a thread's question with 0 or a negative errno, and wakes it. False when it no longer waits for that. */
+  answerQuestion(slot: number, number: number, errno: number): boolean {
+    return this.withoutLock("answer", this.caller(slot), number, errno) === 1
+  }
+  /** Whether the thread with this number is there and waits for the answer to its question. */
+  stillAsks(slot: number, pid: number, number: number): boolean {
+    return this.withoutLock("still_asks", this.caller(slot), pid, number) === 1
   }
 
   // What a Worker says about itself, and what the page tells it. None of these takes the lock.

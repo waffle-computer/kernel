@@ -8,6 +8,7 @@ import {
   P,
   ProcState,
   type Question,
+  type QuestionsInRust,
 } from "../core.ts"
 import { hexOf } from "./source.ts"
 
@@ -51,6 +52,8 @@ export class Pending {
     private readonly files: Files,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
+    /** The same tables through the core in Rust, in a system that has it. */
+    private readonly inRust?: QuestionsInRust | undefined,
   ) {}
 
   /** A process waits for something. All that want the same share one download. */
@@ -70,9 +73,11 @@ export class Pending {
     )
     this.running--
     this.forget(download)
-    for (const waiter of download.waiting)
-      if (this.files.questions.answer(waiter.question, errno))
-        this.kernel.wakeProcess(waiter.question.slot)
+    for (const { question } of download.waiting) this.answer(question, errno)
+  }
+  private answer(question: Question, errno: number): void {
+    if (this.inRust?.answer(question, errno) !== undefined) return
+    if (this.files.questions.answer(question, errno)) this.kernel.wakeProcess(question.slot)
   }
   private forget(download: Download): void {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
@@ -136,6 +141,8 @@ export class Pending {
   }
   private waits({ question, pid }: Waiter): boolean {
     const { kernel, files } = this
+    const isOpen = this.inRust?.isOpen(question, pid)
+    if (isOpen !== undefined) return isOpen
     const { slot } = question
     const state: ProcState = kernel.proc(slot, P.State)
     const lives =

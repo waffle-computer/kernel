@@ -149,6 +149,7 @@ export { type Around, type Beside, type CoreModules, RustCore } from "./core/cor
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { PageCore } from "./core/page.ts"
 export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"
