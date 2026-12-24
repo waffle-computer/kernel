@@ -248,11 +248,6 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
         return Err(Errno::ENOTCONN);
     }
     me.set(row.shut(), row.shut().get().and(how));
-    if how.has(Shut::READ)
-        && let Some(pipe) = row.incoming().get()
-    {
-        wake_waiters(me, pipe.row().read_wait());
-    }
     if how.has(Shut::WRITE)
         && let Some(pipe) = row.outgoing().get()
     {
@@ -261,6 +256,7 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
         // Another thread may wait in `send` until there is room.
         wake_waiters(me, pipe.row().write_wait());
     }
+    wake_all(me, row);
     Ok(())
 }
 
@@ -297,7 +293,8 @@ fn end(me: Locked, row: &Socket, is_reset: bool) {
     }
     me.set(row.state(), SocketState::Free);
 }
-/// What the other side of a connection sees when this one is closed.
+/// What the other side of a connection sees when this one is closed. When that side changes itself, whoever polls it hears of
+/// that too, because it may wait for nothing else, and the end of the bytes may have been told long ago.
 #[inline(always)]
 fn leave(me: Locked, row: &Socket, is_reset: bool) {
     let Some(peer) = row.peer().get() else {
@@ -318,7 +315,7 @@ fn leave(me: Locked, row: &Socket, is_reset: bool) {
         if is_lost {
             me.set(other.error(), Some(Errno::ECONNRESET));
         }
-        return;
+        return wake_all(me, other);
     }
     // One that both sides have ended is over, and nothing can go wrong with it any more.
     let has_ended = row.shut().get().has(Shut::WRITE);
@@ -332,6 +329,7 @@ fn leave(me: Locked, row: &Socket, is_reset: bool) {
     };
     me.set(other.shut(), Shut::BOTH);
     me.set(other.error(), Some(error));
+    wake_all(me, other);
 }
 /// A connection that was not there yet will never be.
 #[inline(always)]
@@ -341,10 +339,11 @@ fn fail(me: Locked, row: &Socket, error: Errno) {
     me.set(row.error(), Some(error));
     wake_all(me, row);
 }
-#[inline(always)]
+/// Its state, its error or what it has shut down is another one now.
+#[inline(never)]
 fn wake_all(me: Locked, row: &Socket) {
     wake_waiters(me, row.wait());
-    // Whoever polls a socket with pipes is here, also to wait for room.
+    // Whoever polls a socket with pipes is here, also to wait for room or only for errors.
     if let Some(pipe) = row.incoming().get() {
         wake_waiters(me, pipe.row().read_wait());
     }
