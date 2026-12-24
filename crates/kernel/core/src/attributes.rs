@@ -127,10 +127,7 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
-        let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
-        if file.flags().get().is_path_only() {
-            return Err(Errno::EBADF.into());
-        }
+        let file = me.file(fd)?;
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
             Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ESPIPE.into()),
@@ -224,7 +221,7 @@ pub extern "C" fn set_times(
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
-        let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        let file = me.file(fd)?;
         match Behind::of(file.kind().get()) {
             Behind::Store => {}
             Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EBADF.into()),

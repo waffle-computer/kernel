@@ -10,12 +10,30 @@ import { clock, copyOf, differences, stopClock, tablesOf } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, runCases } from "./findings.ts"
-import { access, chmod, link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
+import {
+  access,
+  chmod,
+  fchmod,
+  fstat,
+  link,
+  list,
+  mkdir,
+  rename,
+  resize,
+  rmdir,
+  save,
+  seek,
+  setTimesOpen,
+  symlink,
+  truncate,
+  unlink,
+} from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
 /** What `access` can ask for. */
 const [READS, WRITES, RUNS] = [4, 2, 1] as const
+const NOTHING_OPEN = 40
 
 const cases: Cases = {
   "an open that empties a file tells the time, also of one that was empty"(f) {
@@ -179,6 +197,35 @@ const cases: Cases = {
       ["/open/a", FOLDER, NOTDIR],
     ] as const)
       f.equal(`${path}, ${flags}`, h.open(path, { flags, nofollow: true }), -want)
+    f.isWhole(h)
+  },
+  // The times of a file changed, and it was cut and saved, through a name that nobody had opened as a file.
+  "a name that is open is no file"(f) {
+    const h = new Hand(false)
+    const [file, folder] = ["/open/a", "/open/d"].map((path) => h.open(path, { flags: Open.PATH }))
+    const tables = copyOf(tablesOf(h.world))
+    for (const fd of [file!, folder!, NOTHING_OPEN]) {
+      f.equal(`fsync of ${fd}`, save(h, fd), Errno.BADF)
+      f.equal(`lseek of ${fd}`, seek(h, fd, 1), Errno.BADF)
+      f.equal(`futimens of ${fd}`, setTimesOpen(h, fd), Errno.BADF)
+      f.equal(`fchmod of ${fd}`, fchmod(h, fd, 0o600), Errno.BADF)
+      f.equal(`ftruncate of ${fd}`, resize(h, fd, 0), Errno.BADF)
+      f.equal(`readdir of ${fd}`, list(h, fd), Errno.BADF)
+    }
+    f.equal("what is different afterwards", differences(tables, tablesOf(h.world), true).join(), "")
+    for (const fd of [file!, folder!]) f.equal(`fstat of ${fd}`, fstat(h, fd), 0)
+    f.isWhole(h)
+  },
+  "truncate asks what a name is before it asks its mode"(f) {
+    const h = new Hand(false)
+    h.chmod("/dev/null", 0o444)
+    const { ACCES, INVAL, ISDIR } = Errno
+    for (const [path, want] of [
+      ["/dev/null", INVAL],
+      ["/etc", ISDIR],
+      ["/etc/passwd", ACCES],
+    ] as const)
+      f.equal(path, truncate(h.as(STRANGER), path, 0), want)
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

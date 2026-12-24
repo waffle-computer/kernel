@@ -32,7 +32,7 @@ pub extern "C" fn saved(caller: u32, ticket: i32) -> Reply {
 /// Whether the file could be on a disk.
 #[inline(always)]
 fn has_a_place(me: Caller, fd: i32) -> Result<(), Refusal> {
-    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+    let file = me.file(fd)?;
     match Behind::of(file.kind().get()) {
         Behind::Store => Ok(()),
         Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),

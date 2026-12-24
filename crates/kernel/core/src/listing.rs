@@ -44,7 +44,7 @@ pub extern "C" fn list(caller: u32, fd: i32, cookie: i64, room: u32) -> LongAnsw
 }
 #[inline(always)]
 fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Result<u64, Refusal> {
-    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+    let file = me.file(fd)?;
     if !file.kind().is(FileKind::Directory) {
         return Err(Errno::ENOTDIR.into());
     }

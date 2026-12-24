@@ -22,7 +22,7 @@ fn move_position(
     offset: i64,
     whence: i32,
 ) -> Result<u64, Refusal> {
-    let row = row_of(me, fd)?;
+    let row = me.file(fd)?;
     // Nobody else moves it or closes the file then.
     if me.is_alone() && row.refs().is(1) {
         let Some((handle, to)) = next_position(row, offset, whence)? else {
@@ -32,16 +32,12 @@ fn move_position(
         return Ok(to as u64);
     }
     lock::with(outside, me.worker, |locked| {
-        let Some((handle, to)) = next_position(row_of(me, fd)?, offset, whence)? else {
+        let Some((handle, to)) = next_position(me.file(fd)?, offset, whence)? else {
             return Ok(0);
         };
         locked.set(handle.position(), to);
         Ok(to as u64)
     })
-}
-#[inline(always)]
-fn row_of(me: Caller, fd: i32) -> Result<&'static File, Refusal> {
-    Ok(me.descriptor(fd).ok_or(Errno::EBADF)?.file().row())
 }
 /// Where it goes. Nothing for `/dev/null` and the like, which stay at 0 as on Linux.
 #[inline(always)]

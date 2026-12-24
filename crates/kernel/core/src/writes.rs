@@ -309,6 +309,10 @@ fn resize_open(
     size: i64,
     step: Step,
 ) -> Result<u32, Stop> {
+    // A step that goes on has its file already.
+    if me.thread.uses().get().is_none() {
+        me.file(fd)?;
+    }
     let row = opened(me, fd, step)?.row();
     match Behind::of(row.kind().get()) {
         Behind::Store if row.kind().is(FileKind::Regular) => {}
@@ -358,11 +362,12 @@ pub extern "C" fn truncate_at(
             if mode.is(FileType::Dir) {
                 return Err(Errno::EISDIR.into());
             }
-            if !question.who.may(row, mode, may::WRITE) {
-                return Err(Errno::EACCES.into());
-            }
+            // Before its mode counts, as on Linux.
             if !mode.is(FileType::File) {
                 return Err(Errno::EINVAL.into());
+            }
+            if !question.who.may(row, mode, may::WRITE) {
+                return Err(Errno::EACCES.into());
             }
             resize(edit, inode, size_of_file(size)?, ms).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,

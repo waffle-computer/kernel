@@ -11,7 +11,7 @@ use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
 use ground::lock::{self, Outside};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
-use ground::tables::files::Descriptor;
+use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, Signal, SignalSet};
 use ground::word::{OrZero, Word};
 
@@ -66,6 +66,15 @@ impl Caller {
     #[inline(always)]
     pub fn descriptor(self, fd: i32) -> Option<Descriptor> {
         Fd::from_program(fd).and_then(|fd| self.place(fd).get())
+    }
+    /// The file at `fd`, for a call that does something with it. What `O_PATH` opened is only a name.
+    #[inline(always)]
+    pub fn file(self, fd: i32) -> Result<&'static File, Errno> {
+        let file = self.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        if file.flags().get().is_path_only() {
+            return Err(Errno::EBADF);
+        }
+        Ok(file)
     }
     #[inline(always)]
     pub fn has_threads(self) -> bool {

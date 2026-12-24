@@ -2,7 +2,8 @@
 import { Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
-import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
+import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { F, FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
 import {
   BUFFER,
@@ -243,6 +244,19 @@ function moveAt(now: Now, name: "pread" | "pwrite"): Step {
   const [length, fill] = pieceFrom(now, name === "pwrite")
   return call(now, name, [now.fd, IOVS, 1, place, OUT], `${length} bytes`, fill)
 }
+/** Rust refuses these for a name that is open and for nothing, as Linux does. TypeScript works on the file behind the name. */
+const withFile =
+  (make: Make): Make =>
+  (now) => {
+    const step = make(now)
+    return { ...step, run: (at) => (hasFile(at, now) ? step : stat(now)).run(at) }
+  }
+const hasFile = ({ runners }: Side, { slot, fd }: Now): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const { kernel } = worker
+  const file = kernel.file(task.home, fd)
+  return file >= 0 && (kernel.fileWord(file, F.Flags) & FILE_PATH_ONLY) === 0
+}
 const seek: Make = (now) => {
   const place = now.dice.of(PLACES)
   if (now.dice.rarely(4)) return call(now, "seek", [now.fd, place % FIRST_MAP, Whence.END, OUT])
@@ -364,18 +378,18 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [4, stat],
   [6, (now) => move(now, "write")],
   [4, (now) => move(now, "read")],
-  [3, seek],
+  [3, withFile(seek)],
   [3, close],
   [1, (now) => call(now, "dup", [now.fd, now.dice.below(12), now.dice.below(4)])],
-  [1, ftruncate],
+  [1, withFile(ftruncate)],
   [1, truncate],
   [1, (now) => moveAt(now, "pread")],
   [1, (now) => moveAt(now, "pwrite")],
   [2, (now) => call(now, "fstat", [now.fd, BUFFER, STAT_BYTES])],
-  [2, readdir],
+  [2, withFile(readdir)],
   [1, readlink],
   [1, access],
-  [1, futimens],
+  [1, withFile(futimens)],
   [1, utimensat],
   [2, withPath("unlink")],
   [1, symlink],
