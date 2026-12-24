@@ -19,8 +19,8 @@ export interface RunnerSetup extends RunnerInit {
 export interface RunnerLives {
   readonly lives: true
 }
-/** The page is to make or to end the Worker of a runner. */
-export type AboutRunner =
+/** About the Workers for one program: the page is to make or to end one. */
+export type RunnerNews =
   | { readonly wanted: number; readonly init: RunnerInit }
   | { readonly spent: number }
 /** The page has no Worker for the runner `lost`, or has none any more. */
@@ -40,4 +40,6 @@ export type ToLaneWorker =
   | { readonly shared: unknown }
   | RunnerLost
   | ToolReply
-export type FromLaneWorker = FromWorker | AboutRunner
+export type FromLaneWorker = FromWorker | RunnerNews
+export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
+  "wanted" in message || "spent" in message
