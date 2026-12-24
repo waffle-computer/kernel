@@ -34,12 +34,13 @@ pub extern "C" fn kill(pid: i32, signal: i32) -> Done {
 }
 #[inline(always)]
 fn send(pid: i32, signal: i32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     once_free(|| kernel::kill(caller(), pid, signal))
 }
 #[unsafe(export_name = "runtime_proc.kill_group")]
 pub extern "C" fn kill_group(group: i32, signal: i32) -> Done {
-    let sent = turns(0).and_then(|()| once_free(|| kernel::kill_group(caller(), group, signal)));
+    turns(0);
+    let sent = once_free(|| kernel::kill_group(caller(), group, signal));
     match sent {
         Some(sent) => finish(Call::KillGroup, 0, or_negative(sent)),
         None => elsewhere(Call::KillGroup, 0, 0, || slow::kill_group(group, signal)),

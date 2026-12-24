@@ -62,6 +62,8 @@ export class Asleep extends Error {}
 
 export class Program {
   readonly place: Place
+  /** How many calls it may still make before the next look at the clock. */
+  readonly budget: WebAssembly.Global
   /** Runs where the program would sleep. The call goes on when it returns. */
   onPark: () => void = () => {
     throw new Asleep("it waits")
@@ -73,6 +75,7 @@ export class Program {
   ) {
     const { world } = h
     const placement = parkPlacement(world.calls as Calls<Task>, () => this.onPark())
+    this.budget = placement.budget
     const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: pages }
     const core = world.kernel.core as RustCore | undefined

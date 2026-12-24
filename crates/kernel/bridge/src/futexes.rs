@@ -90,7 +90,7 @@ fn place(width: Width, address: u32, offset: u32) -> Option<(u32, Span)> {
 /// Waits until another thread wakes `at`, or answers at once when the program expects something else there.
 #[inline(always)]
 fn wait_while(at: u32, timeout: i64, is_still: impl Fn() -> bool) -> Option<i32> {
-    turns(0)?;
+    turns(0);
     let mut tries = Tries::new(Handled::Ends).until(end_of(timeout));
     while is_still() {
         once_free(|| kernel::enter_wait(caller(), at))?.ok()?;

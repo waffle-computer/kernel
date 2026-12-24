@@ -36,7 +36,7 @@ fn known(thread: i32) -> Option<i32> {
 }
 #[inline(always)]
 fn id(thread: i32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     once_free(|| kernel::thread_id(caller(), thread))
 }
 #[unsafe(export_name = "runtime_proc.thread_id")]
@@ -64,7 +64,7 @@ pub extern "C" fn thread_kill(thread: i32, signal: i32) -> Done {
 #[inline(always)]
 fn send(thread: i32, signal: i32) -> Here<u32> {
     const NO_SIGNAL: i32 = 0;
-    turns(0)?;
+    turns(0);
     let thread = known(thread)?;
     let signal = if signal == NO_SIGNAL {
         NO_SIGNAL
@@ -76,7 +76,8 @@ fn send(thread: i32, signal: i32) -> Here<u32> {
 /// It runs only the end of libc's own code from now on.
 #[unsafe(export_name = "runtime_proc.thread_exit")]
 pub extern "C" fn thread_exit() -> Done {
-    match turns(0).and_then(|()| once_free(|| kernel::retire(caller()))) {
+    turns(0);
+    match once_free(|| kernel::retire(caller())) {
         Some(retired) => finish(Call::ThreadExit, 0, or_negative(retired)),
         None => elsewhere(Call::ThreadExit, 0, 0, || slow::thread_exit()),
     }
