@@ -304,11 +304,9 @@
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
           "kernel/worker/{worker,admission-worker}.ts",
-          "kernel/lane/worker.ts",
+          "kernel/lane/{runner,worker}.ts",
           "kernel/page/disk-worker.ts",
-          // Parts of the kernel that nothing starts yet: calls from JavaScript in a program's Worker, and
-          // several tabs on one workspace. Each goes when its caller comes.
-          "kernel/lane/{adapters,runner}.ts",
+          // A part of the kernel that nothing starts yet: several tabs on one workspace. It goes when its caller comes.
           "kernel/tabs/{disk-worker,follow-page,news,record,tab,view}.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
           "tests/*-browser{,-runner}.ts",

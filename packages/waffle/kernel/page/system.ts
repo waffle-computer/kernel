@@ -227,7 +227,8 @@ export class System {
   ) {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
-    if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
+    const { runner } = sourcesOf(options.sources)
+    if (bell) this.runners = new Runners(bell, runner, options.runners ?? 1, options.laneSpins)
     this.forkTool = new ForkTool({
       url: () => new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
