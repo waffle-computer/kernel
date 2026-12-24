@@ -12,6 +12,8 @@ export const LivesProperty = {
   STOPPED: "lives.stopped",
   /** Nothing is left of an ended Worker: no note of a change, no mark, no names that readers wait for. */
   CLEARED: "lives.cleared",
+  /** The page gets the lock when it gives up the system, and from then on no Worker changes anything. */
+  GIVEN_UP: "lives.given-up",
   /** The kernel's own check of all its tables finds nothing. */
   TABLES: "lives.tables",
 } as const
@@ -25,8 +27,6 @@ export const LivesMoment = {
   /** The disk Worker was gone in the middle of a change. */
   DISK_INSIDE: "lives.disk-gone-inside",
 } as const
-/** Whoever had the lock was gone, in a system that was given up. One seed in a thousand comes to that, so no run has to. */
-const LEFT_LOCKED = "lives.left-locked"
 
 export interface Left {
   readonly plan: LivesPlan
@@ -43,9 +43,10 @@ class Story {
   /** Who is in the middle of a change. */
   private inside = NOBODY
   changes = 0
-  /** The page has given up the system. */
+  /** The page wants to give up the system. */
+  givesUp = false
+  /** It has told every Worker to stop. */
   isGivenUp = false
-  private givesUp = false
   /** Numbers of Workers that the page is ending, as in the lock. */
   private readonly ending = new Set<number>()
   private readonly ended = new Set<number>()
@@ -102,6 +103,14 @@ class Story {
       "somebody saw a change that was half done",
       `actor ${actor} saw ${first} and ${second} at step ${step}`,
     )
+    // The disk Worker still has to save.
+    if (this.isGivenUp && actor !== this.disk)
+      rules.always(
+        LivesProperty.GIVEN_UP,
+        false,
+        "a Worker changes something after the page has given up the system",
+        `actor ${actor} at step ${step}`,
+      )
     if (inside === this.disk && inside !== NOBODY) rules.sometimes(LivesMoment.DISK_INSIDE)
     this.inside = actor
   }
@@ -147,13 +156,16 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   const { plan, pair, noted, names, audit } = left
   const story = new Story(rules, plan.disk ? diskActor(plan) : NOBODY)
   for (const note of notes) story.add(note)
-  const { changes, isGivenUp, told, lock } = story
+  const { changes, givesUp, isGivenUp, told, lock } = story
   const [first, second] = pair
-  // Whoever is gone may have been in the middle of a change. Nobody uses the tables of a system that was given up.
-  const isLeft = isGivenUp && lock.owners.word !== 0
-  if (isLeft) rules.sometimes(LEFT_LOCKED)
+  if (givesUp)
+    rules.always(
+      LivesProperty.GIVEN_UP,
+      isGivenUp,
+      "the page gives up the system and never gets the lock",
+      `the word is ${lock.owners.word}, from actor ${lock.owners.holder}`,
+    )
   lock.end(isGivenUp)
-  if (isLeft) return
   rules.always(
     LockProperty.WHOLE,
     first === changes && second === changes,
@@ -163,6 +175,7 @@ export function check(rules: Rules, notes: readonly Note[], left: Left): void {
   rules.always(LivesProperty.CLEARED, noted === 0, "words are still in the undo log", `${noted}`)
   const isOpen = (names & 1) === 0
   rules.always(LivesProperty.CLEARED, isOpen, "readers wait for a change that is over", `${names}`)
+  // Nobody gets a number of a system that was given up, and the page may have stopped in the middle of an ended Worker's rows.
   if (isGivenUp) return
   const marks = Array.from(told).join(", ")
   rules.always(

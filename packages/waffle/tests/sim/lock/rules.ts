@@ -1,7 +1,7 @@
 /** What holds for the lock whoever uses it, from what the simulator saw. */
 import { LOCK_WAITERS } from "../../kernel/core.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
-import { NOBODY, Owners } from "./owners.ts"
+import { Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
 import { For, MICROSECONDS, Seen } from "./watch.ts"
@@ -59,10 +59,13 @@ export class LockRules {
     this.rules.always(LockProperty.WOKEN, missed === undefined, `nobody said that ${what}`, detail)
   }
 
-  /** Whether somebody still has the lock when everybody is done. `isAllowed` for one that is gone, when nobody uses the tables again. */
-  end(isAllowed = false): void {
-    const { holder, word } = this.owners
-    const isLeft = isAllowed && holder !== NOBODY && this.owners.isGone(holder)
+  /**
+   * Whether somebody still has the lock when everybody is done. In a system that was given up, it may stay with one that is gone
+   * and was told to stop before it won: whoever wants the lock takes it from there.
+   */
+  end(isGivenUp = false): void {
+    const { holder, word, isStopped } = this.owners
+    const isLeft = isGivenUp && isStopped && this.owners.isGone(holder)
     this.rules.always(
       LockProperty.FREE,
       word === 0 || isLeft,

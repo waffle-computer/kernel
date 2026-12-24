@@ -3,7 +3,7 @@
  * gives up, and ends one of them. Two words change together under the lock, so whoever comes in while they differ sees a
  * change that is only half done.
  */
-import { Files, Head, PAGE_OWNER, SharedLock, WORD_BYTES } from "../../../kernel/core.ts"
+import { Files, PAGE_OWNER, SharedLock, WORD_BYTES } from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { LockWatch, Seen } from "../watch.ts"

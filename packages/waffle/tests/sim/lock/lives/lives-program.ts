@@ -2,8 +2,11 @@
  * The kernel's lock and its undo log, with the page's own way to end Workers. Numbers are given away again and again, somebody
  * ends at any step, and the disk Worker wants the lock too. There are no programs: Workers only change two words together.
  */
-import { Care, type Charge } from "../../../../kernel/page/care.ts"
+import { watchesFor } from "../../../../kernel/core-install.ts"
 import { addFeatures } from "../../../../kernel/features.ts"
+import { Undertaker } from "../../../../kernel/page/burial.ts"
+import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import {
   BLOCK_BYTES,
   Condemned,
@@ -27,6 +30,8 @@ const SECOND = FIRST + 1
 const NO_BIRTH = 0
 /** For one that should have ended by itself long ago, and was done before. */
 const LONGEST_MS = 10
+/** As in `System`. */
+const [LAST_LOCK_MS, SAVE_LIMIT_MS] = [1_000, 10_000] as const
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 const rest = (ms: number): void => {
@@ -49,14 +54,18 @@ function change(kernel: Kernel, { note, atRisk }: Context<LivesPlan>): void {
   kernel.commit()
 }
 async function work(context: Context<LivesPlan>): Promise<void> {
-  const { me, plan, note, receive, atRisk, memories } = context
+  const { me, plan, note, receive, atRisk, doom, memories } = context
   const { number, birth } = await new Promise<Letter>((resolve) =>
     receive((_, data) => resolve(data as Letter)),
   )
   const life = plan.lives[number - 1]![me - actorOf(plan, number, 0)]!
   addFeatures()
   const kernel = new Kernel(memories[0]!, AT, number)
-  kernel.mutex.chaos = atRisk
+  kernel.mutex.chaos = () => {
+    // With the lock in hand it only comes here to give it back, because it was told to stop.
+    if (life.keepsLock && kernel.mutex.held()) doom(me, 0)
+    atRisk()
+  }
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
   kernel.begin()
   try {
@@ -88,23 +97,20 @@ function save({ plan, memories, note, atRisk }: Context<LivesPlan>): void {
   }
 }
 
+/** What `System` does with the lock. */
 class Page {
-  private readonly care: Care
+  private readonly kernel: Kernel
+  private readonly undertaker: Undertaker
   private births = NO_BIRTH
-  private hasGivenUp = false
   constructor(private readonly context: Context<LivesPlan>) {
-    const charge: Charge = {
-      memory: context.memories[0]!,
-      at: AT,
-      run: "sim",
-      options: {},
-      more: new Map(),
-      starting: 0,
-      tables: (make) => make(),
-      startMore() {},
-    }
-    this.care = new Care(charge)
-    this.care.kernel.mutex.chaos = context.atRisk
+    const memory = context.memories[0]!
+    addFeatures()
+    this.kernel = new Kernel(memory, AT, PAGE_OWNER)
+    const files = new PageFiles(memory, AT, new LastCalls(SAVE_LIMIT_MS))
+    watchesFor(this.kernel, files)
+    this.kernel.mutex.mayPark = false
+    this.kernel.mutex.chaos = context.atRisk
+    this.undertaker = new Undertaker(this.kernel, files)
   }
   async run(): Promise<void> {
     const { lives, disk, stopMs } = this.context.plan
@@ -116,10 +122,10 @@ class Page {
   private async useNumber(number: number, lives: readonly Life[]): Promise<void> {
     const { plan, post } = this.context
     for (const [i, life] of lives.entries()) {
-      if (this.hasGivenUp) return
+      if (this.undertaker.isOver) return
       const actor = actorOf(plan, number, i)
       const letter: Letter = { number, birth: ++this.births }
-      this.care.kernel.allow(number, letter.birth)
+      this.kernel.allow(number, letter.birth)
       post(actor, letter)
       if (life.end !== End.NEVER) await this.end(number, actor, life)
     }
@@ -127,7 +133,7 @@ class Page {
   /** As `System.kill` does it. */
   private async end(number: number, actor: number, life: Life): Promise<void> {
     const { note, terminate, gone, isGone, doom } = this.context
-    const { kernel, undertaker } = this.care
+    const { kernel, undertaker } = this
     const target = {
       worker: { terminate: () => terminate(actor) } as unknown as Worker,
       number,
@@ -144,7 +150,8 @@ class Page {
     const { undone } = await (life.end === End.MARKED
       ? undertaker.condemn(target)
       : undertaker.find(target))
-    note(N.FREED, actor, number, undone)
+    // Nobody gets this number again in a system that was given up.
+    if (!undertaker.isOver) note(N.FREED, actor, number, undone)
   }
   private async loseDisk(afterSteps: number): Promise<void> {
     const { plan, note, terminate, gone, doom } = this.context
@@ -153,16 +160,21 @@ class Page {
     // It may be done before that.
     void delay(LONGEST_MS).then(() => terminate(disk))
     await gone(disk)
-    await this.care.undertaker.loseDisk(DISK_OWNER)
+    await this.undertaker.loseDisk(DISK_OWNER)
     note(N.DISK_LOST, disk)
   }
+  /** As `System.stop` does it. */
   private async giveUp(afterMs: number): Promise<void> {
     const { plan, note, terminate, isGone } = this.context
+    const { kernel, undertaker } = this
     await delay(afterMs)
-    this.hasGivenUp = true
     note(N.GIVES_UP)
-    await this.care.stop()
-    note(N.GIVEN_UP)
+    undertaker.isOver = true
+    const dismiss = (): void => {
+      kernel.dismissAll()
+      note(N.GIVEN_UP)
+    }
+    await kernel.whenTaken(dismiss, LAST_LOCK_MS)
     for (let actor = 1; actor < diskActor(plan); actor++) if (!isGone(actor)) terminate(actor)
   }
 }

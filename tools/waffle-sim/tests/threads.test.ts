@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type CampaignOptions, runCampaign } from "../campaign.ts"
+import { parseSeed } from "../random.ts"
 import { JobKind } from "../shard.ts"
 import { caseOf } from "../threads/cases.ts"
 import { End } from "../threads/control.ts"
@@ -59,6 +60,8 @@ function play(scene: Scene, seed = 1n) {
 }
 const seeds = Array.from({ length: 20 }, (_, seed) => BigInt(seed))
 
+const additions = ({ adds }: GatePlan): number => adds.reduce((sum, count) => sum + count, 0)
+
 function campaign(options: Partial<CampaignOptions> = {}) {
   const all = Array.from({ length: SEEDS }, (_, seed) => BigInt(seed))
   const defaults = { main: MAIN, suite: gate as ThreadSuite, seeds: all, jobs: 1, out }
@@ -87,7 +90,9 @@ test.each(gate.mutants.filter(({ name }) => name !== STAND_STILL).map(({ name })
     const { input } = parseTrace(text).subject
     const { plan, asides } = input as Case<GatePlan>
     expect(asides).toBeUndefined()
-    expect(plan.adds.length).toBeLessThanOrEqual(2)
+    const found = caseOf(gate, parseSeed(failure!.seed)).plan
+    const hasLess = additions(plan) < additions(found)
+    expect(hasLess || failure!.minimizedEvents < failure!.events).toBe(true)
     const changed = join(out, `${mutant}-changed.jsonl`)
     await Bun.write(changed, text.replace('"what":"', '"what":"NOT_'))
     const [same, another] = await Promise.all(
@@ -114,6 +119,12 @@ test("the seed decides the order, the chances and the time", () => {
   const [chance] = play(Scene.CHANCE).notes
   expect(play(Scene.CHANCE).notes).toEqual([chance!])
   expect(play(Scene.CHANCE, 2n).notes).not.toEqual([chance!])
+})
+
+test("the setup has a clock that stands still, and no chances", () => {
+  const kinds = seeds.flatMap((seed) => play(Scene.SETUP, seed).kinds)
+  expect(kinds).toHaveLength(seeds.length)
+  expect(new Set(kinds).size).toBe(1)
 })
 
 test("a time limit passes on the clock of the run", () => {

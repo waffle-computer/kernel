@@ -175,10 +175,6 @@ export class Baton {
     this.giveTo(this.successor(step), step)
     t[T.DEADLINE + me] = Infinity
   }
-  /** Whether this access is the actor's last. A long copy may then stop in the middle. */
-  get isLast(): boolean {
-    return this.steps + 1 >= this.c[this.row + A.DIES_AT]!
-  }
   private count(): number {
     const { c, row } = this
     if (this.over) throw this.over

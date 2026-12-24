@@ -4,7 +4,7 @@ import { type AnySuite, openRunner, type RunReport, Verdict } from "./engine.ts"
 
 /** Only for a run that hangs. */
 export const HANG_MS = 180_000
-/** A planted fault that this many seeds do not show is one that the suite does not find. */
+/** A planted fault that this many seeds do not show is one that the suite does not find, unless the suite says otherwise. */
 const SEEDS_MOST = 2_000
 
 /** Threads of a suite that failed would go on beside the next one. */
@@ -59,6 +59,7 @@ export function testSeeds(suite: AnySuite, count: number): void {
 export function testFaults(
   suite: AnySuite,
   names: readonly string[] = suite.mutants.map(({ name }) => name),
+  most = SEEDS_MOST,
 ): void {
   test.each(names)(
     `a seed of ${suite.name} finds %s`,
@@ -66,7 +67,7 @@ export function testFaults(
       const { caughtBy } = suite.mutants.find((fault) => fault.name === name)!
       const found = new Set<string>()
       await withRunner(suite, name, async (runSeed) => {
-        for (let seed = 0; seed < SEEDS_MOST && !found.has(caughtBy); seed++) {
+        for (let seed = 0; seed < most && !found.has(caughtBy); seed++) {
           const { violation } = await runSeed(seed)
           if (violation) found.add(violation.property)
         }

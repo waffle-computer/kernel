@@ -45,6 +45,8 @@ function soon(run: () => void): void {
   })
 }
 const fraction = (): number => below(realm.baton.c, C.FAULTS, 2 ** 32) / 2 ** 32
+const mathWith = (random: () => number): Math =>
+  Object.create(Math, { random: { value: random } }) as Math
 /** Code that is bundled along names these, and nothing here calls it. */
 const unused: ProgramGlobals = {
   console: undefined,
@@ -58,14 +60,14 @@ const simulated: ProgramGlobals = {
   Function: functionConstructor(),
   performance: { now: () => realm.baton.clock, timeOrigin: EPOCH_MS },
   Date: dateWith(() => realm.baton.clock),
-  Math: Object.create(Math, { random: { value: fraction } }) as Math,
+  Math: mathWith(fraction),
   queueMicrotask: soon,
   setTimeout: (callback: () => void, ms?: number, ...args: unknown[]) =>
     realm.setTimeout(callback, ms, ...args),
   clearTimeout: (id: number) => void realm.timers.delete(id),
   MessageChannel: Channel,
 }
-/** What the setup and the checks see. Nobody else runs then, and no time passes, so that two runs leave the same bytes behind. */
+/** What the setup and the checks see. Nobody else runs then, no time passes and nothing is left to chance, so that two runs leave the same bytes behind. */
 const still: ProgramGlobals = {
   ...simulated,
   ...plainAccesses,
@@ -73,6 +75,7 @@ const still: ProgramGlobals = {
   Atomics,
   performance: { now: () => 0, timeOrigin: EPOCH_MS },
   Date: dateWith(() => 0),
+  Math: mathWith(() => 0),
 }
 /** The language's own, and `undefined` for what only a browser has. The build has looked that all names are listed. */
 function listedValue(name: GlobalName): unknown {

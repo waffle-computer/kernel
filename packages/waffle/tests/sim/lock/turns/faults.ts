@@ -56,7 +56,7 @@ export const faults = [
     WOKEN,
     TURNS,
     "      this.lock.drop()\n      this.lock.wakeAll()\n      note(N.TOLD_ALL, who)\n",
-    "      this.lock.noteEnd()\n      Atomics.store(storeWords(memories[0]!), Head.LOCK, 0)\n      note(N.TOLD_ALL, who)\n",
+    "      this.lock.drop.call(Object.create(this.lock, { wakeOne: { value() {} } }))\n      note(N.TOLD_ALL, who)\n",
   ),
   fault(
     "told-to-stop-and-keeps-the-lock",

@@ -4,9 +4,9 @@ import { LockProperty } from "../properties.ts"
 import { LivesProperty } from "./rules.ts"
 
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
-const { CLEARED, STOPPED } = LivesProperty
+const { CLEARED, GIVEN_UP, STOPPED } = LivesProperty
 const { PROGRESS } = ThreadProperty
-const { BURIAL, CARE, DISK_STATE, KERNEL, LAYOUT, LOCK } = Source
+const { BURIAL, DISK_STATE, KERNEL, LAYOUT, LIVES, LOCK } = Source
 
 export const faults = [
   // As the lock was before the change "Never let two Workers have the kernel's lock when one of them is ended".
@@ -38,17 +38,31 @@ export const faults = [
   fault(
     "system-given-up-without-the-lock",
     ALONE,
-    CARE,
-    "    await this.kernel.whenTaken(() => this.kernel.dismissAll(), LOCK_LIMIT_MS)\n",
-    "    this.kernel.dismissAll()\n",
+    LIVES,
+    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
+    "    dismiss()\n",
+  ),
+  fault(
+    "given-up-while-one-is-gone-with-the-lock",
+    GIVEN_UP,
+    BURIAL,
+    "    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
+    "    if (this.isOver) return unburied(overMs)\n    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
+  ),
+  fault(
+    "given-up-and-some-not-told",
+    GIVEN_UP,
+    KERNEL,
+    "    for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)\n",
+    "    for (let worker = 2; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)\n",
   ),
   // Beside the exception for a system that was given up: there only one that is gone may leave the lock taken.
   fault(
     "page-gives-up-and-keeps-the-lock",
     FREE,
-    CARE,
-    "    await this.kernel.whenTaken(() => this.kernel.dismissAll(), LOCK_LIMIT_MS)\n",
-    "    await this.kernel.whenTaken(() => this.kernel.dismissAll(), LOCK_LIMIT_MS)\n    this.kernel.mutex.tryTake()\n",
+    LIVES,
+    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
+    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n    kernel.mutex.tryTake()\n",
   ),
   fault(
     "half-a-change-left",

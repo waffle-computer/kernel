@@ -15,7 +15,7 @@ export class Owners {
   holder = NOBODY
   word = 0
   /** Whether the holder was told to stop before it won. */
-  private isStopped = false
+  isStopped = false
   /** Numbers whose Workers were told to stop. */
   private readonly told = new Set<number>()
   private readonly gone = new Set<number>()

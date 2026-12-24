@@ -26,7 +26,7 @@ export interface End {
   readonly afterMs: number
 }
 /** After it has asked so many times, the page has something else to do for so long. */
-export interface Busy {
+interface Busy {
   readonly asks: number
   readonly ms: number
 }

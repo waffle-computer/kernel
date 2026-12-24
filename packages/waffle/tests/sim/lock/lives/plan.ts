@@ -21,6 +21,8 @@ export interface Life {
   readonly afterMs: number
   /** Only for one that ends by itself. */
   readonly afterSteps: number
+  /** When it wins the lock once more after it was told to stop, it is gone before it gives that back. */
+  readonly keepsLock: boolean
 }
 export interface DiskPlan {
   readonly times: number
@@ -63,7 +65,8 @@ export enum N {
   FREED = 6,
   /** The page has said that the disk Worker is gone. */
   DISK_LOST = 7,
-  /** The page is about to give up the system, and has done it. */
+  /** The page is about to give up the system. */
   GIVES_UP = 8,
+  /** It has told every Worker to stop, and still has the lock. */
   GIVEN_UP = 9,
 }

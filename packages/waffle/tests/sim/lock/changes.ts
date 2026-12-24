@@ -9,10 +9,10 @@ export const Source = {
   LAYOUT: tableFile("layout.ts"),
   DISK_STATE: tableFile("disk-state.ts"),
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
-  CARE: join(PACKAGE, "kernel", "page", "care.ts"),
   BURIAL: join(PACKAGE, "kernel", "page", "burial.ts"),
-  /** The page's side there is written after `BURIAL`. */
+  /** The page's side there is written after `BURIAL`, and here after `System`. */
   TURNS: join(import.meta.dir, "turns", "turns-program.ts"),
+  LIVES: join(import.meta.dir, "lives", "lives-program.ts"),
   INTRINSICS: join(PACKAGE, "proc", "intrinsics", "core.ts"),
 } as const
 

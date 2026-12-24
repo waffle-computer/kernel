@@ -12,6 +12,7 @@ export const Scene = {
   BULK: "bulk",
   CHANCE: "chance",
   QUIET: "quiet",
+  SETUP: "setup",
 } as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
 export interface ScenePlan {
@@ -107,6 +108,9 @@ const first: Readonly<Record<Scene, Play>> = {
     await gone(1)
     note(words[QUIET]! - 2 * Atomics.load(words, 0))
   },
+  [Scene.SETUP]({ note }, words) {
+    note(Atomics.load(words, 0))
+  },
 }
 const second: Partial<Record<Scene, Play>> = {
   async [Scene.MESSAGES]({ post }) {
@@ -133,6 +137,10 @@ const second: Partial<Record<Scene, Play>> = {
 
 export const subject: Subject<ScenePlan> = {
   sizes: [SIZE * Int32Array.BYTES_PER_ELEMENT],
+  setUp([memory], { scene }) {
+    if (scene !== Scene.SETUP) return
+    new Int32Array(memory!)[0] = Math.random() * 2 ** 30 + Date.now() + performance.now()
+  },
   act(context) {
     const plays = context.me === 0 ? first : second
     return plays[context.plan.scene]?.(context, new Int32Array(context.memories[0]!))

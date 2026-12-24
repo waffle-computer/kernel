@@ -61,7 +61,7 @@ export const gate: ThreadSuite<GatePlan> = {
   changes: [],
   actors: 4,
   length: 200,
-  limit: 4_000,
+  limit: 1_500,
   holdups: { seeds: 0.3, actors: 0.5, odds: [0.02, 0.2], oddsAtRisk: [0], ms: [1, 50] },
   plan: (dice) => ({
     adds: Array.from({ length: dice.between(1, 3) }, () => dice.between(1, 4)),

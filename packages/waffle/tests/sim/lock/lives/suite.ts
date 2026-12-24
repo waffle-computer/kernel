@@ -17,6 +17,7 @@ const lifeOf = (dice: Dice, isLast: boolean): Life => ({
   end: isLast ? End.NEVER : dice.pick([End.MARKED, End.MARKED, End.UNMARKED, End.ALONE]),
   afterMs: dice.pick([0, 1, 1, 2, 4]),
   afterSteps: dice.between(1, 200),
+  keepsLock: dice.chance(0.2),
 })
 function anyLives(dice: Dice): readonly (readonly Life[])[] {
   const lives = Array.from({ length: dice.between(FEWEST_NUMBERS, MOST_NUMBERS) }, () => [
@@ -33,6 +34,7 @@ const busyLife = (dice: Dice, isLast: boolean): Life => ({
   end: isLast ? End.NEVER : End.MARKED,
   afterMs: dice.pick([0, 1, 1, 2]),
   afterSteps: 0,
+  keepsLock: dice.chance(0.5),
 })
 /**
  * Everybody wants the lock all the time, and the page marks one Worker after the other. Only so it happens often enough that
@@ -66,6 +68,7 @@ function planOf(dice: Dice): LivesPlan {
 function* smallerLives(life: Life): Generator<Life> {
   if (life.times > 1) yield { ...life, times: life.times - 1 }
   if (life.restMs > 0) yield { ...life, restMs: 0 }
+  if (life.keepsLock) yield { ...life, keepsLock: false }
 }
 /** Plans with one life, one change or one kind of trouble less. */
 function* smaller(plan: LivesPlan): Generator<LivesPlan> {
