@@ -22,23 +22,23 @@ use ground::word::Named;
 
 /// What the open file of a call is about.
 #[inline(always)]
-fn subject_of(
+fn node_in(
     file: FileId,
     may: impl FnOnce(&File) -> bool,
-) -> Result<(&'static Handle, Subject), Refusal> {
+) -> Result<(&'static Handle, ProcId), Refusal> {
     let row = file.row();
     if !row.kind().is(FileKind::Computed) || !may(row) {
         return Err(Refusal::NotHere);
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    Ok((handle, subject_in(handle)?))
+    Ok((handle, computed_in(handle)?))
 }
 #[inline(always)]
-fn subject_in(handle: &Handle) -> Result<Subject, Refusal> {
-    let Some(Node::Computed(file)) = handle.node().get() else {
-        return Err(Refusal::NotHere);
-    };
-    Subject::of(file).ok_or(Refusal::NotHere)
+fn computed_in(handle: &Handle) -> Result<ProcId, Refusal> {
+    match handle.node().get() {
+        Some(Node::Computed(file)) => Ok(file),
+        _ => Err(Refusal::NotHere),
+    }
 }
 
 /// For `read`: from the position of the open file on, which moves.
@@ -63,7 +63,7 @@ fn read_text(
     let now = host::moment(outside);
     lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let (handle, subject) = subject_of(file, |row| row.flags().get().may_read())?;
+        let (handle, node) = node_in(file, |row| row.flags().get().may_read())?;
         let moves = place == AT_POSITION;
         let place = if moves {
             handle.position().get()
@@ -73,7 +73,7 @@ fn read_text(
         let from = place as u32;
         let count = match kept_text(file.row(), handle, from) {
             KeptText::Nothing => {
-                let TextBytes(size) = text_on_stage(locked, subject, now).unpack()?;
+                let TextBytes(size) = text_on_stage(locked, node, now).unpack()?;
                 first_part(locked, me, file, size, from, bytes)?
             }
             KeptText::Over => 0,
@@ -175,25 +175,22 @@ fn went_to(locked: Locked, file: FileId, kept: KeptText, end: u32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn whole_text(caller: u32, handle: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let now = host::moment(&mut outside);
+    let now = host::moment(&outside);
     lock::with(&mut outside, me.worker, |locked| {
         let handle = HandleId::from_word(handle).ok_or(Refusal::NotHere)?;
-        text_on_stage(locked, subject_in(handle.row())?, now).unpack()
+        text_on_stage(locked, computed_in(handle.row())?, now).unpack()
     })
     .into()
 }
 /// Writes what a file says, and answers how long that is. One that was open when its process ended may have nothing to say any
 /// more.
 #[inline(never)]
-fn text_on_stage(
-    locked: Locked,
-    subject: Subject,
-    now: Moment,
-) -> Packed<Result<TextBytes, Refusal>> {
-    Packed::new(new_text(locked, subject, now))
+fn text_on_stage(locked: Locked, file: ProcId, now: Moment) -> Packed<Result<TextBytes, Refusal>> {
+    Packed::new(new_text(locked, file, now))
 }
 #[inline(always)]
-fn new_text(locked: Locked, subject: Subject, now: Moment) -> Result<TextBytes, Refusal> {
+fn new_text(locked: Locked, file: ProcId, now: Moment) -> Result<TextBytes, Refusal> {
+    let subject = Subject::of(file).ok_or(Refusal::NotHere)?;
     let text = Text::begin(locked.worker());
     if subject.is_about_machine() {
         text::say_machine(locked, text, subject.entry(), now.0);
@@ -228,7 +225,8 @@ pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
 #[inline(always)]
 fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
-    let (_, subject) = subject_of(file, |row| row.flags().get().may_write())?;
+    let (_, node) = node_in(file, |row| row.flags().get().may_write())?;
+    let subject = Subject::of(node).ok_or(Refusal::NotHere)?;
     if subject.entry() == ProcEntry::PidMax {
         return write_most(me, bytes);
     }
