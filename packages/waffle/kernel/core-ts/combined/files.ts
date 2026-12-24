@@ -20,7 +20,6 @@ import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, USER } from "./kernel/layout.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
 
-/** Owner, group and others may start a program. */
 /** Who may execute a file, in its mode. */
 enum Exec {
   OWNER = 0o100,
