@@ -149,6 +149,7 @@ jobs:
       relay: ${{ steps.select.outputs.relay }}
       relay_server: ${{ steps.select.outputs.relay_server }}
       wafflify: ${{ steps.select.outputs.wafflify }}
+      kernel_core: ${{ steps.select.outputs.kernel_core }}
       browser: ${{ steps.select.outputs.browser }}
       libc: ${{ steps.select.outputs.libc }}
       libc_or_browser: ${{ steps.select.outputs.libc_or_browser }}
@@ -242,7 +243,8 @@ jobs:
               - "package.json"
               - "bun.lock"
               - "rust-toolchain.toml"
-              - "crates/**"
+              - "crates/{Cargo.toml,Cargo.lock}"
+              - "crates/{wafflify,wafflify-cli,wafflify-wasm}/**"
               - "packages/waffle/{build,index,prepare,runtime,support,workspaces}.ts"
               - "packages/waffle/package.json"
               - "packages/waffle/{browser,cmake,core,group,interrupt,kernel,link,memory,proc,programs,store,vfs}/**"
@@ -319,7 +321,8 @@ jobs:
               - "bun.lock"
               - "rust-toolchain.toml"
               - ".github/actions/wafflify-wasm/**"
-              - "crates/**"
+              - "crates/{Cargo.toml,Cargo.lock}"
+              - "crates/{wafflify,wafflify-cli,wafflify-wasm}/**"
               - "packages/waffle/scripts/build-wafflify.ts"
               - "tools/tar-gz.ts"
               - "packages/waffle/scripts/wasi-libc.json"
@@ -438,7 +441,8 @@ jobs:
               - ".github/workflows/ci.yml"
               - ".github/workflows/ci-main.yml"
               - "rust-toolchain.toml"
-              - "crates/**"
+              - "crates/{Cargo.toml,Cargo.lock}"
+              - "crates/{wafflify,wafflify-cli,wafflify-wasm}/**"
               - ".github/actions/release-downloads/**"
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
@@ -471,6 +475,37 @@ jobs:
               - "packages/waffle/memory/declarations.ts"
               - "packages/waffle/memory/limits.ts"
               - "packages/waffle/memory/wasm-format.ts"
+            kernel_core:
+              - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
+              - ".github/actions/release-downloads/**"
+              - ".github/actions/save-release-downloads/**"
+              - ".github/actions/setup-tools/**"
+              - "tools/ci-*.ts"
+              - "package.json"
+              - "bun.lock"
+              - "rust-toolchain.toml"
+              - "crates/kernel/**"
+              # The tool that prepares a test's programs for fork.
+              - "crates/wafflify/**"
+              - "crates/Cargo.{toml,lock}"
+              - ".github/actions/wafflify-wasm/**"
+              # The core in TypeScript, which has to do the same, and what the tests of both need.
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
+              - "packages/waffle/tests/kernel/**"
+              - "lab/**"
+              - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
+              - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
+              - "packages/waffle/tooling/test-stall/**"
+              # Both switch on the checks of the kernel's lock.
+              - "{bunfig.toml,packages/waffle/bunfig.toml}"
+              - "packages/waffle/package.json"
+              # What the tests' runner and the tools for its programs are made of.
+              - "packages/waffle/browser/net/**"
+              - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
+              - "packages/waffle/testing/**"
+              - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
         env:
@@ -480,6 +515,7 @@ jobs:
           P_RELAY: ${{ steps.paths.outputs.relay }}
           P_RELAY_SERVER: ${{ steps.paths.outputs.relay_server }}
           P_WAFFLIFY: ${{ steps.paths.outputs.wafflify }}
+          P_KERNEL_CORE: ${{ steps.paths.outputs.kernel_core }}
           P_BROWSER: ${{ steps.paths.outputs.browser }}
           P_LIBC: ${{ steps.paths.outputs.libc }}
           P_PROGRAM_SDK: ${{ steps.paths.outputs.program_sdk }}
@@ -497,6 +533,7 @@ jobs:
           relay=$(pick "$P_RELAY")
           relay_server=$(pick "$P_RELAY_SERVER")
           wafflify=$(pick "$P_WAFFLIFY")
+          kernel_core=$(pick "$P_KERNEL_CORE")
           browser=$(pick "$P_BROWSER")
           libc=$(pick "$P_LIBC")
           libc_or_browser=$(any "$libc" "$browser")
@@ -509,6 +546,7 @@ jobs:
             echo "relay=$relay"
             echo "relay_server=$relay_server"
             echo "wafflify=$wafflify"
+            echo "kernel_core=$kernel_core"
             echo "browser=$browser"
             echo "libc=$libc"
             echo "libc_or_browser=$libc_or_browser"
@@ -1541,6 +1579,90 @@ jobs:
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
+  kernel-core:
+    name: Kernel core in Rust
+    needs: artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
+    env:
+      LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Rust toolchain, Cargo registry and the core's builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            crates/kernel/target
+            crates/kernel/pauses/target
+            .build/fork-modules
+          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**', 'crates/wafflify/**', 'lab/programs/fork-modules/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          targets: wasm32-unknown-unknown
+          components: clippy,rustfmt
+      - uses: ./.github/actions/release-downloads
+      - uses: ./.github/actions/setup-tools
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: ./.github/actions/wafflify-wasm
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Format and lint the core
+        working-directory: crates/kernel
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace -- -D warnings
+      # From the root, because the settings beside the core's crates are for WebAssembly.
+      - name: Format and lint the tool that puts pauses into the tests' modules
+        run: |
+          cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
+          cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
+      - name: Build the core and look at what came out
+        run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
+      - name: Check that the build refuses a module with data of its own
+        run: bun packages/waffle/tests/kernel/core/refused.ts
+      - name: Test the borders of the core, and calls that an exception cuts off
+        env:
+          LAB_CORE: rust
+        run: |
+          bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/thrown.ts
+      # Each test leaves in a folder which lines of the core it came to. The last one names every line that changes the tables
+      # and that none of them came to.
+      - name: Test the same on the build with checks, stop it at each store, and name the stores without a test
+        env:
+          LAB_CORE: rust-checked
+          LAB_REACHED: ${{ runner.temp }}/reached
+        run: |
+          mkdir "$LAB_REACHED"
+          bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/thrown.ts
+          bun packages/waffle/tests/kernel/core/second-module.ts
+          bun packages/waffle/tests/kernel/core/readers.ts
+          bun packages/waffle/tests/kernel/core/hard-tests.ts noted
+          bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
+          bun packages/waffle/tests/kernel/core/listed.ts
+      # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
+      - name: Try both versions of the core, also stopped at each step
+        working-directory: packages/waffle
+        run: bun tests/kernel/run.ts contract,compare bun
+      - name: Get the programs that the kernel's tests start
+        run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
+      # The package's tests in the Core job are the same with the core in TypeScript.
+      - name: Run the tests with real programs on both builds of the core
+        working-directory: packages/waffle
+        env:
+          LAB_SCRATCH: ${{ runner.temp }}
+        run: |
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
+          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps --parallel=4
+      - uses: ./.github/actions/save-release-downloads
+        if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
+
   gate:
     name: Complete CI gate
     needs:
@@ -1555,6 +1677,7 @@ jobs:
         rust-sdk,
         relay-server,
         wafflify,
+        kernel-core,
       ]
     if: always()
     runs-on: ubuntu-24.04
@@ -1578,6 +1701,7 @@ jobs:
           RELAY: ${{ needs.artifacts.outputs.relay }}
           RELAY_SERVER_SELECTED: ${{ needs.artifacts.outputs.relay_server }}
           WAFFLIFY_SELECTED: ${{ needs.artifacts.outputs.wafflify }}
+          KERNEL_CORE_SELECTED: ${{ needs.artifacts.outputs.kernel_core }}
           BROWSER_SELECTED: ${{ needs.artifacts.outputs.browser }}
           LIBC: ${{ needs.artifacts.outputs.libc }}
           LIBC_OR_BROWSER: ${{ needs.artifacts.outputs.libc_or_browser }}
@@ -1593,6 +1717,7 @@ jobs:
           RUST_SDK: ${{ needs.rust-sdk.result }}
           RELAY_SERVER: ${{ needs.relay-server.result }}
           WAFFLIFY: ${{ needs.wafflify.result }}
+          KERNEL_CORE: ${{ needs.kernel-core.result }}
         run: |
           set -euo pipefail
           if [[ "$CLASSIFY" != success ]]; then
@@ -1638,7 +1763,7 @@ jobs:
             fi
           }
           for flag in \
-            RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED BROWSER_SELECTED LIBC \
+            RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED KERNEL_CORE_SELECTED BROWSER_SELECTED LIBC \
             LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED SIMULATOR; do
             require_bool "$flag"
           done
@@ -1679,6 +1804,7 @@ jobs:
           check_conditional rust-sdk "$RUST_SDK" "$LIBC"
           check_conditional relay-server "$RELAY_SERVER" "$RELAY_SERVER_SELECTED"
           check_conditional wafflify "$WAFFLIFY" "$WAFFLIFY_SELECTED"
+          check_conditional kernel-core "$KERNEL_CORE" "$KERNEL_CORE_SELECTED"
       - name: Full CI verified
         if: needs.classify.outputs.fast_path != 'true' && success() && steps.required.outcome == 'success'
         run: echo "All selected CI checks passed."
@@ -1697,6 +1823,7 @@ jobs:
         rust-sdk,
         relay-server,
         wafflify,
+        kernel-core,
         gate,
       ]
     # A cancelled PR still owns its concurrency group until the advisory job finishes.
@@ -1743,6 +1870,7 @@ jobs:
           RUST_SDK_RESULT: ${{ needs.rust-sdk.result }}
           RELAY_SERVER_RESULT: ${{ needs.relay-server.result }}
           WAFFLIFY_RESULT: ${{ needs.wafflify.result }}
+          KERNEL_CORE_RESULT: ${{ needs.kernel-core.result }}
         run: |
           set -euo pipefail
           record_job() {
@@ -1770,6 +1898,7 @@ jobs:
           record_job "rust-sdk" "$RUST_SDK_RESULT"
           record_job "relay-server" "$RELAY_SERVER_RESULT"
           record_job "wafflify" "$WAFFLIFY_RESULT"
+          record_job "kernel-core" "$KERNEL_CORE_RESULT"
       - name: Publish CI report
         if: steps.install-standards.outcome == 'success'
         continue-on-error: true
@@ -1787,6 +1916,7 @@ jobs:
           RUST_SDK_RESULT: ${{ needs.rust-sdk.result }}
           RELAY_SERVER_RESULT: ${{ needs.relay-server.result }}
           WAFFLIFY_RESULT: ${{ needs.wafflify.result }}
+          KERNEL_CORE_RESULT: ${{ needs.kernel-core.result }}
           PR_DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           GITHUB_TOKEN: ${{ github.token }}
@@ -1798,7 +1928,7 @@ jobs:
           any_cancelled=false
           for result in \
             "$GATE_RESULT" "$CLASSIFY_RESULT" "$RELEASE_SMOKE_RESULT" "$ARTIFACTS_RESULT" "$CORE_RESULT" "$PROGRAM_SMOKE_RESULT" \
-            "$BROWSER_PARALLEL_RESULT" "$BROWSER_WEBKIT_RESULT" "$RUST_SDK_RESULT" "$RELAY_SERVER_RESULT" "$WAFFLIFY_RESULT"; do
+            "$BROWSER_PARALLEL_RESULT" "$BROWSER_WEBKIT_RESULT" "$RUST_SDK_RESULT" "$RELAY_SERVER_RESULT" "$WAFFLIFY_RESULT" "$KERNEL_CORE_RESULT"; do
             if [[ "$result" == cancelled ]]; then
               any_cancelled=true
               break

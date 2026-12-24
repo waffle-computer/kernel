@@ -1,0 +1,15 @@
+[build]
+target = "wasm32-unknown-unknown"
+
+# Two unstable features of the pinned stable compiler, for these crates only: assembly for WebAssembly, which is the only way
+# to pass several results at once, and waking a sleeper.
+[env]
+RUSTC_BOOTSTRAP = "1"
+
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "-Ctarget-feature=+simd128,+atomics,+bulk-memory,+multivalue,+mutable-globals",
+  # Without this, LLVM makes a table of data out of a `match` that picks one of many numbers, and the module may have no data.
+  # With it, the `match` becomes a jump. `-Cjump-tables=no` would do that too, but it forbids the jumps as well.
+  "-Cllvm-args=-switch-to-lookup=false",
+]

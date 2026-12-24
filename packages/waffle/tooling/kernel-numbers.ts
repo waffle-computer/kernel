@@ -1,0 +1,269 @@
+/**
+ * The numbers that the kernel's core in Rust shares with TypeScript. Each is written down once, in the TypeScript file that
+ * this list imports. `kernel-tables.ts` makes the Rust from it.
+ *
+ * A number belongs here when both languages need it in the end:
+ * - it says where something is in the shared tables, or what stands there,
+ * - a program passes it or gets it, or finds it in its memory,
+ * - the module and the JavaScript around it say it to each other.
+ *
+ * A number that only the core uses, such as how often it tries something, stays in Rust.
+ */
+import { AREA, KEPT } from "../kernel/core/area.ts"
+import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
+import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
+import {
+  DupFlag,
+  FOLLOW,
+  MASK_BYTES,
+  NO_DISPATCH,
+  STAT_BYTES,
+  StatHas,
+} from "../kernel/core-ts/combined/core/five.ts"
+import { Device, FileSystem } from "../kernel/core-ts/combined/devices.ts"
+import { CONTINUED, SENT, STOPPED } from "../kernel/core-ts/combined/kernel/child-status.ts"
+import { INIT_PID, Over } from "../kernel/core-ts/combined/kernel/first.ts"
+import {
+  Disposition,
+  MaskChange,
+  MODULE_TAG,
+  Ready,
+  WaitEvent,
+  WaitFor,
+  WaitResult,
+} from "../kernel/core-ts/combined/kernel/kernel.ts"
+import * as kernel from "../kernel/core-ts/combined/kernel/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../kernel/core-ts/combined/kernel/memory.ts"
+import * as regions from "../kernel/core/regions.ts"
+import * as store from "../kernel/core-ts/files/src/shared/layout.ts"
+import { May } from "../kernel/core-ts/files/src/shared/lookup.ts"
+import { Mix } from "../kernel/core-ts/files/src/shared/name-hash.ts"
+import { Change } from "../kernel/core-ts/files/src/shared/witness.ts"
+import {
+  Errno as StoreErrno,
+  FileType,
+  OpenFlag,
+  ROOT_INO,
+} from "../kernel/core-ts/files/src/store.ts"
+import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
+import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
+import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  NetErrno,
+  Shut,
+  SocketState,
+  SocketType,
+} from "../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
+import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
+import * as wire from "../kernel/abi/wire.ts"
+import { LANES } from "../kernel/lane/runners.ts"
+
+/** The type that the constants have in Rust. */
+export enum RustType {
+  /** An address or a size in bytes. */
+  U32 = "u32",
+  /** What stands in a word. */
+  I32 = "i32",
+  /** One of several, and never two at once. It becomes an enum, so that a `match` in Rust has to name each. */
+  ENUM = "enum",
+}
+/** One module of constants in Rust, or one enum. */
+export interface Numbers {
+  readonly name: string
+  readonly type: RustType
+  /** What each number is multiplied with. */
+  readonly scale: number
+  readonly values: Readonly<Record<string, unknown>>
+  /** They keep the names that C has for them, such as `ENOENT`. */
+  readonly hasNamesOfC?: boolean
+  /** Only for the words of a row. Any other two names for one word stop the build. */
+  readonly shared?: readonly SharedWord[]
+}
+/** The names of one word that means something else in another kind of row, or at another time. */
+type SharedWord = readonly [string, string, ...string[]]
+const WORD_BYTES = 4
+
+/** The words of a row. In Rust they are bytes from where the row begins, so that no address is ever multiplied there. */
+const fields = (name: string, words: object, shared: readonly SharedWord[] = []): Numbers => ({
+  name,
+  type: RustType.U32,
+  scale: WORD_BYTES,
+  values: { ...words },
+  shared,
+})
+/** Everything else: states, flags, errnos, counts and numbers of words. */
+const values = (name: string, all: object): Numbers => ({
+  name,
+  type: RustType.I32,
+  scale: 1,
+  values: { ...all },
+})
+const unsigned = (name: string, all: object): Numbers => ({
+  name,
+  type: RustType.U32,
+  scale: 1,
+  values: { ...all },
+})
+/** The states or kinds of something. Flags that can be there together are `values`. */
+const states = (name: string, all: object): Numbers => ({
+  name,
+  type: RustType.ENUM,
+  scale: 1,
+  values: { ...all },
+})
+/**
+ * Every errno that a program can get, with the names that C has for them. Each part of the kernel says which ones it has. Of two
+ * names for one number, such as those for "not supported", the first counts.
+ */
+function errnos(): Readonly<Record<string, unknown>> {
+  const parts = [kernel.Errno, StoreErrno, LockErrno, NetErrno].flatMap((part) =>
+    Object.entries(part).filter(([, value]) => typeof value === "number"),
+  )
+  const named = Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name))
+  const all = named.concat(parts.map(([name, value]) => [`E${name}`, value]))
+  const byNumber = new Map(all.toReversed().map(([name, value]) => [Number(value), name]))
+  const sorted = Array.from(byNumber).toSorted(([a], [b]) => a - b)
+  return Object.fromEntries(sorted.map(([value, name]) => [name, value]))
+}
+const withoutErrnos = (
+  all: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> => {
+  const names = errnos()
+  return Object.fromEntries(Object.entries(all).filter(([name]) => !(name in names)))
+}
+/** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
+const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
+  Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
+
+const processes: readonly Numbers[] = [
+  fields("global", kernel.G),
+  fields("proc", kernel.P),
+  fields("file", kernel.F),
+  fields("pipe", kernel.I),
+  fields("worker", kernel.W),
+  fields("memory", kernel.M),
+  fields("command", Command),
+  states("Job", kernel.Job),
+  states("ProcessState", kernel.ProcState),
+  states("WorkerState", kernel.WorkerState),
+  values("knows", kernel.Knows),
+  states("Futex", kernel.Futex),
+  states("WaitResult", WaitResult),
+  states("ChildNews", kernel.ChildNews),
+  states("MemoryState", kernel.MemoryState),
+  states("WaitFor", WaitFor),
+  values("wait_event", WaitEvent),
+  values("child_status", { STOPPED, CONTINUED, SENT }),
+  states("MaskChange", MaskChange),
+  states("Disposition", Disposition),
+  states("Over", Over),
+  states("FileKind", kernel.FileKind),
+  values("access", kernel.Access),
+  values("ready", Ready),
+  values("signal", kernel.Signal),
+  values("kept_rows", kernel.Kept),
+  values("kernel", { ...constantsOf(kernel), INIT_PID, LANES, MODULE_TAG }),
+]
+const files: readonly Numbers[] = [
+  fields("head", store.Head),
+  fields("inode", store.InodeField, [
+    ["FIRST", "CONTENTS"],
+    ["PARENT", "AUX"],
+    ["COUNT", "NAMED"],
+    ["FLOCK", "NEXT_DYING"],
+    ["DIRECT", "ABSENT"],
+  ]),
+  fields("dentry", store.DentryField),
+  fields("overflow", store.OverflowField),
+  fields("handle", store.HandleField),
+  fields("page", store.PageField),
+  fields("load", store.LoadField),
+  fields("mount", store.MountField),
+  states("LoadState", store.LoadState),
+  states("MountState", store.MountState),
+  values("page_state", store.PageState),
+  values("map_page", store.MapPage),
+  values("dentry_flag", store.DentryFlag),
+  states("DiskState", store.DiskState),
+  states("FileType", FileType),
+  values("open_flag", OpenFlag),
+  values("mode_flag", store.ModeFlag),
+  values("may", May),
+  values("told", Change),
+  unsigned("name_hash", Mix),
+  values("store", {
+    ...constantsOf(store),
+    PAGE_BYTES: store.PAGE,
+    ROOT_INO,
+    FIRST_PROCESS_LOAD,
+  }),
+]
+const features: readonly Numbers[] = [
+  // One row, in two files: what a page sees of it, and the rest.
+  fields("terminal", { ...kernel.T, ...TerminalMore }),
+  // The first is how many words there are before the second.
+  fields("terminal_line", Line, [["STATE_WORDS", "RawHead"]]),
+  fields("termios", TermiosWord),
+  values("control_character", Cc),
+  unsigned("ioctl", Ioctl),
+  states("Master", Master),
+  fields("event", rows.Event),
+  fields("timer", rows.Timer),
+  fields("signal_file", rows.SignalFile),
+  fields("epoll", rows.Epoll),
+  fields("watch", rows.Watch),
+  fields("link", rows.Link),
+  fields("socket", rows.Socket),
+  fields("network", rows.Network),
+  fields("lock", rows.Lock),
+  fields("lock_wait", rows.LockWait),
+  fields("fifo", rows.Fifo),
+  fields("inotify", rows.Inotify),
+  fields("file_watch", rows.FileWatch),
+  fields("watching", rows.Watching),
+  fields("app", rows.App),
+  states("SocketState", SocketState),
+  states("SocketType", SocketType),
+  values("shut", Shut),
+  states("LockKind", LockKind),
+  states("LockMode", LockMode),
+  states("InotifyState", InotifyState),
+  values("feature", constantsOf(rows)),
+  values("region", constantsOf(regions)),
+  states("Device", Device),
+  values("file_system", FileSystem),
+]
+/** What programs say, and what they are told. */
+const program: readonly Numbers[] = [
+  { ...states("Errno", errnos()), hasNamesOfC: true },
+  values("open", wire.Open),
+  values("fd_flag", wire.FdFlag),
+  values("dup_flag", DupFlag),
+  values("stat_has", StatHas),
+  values("wait_option", wire.WaitOption),
+  states("WaitId", wire.WaitId),
+  states("ChildCode", wire.ChildCode),
+  states("Whence", wire.Whence),
+  values("set_time", wire.SetTime),
+  values("signal_mode", wire.SignalMode),
+  values("wire", {
+    ...withoutErrnos(constantsOf(wire)),
+    FOLLOW,
+    STAT_BYTES,
+    MASK_BYTES,
+    NO_DISPATCH,
+    LIBC_CANCEL,
+  }),
+]
+const core: readonly Numbers[] = [
+  values("answer", Answer),
+  unsigned("caller", Caller),
+  unsigned("step", Step),
+  unsigned("area", AREA),
+  fields("kept", KEPT),
+]
+
+export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

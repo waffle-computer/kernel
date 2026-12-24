@@ -1,0 +1,186 @@
+//! Calls of the kernel that have more in registers than Rust can pass or return: 64 bytes of the program in four vectors, or
+//! several results.
+use crate::program::{Path, Span};
+use crate::turns::caller;
+use abi::{Answer, REGISTERS, Reply};
+use core::arch::{asm, global_asm};
+
+global_asm!(
+    ".functype put (i32, i32, v128, v128, v128, v128) -> ()",
+    ".import_module put, kernel",
+    ".import_name put, put",
+    ".functype take (i32, i32) -> (v128, v128, v128, v128)",
+    ".import_module take, kernel",
+    ".import_name take, take",
+    ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
+    ".import_module stat, kernel",
+    ".import_name stat, stat",
+    ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module open, kernel",
+    ".import_name open, open",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".import_module wait, kernel",
+    ".import_name wait, wait",
+    // 64 bytes from the stage into the program's memory. Rust's inline assembly has no operands of this size.
+    ".globl take_whole",
+    ".type take_whole, @function",
+    "take_whole:",
+    ".functype take_whole (i32, i32, i32) -> ()",
+    ".local v128, v128, v128, v128",
+    "local.get 0",
+    "local.get 1",
+    "call take",
+    "local.set 6",
+    "local.set 5",
+    "local.set 4",
+    "local.set 3",
+    "local.get 2",
+    "local.get 3",
+    "v128.store 0:p2align=0",
+    "local.get 2",
+    "local.get 4",
+    "v128.store 16:p2align=0",
+    "local.get 2",
+    "local.get 5",
+    "v128.store 32:p2align=0",
+    "local.get 2",
+    "local.get 6",
+    "v128.store 48:p2align=0",
+    "end_function",
+);
+// SAFETY: it is above, with this type.
+unsafe extern "C" {
+    /// # Safety
+    ///
+    /// The caller must ensure that the 64 bytes from `to` on are in the program's memory, and that the program has asked for them
+    /// to be written.
+    unsafe fn take_whole(caller: u32, offset: u32, to: u32);
+}
+
+/// 64 bytes of the program onto the stage.
+#[inline(always)]
+pub fn put_whole(offset: u32, from: Span) {
+    // SAFETY: `place` says that these 64 bytes are in the memory. A load there needs no alignment. The call has the type that
+    // is declared above, and leaves nothing on the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}",
+            "local.get {offset}",
+            "local.get {from}", "v128.load 0:p2align=0",
+            "local.get {from}", "v128.load 16:p2align=0",
+            "local.get {from}", "v128.load 32:p2align=0",
+            "local.get {from}", "v128.load 48:p2align=0",
+            "call put",
+            caller = in(local) caller(), offset = in(local) offset, from = in(local) from.place(REGISTERS),
+            options(nostack),
+        )
+    };
+}
+/// 64 bytes from the stage into the program.
+#[inline(always)]
+pub fn take_into(offset: u32, to: Span) {
+    // SAFETY: `place` says that these 64 bytes are in the memory. A `Span` is made only of what the program has named.
+    unsafe { take_whole(caller(), offset, to.place(REGISTERS)) };
+}
+
+/// What the kernel knows of a file.
+pub struct Found {
+    /// The inode's number, and the volume, the type and the permissions above it.
+    pub ids: u64,
+    pub owner: u64,
+    pub links: u64,
+    pub size: u64,
+    /// In nanoseconds, as the two below.
+    pub accessed: u64,
+    pub modified: u64,
+    pub changed: u64,
+}
+/// The fields mean nothing when the answer is an error.
+#[inline(always)]
+pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
+    let (answer, ids, owner, links): (i32, u64, u64, u64);
+    let (size, accessed, modified, changed): (u64, u64, u64, u64);
+    // SAFETY: a `Path` has 64 bytes in the memory. The call has the type that is declared above, and this takes all of its results
+    // from the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}",
+            "local.get {directory}",
+            "local.get {follow}",
+            "local.get {bytes}",
+            "local.get {path}", "v128.load 0:p2align=0",
+            "local.get {path}", "v128.load 16:p2align=0",
+            "local.get {path}", "v128.load 32:p2align=0",
+            "local.get {path}", "v128.load 48:p2align=0",
+            "call stat",
+            "local.set {changed}",
+            "local.set {modified}",
+            "local.set {accessed}",
+            "local.set {size}",
+            "local.set {links}",
+            "local.set {owner}",
+            "local.set {ids}",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, follow = in(local) follow,
+            bytes = in(local) path.bytes(), path = in(local) path.start(),
+            answer = out(local) answer, ids = out(local) ids, owner = out(local) owner, links = out(local) links,
+            size = out(local) size, accessed = out(local) accessed, modified = out(local) modified, changed = out(local) changed,
+            options(nostack),
+        )
+    };
+    (
+        Answer::from_number(answer),
+        Found {
+            ids,
+            owner,
+            links,
+            size,
+            accessed,
+            modified,
+            changed,
+        },
+    )
+}
+/// `how` as the kernel's `open` has it.
+#[inline(always)]
+pub fn open(directory: i32, flags: i32, how: i32, mode: i32, path: Path) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}",
+            "local.get {directory}",
+            "local.get {flags}",
+            "local.get {how}",
+            "local.get {mode}",
+            "local.get {bytes}",
+            "local.get {path}", "v128.load 0:p2align=0",
+            "local.get {path}", "v128.load 16:p2align=0",
+            "local.get {path}", "v128.load 32:p2align=0",
+            "local.get {path}", "v128.load 48:p2align=0",
+            "call open",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, flags = in(local) flags, how = in(local) how,
+            mode = in(local) mode, bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
+}
+/// The number of a child, or 0, and its status. `how` as the kernel's `wait` has it.
+#[inline(always)]
+pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32) {
+    let (answer, first, second): (i32, u32, i32);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {kind}", "local.get {id}", "local.get {how}",
+            "call wait",
+            "local.set {second}", "local.set {first}", "local.set {answer}",
+            caller = in(local) caller(), kind = in(local) kind, id = in(local) id, how = in(local) how,
+            second = out(local) second, first = out(local) first, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    (Reply::with(Answer::from_number(answer), first), second)
+}
