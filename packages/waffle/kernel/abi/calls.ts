@@ -186,6 +186,11 @@ export interface Calls<P> {
   getpgid(p: P, pid: number): number
   setpgid(p: P, pid: number, pgid: number): number
   setsid?(p: P): number
+  /**
+   * Something comes before a call with this mask, or with one of all signals. Handlers are due, and it would hold all of
+   * them back. When it lets one through, that one ends the wait. Or the program is stopped, and runs its handlers when it goes on.
+   */
+  wouldHoldBack?(p: P, mask?: bigint): boolean
   /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
   maskDuring?(p: P, set: bigint): void
   /** Before a handler runs, which may wait with a mask of its own. Call the answer after it. */

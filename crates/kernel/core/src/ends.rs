@@ -3,7 +3,8 @@ use crate::calls::{Caller, begin, is_called, is_stored};
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::pipes::{End, can_close, close_end};
 use crate::signals::{
-    comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
+    comes_first, leave_groups, pass_on, release, rows_in_use, send, status_of, threads_of,
+    wake_threads,
 };
 use abi::layout::{
     ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
@@ -154,6 +155,7 @@ fn leave(me: Locked, slot: Slot, status: Status) {
     }
     stop_waiting(me, row);
     me.set(row.active(), false);
+    pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
     if slot == home {
         leave_first(me, row, status);
     } else {
@@ -177,6 +179,8 @@ fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), Lives::In(me.worker()));
+    // Closing its files can send it a signal, and that must not end it once more in the middle of this.
+    me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));
 }
 /// The row stays, because it is also the one of the process.

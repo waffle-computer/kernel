@@ -24,6 +24,8 @@ const quiet = {
 } as unknown as Calls<Proc>
 /** What `__waffle_signal_dispatch` answers after a handler without `SA_RESTART`. */
 const RAN = 1
+/** The same when the thread is to be cancelled. */
+const NO_RESTART = 4
 /** Like `quiet`, with one signal that is due. The handler takes it. */
 function oneSignal(proc: Proc, isSpent = false) {
   const signal = { isDue: true, handled: 0 }
@@ -76,6 +78,64 @@ test("a call that seldom waits is made again after its wait", async () => {
   other!.wake!()
   one!.wake!()
   expect(await Promise.all([first, second])).toEqual([12, 112])
+})
+
+test("a handler runs before a call that would hold its signal back, and the call is made once", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  const handledBefore: number[] = []
+  const spec: BlockingImport = {
+    ...once(0),
+    call: () => handledBefore.push(signal.handled),
+    holdsBack: () => signal.isDue,
+  }
+  expect(await run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, spec))(0, 0)).toBe(1)
+  expect(handledBefore).toEqual([1])
+})
+
+test("a stopped program runs its handler before such a call, also when it is stopped once more meanwhile", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  const handledBefore: number[] = []
+  let [isStopped, comesAgain, waits] = [true, true, 0]
+  const stopped: Calls<Proc> = {
+    ...calls,
+    spent: () => isStopped,
+    deliverable() {
+      isStopped ||= comesAgain
+      comesAgain = false
+      return !isStopped && signal.isDue
+    },
+  }
+  async function goesOn(): Promise<void> {
+    waits++
+    isStopped = false
+  }
+  const spec: BlockingImport = {
+    ...once(0),
+    call: () => handledBefore.push(signal.handled),
+    holdsBack: () => isStopped || signal.isDue,
+  }
+  expect(await run(jspiPlacement<Proc>(stopped, goesOn).blocking(seat, spec))(0, 0)).toBe(1)
+  expect(handledBefore).toEqual([1])
+  expect(waits).toBe(2)
+})
+
+test("a program that leaves its signal where it is still makes such a call", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  seat.dispatch = async () => 0
+  const spec: BlockingImport = { ...once(0), call: () => 5, holdsBack: () => signal.isDue }
+  expect(await run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, spec))(0, 0)).toBe(5)
+})
+
+test("a wait does not begin after a handler that lets no call go on", async () => {
+  const CUT = -27
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  const handler = seat.dispatch!
+  seat.dispatch = async () => (await handler()) | NO_RESTART
+  const spec: BlockingImport = {
+    ...once(0, { restart: Restart.NOHAND, interrupted: () => CUT, call: never }),
+    holdsBack: () => signal.isDue,
+  }
+  expect(await run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, spec))(0, 0)).toBe(CUT)
 })
 
 test("a call that is done at once needs no stack that can be put aside", () => {

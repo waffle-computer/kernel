@@ -1662,6 +1662,12 @@ export class Kernel {
     if (how === MaskChange.Unblock) next = old & ~set
     this.set(row + P.Blocked, next & ~UNCATCHABLE)
     this.settle(row)
+    this.passOn(row, next & ~old)
+  }
+  /** As on Linux: what waits for the process and what this thread does not take any more is for another one, which may sleep. */
+  private passOn(row: number, held: number): void {
+    const home = this.words[row + P.Home]!
+    if (this.words[rowOf(home) + P.Shared]! & held) this.wakeThreads(home)
   }
 
   /** Puts `set` in place of the mask until `endSuspend`, and answers WOULD_BLOCK. */
@@ -1673,9 +1679,11 @@ export class Kernel {
     const { words } = this
     if (words[row + P.Suspended]) return this.block(slot)
     this.set(row + P.Suspended, 1)
-    this.set(row + P.SavedMask, words[row + P.Blocked]!)
+    const old = words[row + P.Blocked]!
+    this.set(row + P.SavedMask, old)
     if (set !== undefined) this.set(row + P.Blocked, set & ~UNCATCHABLE)
     this.settle(row)
+    if (set !== undefined) this.passOn(row, set & ~old)
     return this.block(slot)
   }
 
@@ -1695,19 +1703,33 @@ export class Kernel {
   }
   private endSuspendLocked(row: number): void {
     if (!this.words[row + P.Suspended]) return
+    const old = this.words[row + P.Blocked]!
+    const saved = this.words[row + P.SavedMask]!
     this.set(row + P.Suspended, 0)
-    this.set(row + P.Blocked, this.words[row + P.SavedMask]!)
+    this.set(row + P.Blocked, saved)
     this.settle(row)
+    this.passOn(row, saved & ~old)
   }
 
-  /** A handler is due. */
-  deliverable(slot: number): boolean {
+  /** The signals whose handlers are due, or will be when the process goes on after a stop. */
+  private due(slot: number): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
     const home = rowOf(words[row + P.Home]!)
     const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    if (pending === 0 || (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) === 0) return false
-    return words[row + P.Critical] === 0 && words[home + P.Stopped] === 0 && words[home + P.After] === Job.None
+    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None) return 0
+    return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
+  }
+  deliverable(slot: number): boolean {
+    return this.due(slot) !== 0 && this.proc(this.proc(slot, P.Home), P.Stopped) === 0
+  }
+  /**
+   * Handlers are due, and `mask` lets none of their signals through. Or it is stopped, and runs its handlers when it goes on.
+   * The signals come first here: a stop may come or go between the two looks, and what has come before must not be missed.
+   */
+  wouldHoldBack(slot: number, mask = ALL_SIGNALS): boolean {
+    const due = this.due(slot)
+    return (due !== 0 && (due & ~mask) === 0) || this.isStopped(slot)
   }
   /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
   isPutOff(slot: number): boolean {
@@ -1818,6 +1840,7 @@ export class Kernel {
   }
   private hideThreadLocked(slot: number): void {
     const row = rowOf(slot)
+    this.passOn(row, ~this.words[row + P.Blocked]!)
     this.set(row + P.Thread, 0)
     this.set(row + P.Blocked, ALL_SIGNALS)
     this.set(row + P.Pending, 0)
@@ -1828,7 +1851,11 @@ export class Kernel {
     const home = words[row + P.Home]!
     this.set(rowOf(home) + P.CpuPast, words[rowOf(home) + P.CpuPast]! + words[row + P.Cpu]!)
     let before = home
-    while (this.nextThread(before) !== slot) before = this.nextThread(before)
+    for (let next = this.nextThread(home); next !== slot; next = this.nextThread(next)) {
+      // Else it would look for ever, and nobody else would get the lock.
+      if (next === NONE) throw new Error(`thread ${slot} is not in the list of process ${home}`)
+      before = next
+    }
     this.set(rowOf(before) + P.NextThread, words[row + P.NextThread]!)
     this.set(rowOf(home) + P.Threads, words[rowOf(home) + P.Threads]! - 1)
     this.unqueue(row)
@@ -1855,6 +1882,7 @@ export class Kernel {
     if (status !== THREAD_OVER) this.dismiss(home, status, LEAVING)
     this.stopWaiting(slot)
     this.set(row + P.Active, 0)
+    this.passOn(row, ~words[row + P.Blocked]!)
     if (slot === home) this.leaveFirst(row, status)
     else this.dropThread(slot)
     // A `fork` may be waiting until this one runs no more.
@@ -1917,11 +1945,15 @@ export class Kernel {
     if (after !== Job.None && words[row + P.HeldBy] !== 0) return
     // If this Worker is ended before it is through, whoever buries it goes on from here.
     this.set(row + P.Worker, this.worker)
+    // What follows closes files. If the process has both ends of its terminal, that sends it a signal, which must not end it once more in the middle of this.
+    this.set(row + P.FirstLeft, 0)
     if (after === Job.None) return this.endLocked(home, status)
     this.savepoint()
     this.prepareExecLocked(home)
+    // Such a signal has ended it, so nothing follows.
+    if (words[row + P.After] === Job.None) return this.endLocked(home, words[row + P.Exit]! - 1)
     this.freeMemoryOf(home)
-    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
+    for (const field of [P.After, P.Exit, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
     this.set(row + P.Shared, 0)
     this.set(row + P.Blocked, words[row + P.AfterMask]!)

@@ -604,6 +604,17 @@ export function makeImports<P>(
       return result
     }
   }
+  /** Whether something comes before a call that holds back all signals. */
+  const isHeld = (): boolean => calls.wouldHoldBack?.(seat.proc) === true
+  /** The same for a wait with the mask at `mask`. Most calls find that nothing has come. */
+  function holdsBack(mask: number): boolean {
+    if (!mask || !isHeld()) return false
+    const set = guest.take(mask >>> 0, LONG_BYTES)
+    return set !== undefined && calls.wouldHoldBack?.(seat.proc, set.getBigUint64(0, true)) === true
+  }
+  /** From here on the C library puts signals off, also for good when its thread is about to end. */
+  const putsOff = (signal: number, mode: number): boolean =>
+    signal === 0 && (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) && isHeld()
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -665,10 +676,13 @@ export function makeImports<P>(
       seat.deadline = NO_DEADLINE
       return EINTR
     }),
-    "runtime_proc.ppoll": waits(5, maskedPoll, Restart.NOHAND, () => {
-      seat.deadline = NO_DEADLINE
-      return alive(calls.endSuspend(seat.proc))
-    }),
+    "runtime_proc.ppoll": {
+      ...waits(5, maskedPoll, Restart.NOHAND, () => {
+        seat.deadline = NO_DEADLINE
+        return alive(calls.endSuspend(seat.proc))
+      }),
+      holdsBack: (_in, _out, _count, _events, mask) => holdsBack(mask),
+    },
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": {
       ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
@@ -706,6 +720,7 @@ export function makeImports<P>(
     ),
     "runtime_proc.signal": {
       ...waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+      holdsBack: putsOff,
       settled: (result, restarts, signal, mode) =>
         signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts
           ? 0
@@ -714,17 +729,21 @@ export function makeImports<P>(
     "runtime_proc.signal_mask": {
       ...waits(3, signalMask, Restart.NOINTR),
       isQuiet: isQuietMask,
+      holdsBack: (how) => !isQuietMask(how) && isHeld(),
     },
-    "runtime_proc.sigsuspend": waits(
-      2,
-      (mask, len) => {
-        const set = guest.take(mask >>> 0, LONG_BYTES)
-        if (!set) return -EFAULT
-        return calls.suspendSignals(seat.proc, len ? set.getBigUint64(0, true) : undefined)
-      },
-      Restart.NOHAND,
-      () => alive(calls.endSuspend(seat.proc)),
-    ),
+    "runtime_proc.sigsuspend": {
+      ...waits(
+        2,
+        (mask, len) => {
+          const set = guest.take(mask >>> 0, LONG_BYTES)
+          if (!set) return -EFAULT
+          return calls.suspendSignals(seat.proc, len ? set.getBigUint64(0, true) : undefined)
+        },
+        Restart.NOHAND,
+        () => alive(calls.endSuspend(seat.proc)),
+      ),
+      holdsBack: (mask, len) => len !== 0 && holdsBack(mask),
+    },
   }
 
   const plain: Record<string, AnyImport> = {
