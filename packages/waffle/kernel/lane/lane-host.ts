@@ -296,10 +296,7 @@ export class LaneHost extends Host {
    */
   private get isLoading(): boolean {
     if (this.starting.some(({ next }) => !next!.module && !next!.failure)) return true
-    return (
-      this.waiting.size > 0 &&
-      Array.from(this.programs.values()).some(({ work }) => work !== undefined)
-    )
+    return Array.from(this.waiting.values()).some(({ p }) => p.awaited?.work !== undefined)
   }
   private sleep(rings: number): void {
     const { bell, kernel } = this
