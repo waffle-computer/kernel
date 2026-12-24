@@ -3,7 +3,16 @@ import { expect, test } from "bun:test"
 import { EBUSY } from "../../../../../core/control/errno.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { Errno, G, type KernelLayout, MAX_TERMINALS, T } from "../../../core.ts"
+import {
+  Errno,
+  G,
+  type KernelLayout,
+  Lflag,
+  MAX_TERMINALS,
+  T,
+  TerminalRow,
+  TermiosWord,
+} from "../../../core.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
@@ -237,6 +246,29 @@ test("a terminal waits for keys again after one whose input was over had its row
     await Bun.sleep(20)
     type(terminal, "later\n")
     expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
+  })
+})
+test.each([
+  ["lines", Lflag.ICANON],
+  ["single keys", 0],
+])("what was typed comes before the end of an input that is over, in %s", async (_, mode) => {
+  const reads: Play = async (side) => {
+    const [first, second] = [await side.read(), await side.read()]
+    return decoder.decode(first) === "typed\n" && second.length === 0 ? 0 : 1
+  }
+  await withPrograms({ reads }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const screen = new Looking(terminal)
+    type(terminal, "x\x7f")
+    await screen.until("x\b \b")
+    const { terminals } = addedTo(worker)
+    const flags = T.Termios + TermiosWord.LFLAG
+    terminals.put(0, flags, (terminals.get(0, flags) & ~Lflag.ICANON) | mode)
+    type(terminal, "typed\n")
+    await screen.until("typed\r\n")
+    terminals.put(0, TerminalRow.InputOver, 1)
+    const { exit } = await runtime.run("/bin/reads", [], { terminal })
+    expect(exit).toMatchObject({ kind: "exited", code: 0 })
   })
 })
 for (const [what, stdio] of [
