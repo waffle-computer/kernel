@@ -56,7 +56,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       const hidden = await t.inTime("open and hide", first.call<string>("openAndHide", volume))
       const second = await t.open(volume)
       const two = await t.state(second)
-      await t.sh(second, "echo there >there")
+      await t.sh(second, "echo there >there; sync")
       await second.page.close()
       await first.call("hidden", false)
       await t.until(first, "leading")
