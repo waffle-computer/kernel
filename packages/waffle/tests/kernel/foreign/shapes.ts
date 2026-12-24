@@ -35,8 +35,10 @@ import {
   EXIT,
   forever,
   load,
+  MKFIFO,
   READ,
   SIGNAL,
+  text,
   TIMER,
   when,
   WRITE,
@@ -308,6 +310,25 @@ const threadGrows = threaded({
   ),
   thread: [Op.LOOP, VOID].concat(constant(1), [Op.MEMORY_GROW, 0, DROP, Op.BR, 0, Op.END]),
 })
+const PIPE_PATH = text(`${PLAYGROUND}/pipe`)
+/** It ends with what the call answers. */
+const makesPipe = build({
+  imports: [MKFIFO, EXIT],
+  pages: 1,
+  functions: [
+    {
+      export: "_start",
+      code: constant(0).concat(
+        constant(0),
+        constant(PIPE_PATH.length),
+        constant(0o644),
+        call(0),
+        call(1),
+      ),
+    },
+  ],
+  data: [{ at: 0, bytes: PIPE_PATH }],
+})
 const MANY = 40
 
 const many = (count: number, one: string): string =>
@@ -318,6 +339,12 @@ const SINGLE: readonly Attempt[] = [
     name: "a call of the kernel through a table",
     programs: { a: inTable(CLOSE, [77]) },
     ends: [`a ${EBADF}`],
+  },
+  {
+    name: "a named pipe that stays where the program has made it",
+    programs: { a: makesPipe },
+    script: `${FOLDER}/a; echo $?; [ -p ${PLAYGROUND}/pipe ]; echo "pipe $?"`,
+    ends: ["0", "pipe 0"],
   },
   {
     name: "calls of the kernel through a table, with another type",

@@ -64,6 +64,7 @@ export const EPOLL = answers(PROC, "epoll_create1", 1)
 export const EVENTFD = answers(PROC, "eventfd", 2)
 export const TIMERFD = answers(PROC, "timerfd_create", 2)
 export const MEMFD = answers(FS, "memfd_create", 4)
+export const MKFIFO = answers(FS, "path_mkfifo", 4)
 export const POLL = answers(WASI, "poll_oneoff", 4)
 
 export const bytesOf = (...values: readonly number[]): Uint8Array =>
