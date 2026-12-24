@@ -2,7 +2,7 @@
  * What calls with files do in Rust as Linux does it, and not in TypeScript, so that the comparison of both leaves it out. In a
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/file-rules.ts [CASE...]`.
  */
-import { Open } from "../../../kernel/abi/wire.ts"
+import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, FOLLOW, Head } from "../core.ts"
@@ -10,7 +10,7 @@ import { clock, copyOf, differences, stopClock, tablesOf } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, runCases } from "./findings.ts"
-import { access, link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
+import { access, chmod, link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
@@ -144,6 +144,20 @@ const cases: Cases = {
     f.equal("the names of the file", h.look("/open/a").nlink, 2)
     f.equal("of nothing", link(h, "/open/nowhere", "/open/c", FOLLOW), NOENT)
     f.equal("of a directory", link(h, "/open/folder", "/open/c", FOLLOW), PERM)
+    f.isWhole(h)
+  },
+  // It changed the file that the link leads to.
+  "nobody changes the mode of a link itself"(f) {
+    const h = new Hand(false)
+    symlink(h, "/open/a", "/open/way")
+    f.equal("of the link", chmod(h, "/open/way", 0o600, 0), ENOTSUP)
+    f.equal("for somebody else", chmod(h.as(STRANGER), "/open/way", 0o600, 0), ENOTSUP)
+    f.equal("the mode of the file", h.look("/open/a").mode, 0o666)
+    f.equal("the mode of the link", h.look("/open/way", { nofollow: true }).mode, 0o777)
+    f.equal("of a file", chmod(h.as(ROOT), "/open/a", 0o640, 0), 0)
+    f.equal("its mode", h.look("/open/a").mode, 0o640)
+    f.equal("of the file behind the link", chmod(h, "/open/way", 0o600), 0)
+    f.equal("its mode then", h.look("/open/a").mode, 0o600)
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

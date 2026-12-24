@@ -5,7 +5,7 @@ use crate::registers::{self, Found};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, with_path};
 use abi::Answer;
-use abi::layout::{Errno, wire};
+use abi::layout::{Errno, store, wire};
 
 mod kernel {
     use abi::Answer;
@@ -147,7 +147,11 @@ pub extern "C" fn path_filestat_set_mode(
     mode: i32,
 ) -> Done {
     const CALL: Call = Call::SetMode;
-    match with_path(path, bytes, |path| registers::chmod(directory, mode, path)) {
+    /// It goes above the permissions.
+    const FOLLOW_SHIFT: i32 = 12;
+    const _: () = assert!(store::PERMISSIONS >> FOLLOW_SHIFT == 0);
+    let asked = mode & store::PERMISSIONS | (flags & wire::FOLLOW) << FOLLOW_SHIFT;
+    match with_path(path, bytes, |path| registers::chmod(directory, asked, path)) {
         Some(set) => finish(CALL, bytes, errno_of(set)),
         None => elsewhere(CALL, path, bytes, || {
             slow::path_filestat_set_mode(directory, path, bytes, flags, mode)

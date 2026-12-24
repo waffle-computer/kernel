@@ -6,7 +6,7 @@ use crate::names::unwatched;
 use crate::path::Who;
 use crate::pipes::held;
 use crate::stat::{Head64, read_row};
-use abi::layout::{Errno, FileType, file_system, may, set_time, terminal_device};
+use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::edit::{Edit, Names, edit};
@@ -94,7 +94,8 @@ pub fn inode_behind(file: &File) -> Result<InodeId, Refusal> {
 
 // Modes
 
-/// `chmod`. It follows a link at the end of the path.
+/// `chmod`. `mode` has the permissions, and above them whether to follow a link at the end of the path. A link itself has none that
+/// somebody could change.
 #[unsafe(no_mangle)]
 pub extern "C" fn chmod(
     caller: u32,
@@ -106,12 +107,16 @@ pub extern "C" fn chmod(
     c: v128,
     d: v128,
 ) -> Answer {
-    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
+    const FOLLOW: u32 = store::PERMISSIONS as u32 + 1;
+    let given = Given::new(directory, mode & FOLLOW != 0, bytes, Head64(a, b, c, d));
     with_paths(caller, |outside, me| {
         let ms = host::now(outside);
         edit(outside, me.worker, |edit| {
             let question = given.by(me)?;
             let inode = find(edit.quiet(), question)?;
+            if inode.row().mode().get().is(FileType::Link) {
+                return Err(Errno::ENOTSUP.into());
+            }
             set_mode(edit, question.who, inode, mode, ms)
         })
     })

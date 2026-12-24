@@ -173,8 +173,8 @@ export const rename = (h: Hand, from: string, to: string): number =>
 
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
-export const chmod = (h: Hand, path: string, mode: number): number =>
-  made(h, FS, "path_filestat_set_mode", AT_CWD, ...text(h, 0, path), FOLLOW, mode)
+export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
+  made(h, FS, "path_filestat_set_mode", AT_CWD, ...text(h, 0, path), flags, mode)
 export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
 export const access = (h: Hand, path: string, mode: number): number =>

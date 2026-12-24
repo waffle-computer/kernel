@@ -163,7 +163,7 @@ export const ATTRIBUTE_CASES: Cases = {
   "change a mode to what it was": { call: (p) => chmod(p, "/home/u/file", 0o644) },
   "change the mode of a directory": { call: (p) => chmod(p.as(OWNER), "/home/u", 0o700) },
   "change who may write a directory": { call: (p) => chmod(p.as(OWNER), "/home/u", 0o770) },
-  "change the mode of what a link names": { call: (p) => chmod(p, "/l2", 0o600, 0) },
+  "change the mode of what a link names": { call: (p) => chmod(p, "/l2", 0o600) },
   "change the mode of somebody else's file": {
     call: (p) => chmod(p.as(STRANGER), "/open/a", 0o600),
   },
