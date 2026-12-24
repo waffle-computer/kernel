@@ -10,6 +10,12 @@ export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
 export { holding } from "./core-ts/combined/holding.ts"
 export {
+  alarmOf,
+  type AlarmSetting,
+  readAlarm,
+  setAlarm,
+} from "./core-ts/combined/kernel/alarms.ts"
+export {
   Start,
   appCount,
   endApp,

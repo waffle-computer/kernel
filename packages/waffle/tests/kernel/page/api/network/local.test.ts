@@ -264,6 +264,14 @@ test("what is asked in the moment in which the listener closes is answered too",
   await listener.close()
   expect(await receive).toMatchObject({ errno: ECANCELED })
 })
+test("what comes after the end of a listener is answered, also when the runtime has ended", async () => {
+  const { runtime, listener, client } = await pair()
+  await listener.close()
+  // It may have been on its way since before the end. A service in another Worker can't know.
+  expect(await client.receive()).toMatchObject({ errno: ECANCELED })
+  await runtime.dispose()
+  expect(await client.send(bytesOf("x"))).toMatchObject({ errno: ECANCELED })
+})
 test("its file belongs to whom the page says, and says that others stay out", async () => {
   const { files, listen } = await world()
   await listen({ credentials: { pid: 0, uid: 1001, gid: 1002 } })

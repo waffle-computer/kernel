@@ -3,6 +3,8 @@
  * `/etc/hosts`, then whoever `egress.resolve` asks, in the order of musl.
  */
 import { afterEach, expect, test } from "bun:test"
+import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
+import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { LookupHint } from "../../../../../kernel/page/own/network/name-lookup.ts"
 import type { NetworkEgress } from "../../../../../browser/net/outbound.ts"
 import {
@@ -20,7 +22,6 @@ import { Names, type Zone } from "./names.ts"
 afterEach(endAll)
 
 const HOSTS = "/etc/hosts"
-const LOCALHOST = "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
 const HERE4 = { address: "127.0.0.1", family: 4 } as const
 const HERE6 = { address: "::1", family: 6 } as const
 /** `MAXADDRS` of musl. */
@@ -55,9 +56,11 @@ interface World extends FileRuntime {
   /** With the way to `names`. */
   find(name: string, options?: RuntimeNetworkLookupOptions): Promise<RuntimeNetworkLookupResult[]>
 }
-async function world(hosts = LOCALHOST): Promise<World> {
+/** With `hosts` in `/etc/hosts`, or with what every system has there. */
+async function world(hosts?: string): Promise<World> {
   const all = await start()
-  await all.filesystem.writeFile(HOSTS, hosts)
+  if (hosts === undefined) await addNameFiles(new AsRoot(all.files))
+  else await all.filesystem.writeFile(HOSTS, hosts)
   const network = await all.runtime.network()
   const names = new Names(ZONE)
   const find: World["find"] = (name, options) =>
@@ -104,7 +107,7 @@ test("what /etc/hosts says now counts, and a name that isn't there is asked for"
   ])
 })
 test("without a file /etc/hosts that can be opened, the lookup goes on", async () => {
-  const { find, filesystem } = await world()
+  const { find, filesystem } = await world("")
   await filesystem.remove(HOSTS)
   expect(await find("v4.test")).toEqual([v4("192.0.2.11")])
   await filesystem.mkdirp(HOSTS)
