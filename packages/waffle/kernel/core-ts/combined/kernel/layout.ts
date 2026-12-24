@@ -18,6 +18,8 @@ export const MASK_WORDS = MOST_PROCS / 32
  */
 export const LIST_WORDS = MASK_WORDS + 1
 export const MAX_WORKERS = 64
+/** The number of the Worker that answers all lanes. It takes no processes. */
+export const LANES = MAX_WORKERS - 1
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
@@ -345,11 +347,13 @@ export enum T {
 }
 export const TERMIOS_WORDS = 15
 
+/** No start of a Worker, see `W.Birth`. */
+export const NO_BIRTH = 0
 export enum W {
   State = 0,
   Wake = 1,
   Used = 2,
-  /** Which start of this number may touch the tables, or 0 for none. */
+  /** Which start of this number may touch the tables, or `NO_BIRTH`. */
   Birth = 3,
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 4,
