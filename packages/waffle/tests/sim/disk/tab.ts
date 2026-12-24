@@ -12,6 +12,7 @@ import type { History } from "./history.ts"
 import { Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
 import type { Model, Op } from "./model.ts"
 import { liveOn } from "./order.ts"
+import { Reach } from "./reach.ts"
 import { type World } from "../engine.ts"
 import type * as volumeProgram from "./volume-program.ts"
 import { Writer } from "./writer.ts"
@@ -82,8 +83,6 @@ export interface Session {
 
 /** Sleeps with nothing to do before a turn counts as over. Retries of a full disk need some. */
 const IDLE_SLEEPS = 4
-/** A file that ends in so many turns of the disk Worker in a row may end the mount. */
-const ENDINGS_MOST = 4
 /** So often a disk Worker may let others go on in one turn before it counts as never coming to rest. */
 const PAUSES_MOST = 50_000
 const PROBED = Object.values(Survival).filter((kind) => kind !== Survival.ALL)
@@ -93,6 +92,7 @@ const PROBE_DEPTH = 8
 /** One tab with the volume: its disk Worker and its programs, on a medium that outlives them. */
 export class Tab {
   private readonly device: Device
+  private readonly reach: Reach
   private readonly past: Past
   private readonly pick: Pick
   private turn: Turn
@@ -150,6 +150,7 @@ export class Tab {
       },
       this.pick,
     )
+    this.reach = new Reach(this.device, medium)
   }
 
   /** Nothing is left of it. */
@@ -189,7 +190,7 @@ export class Tab {
     program.hearLogs((text) => {
       // A tab that is stopped in the middle of a call of its file.
       if (device.isOver) return
-      world.always(DiskCheck.REPLIES, this.mayFail, "an error is logged on a healthy disk", text)
+      this.expectFault("an error is logged that no fault of the disk explains", text)
     })
     try {
       this.tearsWhenOpened = session.tears
@@ -222,6 +223,7 @@ export class Tab {
     if (volume && volume.trees > 0) world.sometimes(DiskWitness.NEW_TREE)
     for (const check of [
       DiskCheck.REPLIES,
+      DiskCheck.CONTENTS,
       DiskCheck.GIVES,
       DiskCheck.ANSWERS,
       DiskCheck.GOES_ON,
@@ -263,18 +265,23 @@ export class Tab {
   }
 
   private newWriter(volume: Volume): Writer {
-    const { device, session } = this
-    const { world } = session
+    const { device, session, reach } = this
+    const { world, medium } = session
     return new Writer(volume, this.past, {
       isOver: () => device.isOver,
+      faults: () => device.faults,
+      flushes: () => medium.flushes,
       note: (what) => world.note(what),
       changed: () => {
         session.changes += 1
         const isWrong = this.isStale && !volume.isAway
         world.always(DiskCheck.STATE, !isWrong, "a tab goes on over what another one has saved")
       },
-      failed: (what) => {
-        world.always(DiskCheck.REPLIES, this.mayFail, "a call failed on a healthy disk", what)
+      failed: (what, since) => {
+        this.expectFault("a call failed that no fault of the disk can reach", what, since)
+      },
+      misread: (what) => {
+        world.always(DiskCheck.CONTENTS, false, "a program reads what nobody has written", what)
       },
       misgiven: (what) => {
         world.always(
@@ -285,28 +292,29 @@ export class Tab {
         )
       },
       saved: () => {
-        if (device.hadFault) world.sometimes(DiskWitness.RECOVERED)
+        reach.saved()
+        if (device.faults > 0) world.sometimes(DiskWitness.RECOVERED)
         if (device.endings > 0) world.sometimes(DiskWitness.REOPENED)
         if (device.hasReturned) world.sometimes(DiskWitness.TAKEN_BACK)
       },
     })
   }
 
-  /** The device failed, or the open file ended so often that it counts as failed. */
-  private get mayFail(): boolean {
-    const { endings, hadFault } = this.device
-    return hadFault || (endings >= ENDINGS_MOST && this.volume!.isBroken)
+  /** Something failed. It began after so many faults, or since the disk Worker has slept. */
+  private expectFault(cause: string, what: string, since?: number): void {
+    const { session, reach, volume } = this
+    session.world.always(DiskCheck.REPLIES, reach.explains(volume, since), cause, what)
   }
 
   private ended(error: unknown): void {
     const { device, volume, session } = this
-    const { endings, hadFault } = device
+    const { endings, faults } = device
     if (device.isOver) return
     const { world } = session
     const text = String(error)
     world.note(`ended by ${text}`)
     if (!volume) {
-      world.always(DiskCheck.OPENS, hadFault || endings > 0, "a volume does not open", text)
+      world.always(DiskCheck.OPENS, faults > 0 || endings > 0, "a volume does not open", text)
       return
     }
     if (volume.isGivenUp) {
@@ -319,7 +327,7 @@ export class Tab {
       world.sometimes(DiskWitness.DISPLACED)
       return
     }
-    world.always(DiskCheck.REPLIES, this.mayFail, "the disk Worker ended by itself", text)
+    this.expectFault("the disk Worker ended by itself", text)
     volume.answerSyncs()
   }
 
@@ -335,7 +343,7 @@ export class Tab {
     }
     // What it could not save before it was hidden goes to the file now, which another hidden tab does not know yet.
     if (past.latest > past.confirmed) session.changes += 1
-    past.confirm(Math.min(session.past.confirmed, past.sharedWith(session.past) - 1))
+    past.confirmLike(session.past)
     session.past = past
   }
 
@@ -345,6 +353,7 @@ export class Tab {
     const { device, writer, volume, session } = this
     if (device.isOver) throw new Stopped()
     device.slept()
+    this.reach.slept()
     if (volume!.isStuck) {
       session.world.always(DiskCheck.GOES_ON, false, "a volume that was taken back stays closed")
       device.isOver = true

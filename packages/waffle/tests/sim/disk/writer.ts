@@ -4,11 +4,17 @@ import { DIR_MODE, FILE_MODE, KEPT, needsKept, OpKind, type Model, type Op } fro
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
   isOver(): boolean
+  /** So many faults the disk has had. */
+  faults(): number
+  /** So many flushes have returned. */
+  flushes(): number
   note(what: string): void
   /** A call changed something. */
   changed(): void
-  /** A call that had to succeed did not. */
-  failed(what: string): void
+  /** A call that had to succeed did not. It began after so many faults. */
+  failed(what: string, since: number): void
+  /** A call says nothing of an error, and what it read or left is wrong. */
+  misread(what: string): void
   /** A number or a time that the volume gave a file breaks a promise. */
   misgiven(what: string): void
   /** An `fsync` answered 0. */
@@ -63,6 +69,8 @@ function describe({ kind, path, to, at, length, ms, busy, isCutOff }: Op): strin
 interface Underway {
   readonly done: number
   readonly stamp?: number
+  /** So many faults the disk had before it. */
+  readonly since?: number
 }
 const NOT_BEGUN: Underway = { done: 0 }
 
@@ -110,6 +118,7 @@ export class Writer {
     if (!model.allows(op) || (needsKept(op) && this.kept === undefined)) return NOTHING_CHANGED
     if (op.kind === OpKind.REST) return op.ms
     this.report.note(describe(op))
+    this.underway = { ...this.underway, since: this.since }
     this.isCalling = true
     try {
       this.call(op)
@@ -117,6 +126,10 @@ export class Writer {
       this.isCalling = false
     }
     return 1
+  }
+
+  private get since(): number {
+    return this.underway.since ?? this.report.faults()
   }
 
   private call(op: Op): void {
@@ -196,7 +209,7 @@ export class Writer {
     const { stamp = op.fill || UNIQUE + this.past.latest } = this.underway
     const bytes = stamped(op.length, stamp)
     for (let { done } = this.underway; done < bytes.length; done += most) {
-      this.underway = { done, stamp }
+      this.underway = { ...this.underway, done, stamp }
       const part = bytes.subarray(done, done + most)
       const at = op.at + done
       const wrote = this.volume.write(handle, part, at)
@@ -223,9 +236,9 @@ export class Writer {
       // A read can end early, but not before its first byte.
       const isRight = Buffer.compare(found, expected.subarray(0, found.length)) === 0
       if (!isRight || (found.length === 0 && expected.length > 0))
-        this.report.failed(`${describe(op)}: other bytes`)
+        this.report.misread(`${describe(op)}: other bytes`)
       if (found.length === 0 || !isRight) return
-      this.underway = { done: done + found.length }
+      this.underway = { ...this.underway, done: done + found.length }
     }
   }
 
@@ -295,7 +308,7 @@ export class Writer {
     const left = volume.sizeOf(op.path)
     this.report.note(`it is ended on the way, with ${left} bytes left`)
     if (left < wanted || left > old)
-      this.report.failed(`${describe(op)}: ${left} bytes are left of ${old}`)
+      this.report.misread(`${describe(op)}: ${left} bytes are left of ${old}`)
     // What is left of an emptied file is there, even when its contents have not all arrived.
     this.add((model) => leave(model, left), op.path)
     return undefined
@@ -364,23 +377,23 @@ export class Writer {
     this.report.changed()
   }
 
-  private refused(what: string, result: number): void {
+  private refused(what: string, result: number, since = this.since): void {
     if (this.report.isOver()) return
     this.report.note(`${what}: errno ${-result}`)
-    if (!this.volume.mayRefuse(result)) this.report.failed(`${what}: errno ${-result}`)
+    if (!this.volume.mayRefuse(result)) this.report.failed(`${what}: errno ${-result}`, since)
   }
 
   private sync(): void {
     const { latest } = this.past
-    const { done } = this
+    const { done, since } = this
     this.volume.sync((result) => {
       if (this.report.isOver()) return
       if (result < 0) {
-        this.refused("sync", result)
+        this.refused("sync", result, since)
         return
       }
       this.report.note(`sync of state ${latest} answers 0`)
-      this.past.confirm(latest)
+      this.past.confirm(latest, { flush: this.report.flushes(), group: this.volume.group })
       this.past.stateAt(latest).keepNumbers(this.past.stateAt(this.past.latest))
       this.saved = Math.max(this.saved, done)
       this.report.saved()

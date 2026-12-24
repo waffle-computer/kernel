@@ -228,8 +228,11 @@ export class Device {
   /** Nothing that happens now has an effect. */
   isOver = false
   isMounting = true
-  /** The device refused something, or lost it. */
-  hadFault = false
+  /** So often has the device refused something, or lost it, and so many of these were writes and changes of the length. */
+  faults = 0
+  refusedWrites = 0
+  /** A flush has failed, or a read. After that a volume may have to stop writing for good. */
+  isHurt = false
   /** So often has an open file ended. */
   endings = 0
   /** The tab was hidden and has the file again. */
@@ -492,9 +495,15 @@ export class Device {
     if (!this.fault) return undefined
     const kind = kindFor(call, this.fault.kind)
     if (ENDINGS.includes(kind)) this.endings += 1
-    else this.hadFault = true
+    else this.failed(call)
     this.report.note(`${call} ${moment.nth} is ${kind}`)
     return kind
+  }
+
+  private failed(call: IoCall): void {
+    this.faults += 1
+    if (call === IoCall.FLUSH || call === IoCall.READ) this.isHurt = true
+    else this.refusedWrites += 1
   }
 
   /** Whether a fault hits this call too. It counts calls as its point does. */

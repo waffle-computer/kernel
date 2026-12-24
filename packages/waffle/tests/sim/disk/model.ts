@@ -316,6 +316,27 @@ export class Model {
 
   // ---- What the volume has to keep ----
 
+  /** When something changed last, as far as the volume has said it. */
+  get changedAt(): bigint {
+    return this.newest
+  }
+  /** The contents of each file that has some in the volume. Whoever writes to a file makes new ones, whatever they are. */
+  contents(): ReadonlyMap<string, Uint8Array> {
+    const files = Array.from(
+      this.names,
+      ([path, number]) => [path, this.nodes.get(number)!] as const,
+    )
+    return new Map(
+      files
+        .filter(([, { bytes, hash }]) => bytes.length > 0 && hash === undefined)
+        .map(([path, { bytes }]) => [path, bytes]),
+    )
+  }
+  /** What the volume calls the files and directories that have a name. */
+  numbers(): readonly number[] {
+    return Array.from(this.names.values(), (number) => this.nodes.get(number)!.facts?.number ?? 0)
+  }
+
   /** A mount shows what `earlier` looked like too, and nobody knows which it is. So later times than those may be lost. */
   mayBe(earlier: Model): void {
     if (earlier.newest < this.newest) this.newest = earlier.newest

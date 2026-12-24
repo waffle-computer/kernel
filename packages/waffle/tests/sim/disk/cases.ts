@@ -317,6 +317,12 @@ export const firstRecordCut = scenario(
 
 /** Orders of events that were found by reading, each as small as it gets. */
 export const cases = {
+  /** The power goes in the first commit. All that is left is the first root record, which is whole, and some contents. */
+  "first-record-alone": scenario(
+    CHROMIUM,
+    turn([write, sync], { ...killedAtFlush(1), ...powerCut(survive(Survival.FIRST, 1)) }),
+    turn([write, sync]),
+  ),
   /** The tab goes before the flush of a commit. The next one shows that commit, and has nothing to save. */
   "sync-of-adopted-commit": scenario(
     FIREFOX,

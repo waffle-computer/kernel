@@ -1,5 +1,6 @@
-import { type AuditOptions, plainFile } from "./audit.ts"
+import type { AuditOptions } from "./audit.ts"
 import { type Medium, ROOT_BYTES } from "./medium.ts"
+import { plainFile } from "./plain-file.ts"
 import type { VolumeProgram } from "./tab.ts"
 
 const BLOCK = 4096
@@ -22,7 +23,7 @@ function writtenPlaces(medium: Medium): readonly number[] {
 /**
  * A new volume has lost all flushes with a whole root record, and only a piece of a torn one is left. So it does not open.
  * `medium` is the disk after the power cut, and `said` is what the mount has said. This goes by what the disk itself knows:
- * once a whole record was there for certain, or without that piece the volume did not open either, it is another fault.
+ * once a whole record is there, or was for certain, or without that piece the volume did not open either, it is another fault.
  */
 export function hasOnlyTornRoot(
   program: VolumeProgram,
@@ -30,7 +31,7 @@ export function hasOnlyTornRoot(
   { pages, clock }: AuditOptions,
   said: string,
 ): boolean {
-  if (medium.hadRoot || !REFUSALS.includes(said)) return false
+  if (medium.mustHaveRoot || !REFUSALS.includes(said)) return false
   const places = writtenPlaces(medium)
   if (places.length !== 1) return false
   const without = medium.copy()

@@ -4,8 +4,10 @@ export const DiskCheck = {
   OPENS: "disk.opens",
   /** It shows one state that the tree once had, all of it readable, and none from before an answered `fsync`. */
   STATE: "disk.state",
-  /** A call that has to succeed does so, unless the disk had a fault. */
+  /** A call that has to succeed does so, unless a fault of the disk can reach it. */
   REPLIES: "disk.replies",
+  /** Bytes that a program reads are those that were written. No fault of the disk excuses others. */
+  CONTENTS: "disk.contents",
   /** No file gets a number that a saved one had, and each change is later than the one before, whatever the clock says. */
   GIVES: "disk.gives",
   /** Whoever waits for the disk gets an answer, be it an error. */
@@ -20,13 +22,19 @@ export const DiskCheck = {
 export const OrderCheck = {
   /** The volume opens. */
   OPENS: "order.opens",
-  /** It shows one state that it once had. Only the contents of a file can be missing, and then say so. */
+  /**
+   * It shows one state that it once had, and none from before what the disk had for certain. Only the contents of a file that
+   * was written to since then can be missing, and then say so.
+   */
   STATE: "order.state",
-  /** When something is missing that was saved, and the file still tells of it, the page hears of it, on every mount. */
+  /** When something is missing that was saved, and the file still tells of it, the page hears since when, on every mount. */
   TELLS: "order.tells",
-  /** The commits after a gap can be read, and show nothing that never was. */
+  /** The commits after a gap can be read, and show what was written with them and nothing that never was. */
   LATER: "order.later",
+  /** After a gap no new file gets the number of one in a missing commit, or a rescue could mix the two. */
+  GIVES: "order.gives",
 } as const
+export type OrderCheck = (typeof OrderCheck)[keyof typeof OrderCheck]
 
 /** Rare states that a search has to reach, or its silence says little. */
 export const DiskWitness = {

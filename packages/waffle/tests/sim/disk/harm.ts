@@ -1,9 +1,11 @@
-import { linesOf, plainFile, type AuditOptions } from "./audit.ts"
+import { linesOf, type AuditOptions } from "./audit.ts"
 import { DiskCheck } from "./checks.ts"
 import type { Medium } from "./medium.ts"
+import { plainFile } from "./plain-file.ts"
+import { wrongInRescue } from "./rescued.ts"
 import { type World } from "../engine.ts"
 import type { VolumeProgram } from "./tab.ts"
-import type { FoundEntry } from "./volume-program.ts"
+import type { FoundEntry, Piece } from "./volume-program.ts"
 
 const BLOCK = 4096
 /** The two root records. The volume has to be whole with either of them. */
@@ -88,6 +90,7 @@ export function harmEach(
   const used = usedBlocks(medium)
   const all = blocksToHarm(medium, used).flatMap((block) => HARMS.map((harm) => ({ block, harm })))
   const count = Math.min(options.most, all.length)
+  const pieces = program.logPieces(plainFile(medium))
   const results: Record<string, number> = {}
   for (let i = 0; i < count; i++) {
     const { block, harm } = all[count < all.length ? world.pick("harm", all.length) : i]!
@@ -96,7 +99,8 @@ export function harmEach(
     )
     const copy = medium.copy()
     copy.write(bytes, block * BLOCK)
-    const { result, why } = lookAt(program, copy, block, options)
+    const piece = pieces.find(({ first, last }) => first <= block && block <= last)
+    const { result, why } = lookAt(program, copy, { block, piece }, options)
     results[result] = (results[result] ?? 0) + 1
     world.always(
       DiskCheck.HARM,
@@ -122,7 +126,17 @@ function harmed(
   return bytes
 }
 
-function lookAt(program: VolumeProgram, medium: Medium, block: number, options: HarmOptions): Seen {
+interface Harmed {
+  readonly block: number
+  /** What of the log is in it. */
+  readonly piece: Piece | undefined
+}
+function lookAt(
+  program: VolumeProgram,
+  medium: Medium,
+  { block, piece }: Harmed,
+  options: HarmOptions,
+): Seen {
   const { past, pages, clock, least } = options
   const mount = { pages, checkpointAt: Infinity, file: plainFile(medium), clock }
   let found: FoundEntry[]
@@ -153,7 +167,8 @@ function lookAt(program: VolumeProgram, medium: Medium, block: number, options: 
   )
   const missing = unread.map(({ path }) => path)
   const reasons: string[] = []
-  const oldest = isTold ? 0 : least
+  // Only from the harmed commit on may anything be left out.
+  const oldest = isTold && piece ? Math.min(least, past.savedBefore(piece.group)) : least
   for (let version = past.latest; version >= (isWhole ? past.latest : oldest); version--) {
     const reason = wrongAgainst(past.pictureAt(version).split("\n").filter(Boolean), shown, missing)
     if (reason === undefined && version < least) return { result: Result.CUT }
@@ -167,48 +182,6 @@ function resultOf(unread: number, isLatest: boolean): Seen["result"] {
   if (unread > 0) return Result.UNREAD
   return isLatest ? Result.WHOLE : Result.LEFT_OUT
 }
-
-/** Where a rescue puts what has lost its name. */
-const LOST_AND_FOUND = "/lost+found"
-/**
- * A rescue gives what is left. Commits can be missing from some place on, so each file may be from any time, but as a
- * whole. Of a file without a name the contents have to be some that a file once had. `others` are lines of what was
- * written after a gap, without this history. More commits can be missing among those. Should one of them have renamed a
- * file, the file still has its older name.
- */
-export function wrongInRescue(
-  program: VolumeProgram,
-  found: readonly FoundEntry[],
-  { past }: Pick<AuditOptions, "past">,
-  others?: readonly string[],
-): string | undefined {
-  const old = Array.from({ length: past.latest + 1 }, (_, version) =>
-    past.pictureAt(version).split("\n"),
-  )
-    .flat()
-    .map(withoutCount)
-  const known = old.concat((others ?? []).map(withoutCount))
-  const lines = new Set(known)
-  const contents = new Set(known.map(contentsOf))
-  const [oldPaths, oldContents] = [new Set(old.map(pathOf)), new Set(old.map(contentsOf))]
-  const canHaveOldName = (line: string): boolean =>
-    others !== undefined && oldPaths.has(pathOf(line)) && oldContents.has(contentsOf(line))
-  const read = linesOf(
-    program,
-    found.filter(({ errno }) => errno === 0),
-  ).map(withoutCount)
-  const extra = read.find((line) => {
-    if (line.startsWith(`${LOST_AND_FOUND} `)) return false
-    if (line.startsWith(LOST_AND_FOUND)) return !contents.has(contentsOf(line))
-    return !lines.has(line) && !canHaveOldName(line)
-  })
-  return extra === undefined ? undefined : `shows ${extra}`
-}
-/** A file can lose one of its names and keep another. */
-const withoutCount = (line: string): string => line.replace(/ with \d+ names,/, "")
-/** A line of a picture without the path. */
-const contentsOf = (line: string): string => line.slice(line.indexOf(" "))
-const pathOf = (line: string): string => line.slice(0, line.indexOf(" "))
 
 /** Nothing may be shown that is not in `expected`, and nothing be missing but at or below what could not be read. */
 export function wrongAgainst(

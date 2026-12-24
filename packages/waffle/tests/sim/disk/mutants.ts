@@ -6,6 +6,15 @@ import { coreFile, diskFile, tableFile } from "./sources.ts"
 const DISK = diskFile("disk.ts")
 const FILES = coreFile("combined", "files.ts")
 const VOLUME = diskFile("volume.ts")
+const ROOT = diskFile("root.ts")
+/** No volume that is young opens with it, so among the faults for a disk without order it would find nothing new. */
+export const youngVolumeRefused = {
+  name: "whole-first-record-counts-as-torn",
+  file: ROOT,
+  find: "  if (words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
+  replace:
+    "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
+}
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 
@@ -223,7 +232,7 @@ export const mutants: readonly DiskDefect[] = [
   },
   {
     name: "harmed-root-unnoticed",
-    file: diskFile("root.ts"),
+    file: ROOT,
     find: "  if (words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
     replace: "",
     caughtBy: DiskCheck.HARM,
@@ -235,7 +244,7 @@ export const mutants: readonly DiskDefect[] = [
     file: tableFile("page-cache.ts"),
     find: "if (slot <= 0 || w[slot] !== -block) return 0",
     replace: "if (slot <= 0) return 0",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.CONTENTS,
     foundIn: "page-changes-while-it-comes",
   },
   {
@@ -243,7 +252,7 @@ export const mutants: readonly DiskDefect[] = [
     file: tableFile("page-cache.ts"),
     find: "if (pointer <= 0 || w[pointer] !== COLD_MAP) return true",
     replace: "if (pointer <= 0) return true",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.CONTENTS,
     foundIn: "file-gets-a-new-map-while-the-old-one-comes",
   },
   {
@@ -251,7 +260,7 @@ export const mutants: readonly DiskDefect[] = [
     file: tableFile("page-cache.ts"),
     find: "if (firstOf(map, i) >= cut) w[to + i] = 0",
     replace: "if (firstOf(map, i) >= Infinity) w[to + i] = 0",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.CONTENTS,
     foundIn: "file-is-cut-while-its-map-comes",
   },
   {
@@ -350,6 +359,27 @@ export const mutants: readonly DiskDefect[] = [
     caughtBy: DiskCheck.HARM,
     foundIn: "rescue-knows-half-of-a-file",
   },
+  {
+    // The program gets zeros and no error.
+    name: "unreadable-contents-are-empty",
+    file: tableFile("page-cache.ts"),
+    find: "      return false\n    }\n    for (let i = 0; i < count; i++) if (checksum(",
+    replace:
+      "      this.incoming.fill(0)\n      return true\n    }\n    for (let i = 0; i < count; i++) if (checksum(",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "sector-stays-unreadable",
+  },
+  { ...youngVolumeRefused, caughtBy: DiskCheck.OPENS, foundIn: "first-record-alone" },
+  {
+    // Until the tab ends, although the disk takes everything again.
+    name: "refused-write-ends-all-saving",
+    file: DISK,
+    find: "        Atomics.store(this.w, Head.SYNC_ERRNO, error.errno)\n",
+    replace:
+      "        Atomics.store(this.w, Head.SYNC_ERRNO, error.errno)\n        failForGood(this.w)\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "refused-commit-leaves-one-file",
+  },
 ]
 
 /** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */
@@ -364,7 +394,7 @@ export const orderMutants: readonly SuiteMutant[] = [
   {
     // The old tree is given up while the new one can still be missing.
     name: "second-record-at-once",
-    file: diskFile("root.ts"),
+    file: ROOT,
     find: "export const APART = 4\n",
     replace: "export const APART = 1\n",
     caughtBy: OrderCheck.OPENS,
@@ -407,18 +437,52 @@ export const orderMutants: readonly SuiteMutant[] = [
     replace: "    this.shared.delete(block)\n",
     caughtBy: OrderCheck.LATER,
   },
+  {
+    // It was on the disk for certain, and nothing is wrong with it.
+    name: "last-commit-before-a-gap-left-out",
+    file: diskFile("segment-log.ts"),
+    find: "    const wasFlushed = saved >= group || reader.later.seen > group\n",
+    replace: `    const wasFlushed = saved >= group || reader.later.seen > group
+    if (reader.hasGap && before) {
+      reader.stepBack()
+      return reader
+    }
+`,
+    caughtBy: OrderCheck.STATE,
+  },
+  {
+    // Its flush has never returned, so nobody misses it.
+    name: "commit-on-its-way-counts-as-a-gap",
+    file: diskFile("segment-log.ts"),
+    find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
+    replace: "    reader.hasGap = saved > group || reader.later.seen > group\n",
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    // As if nothing at all were left.
+    name: "time-of-a-gap-not-told",
+    file: diskFile("disk-hold.ts"),
+    find: "  return msAt(w, Head.LOSS_SINCE)\n",
+    replace: "  return 0\n",
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    name: "commits-after-a-gap-show-nothing",
+    file: diskFile("rescue.ts"),
+    find: "    index.apply(words, NOBODY)\n  }\n  markLost(",
+    replace: "  }\n  markLost(",
+    caughtBy: OrderCheck.LATER,
+  },
+  {
+    // A rescue could then take two files for one.
+    name: "file-numbers-come-back-after-a-gap",
+    file: VOLUME,
+    find: "  if (found.hasGap)\n    index.skipTo(",
+    replace: "  if (found.hasGap && false)\n    index.skipTo(",
+    caughtBy: OrderCheck.GIVES,
+  },
 ]
 
-const ROOT = diskFile("root.ts")
-/** Not in any list, because no volume that is young opens with it. */
-export const youngVolumeRefused: SuiteMutant = {
-  name: "whole-first-record-counts-as-torn",
-  file: ROOT,
-  find: "  if (words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
-  replace:
-    "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
-  caughtBy: OrderCheck.OPENS,
-}
 /**
  * Each takes one thing away that keeps a volume whole when a root record arrives only in part. Random tabs with a whole
  * volume find only the last one. For the others a tab has to write over the older record while the newest one counts as old,

@@ -220,6 +220,10 @@ export class Volume {
   get isStuck(): boolean {
     return this.isAway && this.w[Head.DISK_HOLD] === DiskHold.KEEP
   }
+  /** Nothing is ever saved again. */
+  get hasFailed(): boolean {
+    return this.w[Head.FAILED] !== 0
+  }
   /** The mount is over because the file ended again and again. */
   get isBroken(): boolean {
     return fileState(this.w) === FileState.BROKEN
@@ -240,9 +244,9 @@ export class Volume {
   get lostSince(): number | undefined {
     return lostSince(this.w)
   }
-  /** Commits after a gap that can still be read. */
-  get later(): number {
-    return this.disk.loss?.later.groups.length ?? 0
+  /** Commits after a gap that can still be read, by their numbers. */
+  get later(): readonly number[] {
+    return this.disk.loss?.later.groups.map(({ number }) => number) ?? []
   }
   /** The number of the last commit. */
   get group(): number {
@@ -607,6 +611,35 @@ function wordsOf(file: OpenFile): Int32Array {
   return words
 }
 
+/** A whole piece of the log: the blocks that it is in, and the number of its commit. */
+export interface Piece {
+  readonly first: number
+  readonly last: number
+  readonly group: number
+}
+function pieces(file: OpenFile, root: Int32Array): Piece[] {
+  const words = wordsOf(file)
+  const found: Piece[] = []
+  for (let at = 0; at < words.length; at += PAGE / 4) {
+    if (words[at + CHUNK.MAGIC] !== CHUNK_MAGIC || words[at + CHUNK.VOLUME] !== root[R.VOLUME])
+      continue
+    const end = at + CHUNK.HEAD + words[at + CHUNK.BYTES]! / 4
+    if (
+      end > words.length ||
+      words[at] !== checksum(words, at + CHUNK.MAGIC, end, root[R.VOLUME + 1]!)
+    )
+      continue
+    const [first, last] = [(at * 4) / PAGE, Math.ceil((end * 4) / PAGE) - 1]
+    found.push({ first, last, group: words[at + CHUNK.GROUP]! })
+  }
+  return found
+}
+/** Every whole piece of the log, also those that nobody needs any more. */
+export function logPieces(file: OpenFile): readonly Piece[] {
+  const [root] = readRoots(file)
+  return root ? pieces(file, root) : []
+}
+
 /** What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees. */
 export function traces(file: OpenFile): {
   readonly highest: number
@@ -617,21 +650,8 @@ export function traces(file: OpenFile): {
   const [root] = roots
   // Without a record nobody can say of a commit that it belongs to this volume.
   if (!root) return { highest: 0, saved: 0, hasTwoTrees: false }
-  let highest = 0
-  const words = wordsOf(file)
-  for (let at = 0; at < words.length; at += PAGE / 4) {
-    if (words[at + CHUNK.MAGIC] !== CHUNK_MAGIC || words[at + CHUNK.VOLUME] !== root[R.VOLUME])
-      continue
-    const end = at + CHUNK.HEAD + words[at + CHUNK.BYTES]! / 4
-    if (
-      end > words.length ||
-      words[at] !== checksum(words, at + CHUNK.MAGIC, end, root[R.VOLUME + 1]!)
-    )
-      continue
-    highest = Math.max(highest, words[at + CHUNK.GROUP]!)
-  }
   return {
-    highest,
+    highest: Math.max(0, ...pieces(file, root).map(({ group }) => group)),
     saved: Math.max(...roots.map((record) => record[R.LOG_SAVED]!)),
     hasTwoTrees: roots.length > 1 && !leadsToSame(roots[0]!, roots[1]!),
   }

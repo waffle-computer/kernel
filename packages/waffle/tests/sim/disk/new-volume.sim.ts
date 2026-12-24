@@ -58,7 +58,10 @@ test(
 test(
   "a new volume that has had a whole root record for certain has to open",
   async () => {
-    const suite = { ...orderSuite, mutants: [youngVolumeRefused] }
+    const suite = {
+      ...orderSuite,
+      mutants: [{ ...youngVolumeRefused, caughtBy: OrderCheck.OPENS }],
+    }
     const code = await prepareSubject(suite)
     expect((await firstOnes(code, newVolume, CONTENTS)).violation).toBeUndefined()
     const broken = await prepareSubject(suite, youngVolumeRefused.name)

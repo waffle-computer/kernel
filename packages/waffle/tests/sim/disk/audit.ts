@@ -3,7 +3,9 @@ import { Outcome } from "./history.ts"
 import { Known } from "./known.ts"
 import type { Past, VolumeProgram } from "./tab.ts"
 import type { Medium } from "./medium.ts"
+import { hasOnlyTornRoot } from "./new-volume.ts"
 import { canonicalEntry, EntryType, pictureOf } from "./picture.ts"
+import { plainFile } from "./plain-file.ts"
 import { type World } from "../engine.ts"
 import type { Clock, FoundEntry, MountOptions } from "./volume-program.ts"
 
@@ -20,9 +22,6 @@ const CAUSES: Readonly<Record<Outcome, string>> = {
   [Outcome.DIFFERENT]: "a file has another number or time after a mount",
 }
 
-/** What a mount says of a file without anything that a volume has. */
-const NOT_A_VOLUME = "Error: this file is not a volume"
-
 /**
  * Mount a copy without any fault, read everything, and hold it against what may be there. Returns
  * the version that it shows, or nothing when it shows none that it may.
@@ -31,15 +30,16 @@ export function audit(
   world: World,
   program: VolumeProgram,
   medium: Medium,
-  { past, pages, clock }: AuditOptions,
+  options: AuditOptions,
 ): number | undefined {
+  const { past, pages, clock } = options
   const file = plainFile(medium.copy())
   const found = everything(program, { pages, checkpointAt: Infinity, file, clock })
-  if (found === NOT_A_VOLUME && past.confirmed === 0) {
+  const isOpen = typeof found !== "string"
+  if (!isOpen && past.confirmed === 0 && hasOnlyTornRoot(program, medium, options, found)) {
     world.sometimes(Known.FIRST_RECORD_CUT)
     return undefined
   }
-  const isOpen = typeof found !== "string"
   world.always(DiskCheck.OPENS, isOpen, "a volume does not open", isOpen ? "" : found)
   if (!isOpen) return undefined
   const unread = found.filter(({ errno }) => errno !== 0)
@@ -71,23 +71,5 @@ function everything(program: VolumeProgram, options: MountOptions): FoundEntry[]
     return volume.everything()
   } catch (error) {
     return String(error)
-  }
-}
-
-/** A healthy file on `medium`. */
-export function plainFile(medium: Medium): MountOptions["file"] {
-  return {
-    read: (into, { at }) => medium.read(into, at),
-    write: (from, { at }) => {
-      medium.write(from, at)
-      return from.length
-    },
-    flush: () => medium.flush(),
-    getSize: () => medium.size,
-    truncate: (size) => medium.resize(size),
-    close: () => {},
-    isLost: false,
-    isCurrent: () => Promise.resolve(true),
-    reopen: () => Promise.resolve(true),
   }
 }

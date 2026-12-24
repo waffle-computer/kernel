@@ -31,7 +31,7 @@ test("a power cut takes what no flush has saved, and a length with it", () => {
   expect(medium.size).toBe(BLOCK)
 })
 
-test("the disk knows whether it ever had a whole root record for certain", () => {
+test("the disk knows whether it has a whole root record, or has had one for certain", () => {
   const [root, piece] = [filled(1, ROOT_BYTES), filled(1, ROOT_BYTES - 1)]
   const loose = new Medium(2)
   loose.resize(2 * BLOCK)
@@ -42,22 +42,26 @@ test("the disk knows whether it ever had a whole root record for certain", () =>
   // The third flush makes the first one certain, and what comes over it later changes nothing.
   loose.flush()
   loose.write(piece, BLOCK)
-  expect(loose.hadRoot).toBe(true)
-  expect(loose.copy().hadRoot).toBe(true)
-  expect(lost.hadRoot).toBe(false)
+  expect(loose.mustHaveRoot).toBe(true)
+  expect(loose.copy().mustHaveRoot).toBe(true)
+  const over = lost.copy()
+  over.write(piece, BLOCK)
+  expect(over.mustHaveRoot).toBe(false)
+  // Whoever opens the file now finds it.
+  expect(lost.mustHaveRoot).toBe(true)
 
   const left = lost.copy()
   const [none, all] = [survive(Survival.NONE), survive(Survival.ALL)]
   lost.cutLoosely([none, none, none], plain)
-  expect(lost.hadRoot).toBe(false)
+  expect(lost.mustHaveRoot).toBe(false)
   left.cutLoosely([all, none, none], plain)
-  expect(left.hadRoot).toBe(true)
+  expect(left.mustHaveRoot).toBe(true)
 
   const torn = new Medium()
   torn.write(piece, 0)
   torn.write(root, SECTOR)
   torn.flush()
-  expect(torn.hadRoot).toBe(false)
+  expect(torn.mustHaveRoot).toBe(false)
 })
 
 test("a flush makes writes and lengths stay", () => {

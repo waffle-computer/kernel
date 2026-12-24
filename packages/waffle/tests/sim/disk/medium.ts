@@ -82,6 +82,8 @@ export class Medium {
   private unsaved: Unsaved[] = []
   /** Sectors that a failed flush lost, though reads still show them. */
   private forgotten = new Set<number>()
+  /** So many flushes have returned. */
+  flushes = 0
   /** What each of the last flushes brought, oldest first, and what the disk surely had before the first of them. */
   private recent: (readonly Unsaved[])[] = []
   private settled: Sectors = new Map()
@@ -89,7 +91,7 @@ export class Medium {
   /** Sectors as they were right after somebody wrote a whole root record there. */
   private wholeRoots = new WeakSet<Uint8Array>()
   /** Such a sector has been on this disk for certain once: no power cut could take it any more, or one had left it. */
-  hadRoot = false
+  private hadRoot = false
 
   /** For so many of the last flushes the disk does not promise that they arrive, or in which order. */
   constructor(private readonly loose = 0) {}
@@ -111,6 +113,7 @@ export class Medium {
     other.savedSize = this.savedSize
     other.unsaved = this.unsaved.slice()
     other.forgotten = new Set(this.forgotten)
+    other.flushes = this.flushes
     other.recent = this.recent.slice()
     other.settled = new Map(this.settled)
     other.settledSize = this.settledSize
@@ -174,6 +177,7 @@ export class Medium {
   }
 
   flush(): void {
+    this.flushes += 1
     this.save(this.unsaved, this.unsaved.length)
     this.recent.push(this.unsaved)
     this.unsaved = []
@@ -184,10 +188,17 @@ export class Medium {
     this.noteRoot()
   }
   private noteRoot(): void {
-    this.hadRoot ||= ROOT_SECTORS.some((root) => {
-      const sector = this.settled.get(root)
+    this.hadRoot ||= this.hasRootIn(this.settled)
+  }
+  private hasRootIn(sectors: Sectors): boolean {
+    return ROOT_SECTORS.some((root) => {
+      const sector = sectors.get(root)
       return sector !== undefined && this.wholeRoots.has(sector)
     })
+  }
+  /** A program finds a whole root record there, or the disk has had one for certain. */
+  get mustHaveRoot(): boolean {
+    return this.hadRoot || this.hasRootIn(this.cached)
   }
 
   /**
@@ -213,6 +224,10 @@ export class Medium {
       this.savedSize = Math.max(this.savedSize, longest)
     }
     this.start()
+  }
+  /** No power cut can take back what so many of the first flushes brought. */
+  get certainFlushes(): number {
+    return this.flushes - this.recent.length
   }
   /** Flushes that `cutLoosely` wants a fate for. */
   get flushesAtRisk(): number {

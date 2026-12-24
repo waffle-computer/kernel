@@ -1,0 +1,43 @@
+import type { Device } from "./device.ts"
+import type { Medium } from "./medium.ts"
+import type { Volume } from "./tab.ts"
+
+/** A file that ends in so many turns of the disk Worker in a row may end the mount. */
+const ENDINGS_MOST = 4
+
+/**
+ * What the faults of a disk can reach. Each excuses the calls that were under way. One that refused a write also excuses
+ * those after it, until something is saved without another fault. Only a flush or a read that failed may end all saving:
+ * nobody can say what the first one has left, and without its tree a volume must not write any more.
+ */
+export class Reach {
+  /** Faults and flushes until the disk Worker slept last. */
+  private faults = 0
+  private flushes = 0
+  /** So many refused writes are made up for. */
+  private overcome = 0
+
+  constructor(
+    private readonly device: Device,
+    private readonly medium: Medium,
+  ) {}
+
+  slept(): void {
+    this.faults = this.device.faults
+    this.flushes = this.medium.flushes
+  }
+  /** An `fsync` answered 0. When the disk was asked for that and took everything, nothing is left of the faults before. */
+  saved(): void {
+    const { device, medium } = this
+    if (device.faults === this.faults && medium.flushes > this.flushes)
+      this.overcome = device.refusedWrites
+  }
+
+  /** Whether one of them explains that something fails. It began after so many of them, or the last time the disk Worker slept. */
+  explains(volume: Volume | undefined, since = this.faults): boolean {
+    const { faults, refusedWrites, isHurt, endings } = this.device
+    if (faults > since || refusedWrites > this.overcome) return true
+    if (!volume) return false
+    return (isHurt && volume.hasFailed) || (endings >= ENDINGS_MOST && volume.isBroken)
+  }
+}

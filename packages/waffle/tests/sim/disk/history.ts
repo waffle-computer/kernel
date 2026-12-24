@@ -21,6 +21,17 @@ interface Version<State> {
   readonly state: State
 }
 
+/** Where on the disk a state was when an `fsync` said that it is saved. */
+export interface Place {
+  /** So many flushes had returned. */
+  readonly flush: number
+  /** The number of the last commit. */
+  readonly group: number
+}
+interface Covered extends Place {
+  readonly version: number
+}
+
 /**
  * Every state of the tree, one for each finished call, and how far an answered `fsync` reached. After
  * a crash the volume has to show one whole state, and none from before that point.
@@ -28,6 +39,8 @@ interface Version<State> {
 export class History<State> {
   private readonly versions: Version<State>[]
   private confirmedAt = 0
+  /** What answered `fsync`s covered, oldest first. */
+  private covered: readonly Covered[] = []
 
   constructor(picture: string, state: State) {
     this.versions = [{ picture, state }]
@@ -46,8 +59,29 @@ export class History<State> {
   }
 
   /** An `fsync` asked at `version` answered that all is saved. */
-  confirm(version: number): void {
+  confirm(version: number, place: Place): void {
     this.confirmedAt = Math.max(this.confirmedAt, version)
+    this.covered = this.covered.concat({ version, ...place })
+  }
+  /** The same `fsync`s answered here, as far as both have the same states. */
+  confirmLike(other: History<State>): void {
+    const shared = this.sharedWith(other)
+    const news = other.covered.filter(
+      (place) => place.version < shared && !this.covered.includes(place),
+    )
+    this.covered = this.covered.concat(news)
+    this.confirmedAt = Math.max(this.confirmedAt, Math.min(other.confirmedAt, shared - 1))
+  }
+  /** The last state that was saved with the first so many flushes, or before any. */
+  savedBy(flushes: number): number {
+    return this.lastWith(({ flush }) => flush <= flushes)
+  }
+  /** The last one that was saved with a commit before this one. */
+  savedBefore(commit: number): number {
+    return this.lastWith(({ group }) => group < commit)
+  }
+  private lastWith(isMeant: (place: Place) => boolean): number {
+    return Math.max(0, ...this.covered.filter(isMeant).map(({ version }) => version))
   }
 
   stateAt(version: number): State {
@@ -98,6 +132,7 @@ export class History<State> {
     const other = new History(picture, state)
     other.versions.splice(0, 1, ...this.versions)
     other.confirmedAt = this.confirmedAt
+    other.covered = this.covered
     return other
   }
 
@@ -110,5 +145,6 @@ export class History<State> {
   /** The volume goes on from `version`. What came after it never happened. */
   goBackTo(version: number): void {
     this.versions.length = version + 1
+    this.covered = this.covered.filter((place) => place.version <= version)
   }
 }
