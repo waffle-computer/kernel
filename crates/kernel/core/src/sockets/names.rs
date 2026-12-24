@@ -172,12 +172,15 @@ pub enum Purpose {
     Have,
     /// To have it beside connections whose sockets have `SO_REUSEADDR` too.
     Share,
+    /// To listen there beside others that have `SO_REUSEADDR` too, and don't listen.
+    Listen,
 }
 impl Purpose {
+    /// This one for a socket with `SO_REUSEADDR`. Any other one shares with nobody.
     #[inline(always)]
-    fn of_binding(row: &Socket) -> Purpose {
+    fn or_alone(self, row: &Socket) -> Purpose {
         if row.marks().get().has(Marks::REUSEADDR) {
-            Purpose::Share
+            self
         } else {
             Purpose::Have
         }
@@ -190,6 +193,8 @@ impl Purpose {
         if state == Some(SocketState::Free) || !row.kind().is(kind) || !marks.has(heard) {
             return false;
         }
+        let listens = state == Some(SocketState::Listening);
+        let shares = marks.has(Marks::REUSEADDR);
         let is_side = kind == SocketType::Stream
             && matches!(
                 state,
@@ -197,8 +202,9 @@ impl Purpose {
             );
         match self {
             Purpose::Have => true,
-            Purpose::Talk => state == Some(SocketState::Listening) || kind == SocketType::Dgram,
-            Purpose::Share => !(is_side && marks.has(Marks::REUSEADDR)),
+            Purpose::Talk => listens || kind == SocketType::Dgram,
+            Purpose::Share => !(is_side && shares),
+            Purpose::Listen => listens || !shares,
         }
     }
 }
@@ -208,18 +214,30 @@ pub fn find(worker: WorkerId, address: Address, bytes: u32, kind: SocketType) ->
     if address.is_unix() {
         with_name(worker, bytes - NAME, kind, Purpose::Talk)
     } else {
-        at_port(address.port(), address.heard_by(), kind, Purpose::Talk)
+        at_port(
+            address.port(),
+            address.heard_by(),
+            kind,
+            Purpose::Talk,
+            None,
+        )
     }
 }
-/// One that has this port and hears one of these families.
+/// One that has this port and hears one of these families. It is another one than `own`.
 #[inline(never)]
-pub fn at_port(port: u32, heard: Marks, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
+pub fn at_port(
+    port: u32,
+    heard: Marks,
+    kind: SocketType,
+    purpose: Purpose,
+    own: Option<SocketId>,
+) -> Option<SocketId> {
     if port == 0 {
         return None;
     }
     for socket in SocketId::first(SocketId::MOST) {
         let row = socket.row();
-        if row.port().is(port) && purpose.is_about(row, heard, kind) {
+        if row.port().is(port) && purpose.is_about(row, heard, kind) && Some(socket) != own {
             return Some(socket);
         }
     }
@@ -268,12 +286,29 @@ pub fn free_port(me: Locked, kind: SocketType) -> u32 {
         } else {
             FIRST_FREE_PORT
         };
-        if at_port(found, Marks::HEARS_IP, kind, Purpose::Have).is_none() {
+        if at_port(found, Marks::HEARS_IP, kind, Purpose::Have, None).is_none() {
             me.set(next, port);
             return found;
         }
     }
     0
+}
+/// A socket for connections may listen at the port that it has, or gets one that is free. Since its `bind` somebody else can have
+/// begun to listen there: `SO_REUSEADDR` lets others in beside a connection, and a connection to another computer can fail.
+#[inline(always)]
+pub fn have_port_to_listen(me: Locked, socket: SocketId) -> Result<(), Errno> {
+    let row = socket.row();
+    let port = row.port().get();
+    if port == 0 {
+        me.set(row.port(), free_port(me, SocketType::Stream));
+        return Ok(());
+    }
+    let heard = row.marks().get().only(Marks::HEARS_IP);
+    let purpose = Purpose::Listen.or_alone(row);
+    match at_port(port, heard, SocketType::Stream, purpose, Some(socket)) {
+        Some(_) => Err(Errno::EADDRINUSE),
+        None => Ok(()),
+    }
 }
 /// It gets a port of its own, if it has none and is about to talk to somebody at `peer`.
 #[inline(always)]
@@ -316,7 +351,7 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
         return Err(Errno::EAFNOSUPPORT);
     }
     let kind = kind_of(row);
-    let purpose = Purpose::of_binding(row);
+    let purpose = Purpose::Share.or_alone(row);
     if address.is_unix() {
         if with_name(me.worker(), bytes - NAME, kind, purpose).is_some() {
             return Err(Errno::EADDRINUSE);
@@ -335,7 +370,7 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
     if heard == Marks::NONE {
         return Err(Errno::EINVAL);
     }
-    if at_port(address.port(), heard, kind, purpose).is_some() {
+    if at_port(address.port(), heard, kind, purpose, None).is_some() {
         return Err(Errno::EADDRINUSE);
     }
     if !address.is_local() {

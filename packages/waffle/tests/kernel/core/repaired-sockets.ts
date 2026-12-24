@@ -1,6 +1,12 @@
 /** The cases of `repaired.ts` about sockets: who hears of a change, and what a call says that others have ended. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import {
+  IPV6_V6ONLY,
+  Message,
+  OptionLevel,
+  SocketOption,
+  TypeFlag,
+} from "../../../kernel/abi/socket-wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -13,7 +19,7 @@ import {
 import { Errno, P } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forErrors, toRead, toWrite } from "./polling.ts"
-import { ADDRESS, ADDRESS_ROOM, inet, LENGTH, putRoom, unix, VALUE } from "./socket-steps.ts"
+import { ADDRESS, ADDRESS_ROOM, inet, inet6, LENGTH, putRoom, unix, VALUE } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 import { Watching } from "./watching.ts"
@@ -294,6 +300,50 @@ export const socketCases: Cases = {
     f.equal("SO_ACCEPTCONN", talker.option(listener, SocketOption.ACCEPTCONN), 1)
     talker.must("listen", listener, 4)
     f.equal("connect after another listen", talker.connect(late, address), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
+  "nobody listens at a port where somebody else does"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [first, second] = atOnePort(talker)
+    const six = talker.socket(Domain.INET6)
+    turn(talker, six, OptionLevel.IPV6, IPV6_V6ONLY, true)
+    talker.bind(six, inet6(PORT, []))
+    f.equal("listen of the other family", listen(talker, six), 0)
+    f.equal("listen of the second", listen(talker, second), 0)
+    f.equal("listen of the first", listen(talker, first), NetErrno.ADDRINUSE)
+    f.equal("SO_ACCEPTCONN of that", talker.option(first, SocketOption.ACCEPTCONN), 0)
+    f.equal("its port", talker.name(first, "getsockname"), HERE.join())
+    share(talker, first, false)
+    f.equal("another listen of the second, which looks at nobody", listen(talker, second), 0)
+    f.equal("close of the second", talker.program.close(second), 0)
+    f.equal("listen of the first after that", listen(talker, first), 0)
+    f.isWhole(h)
+  },
+  "the first of two at a port may listen, when both share it"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [first, second] = atOnePort(talker)
+    for (const fd of [first, second]) {
+      share(talker, fd, false)
+      f.equal("listen when one of them doesn't", listen(talker, first), NetErrno.ADDRINUSE)
+      share(talker, fd)
+    }
+    f.equal("listen of the first", listen(talker, first), 0)
+    f.equal("listen of the second", listen(talker, second), NetErrno.ADDRINUSE)
+    f.isWhole(h)
+  },
+  "a listener that was shut down listens again only beside connections that share its port"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const listener = talker.listener(HERE)
+    f.equal("connect", talker.connect(talker.socket(), HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    const taken = talker.told
+    talker.must("shutdown", listener, Shut.READ)
+    f.equal("listen", listen(talker, listener), NetErrno.ADDRINUSE)
+    for (const fd of [listener, taken]) share(talker, fd)
+    f.equal("listen when both share it", listen(talker, listener), 0)
     f.isWhole(h)
   },
   "a connect finds who listens at a port that somebody else has too"(f) {

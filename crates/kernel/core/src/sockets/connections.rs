@@ -1,6 +1,6 @@
 //! Connections: `listen`, `connect` and `accept`. On one computer a connection is there at once, and the other side learns of it
 //! when it accepts. One to another computer goes to whoever holds the gateway of the process, and that says when it is there.
-use super::names::{self, HOST, find, free_port, have_port, is_path, kind_of, parse};
+use super::names::{self, HOST, find, have_port, have_port_to_listen, is_path, kind_of, parse};
 use super::paths::at_path;
 use super::{Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket};
 use crate::calls::{Caller, begin};
@@ -18,12 +18,13 @@ use ground::tables::sockets::{Marks, Network, Shut, Socket};
 #[unsafe(no_mangle)]
 pub extern "C" fn listen(caller: u32, fd: i32, backlog: i32) -> Answer {
     with_socket(caller, fd, |me, _, socket| {
-        start_listening(me, socket.row(), backlog).map_err(Refusal::from)
+        start_listening(me, socket, backlog).map_err(Refusal::from)
     })
     .into()
 }
 #[inline(always)]
-fn start_listening(me: Locked, row: &Socket, backlog: i32) -> Result<(), Errno> {
+fn start_listening(me: Locked, socket: SocketId, backlog: i32) -> Result<(), Errno> {
+    let row = socket.row();
     if row.kind().is(SocketType::Dgram) {
         return Err(Errno::ENOTSUP);
     }
@@ -35,8 +36,8 @@ fn start_listening(me: Locked, row: &Socket, backlog: i32) -> Result<(), Errno> 
     if is_unix && row.name_length().is(0) {
         return Err(Errno::EINVAL);
     }
-    if !is_unix && row.port().is(0) {
-        me.set(row.port(), free_port(me, SocketType::Stream));
+    if is_new && !is_unix {
+        have_port_to_listen(me, socket)?;
     }
     let was_full = row.queued().get() >= row.backlog().get();
     // One more than the program says, as on Linux. There a number below zero is a large one too.

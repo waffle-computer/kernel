@@ -181,7 +181,7 @@ fn deliver(
         return Err(Errno::ENETUNREACH);
     }
     have_port(me, row, SocketType::Dgram, port);
-    let Some(target) = at_port(port, heard, SocketType::Dgram, Purpose::Talk) else {
+    let Some(target) = at_port(port, heard, SocketType::Dgram, Purpose::Talk, None) else {
         if row.peer_port().is(port) && marks.has(Marks::PEER_IPV4) == is_ipv4 {
             me.set(row.error(), Some(Errno::ECONNREFUSED));
             wake_all(me, row);
