@@ -17,7 +17,7 @@ import {
   PageField,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Errno, Head } from "../core.ts"
+import { DIRECT_PAGES as DIRECT, Errno, Head } from "../core.ts"
 import {
   AT_CWD,
   copyOf,
@@ -352,26 +352,35 @@ const cases: Cases = {
     }
   },
   "a volume that is almost full gets the part that fits"(f) {
-    const [PAGES, BEFORE] = [7, 5000]
-    const h = new Hand(false)
-    mountHere(f, h, PAGES)
-    const team = new Team(f, h)
-    const { model, one, position } = team
-    team.byOne(long(Way.POSITION, BEFORE, 0, OLD))
-    const bytes = bytesOf(NEW, 40_000)
-    const fits = PAGES * PAGE - BEFORE
-    for (const [errno, count] of [
-      [0, fits],
-      [Errno.NOSPC, undefined],
+    const BEFORE = 5000
+    // Behind its first pages a file needs one more, which says where the others are.
+    for (const [room, pages] of [
+      [DIRECT - 3, DIRECT - 3],
+      [DIRECT, DIRECT],
+      [DIRECT + 1, DIRECT],
+      [DIRECT + 2, DIRECT + 1],
+      [DIRECT + 5, DIRECT + 4],
     ] as const) {
-      one.bytes.set(bytes, BUFFER)
-      one.list([BUFFER, bytes.length])
-      f.equal("the answer", one.write(position), errno)
-      if (count !== undefined) f.equal("the count", one.moved, count)
+      const h = new Hand(false)
+      mountHere(f, h, room)
+      const team = new Team(f, h)
+      const { model, one, position } = team
+      team.byOne(long(Way.POSITION, BEFORE, 0, OLD))
+      const bytes = bytesOf(NEW, 80_000)
+      const fits = pages * PAGE - BEFORE
+      for (const [errno, count] of [
+        [0, fits],
+        [Errno.NOSPC, undefined],
+      ] as const) {
+        one.bytes.set(bytes, BUFFER)
+        one.list([BUFFER, bytes.length])
+        f.equal(`room for ${room} pages: the answer`, one.write(position), errno)
+        if (count !== undefined) f.equal(`room for ${room} pages: the count`, one.moved, count)
+      }
+      model.put(BEFORE, bytes.subarray(0, fits))
+      model.position = pages * PAGE
+      team.compare(`room for ${room} pages`)
     }
-    model.put(BEFORE, bytes.subarray(0, fits))
-    model.position = PAGES * PAGE
-    team.compare("a full volume")
   },
   // The places of all steps are taken with the first one, but at the end of a file each looks for it.
   "what others do between two steps of a longer write"(f) {

@@ -329,19 +329,17 @@ fn is_volume_full(volume: i32, is_map: bool) -> bool {
         || is_over(store::FIRST_VOLUME)
         || is_map && first_mount_maps().get() >= page_count() as i32 / store::MEMORY_PARTS
 }
-/// How many of `more` new pages the files of a volume may not have. On the disk nobody knows before.
+/// How many pages more the files of a volume may have. On the disk nobody knows before.
 #[inline(always)]
-pub fn pages_too_many(volume: i32, more: u32) -> u32 {
+pub fn pages_left(volume: i32) -> i32 {
     if volume == store::FIRST_VOLUME {
-        return 0;
+        return i32::MAX;
     }
-    let too_many = |volume: i32| {
+    let left = |volume: i32| {
         let row = mount(volume);
-        row.pages().get() - row.limit().get() + more as i32
+        row.limit().get() - row.pages().get()
     };
-    let most = too_many(volume).max(too_many(store::FIRST_VOLUME));
-    // Not `clamp`, which has a text for limits that are the wrong way round.
-    (most.max(0) as u32).min(more)
+    left(volume).min(left(store::FIRST_VOLUME))
 }
 #[inline(always)]
 pub fn count_pages(edit: Edit, volume: i32, more: i32) {

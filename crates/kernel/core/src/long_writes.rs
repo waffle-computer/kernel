@@ -13,7 +13,7 @@ use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
 use crate::pages::{
     Halt, Spared, count_pages, kept_pages, lose_place, made_run, page_index, page_offset,
-    pages_too_many,
+    pages_left,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{Spot, clear_past_end, file_of, fitting};
@@ -285,6 +285,7 @@ impl Write {
             dirty: head().dirty_pages().get(),
             listed: 0,
             grown: 0,
+            room: 0,
             unused,
         };
         let part = Part {
@@ -296,10 +297,6 @@ impl Write {
             until,
         };
         part.hang(edit, spared, &mut hanging)?;
-        let too_many = pages_too_many(volume, hanging.grown);
-        if too_many > 0 {
-            return Err(Stopped::Room(part.pages().saturating_sub(too_many)));
-        }
         hanging.end(edit, volume, first, spare);
         let end = start + count as f64;
         if self.spot.is_position() {
@@ -403,6 +400,8 @@ impl Part {
                 }
                 Err(halt) => return Err(halt.into()),
             };
+            // A page of the map takes room too.
+            hanging.room = pages_left(self.volume) - hanging.grown as i32;
             for index in index..run.end.min(end) {
                 hanging.put(edit, self, run.word(self.inode, index), index)?;
             }
@@ -451,14 +450,21 @@ struct Hanging {
     /// The first page on the list for the disk, and how many have come onto it.
     dirty: i32,
     listed: u32,
-    /// How many pages the file has more.
+    /// How many pages the file has more, and how many more than those there is room for.
     grown: u32,
+    room: i32,
     /// The pages that were there before.
     unused: Unused,
 }
 impl Hanging {
     #[inline(always)]
-    fn put(&mut self, edit: Edit, part: Part, word: &Word<Place>, index: u32) -> Result<(), Halt> {
+    fn put(
+        &mut self,
+        edit: Edit,
+        part: Part,
+        word: &Word<Place>,
+        index: u32,
+    ) -> Result<(), Stopped> {
         let held = self.next.ok_or(Refusal::NotHere)?;
         self.next = held.next();
         let old = word.get();
@@ -475,7 +481,11 @@ impl Hanging {
         edit.set(word, Place::In(page));
         match old {
             Place::In(old) => self.unused.add(*edit, old),
-            Place::Hole => self.grown += 1,
+            Place::Hole if self.room <= 0 => return Err(Stopped::Room(index - part.first)),
+            Place::Hole => {
+                self.room -= 1;
+                self.grown += 1;
+            }
             Place::OnDisk => {
                 lose_place(edit, part.volume);
                 self.grown += 1;

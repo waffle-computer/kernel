@@ -44,9 +44,12 @@ const WITHOUT_LOCK: Reasons = {
   "reads::step_alone": "the position in a file that no other process has",
   "positions::move_position": "the same",
   "reads::mark_used": "a hint for the disk Worker",
-  "saves::ask": "words that only tell the disk Worker that somebody asks",
+  "saves::ask_for_save": "words that only tell the disk Worker that somebody asks",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "needs::ask": "the same, and the word on which the disk Worker sleeps",
+  "needs::wait_for": "the question for the disk Worker, once it is answered",
+  "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
@@ -92,7 +95,7 @@ const FILLS_BYTES: Reasons = {
     "a page that no file named before, or the only one of a write, which may be cut short",
   "writes::clear_past_end": "bytes past the end of a file, which mean nothing",
   "long_writes::move_left": "pages that no file has yet",
-  "long_writes::keep_rest": "the same",
+  "long_writes::keep_old": "the same",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|edit|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */
