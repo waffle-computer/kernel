@@ -2003,9 +2003,22 @@ export class Kernel {
     if (state === Futex.Waiting) this.countWaiters(rowOf(this.words[row + P.Home]!), -1)
     this.set(row + P.Futex, Futex.None)
   }
-  /** A signal handler ran during the wait, which is over then. */
-  endWaitAt(slot: number): void {
-    if (this.proc(slot, P.Futex) !== Futex.None) this.change(this, this.stopWaiting, slot)
+  /**
+   * The thread does not wait any more, although nobody woke it. Before a signal handler runs this comes first: the handler
+   * may wait for something else, and a thread waits in one place. Answers whether the thread had been woken after all,
+   * which `wakeAgain` gives back to the wait.
+   */
+  endWaitAt(slot: number): boolean {
+    // No lock when it does not wait. Only the thread itself begins to.
+    return this.proc(slot, P.Futex) !== Futex.None && this.change(this, this.endWaitAtLocked, slot)
+  }
+  private endWaitAtLocked(slot: number): boolean {
+    const wasWoken = this.words[rowOf(slot) + P.Futex] === Futex.Woken
+    this.stopWaiting(slot)
+    return wasWoken
+  }
+  wakeAgain(slot: number): void {
+    this.change(this, this.set, rowOf(slot) + P.Futex, Futex.Woken)
   }
   /** Wakes up to `count` threads that wait for `address`, the one that waits longest first. Answers how many. */
   wakeAt(caller: number, address: number, count: number): number {
