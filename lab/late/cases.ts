@@ -23,8 +23,6 @@ export interface Machine {
   running(): number
   mount(path: string, options?: MountOptions): Promise<number>
   unmount(path: string): Promise<number>
-  /** All its files are in memory, so whoever fills that leaves nothing for the others. */
-  readonly isInMemory?: boolean
   audit(): Promise<string[]>
 }
 

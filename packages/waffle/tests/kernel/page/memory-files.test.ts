@@ -21,6 +21,7 @@ import {
   ROOT_INO,
   SharedStore,
   StoreErrno as Errno,
+  Volumes,
 } from "../core.ts"
 
 const PROGRAMS = 1
@@ -104,6 +105,15 @@ test("the Worker gives its memory back when files go", () => {
   expect(file.used).toBeLessThanOrEqual(MOST_WHEN_EMPTY)
 })
 
+test("a volume that is mounted has as much room as the page allows", () => {
+  const { store, fill, wrongPages } = world()
+  expect(store.mkdir(ROOT_INO, "/m", 0o755)).toBe(0)
+  expect(new Volumes(store).mount("/m")).toBeGreaterThan(0)
+  const pages = SIZES.pages * 2
+  expect(fill("/m/a", pages).pages).toBe(pages)
+  expect(wrongPages("/m/a", pages)).toBe(0)
+})
+
 test("there can be more files, and files with a map of their pages, than shared memory has room for", () => {
   const { store, fill, wrongPages } = world()
   const many = SIZES.inodes * 4
@@ -124,12 +134,14 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
     if (isEmpty) throw refusal
     return new Uint8Array(bytes)
   }
-  const { store, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
+  const { w, store, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
   const before = fill("/a", SIZES.pages)
   isEmpty = true
   const { answer, pages } = fill("/b")
   expect([before.pages, answer]).toEqual([SIZES.pages, -Errno.NOSPC])
   expect(pages).toBeLessThan(LARGE_LIMIT / 4)
+  // Programs hear this one.
+  expect(w[Head.SYNC_ERRNO]).toBe(Errno.NOSPC)
   expect(wrongPages("/a", SIZES.pages) + wrongPages("/b", pages)).toBe(0)
   isEmpty = false
   expect(store.unlink(ROOT_INO, "/a")).toBe(0)

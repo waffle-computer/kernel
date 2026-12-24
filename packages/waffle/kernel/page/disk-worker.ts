@@ -58,11 +58,9 @@ async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel):
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: 0, lostSince: undefined })
-  // The page gives everything up, and nobody takes the file back. Chromium would need two seconds to end a Worker in its sleep.
-  const giveLockBack = (): Promise<never> => {
-    close()
-    return new Promise(() => {})
-  }
+  // The page gives everything up, and nobody takes the file back. It ends this Worker, which must not sleep then: Chromium
+  // would need two seconds for that.
+  const giveLockBack = (): Promise<never> => new Promise(() => {})
   const takeLock = (): Promise<void> => Promise.resolve()
   const sleep = diskSleep(w, kernel)
   await runDisk({ w, at, owner: STORE_OWNER, disk, file, sleep, takeLock, giveLockBack })

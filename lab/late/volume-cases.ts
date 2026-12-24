@@ -111,12 +111,8 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
     await t.unmount()
     // It says that it may have more than there is.
     await t.mount(M, { pages: 1e9 })
-    await t.sh(`i=0; while cat /usr/bin/dash 2>/dev/null >m/$i; do i=$((i+1)); done; [ $i -gt 9 ] && echo full`, "full\n")
-    // Another name than before: `big` would give its own pages back first.
-    if (t.machine.isInMemory) await t.sh("cat /usr/bin/dash >new; rm new", "", "cat: write error: No space left on device\n")
-    else await t.sh("cat /usr/bin/dash >big && cat big >other && echo room", "room\n")
+    await t.sh(`i=0; while cat /usr/bin/dash 2>/dev/null >m/$i; do i=$((i+1)); done; [ $i -gt 9 ] && echo full; cat /usr/bin/dash >big && cat big >other && echo room`, "full\nroom\n")
     await t.unmount()
-    if (t.machine.isInMemory) await t.sh("cat /usr/bin/dash >big && cat big >other && echo room", "room\n")
   }],
   ["a large one is freed", async (t) => {
     await t.sh("mkdir m")
