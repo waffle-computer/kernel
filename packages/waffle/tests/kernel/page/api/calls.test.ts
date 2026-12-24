@@ -11,7 +11,6 @@ afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
-  boot: () => runtime.boot("/sbin/init"),
   display: () => runtime.display(),
   media: () => runtime.media(),
   network: () => runtime.network(),

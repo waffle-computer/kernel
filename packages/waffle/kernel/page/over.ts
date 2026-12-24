@@ -1,10 +1,6 @@
 /** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
-import type { ProcessExit, ProcessExitKind } from "../../proc/types.ts"
-import { ChildCode } from "../abi/wire.ts"
 import {
-  codeOf,
-  valueOf,
   endEverybody,
   forceStop,
   Over,
@@ -13,13 +9,11 @@ import {
   G,
 } from "../core.ts"
 import { changeOrLook } from "../events/page-waits.ts"
+import { exitOf } from "./own/exits.ts"
+import type { BootOutcome } from "./types/boot.ts"
 
-export type Outcome =
-  | { readonly kind: typeof BootOutcomeKind.POWER_ACTION; readonly action: PowerAction }
-  | { readonly kind: typeof BootOutcomeKind.INIT_EXITED; readonly exit: ProcessExit }
-  | { readonly kind: typeof BootOutcomeKind.STOPPED }
 export interface End {
-  readonly outcome: Outcome
+  readonly outcome: BootOutcome
   /** Processes that were still there when the page had waited long enough. They end with their Workers. */
   readonly left: number
 }
@@ -32,18 +26,13 @@ const ACTIONS: Readonly<Partial<Record<Over, PowerAction>>> = {
 const LOOK_MS = 250
 const PATIENCE_MS = 2_000
 const LOCK_LIMIT_MS = 1_000
-/** What a shell adds to the number of a signal. */
-const SIGNALED = 128
-const ExitKind = { EXITED: "exited", SIGNALED: "signaled" } as const satisfies Partial<
-  typeof ProcessExitKind
->
-
-function exitOf(status: number): ProcessExit {
-  const code = valueOf(status)
-  if (codeOf(status) === ChildCode.EXITED) return { kind: ExitKind.EXITED, code, status: code }
-  return { kind: ExitKind.SIGNALED, code, status: SIGNALED + code }
+interface Waiting {
+  readonly patienceMs?: number
+  /** Aborted when nobody waits for that end any more. The reason is thrown then. */
+  readonly signal?: AbortSignal
 }
-function outcomeOf(kernel: Kernel): Outcome {
+
+function outcomeOf(kernel: Kernel): BootOutcome {
   const { words } = kernel
   const over: Over = words[G.Over]!
   const action = ACTIONS[over]
@@ -61,14 +50,19 @@ async function change(kernel: Kernel, seen: number): Promise<void> {
   await changeOrLook(kernel.words, G.OverWake, seen, LOOK_MS)
 }
 /** Settled when the system is over and its processes have left, or have had `patienceMs` for it. The page then ends the Workers. */
-export async function whenOver(kernel: Kernel, patienceMs = PATIENCE_MS): Promise<End> {
+export async function whenOver(
+  kernel: Kernel,
+  { patienceMs = PATIENCE_MS, signal }: Waiting = {},
+): Promise<End> {
   const { words } = kernel
   for (
     let seen = Atomics.load(words, G.OverWake);
     Atomics.load(words, G.Over) === Over.NO;
     seen = Atomics.load(words, G.OverWake)
-  )
+  ) {
+    signal?.throwIfAborted()
     await change(kernel, seen)
+  }
   const outcome = outcomeOf(kernel)
   const limit = performance.now() + patienceMs
   for (;;) {

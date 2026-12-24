@@ -184,13 +184,32 @@ export class PageProcess {
     /** Throws when what the program would get is gone. Asked in the same step that starts it. */
     mustGoOn = (): void => {},
   ): Promise<Program | undefined> {
+    return this.begin(startFor, plan, signal, mustGoOn)
+  }
+  /** The same for process number 1. There is one in the life of a system. */
+  async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
+    const { startFirst, forgetFirst } = await import("./first.ts")
+    try {
+      return await this.begin(startFirst, plan, this.ending, mustGoOn)
+    } catch (error) {
+      if (!(error instanceof KernelError && error.errno === Errno.EXIST))
+        await this.unlessOver(() => forgetFirst(this.kernel))
+      throw error
+    }
+  }
+  private async begin(
+    enter: typeof startFor,
+    plan: StartPlan,
+    signal: AbortSignal,
+    mustGoOn: () => void,
+  ): Promise<Program | undefined> {
     const { kernel, slot, programs, ending } = this
     const request = packStart({ ...plan, uid: USER, gid: USER })
     const child = new Child()
     const pid = await this.change(() => {
       if (signal.aborted || ending.aborted) return 0
       mustGoOn()
-      const pid = startFor(kernel, slot, request)
+      const pid = enter(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid
     })

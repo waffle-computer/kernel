@@ -15,6 +15,7 @@ import { loading } from "../../runtime-files.ts"
 import type { StartLimit } from "../../start-limit.ts"
 import { vouchForAll } from "../catalog/receipts.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
+import { Use } from "../use.ts"
 import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
 import { type PageView, Parking } from "./parking.ts"
@@ -68,7 +69,8 @@ export function live(
     parking?.stop()
     life.memory.endUnused()
   })
-  const page: Page = { options, ending, started, life, supplies, installed: started }
+  const use = new Use()
+  const page: Page = { options, ending, started, life, supplies, use, installed: started }
   return { page, api: apiOf(page, leavePage, parking) }
 }
 

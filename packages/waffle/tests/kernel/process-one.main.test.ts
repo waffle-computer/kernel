@@ -8,7 +8,8 @@ import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
-import { type Outcome, stopByForce, whenOver } from "../../kernel/page/over.ts"
+import { stopByForce, whenOver } from "../../kernel/page/over.ts"
+import type { BootOutcome } from "../../kernel/page/types/boot.ts"
 import { run } from "../../kernel/worker/driver.ts"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { ProcessExitKind } from "../../proc/types.ts"
@@ -93,7 +94,7 @@ async function onLinux(scene: string) {
   return { said, status: await child.exited }
 }
 
-const exited = (code: number): Outcome => ({
+const exited = (code: number): BootOutcome => ({
   kind: BootOutcomeKind.INIT_EXITED,
   exit: { kind: ProcessExitKind.EXITED, code, status: code },
 })

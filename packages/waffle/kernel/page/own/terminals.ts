@@ -35,6 +35,7 @@ export interface Owner {
 /** A terminal that no person sees has the usual size. */
 const UNSEEN: Size = { rows: 24, cols: 80 }
 const READ_AND_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+const PIECE_BYTES = 32_768
 /** Nobody types. The kernel itself tells programs that their input is over. */
 const NO_KEYS: Input = { isEmpty: true, pour: () => false }
 
@@ -81,6 +82,30 @@ export class PageTerminals {
       mustGoOn()
       return this.terminals.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false)
     })
+  }
+  /**
+   * Takes all that programs have printed, and hangs up in the same step, so nothing can come after it. Whoever waits for output
+   * gets none any more.
+   */
+  async drain(screen: Screen): Promise<readonly Uint8Array<ArrayBuffer>[]> {
+    const { terminals, screens } = this
+    const pieces = await this.owner.change(() => {
+      if (!screen.leave()) return []
+      const pieces = this.rest(screen.terminal)
+      terminals.hangUp(screen.terminal)
+      return pieces
+    })
+    // Without any screen the page needs no news of them.
+    screens.look()
+    return pieces
+  }
+  private rest(terminal: number): Uint8Array<ArrayBuffer>[] {
+    const line = this.terminals.line(terminal)
+    const piece = new Uint8Array(PIECE_BYTES)
+    const pieces: Uint8Array<ArrayBuffer>[] = []
+    for (let count = line.takeOutput(piece); count > 0; count = line.takeOutput(piece))
+      pieces.push(piece.slice(0, count))
+    return pieces
   }
   private async make(work: () => number): Promise<number> {
     const made = await this.owner.change(work)
