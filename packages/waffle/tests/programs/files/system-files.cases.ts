@@ -2,10 +2,8 @@
 import { lines, type ScriptCase } from "../case.ts"
 
 const NO_ZONES = "no time zones are there"
-const NO_SERVICES = "/etc/services is missing"
 const NO_NUMBER = "the computer has no number"
-/** The new kernel's page puts `/etc/hosts` where it belongs. The tests in Bun have a kernel without that file. */
-const ONLY_IN_A_PAGE = true
+const NO_MODES = "access asks for no modes but for running a file"
 
 const cases: readonly ScriptCase[] = [
   {
@@ -91,7 +89,6 @@ const cases: readonly ScriptCase[] = [
       "shut/link: EACCES",
       "it knows itself",
     ),
-    threads: ONLY_IN_A_PAGE,
   },
   {
     name: "a file in /etc is opened once more by the name of its descriptor",
@@ -103,8 +100,7 @@ const cases: readonly ScriptCase[] = [
       "test -r /etc/hosts && ! test -w /etc/hosts && ! test -x /etc/hosts && echo only to read",
     ].join("\n"),
     out: lines("from the beginning", "the same file", "only to read"),
-    threads: ONLY_IN_A_PAGE,
-    fails: { new: "access asks for no modes but for running a file" },
+    fails: { new: NO_MODES },
   },
   {
     name: "programs find the computer itself and its name server",
@@ -115,18 +111,20 @@ const cases: readonly ScriptCase[] = [
       "nameserver 127.0.0.1",
       "options timeout:5 attempts:2",
     ),
-    threads: ONLY_IN_A_PAGE,
     // docs/vfs.md: both are the runtime's own.
     fails: { linux: "each Linux has its own" },
   },
   {
     name: "well-known services have their numbers",
-    script: [
+    script:
       "grep -cE '^(ssh[[:space:]]+22/tcp|domain[[:space:]]+53/(tcp|udp)|https[[:space:]]+443/tcp)' /etc/services",
-      "test -w /etc/services || echo only to read",
-    ].join("\n"),
-    out: lines(4, "only to read"),
-    fails: { new: NO_SERVICES },
+    out: lines(4),
+  },
+  {
+    name: "a shell finds that it may not write /etc/services",
+    script: "test -w /etc/services || echo only to read",
+    out: lines("only to read"),
+    fails: { new: NO_MODES },
   },
   {
     name: "/etc/hosts is for everybody to read and for nobody to change",
@@ -139,7 +137,6 @@ const cases: readonly ScriptCase[] = [
       "everybody reads: 1, nobody writes: 1",
       "a real path: /etc/hosts",
     ),
-    threads: ONLY_IN_A_PAGE,
   },
   {
     name: "/etc/services is for everybody to read and for nobody to change",
@@ -151,7 +148,6 @@ const cases: readonly ScriptCase[] = [
       "open /etc/services O_RDONLY | O_DIRECTORY: ENOTDIR",
       "everybody reads: 1, nobody writes: 1",
     ),
-    fails: { new: NO_SERVICES },
   },
   {
     name: "the computer has a number of its own that stays",
