@@ -103,6 +103,48 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
     f.isWhole(look.h)
   },
+  "each thread has a name of its own and began when it was made"(f) {
+    const look = new Look(f)
+    const { h } = look
+    const { kernel } = h.world
+    const [first, stranger] = [h.task, look.child()]
+    const name = (path: string, text: string): number | undefined => {
+      const fd = look.open(`/proc/${path}/comm`, { write: true })
+      const errno = look.write(fd, text)
+      f.equal(`close ${path}`, look.program.close(fd), 0)
+      return errno
+    }
+    /** What all three files say. */
+    const isCalled = (path: string, wanted: string): void => {
+      const stat = look.text(`/proc/${path}/stat`)
+      const status = look.text(`/proc/${path}/status`)
+      const names = [look.text(`/proc/${path}/comm`).trimEnd()].concat(
+        /^Name:\t(.*)$/m.exec(status)![1]!,
+        / \((.*)\) /.exec(stat)![1]!,
+      )
+      f.equal(path, names.join(), Array(3).fill(wanted).join())
+    }
+    f.equal("name the first", name("self", "leader"), 0)
+    clock.now += 5000
+    const rows = [thread(h, first, true), thread(h, first, true)]
+    const [one, other] = rows.map((row) => kernel.proc(row, P.Pid))
+    for (const pid of [first.pid, one, other]) isCalled(`self/task/${pid}`, "leader")
+    const beganAt = (path: string): number =>
+      Number(look.text(`/proc/${path}/stat`).split(") ")[1]!.split(" ")[19])
+    f.equal("ticks later", beganAt(`self/task/${one}`) - beganAt("self"), 500)
+    f.equal("name one", name(`self/task/${one}`, "one"), 0)
+    for (const path of [`self/task/${one}`, `${one}`]) isCalled(path, "one")
+    for (const path of ["self", `self/task/${first.pid}`, `${other}`]) isCalled(path, "leader")
+    f.equal("name it at the other path", name(`${one}`, "again"), 0)
+    f.equal("name the first again", name("self", "changed"), 0)
+    for (const path of [`self/task/${one}`, `${one}`]) isCalled(path, "again")
+    isCalled(`${other}`, "leader")
+    isCalled("self", "changed")
+    f.equal("name a stranger", name(`${stranger.pid}`, "mine"), Errno.INVAL)
+    const child = kernel.fork(rows[0]!)
+    isCalled(`${kernel.proc(child, P.Pid)}`, "again")
+    f.isWhole(h)
+  },
   "the directory of the threads has a link for each"(f) {
     const look = new Look(f)
     const child = look.child()

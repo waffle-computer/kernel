@@ -172,7 +172,7 @@ fn contents(
     Ok(())
 }
 
-/// Only the name of a process can be written, by itself. It is the start of what is on the stage.
+/// Only the name of a thread can be written, by any thread of its process. It is the start of what is on the stage.
 #[inline(never)]
 pub fn write(caller: u32, fd: i32, bytes: u32, step: Step) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -188,13 +188,13 @@ fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Re
     if subject.entry() == ProcEntry::PidMax {
         return write_most(me, bytes);
     }
-    let own = me.thread.home().get();
-    if subject.home(locked.quiet()).ok_or(Errno::ESRCH)? != own {
+    let named = subject.row(locked.quiet()).ok_or(Errno::ESRCH)?;
+    if !named.row().home().is(me.thread.home().get()) {
         return Err(Errno::EINVAL.into());
     }
     keep(locked, me, file, step);
     if !step.is_later() {
-        rename(locked, own, name_on_stage(me, bytes));
+        rename(locked, named, name_on_stage(me, bytes));
     }
     Ok(bytes)
 }

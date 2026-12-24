@@ -406,7 +406,8 @@ impl MemoryId {
     }
 }
 row! {
-    /// What `/proc` tells about a process: which file it runs, with which arguments, and since when.
+    /// What `/proc` tells about a process: which file it runs, with which arguments, and since when. A thread has only a name of
+    /// its own and its start.
     Command at command, kernel::COMMAND_WORDS as u32 * WORD, aligned 8 {
         /// Odd while the row changes. Readers take no lock.
         seq: Word<i32> = SEQ;
@@ -418,6 +419,7 @@ row! {
     }
 }
 impl Command {
+    pub const NAME_BYTES: u32 = command::PATH_BYTES - command::NAME;
     const TEXT_BYTES: u32 = kernel::COMMAND_WORDS as u32 * WORD - command::TEXT;
     /// The name, the two lengths, and as much of the text as they say.
     #[inline(always)]

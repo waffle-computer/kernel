@@ -929,7 +929,7 @@ export class Kernel {
       this.addRef((word & FD_FILE) - 1)
     }
     joinApp(this, parent, slot)
-    this.commands.born(parent, slot)
+    this.commands.born(parent, slot, caller)
     return slot
   }
 
@@ -1792,6 +1792,7 @@ export class Kernel {
     const threads = words[row + P.Threads]!
     if (slot === NONE || threads === MAX_THREADS || words[own + P.Kill] !== 0 || this.isAtLimit) return -Errno.AGAIN
     this.claim(slot, NONE, 0, ProcState.Running)
+    this.commands.threadBorn(caller, slot)
     const at = rowOf(slot)
     const number = (words[row + P.LastThread]! || MAIN_THREAD) + 1
     words[at + P.Home] = home

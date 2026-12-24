@@ -8,7 +8,7 @@ use ground::free::Fresh;
 use ground::ids::{FileId, Slot, TerminalId, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
-use ground::tables::processes::{Controls, Lives, Pid, Process};
+use ground::tables::processes::{Command, Controls, Lives, Pid, Process};
 
 /// The child's row, or a negative errno. It runs in the caller's own Worker until JavaScript moves it. `now` is when it begins.
 #[unsafe(no_mangle)]
@@ -16,7 +16,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let slot = make_child(locked, me)?;
-        be_born(me.thread.home().get(), slot, now);
+        be_born(me, slot, now);
         Ok::<Slot, Refusal>(slot)
     })
     .into()
@@ -164,14 +164,17 @@ fn is_in_foreground(group: Pid) -> bool {
         .any(|row| row.is_used().get() && row.foreground().is(group))
 }
 
-/// What `/proc` tells about it: a new process runs what its parent does, until `exec`. Readers take no lock, and the
-/// sequence word is odd while the row changes. Nobody else writes the row, because the child has not begun.
+/// What `/proc` tells about it: a new process runs what its parent does, until `exec`, and has the name of the thread that made
+/// it. Readers take no lock, and the sequence word is odd while the row changes. Nobody else writes the row, because the child
+/// has not begun.
 #[inline(always)]
-fn be_born(parent: Slot, slot: Slot, now: f64) {
-    let (row, from) = (slot.command(), parent.command());
+fn be_born(me: Caller, slot: Slot, now: f64) {
+    let (row, from) = (slot.command(), me.thread.home().get().command());
     let seq = row.seq().without_lock();
     seq.store(row.seq().get() | 1);
     row.started().without_lock().put(now);
     row.named(from.used().len()).take(from.used());
+    let name = me.slot.command().named(Command::NAME_BYTES);
+    row.named(Command::NAME_BYTES).take(name);
     seq.add_one();
 }

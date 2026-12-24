@@ -5,7 +5,8 @@
 import { ENTRIES, Entry, Proc } from "../../../kernel/core-ts/late/proc.ts"
 import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { asleepAt } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { F, FILE_BASE, G, HandleField as H, P } from "../core.ts"
+import { C } from "../../../kernel/core-ts/late/commands.ts"
+import { COMMAND_BASE, COMMAND_WORDS, F, FILE_BASE, G, HandleField as H, P } from "../core.ts"
 import { clock, copyOf, differences, restore, stopClock, tablesOf } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -92,6 +93,24 @@ class Files extends Scene {
       ? core.tally.calls.fd_read!.missed + core.tally.calls.fd_write!.missed
       : 0
   }
+  private rowOf(pid: number): number {
+    return this.rows().find((row) => this.h.world.kernel.proc(row, P.Pid) === pid) ?? -1
+  }
+  /** TypeScript takes the name and the start of the process also for a thread. So the process has those of the thread meanwhile. */
+  private withNameOf(row: number, work: () => number): number {
+    const { kernel, words } = this.h.world
+    const home = row < 0 ? row : kernel.proc(row, P.Home)
+    if (home === row) return work()
+    const [own, process] = [row, home].map((slot) => {
+      const at = COMMAND_BASE + slot * COMMAND_WORDS
+      return words.subarray(at, at + C.PathBytes)
+    }) as [Int32Array, Int32Array]
+    const before = process.slice()
+    process.set(own)
+    const answer = work()
+    process.set(before)
+    return answer
+  }
   /** All that a file says in TypeScript, as Linux would say it, or -errno. */
   private whole(pid: number, entry: number): Uint8Array | number {
     const { h } = this
@@ -99,10 +118,10 @@ class Files extends Scene {
     this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
     h.world.calls.actFor(h.task.slot)
     const into = new Uint8Array(MOST_BYTES)
-    const count = new Proc(kernel, files).read(this.handle, into)
+    const row = this.rowOf(pid)
+    const count = this.withNameOf(row, () => new Proc(kernel, files).read(this.handle, into))
     if (count < 0) return count
     const said = asText(into.subarray(0, count))
-    const row = this.rows().find((row) => kernel.proc(row, P.Pid) === pid) ?? -1
     const text =
       row < 0
         ? REPAIRED[entry]?.(said, words[G.NextPid]! - 1)
@@ -178,7 +197,7 @@ class Files extends Scene {
     this.equal("close", program.close(fd), 0)
     this.equal("blocks after close", words[G.Blocks], blocks)
   }
-  /** The name of a process, with these bytes. */
+  /** The name of a process or a thread, with these bytes. */
   write(pid: number, entry: number, bytes: Uint8Array): void {
     const { program, h } = this
     const { kernel, files } = h.world
@@ -187,6 +206,13 @@ class Files extends Scene {
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const count = new Proc(kernel, files).write(h.task.slot, this.handle, bytes)
+    const row = this.rowOf(pid)
+    if (count >= 0 && row !== h.task.slot) {
+      // TypeScript has named the process instead of its thread.
+      const { name } = kernel.commands.of(h.task.slot)
+      restore(live, before)
+      kernel.commands.rename(row, name)
+    }
     const done = copyOf(live)
     restore(live, before)
     const { missed } = this
