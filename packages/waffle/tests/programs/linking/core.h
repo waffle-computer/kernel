@@ -1,5 +1,6 @@
 /* What a program needs for its libraries. */
 #include "library.h"
+#include <sched.h>
 #include <stdlib.h>
 
 #ifdef __wasm__
@@ -8,6 +9,8 @@ enum { TAKE_HANDLED = 0, LOOK_FOR_FATAL = 4 };
 void library_checkpoint(void) {
   next_signal(0, LOOK_FOR_FATAL);
   next_signal(0, TAKE_HANDLED);
+  /* Neither lets others run that share the thread with this program. */
+  sched_yield();
 }
 #else
 void library_checkpoint(void) {}
