@@ -10,6 +10,7 @@ import { NeedsReload, System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
 import { nameMachine } from "./machine-id.ts"
+import { addNameFiles } from "./name-files.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
@@ -60,7 +61,7 @@ async function boot(
     throw error
   }
 }
-/** What a program may ask about the page. A volume that has no room for it is still of use, so that ends no start. */
+/** What a program may ask about the page and the network. A volume that has no room for it is still of use, so that ends no start. */
 async function furnish(
   system: System,
   zones: Zones,
@@ -72,6 +73,7 @@ async function furnish(
   try {
     await unlessAborted(zones.open(root), signal)
     if (machineId) await unlessAborted(nameMachine(root, machineId), signal)
+    await unlessAborted(addNameFiles(root), signal)
   } catch (error) {
     if (!signal.aborted) return onError(error)
     await system.stop().catch(onError)
