@@ -12,7 +12,9 @@ const FILE_PAGES = 64
 /** The most that is changed between two saves. Programs keep some pages of memory free. */
 const MOST = 800
 const LARGE_PAGES = 20_000
-const MANY_NAMES = 20_000
+/** So many names, each as long as a name can almost be, in so many directories. All names of one have to fit into memory. */
+const DIRECTORIES = 80
+const NAMES_IN_EACH = 250
 /** Only a limit for a test that hangs. */
 const HANG_MS = 60_000
 
@@ -223,13 +225,15 @@ test("a volume with very many names keeps room for its next tree when its file g
   const { store, disk } = mounted(file, sizes)
   const create = OpenFlag.CREAT | OpenFlag.WRITE
   const save = (): void => expect(store.sync()).toBe(0)
-  for (let i = 0; i < MANY_NAMES; i++) {
-    store.close(
-      store.open(ROOT_INO, `/${(i * 7919) % MANY_NAMES}-`.padEnd(250, "x"), create, 0o644),
-    )
-    if (i % 2000 === 0) save()
+  for (let i = 0; i < DIRECTORIES; i++) {
+    expect(store.mkdir(ROOT_INO, `/d${i}`, 0o755)).toBe(0)
+    for (let j = 0; j < NAMES_IN_EACH; j++) {
+      const h = store.open(ROOT_INO, `/d${i}/${`${j}-`.padEnd(250, "x")}`, create, 0o644)
+      expect(h).toBeGreaterThan(0)
+      store.close(h)
+    }
+    save()
   }
-  save()
   // More than the segments that stay free beside what is promised.
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
   const h = store.open(ROOT_INO, "/large", create, 0o644)
