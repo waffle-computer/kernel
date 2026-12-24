@@ -38,6 +38,7 @@ pages here still describe the release. Install it from npm to use what they show
 | Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
 |                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
+| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start | Refusing a program whose shared memory is over the limit: it runs, and `onError` hears of it |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
