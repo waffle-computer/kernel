@@ -305,6 +305,21 @@ test("a source may do with its chunk what it likes once nobody reads any more", 
   await streams.close()
   expect(seen.cancels).toBe(1)
 })
+test("a source that always has a chunk ready is never watched", async () => {
+  const chunks = Array.from({ length: 64 }, () => new Uint8Array(PIPE_BYTES))
+  const { stream } = scripted(chunks, true)
+  const looks = spyOn(Kernel.prototype, "poll")
+  try {
+    const { fds, carried, streams, end } = await play({ stdin: stream })
+    while (await process.take(fds[0], PIPE_BYTES));
+    expect(looks).not.toHaveBeenCalled()
+    await end()
+    await carried
+    await streams.close()
+  } finally {
+    looks.mockRestore()
+  }
+})
 test("a slow source is watched only until its chunk is there", async () => {
   const CHUNKS = 30
   let left = CHUNKS

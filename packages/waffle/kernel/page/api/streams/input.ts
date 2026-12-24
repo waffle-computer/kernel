@@ -54,7 +54,7 @@ async function push(end: PipeEnd, bytes: Uint8Array, share: TurnShare): Promise<
   return true
 }
 /** Somebody has sent its buffer away, so nothing says how long it was. Shared memory can't be sent. */
-const isGone = ({ buffer }: Uint8Array): boolean => (buffer as ArrayBuffer).detached === true
+const isGone = ({ buffer }: Uint8Array): boolean => (buffer as ArrayBuffer).detached
 /** The rest of the input is lost. When nobody would have read it, that is no failure. */
 async function lose(end: PipeEnd): Promise<false> {
   if (await end.isUnread()) return false
