@@ -132,7 +132,7 @@ export {
   putInode,
 } from "./core-ts/files/src/shared/records.ts"
 export { type PageLoader, SharedStore } from "./core-ts/files/src/shared/shared-store.ts"
-export { sleep } from "./core-ts/files/src/shared/sleep.ts"
+export { nextTurn, sleep } from "./core-ts/files/src/shared/sleep.ts"
 export { Change } from "./core-ts/files/src/shared/witness.ts"
 export {
   Errno as StoreErrno,

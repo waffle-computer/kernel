@@ -347,6 +347,10 @@ export class Kernel {
     words[at] = value
     if (this.chaos) this.chaos()
   }
+  /** Empties a row that is taken. The same change may have freed it, and then its old words have to come back too. */
+  clear(from: number, to: number): void {
+    for (let at = from; at < to; at++) this.set(at, 0)
+  }
 
   /**
    * The tables are whole here, so what came before need not be undone. Long updates, like ending a
