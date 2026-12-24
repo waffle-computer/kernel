@@ -106,7 +106,7 @@ test("a fork ABI global requires the fork profile and the complete continuation 
 
 test("a receipt from another tool revision names the rebuild", async () => {
   const { bytes, receipt } = await prepare(wasiCat())
-  for (const revision of [6, WAFFLIFY_REVISION + 1]) {
+  for (const revision of [WAFFLIFY_REVISION - 1, WAFFLIFY_REVISION + 1]) {
     const stale = { ...receipt, revision }
     expect(() => readPreparedReceipt(stale)).toThrow(TypeError)
     expect(() => readPreparedReceipt(stale)).toThrow(

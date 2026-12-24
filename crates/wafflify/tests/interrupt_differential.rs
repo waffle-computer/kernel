@@ -36,6 +36,8 @@ const STATUS_FACTS: u8 = 2;
 const GENERATED_CASES: u64 = 600;
 const FORK_CASES: u64 = 200;
 const CASE_BYTES: usize = 8192;
+/// The policies that the rewriter has too.
+const SHARED_POLICIES: [Policy; 2] = [Policy::Countdown, Policy::Entry];
 
 /// The rewriter, running in Bun.
 struct Rewriter {
@@ -477,6 +479,36 @@ const FIXTURES: &[(&str, &str, [Expect; 2])] = &[
         ORDINARY_ONLY,
     ),
     (
+        "lengths that count",
+        r#"(module
+            (memory 1) (table $t 2 10 funcref) (func $a) (elem $e func $a) (data $d "abc")
+            (func (export "f") (param $n i32)
+              (memory.fill (i32.const 0) (i32.const 1) (local.get $n))
+              (memory.copy (i32.const 0) (i32.const 1) (local.get $n))
+              (memory.fill (i32.const 0) (i32.const 1) (local.tee $n (i32.const 5)))
+              (memory.fill (i32.const 0) (i32.const 1) (i32.eqz (local.get $n)))
+              (memory.copy (i32.const 0) (i32.const 1) (i32.eqz (local.get $n)))
+              (memory.fill (i32.const 0) (i32.const 1) (i32.const 1024))
+              (memory.fill (i32.const 0) (i32.const 1) (i32.const 1025))
+              (memory.copy (i32.const 0) (i32.const 1) (i32.const -1))
+              (memory.fill (i32.const 0) (i32.const 1) (nop) (i32.const 8))
+              (memory.fill (i32.const 0) (i32.const 1) (i32.const 8) (nop))
+              (memory.init $d (i32.const 0) (i32.const 0) (local.get $n))
+              (table.init $t $e (i32.const 0) (i32.const 0) (local.get $n))
+              (table.copy (i32.const 0) (i32.const 1) (i32.const 17))
+              (drop (table.grow $t (ref.null func) (local.get $n)))
+              (table.fill $t (i32.const 0) (ref.func $a) (i32.const 16))))"#,
+        ORDINARY_ONLY,
+    ),
+    (
+        "entries of tables without a memory",
+        r#"(module
+            (table $t 2 10 funcref)
+            (func (export "f") (param $n i32)
+              (table.fill $t (i32.const 0) (ref.null func) (local.get $n))))"#,
+        ORDINARY_ONLY,
+    ),
+    (
         "bottom heap type in ref.null",
         r#"(module (import "env" "memory" (memory 1 1 shared)) (func (drop (ref.null noexn))))"#,
         both(Refused(REFERENCE_TYPE)),
@@ -628,7 +660,7 @@ fn fixtures_match_typescript() {
         .map(|(name, body, expect)| (*name, one_function(body), *expect));
     for (name, module, expect) in written.chain(encoded) {
         for (profile, expect) in Profile::ALL.into_iter().zip(expect) {
-            for policy in Policy::ALL {
+            for policy in SHARED_POLICIES {
                 for interval in [1, 3, interrupt::INTERVAL, interrupt::MAX_INTERVAL] {
                     let options = options(profile, interval, policy);
                     let outcome = compare(&mut rewriter, &module, &options)
@@ -669,10 +701,11 @@ fn linking_metadata_is_refused() {
     module.push(0);
     wasm_encoder::Encode::encode(&section.len(), &mut module);
     module.extend(section);
-    let error = interrupt::instrument(&module, &InterruptOptions::default(), &[]).unwrap_err();
+    let options = options(Profile::Ordinary, interrupt::INTERVAL, Policy::Countdown);
+    let error = interrupt::instrument(&module, &options, &[]).unwrap_err();
     assert_eq!(error.reason, "linker metadata linking is unsupported");
     let mut rewriter = Rewriter::start();
-    let refused = rewriter.rewrite(&module, &InterruptOptions::default());
+    let refused = rewriter.rewrite(&module, &options);
     assert!(refused.unwrap_err().contains("linker metadata linking"));
 }
 
@@ -739,7 +772,7 @@ fn generated_modules_match_typescript() {
             continue;
         };
         let module = generated.to_bytes();
-        let policy = Policy::ALL[(case % 2) as usize];
+        let policy = SHARED_POLICIES[(case % 2) as usize];
         let interval = [interrupt::INTERVAL, 1, 256][(case % 3) as usize];
         for profile in Profile::ALL {
             let options = options(profile, interval, policy);
@@ -787,12 +820,12 @@ fn without_section(module: &[u8], name: &str) -> Vec<u8> {
 type HintedBranch = (u32, u32, u32);
 
 /// The hints on `input` and those the pass wrote into `output` name the same branches, counting
-/// in the output only the branches the input had: the checkpoints' `if`s are left out. Returns
-/// how many hints there are.
+/// in the output only the branches the input had: the checkpoints' `if`s are left out, and so are
+/// the functions the pass put before the input's. Returns how many hints there are.
 fn check_hints(
     input: &[u8],
     hints: &[wafflify::FunctionHints],
-    output: &[u8],
+    output: &interrupt::Instrumented,
 ) -> Result<u32, String> {
     let given: Vec<(u32, u32, u32)> = hints
         .iter()
@@ -807,7 +840,10 @@ fn check_hints(
         })
         .collect();
     let expected = hinted_branches(input, &given)?;
-    let actual = hinted_branches(output, &section_hints(output)?)?;
+    let mut actual = hinted_branches(&output.bytes, &section_hints(&output.bytes)?)?;
+    for (function, ..) in &mut actual {
+        *function -= output.stats.helpers;
+    }
     if expected != actual {
         return Err(format!(
             "hinted branches moved: {expected:?} in, {actual:?} out"
@@ -976,7 +1012,7 @@ impl Pass for ForkDifferential {
         };
         let actual = interrupt::instrument(&transformed.bytes, &options, &transformed.hints)
             .map_err(|error| error.to_string())?;
-        let hints = check_hints(&transformed.bytes, &transformed.hints, &actual.bytes)?;
+        let hints = check_hints(&transformed.bytes, &transformed.hints, &actual)?;
         if hints != transformed.stats.branch_hints || hints != actual.stats.branch_hints {
             return Err(format!(
                 "{hints} hints in the output, {} from the transform",
@@ -1082,7 +1118,7 @@ fn corpus_fork(rewriter: &mut Rewriter, module: &[u8]) -> Result<String, String>
         Err(refused) => return Err(format!("the rewriter refused only the output: {refused}")),
     };
     let actual = actual.map_err(|error| error.to_string())?;
-    let hints = check_hints(&transformed.bytes, &transformed.hints, &actual.bytes)?;
+    let hints = check_hints(&transformed.bytes, &transformed.hints, &actual)?;
     if hints != transformed.stats.branch_hints {
         return Err(format!(
             "{hints} hints of {}",

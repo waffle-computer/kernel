@@ -1,42 +1,54 @@
 /// <reference lib="webworker" />
 /** The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. */
 import "../core-install.ts"
-import { VolumeFile } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
-import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
-import { Kernel, DISK_OWNER } from "../core.ts"
+import { holdLife } from "../../store/disk/disk-watch.ts"
 import { openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
-import type { DiskSetup, FromDisk } from "./disk-messages.ts"
+import { DISK_OWNER, Kernel } from "../core.ts"
+import type { FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { openOwn, takeAgain } from "./disk-open.ts"
+import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
+import { troubleOf } from "./disk-trouble.ts"
 
-export type { DiskSetup, FromDisk }
+export type { DiskSetup } from "./disk-messages.ts"
 
 const post = (message: FromDisk): void => postMessage(message)
+const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
-addEventListener("message", ({ data }: MessageEvent<DiskSetup>) => void serve(data))
-async function serve(data: DiskSetup): Promise<void> {
-  const { memory, at, name, life, pageLock, checkpointAt, places } = data
+addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup>) => void serve(data))
+async function serve(setup: OwnDiskSetup): Promise<void> {
+  const { memory, at, name, life, pageLock, checkpointAt, places, patience, bell } = setup
   let kernel: Kernel | undefined
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    const tables = new Kernel(memory, at, DISK_OWNER, data.bell)
+    const tables = new Kernel(memory, at, DISK_OWNER, bell)
     kernel = tables
     await holdLife(life)
-    // The root from before the wait for the lock: a clear meanwhile has made it another one.
-    const root = await VolumeFile.root()
-    const giveBack = await holdVolume(name)
-    const file = await VolumeFile.open(name, root)
+    const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
+    const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    const file = new ToldFile(
+      opened,
+      progressTeller(w, () => post({ moved: true })),
+    )
     const started = performance.now()
     const disk = await openWithRetries(memory, at, STORE_OWNER, file, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
-    const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     post({ ready: performance.now() - started, lostSince: lostSince(w) })
-    await keepSaving({ memory, at, kernel: tables, disk, file, name, giveBack })
+    await keepSaving({
+      memory,
+      at,
+      kernel: tables,
+      disk,
+      file,
+      giveBack,
+      take: () => takeAgain(name),
+    })
   } catch (error) {
     kernel?.wakeDiskWaiters()
-    post({ error: String((error as Error).stack ?? error) })
+    post({ trouble: troubleOf(error) })
   }
 }
