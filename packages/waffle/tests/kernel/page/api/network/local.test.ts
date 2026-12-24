@@ -21,7 +21,7 @@ import {
 } from "../../../../../kernel/page/types/network.ts"
 import { newStat, ROOT_INO } from "../../../core.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
-import { bytesOf, endAll, start, textOf } from "../rooted/product.ts"
+import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
 import { Client, Service, type Wish } from "./service.ts"
 
@@ -178,6 +178,12 @@ test("a service that asks for nothing holds up the program", async () => {
   expect((await client.receive()).data!.length).toBe(ROOM - 10)
   expect(stream.write(chunk)).toBe(ROOM)
 })
+test("a send says how much of it has found room", async () => {
+  const { stream, client } = await pair()
+  expect(await client.send(patterned(ROOM - 10))).toMatchObject({ errno: 0, count: ROOM - 10 })
+  expect(await client.send(patterned(64))).toMatchObject({ errno: 0, count: 10 })
+  expect(await nextOf(stream)).toEqual(Buffer.concat([patterned(ROOM - 10), patterned(10)]))
+})
 test("closing a program's connection ends what is asked of it, and says so first", async () => {
   const { service, client } = await pair()
   await client.sendAll(patterned(ROOM))
@@ -307,20 +313,23 @@ test("a name of the longest length works, and so does one that isn't ASCII", asy
 })
 
 test("the end of the runtime ends every listener, also one that is on its way", async () => {
-  const { runtime, filesystem, listen, program } = await world()
+  const all = await world()
+  const { runtime, filesystem, listen, program } = all
   const network = await runtime.network()
   expect(await runtime.network()).toBe(network)
   const { handle: directory } = await filesystem.directoryHandle(FOLDER)
   const { stream } = await meet(await listen(), program)
   const late = network.listenLocal({ directory, name: "late", credentials: OWNER })
+  const bind = { directory, name: "again", credentials: OWNER }
   const left: unknown[] = []
   runtime.onDispose(async () => {
     left.push(await filesystem.stat(PATH), await filesystem.stat(`${FOLDER}/late`))
+    left.push(await network.listenLocal(bind).catch(String))
   })
   await Promise.all([runtime.dispose(), late.catch(() => {})])
-  expect(left).toEqual([undefined, undefined])
+  expect(left).toEqual([undefined, undefined, "Error: Runtime is disposed"])
   expect((await nextOf(stream)).length).toBe(0)
-  const bind = { directory, name: "again", credentials: OWNER }
-  expect(await network.listenLocal(bind).catch(String)).toBe("Error: Runtime is disposed")
+  // Only the program itself.
+  expect(processes(all)).toBe(1)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })

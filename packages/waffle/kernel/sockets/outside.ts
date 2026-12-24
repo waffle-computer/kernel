@@ -294,8 +294,6 @@ export class Outside {
     this.open.delete(connection.fd)
     await this.call(() => this.kernel.close(this.slot, connection.fd))
     connection.tell()
-    // Whoever waited for room there hears that it is closed.
-    this.goOn()
   }
   async socket(type = SocketType.STREAM, domain = Domain.INET4): Promise<Connection> {
     const fd = await this.call(() => this.sockets.open(this.slot, domain, type, true, true))
