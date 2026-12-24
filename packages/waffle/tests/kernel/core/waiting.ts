@@ -20,7 +20,17 @@ import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, Head, P, Signal as KernelSignal, Task, WaitResult } from "../core.ts"
+import {
+  Disposition,
+  Errno,
+  Head,
+  P,
+  Signal as KernelSignal,
+  Task,
+  W,
+  WaitResult,
+  WORKER_BASE,
+} from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -52,6 +62,7 @@ const chosen = coreNamed(process.env.LAB_CORE)
  * place for ever. That core is a copy that goes when the last call is in Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "programs that read one pipe are woken in turns, so that each gets something",
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
   "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
@@ -408,6 +419,55 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "programs that read one pipe are woken in turns, so that each gets something"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [reader, writer, first] = [new Program(h), new Program(h), new Program(h)]
+    reader.pipe()
+    reader.pipe()
+    const readers = Array.from({ length: 3 }, () => childOf(h, h.task, WORKER))
+    let woken: number[] = []
+    kernel.onWake = (slot) => void woken.push(slot)
+    const nextToRead = (): number => {
+      for (const by of readers) {
+        reader.by = by
+        f.equal("a read of the empty pipe", reader.read(0), undefined)
+      }
+      // One that is woken alone takes nobody's turn.
+      f.equal("a read of the other pipe", first.read(2), undefined)
+      writes(f, writer, 3, NEW)
+      reads(f, first, 2, NEW)
+      woken = []
+      writes(f, writer, 1, OLD)
+      f.equal("readers that were woken", woken.length, readers.length)
+      reader.by = readers.find(({ slot }) => slot === woken[0])
+      reads(f, reader, 0, OLD)
+      return readers.indexOf(reader.by!)
+    }
+    f.equal("who reads", Array.from({ length: 5 }, nextToRead).join(), "0,1,2,0,1")
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "programs that another Worker has woken together go on in turns"(f) {
+    const { kernel } = new Hand(false).world
+    const row = WORKER_BASE + kernel.worker * W.WORDS + W.Woken
+    const [low, high] = [1 << 1, 1 << 30]
+    const nextToGoOn = (): string => {
+      const told: number[] = []
+      kernel.words[row] = low | high
+      kernel.words[row + 1] = low
+      kernel.takeWoken((slot) => void told.push(slot))
+      // One that is woken alone takes nobody's turn.
+      kernel.words[row] = low
+      kernel.takeWoken((slot) => void f.equal("the one alone", slot, 1))
+      return told.join()
+    }
+    f.equal(
+      "who goes on",
+      Array.from({ length: 4 }, nextToGoOn).join("; "),
+      "1,30,33; 30,33,1; 33,1,30; 1,30,33",
+    )
   },
   "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
     const h = new Hand(false)

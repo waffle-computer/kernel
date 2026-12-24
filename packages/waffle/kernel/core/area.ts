@@ -60,8 +60,10 @@ const TAKEN = AT_END + 4
 const TAKEN_SINCE = TAKEN + 4
 /** How many bytes behind its first step a long read has taken, which begin at `POSITION`. */
 const REST = TAKEN_SINCE + 4
+/** The process that was woken first when this Worker last woke several at once. */
+const FIRST_WOKEN = REST + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = Math.ceil((REST + 4) / 8) * 8
+const LOOK_AT = Math.ceil((FIRST_WOKEN + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
 /** The second text of a call that has two, while the first path is followed. */
 const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
@@ -87,6 +89,7 @@ export const AREA = {
   TAKEN,
   TAKEN_SINCE,
   REST,
+  FIRST_WOKEN,
   LOOK_AT,
   LIMIT,
   ASIDE,

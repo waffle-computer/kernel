@@ -114,6 +114,10 @@ const PATIENCE_MS = 100
 /** So long it waits for one that is. Most browsers need less, but a start can also fail without a word. */
 const START_PATIENCE_MS = 1000
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
+/** Calls `on` with the number of each bit of `mask`, the lowest first, counted from `base`. */
+function eachOf(mask: number, base: number, on: (index: number) => void): void {
+  for (let left = mask; left !== 0; left &= left - 1) on(base + lowest(left))
+}
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 
 const bitOf = (signal: number) => 1 << signal
@@ -435,18 +439,32 @@ export class Kernel {
     Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % WORD_BITS))
     this.wakeWorker(worker)
   }
-  /** Calls `on` for each process here that another Worker has woken since the last time, however many wait. */
+  /** The process that was told first when `takeWoken` last had several. */
+  private firstWoken = 0
+  /**
+   * Calls `on` for each process here that another Worker has woken since the last time, however many wait. Whoever goes on first
+   * may take all that the others were woken for too, so it begins behind the one that was first the last time.
+   */
   takeWoken(on: (slot: number) => void): void {
+    const { words, firstWoken } = this
+    const { maskWords } = this.at
     const row = WORKER_BASE + this.worker * W.WORDS + W.Woken
-    for (let part = 0; part < this.at.maskWords; part++) {
-      if (Atomics.load(this.words, row + part) === 0) continue
-      let mask = Atomics.exchange(this.words, row + part, 0)
-      while (mask !== 0) {
-        const bit = 31 - Math.clz32(mask)
-        mask &= ~(1 << bit)
-        on(part * WORD_BITS + bit)
-      }
+    let [first, last] = [NONE, NONE]
+    const tell = (slot: number): void => {
+      if (first === NONE) first = slot
+      last = slot
+      on(slot)
     }
+    let open = -2 << (firstWoken % WORD_BITS)
+    // The part where it begins comes once more at the end, with its other processes.
+    for (let i = 0; i <= maskWords; i++) {
+      const part = ((firstWoken >>> 5) + i) % maskWords
+      const mine = open
+      open = -1
+      if ((Atomics.load(words, row + part) & mine) === 0) continue
+      eachOf(Atomics.and(words, row + part, ~mine) & mine, part * WORD_BITS, tell)
+    }
+    if (first !== last) this.firstWoken = first
   }
 
   wakeWorker(worker: number): void {
