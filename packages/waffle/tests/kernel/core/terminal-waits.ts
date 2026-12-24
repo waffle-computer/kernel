@@ -14,6 +14,7 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { clearSeat } from "../../../kernel/abi/placement.ts"
 import { Disposition, Errno, P, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -57,6 +58,8 @@ function secondThread(h: Hand): Task {
   h.task.threaded = true
   return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
 }
+/** From now on another process makes the program's calls. It has the same open files, and a thread has only one call at a time. */
+const byChild = (h: Hand, program: Program): Task => (program.by = childOf(h, h.task, WORKER))
 /** The handler of `signal` runs `act`. Answers how often it ran. */
 function handles(
   h: Hand,
@@ -107,12 +110,26 @@ const left = (h: Hand, { slot }: Task): string =>
     .map((field) => h.world.kernel.proc(slot, field))
     .join()
 const NOTHING_LEFT = "0,0,0,0"
+/** An exception has ended the program's call, and the program goes on. */
+function cutOff({ place: { seat } }: Program): void {
+  clearSeat(seat)
+  for (const note of seat.notes) note.forget()
+}
+/** Makes a call that would sleep. An exception ends it there. */
+function endsInWait(f: Findings, what: string, program: Program, call: () => unknown): void {
+  program.onPark = () => {
+    throw new Asleep("it waits")
+  }
+  f.equal(`${what} has to wait`, call(), undefined)
+  cutOff(program)
+}
 
 const cases: Readonly<Record<string, Case>> = {
   "a line ends a read that waits, and half of one does not"(f) {
     const h = new Hand(false)
     const [shell, typist] = [new Program(h), new Program(h)]
     const [master, slave] = shell.terminal(PtyFlag.NOCTTY)
+    byChild(h, typist)
     const waits = onWaits(
       shell,
       () => f.equal("type half a line", typist.writeText(master, "hal"), 0),
@@ -129,7 +146,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [reader, typist] = [new Program(h), new Program(h)]
     const [master, slave] = reader.terminal(PtyFlag.NOCTTY)
     reader.pipe()
-    const other = secondThread(h)
+    const other = (typist.by = secondThread(h))
     onWaits(reader, () => {
       f.equal("dup2", h.world.calls.dup(other, 2, slave, true, false), slave)
       f.equal("type", typist.writeText(master, "for the first\r"), 0)
@@ -172,6 +189,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [program, typist] = [new Program(h), new Program(h)]
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    byChild(h, typist)
     program.ioctl(slave, Ioctl.TCSETS, raw(3, LONGEST))
     const sleeps: number[] = []
     const next = (act: () => void) => () => {
@@ -213,6 +231,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [program, inside, typist] = [new Program(h), new Program(h), new Program(h)]
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    byChild(h, typist)
     program.ioctl(slave, Ioctl.TCSETS, raw(3, LONGEST))
     const handled = handles(h, program, USR1, RAN_AND_RESTARTS, () => {
       f.equal("what the handler finds", left(h, h.task), NOTHING_LEFT)
@@ -240,6 +259,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [program, typist] = [new Program(h), new Program(h)]
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    byChild(h, typist)
     program.ioctl(slave, Ioctl.TCSETS, raw(4, 0))
     const handled = handles(h, program, USR1, RAN_AND_RESTARTS)
     onWaits(
@@ -260,7 +280,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const [program, other] = [new Program(h), new Program(h)]
     const [master, slave] = other.terminal(PtyFlag.NOCTTY)
-    const child = (program.by = childOf(h, h.task, WORKER))
+    const child = byChild(h, program)
     const stops = (then: () => void) => () => {
       kernel.kill(child.pid, Signal.STOP)
       then()
@@ -290,6 +310,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [program, other] = [new Program(h), new Program(h)]
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    byChild(h, other)
     const changes = (least: number, tenths: number) => () => {
       other.ioctl(slave, Ioctl.TCSETS, raw(least, tenths))
       other.writeText(master, "a")
@@ -339,11 +360,15 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [reader, writer, typist] = [new Program(h), new Program(h), new Program(h)]
     const [master, slave] = reader.terminal(PtyFlag.NOCTTY)
+    byChild(h, typist)
+    reader.close(master)
     onWaits(reader, () => f.equal("close", typist.close(master), 0))
     f.equal("read", reader.readText(slave), `errno ${Errno.IO}`)
     f.equal("the next read is at the end", reader.readText(slave), "")
     const [again, other] = writer.terminal(PtyFlag.NOCTTY)
-    writer.list([BUFFER, OUT_RING - 1])
+    byChild(h, typist)
+    writer.close(again)
+    writer.list([BUFFER, OUT_RING])
     f.equal("fill it", writer.write(other), 0)
     writer.list([BUFFER, 100])
     onWaits(writer, () => f.equal("close", typist.close(again), 0))
@@ -356,17 +381,16 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [one, two, looker] = [new Program(h), new Program(h), new Program(h)]
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    byChild(h, looker)
     one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
     const other = (two.by = secondThread(h))
     const text = "a".repeat(OUT_RING + 100)
     let after = ""
+    const prints = (): unknown => two.writeText(slave, "b")
     onWaits(one, () => {
-      two.onPark = () => {
-        throw new Asleep("it waits")
-      }
-      f.equal("the other one has to wait", two.writeText(slave, "b"), undefined)
+      endsInWait(f, "the other one", two, prints)
       after = looker.readText(master, 20_000)
-      f.equal("and has to once there is room", two.writeText(slave, "b"), undefined)
+      endsInWait(f, "the other one, once there is room,", two, prints)
     })
     f.equal("write", one.writeText(slave, text), 0)
     f.equal("its count", one.moved, text.length)
@@ -388,32 +412,51 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const [one, two, looker] = [new Program(h), new Program(h), new Program(h)]
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    byChild(h, looker)
     const other = (two.by = secondThread(h))
-    const lines = "\n".repeat(OUT_RING)
-    const next = raw(1, 0)
+    one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    const change = (): unknown => two.ioctl(slave, Ioctl.TCSETSF, settings())
     onWaits(one, () => {
-      two.onPark = () => {
-        throw new Asleep("it waits")
-      }
-      two.writeText(master, "in\r")
-      f.equal("TCSETSF has to wait", two.ioctl(slave, Ioctl.TCSETSF, next), undefined)
-      looker.readText(master, 20_000)
-      f.equal("and has to once there is room", two.ioctl(slave, Ioctl.TCSETSF, next), undefined)
-      looker.onPark = () => {
-        throw new Asleep("it waits")
-      }
-      while (looker.readText(master, 20_000) !== "waits");
+      two.writeText(master, "in")
+      endsInWait(f, "TCSETSF", two, change)
+      f.equal("bytes for the looker", looker.readText(master, 20_000).length, 20_000)
+      endsInWait(f, "TCSETSF once there is room", two, change)
     })
-    f.equal("write", one.writeText(slave, lines), 0)
-    f.equal("then the new settings come", two.ioctl(slave, Ioctl.TCSETSF, next), 0)
-    two.onPark = () => {
-      throw new Asleep("it waits")
-    }
+    f.equal("write", one.writeText(slave, "x".repeat(OUT_RING + 100)), 0)
+    f.equal("then the new settings come", change(), 0)
     f.equal("the input is gone", two.readText(slave), "waits")
+    cutOff(two)
     f.equal("what the first one leaves", left(h, h.task), NOTHING_LEFT)
     f.equal("what the other one leaves", left(h, other), NOTHING_LEFT)
     f.isWhole(h)
     isInRust(f, h)
+  },
+  "an exception ends a long write, and others may print once the thread uses a terminal"(f) {
+    const h = new Hand(false)
+    const [one, two] = [new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    one.ioctl(slave, Ioctl.TCSETS, raw(0, 0))
+    byChild(h, two)
+    one.list([BUFFER, OUT_RING + 100])
+    f.equal("write", one.write(slave), undefined)
+    f.isTrue("nobody prints", terminalsOf(h.world.kernel).get(FIRST, Y.Writer) !== 0)
+    f.equal("a read that finds nothing", one.readText(slave), "")
+    f.equal("bytes that are read", two.readText(master, 20_000).length, 20_000)
+    f.equal("the other one", two.writeText(slave, "b"), 0)
+    f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+  },
+  "a read of more than one step in raw mode"(f) {
+    const h = new Hand(false)
+    const [one, two] = [new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    one.ioctl(slave, Ioctl.TCSETS, raw(1, 0))
+    const typed = Array.from({ length: 12_000 }, (_, at) => String.fromCharCode(0x20 + (at % 90)))
+    f.equal("type", two.writeText(master, typed.slice(0, 7000).join("")), 0)
+    f.equal("type more", two.writeText(master, typed.slice(7000).join("")), 0)
+    f.isTrue("other bytes are read", one.readText(slave, 16_000) === typed.join(""))
+    f.equal("then there are no more", one.readText(slave), "waits")
+    f.isWhole(h)
   },
   "a handler ends a long write, and others may print"(f) {
     const h = new Hand(false)

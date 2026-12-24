@@ -1,5 +1,18 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
-import { G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
+import {
+  Flow,
+  G,
+  LineWord,
+  MAX_TERMINALS,
+  P,
+  PROC_BASE,
+  QUEUE_BASE,
+  T,
+  TERMINAL_BASE,
+  W,
+  WORD_BYTES,
+  WORKER_BASE,
+} from "../core.ts"
 import {
   type Answering,
   answering,
@@ -35,7 +48,10 @@ const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.Wor
 /** How often a thread was woken, and what its call on a terminal keeps for the next step. TypeScript keeps that in the Worker. */
 const OF_A_THREAD = [P.Wake, P.TtyUntil, P.TtyUntil + 1, P.TtyCall]
 
-/** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
+/**
+ * The tables without what the versions need not have in common: how often somebody was woken, the time of day, and what is left of a
+ * step that is over.
+ */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
   const { kernel: words, at } = tables
@@ -45,6 +61,12 @@ export function comparable(live: Tables): Tables {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
     words.fill(0, row + W.Woken, row + W.Ran)
+  }
+  for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
+    const rules = TERMINAL_BASE + terminal * T.WORDS + T.Rules
+    // While output runs, the rules begin each time with a new mark.
+    if (words[rules + LineWord.Flow] === Flow.RUNNING)
+      words.fill(0, rules + LineWord.MarkAt, rules + LineWord.MarkOrigin + 1)
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
@@ -104,6 +126,8 @@ export class Side {
     const { lock } = files
     if (!lock.takeOver(WORKER + 1)) return
     files.mend()
+    // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
+    kernel.onRecovered?.()
     lock.drop()
   }
   broken(): readonly string[] {

@@ -362,6 +362,7 @@ export class Kernel {
   savepoint(): void {
     this.words[this.count] = 0
     this.handles?.settle()
+    this.chaos?.()
   }
 
   /** The last update queued a program, and no Worker was free for it. */

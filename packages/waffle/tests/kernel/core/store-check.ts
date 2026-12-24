@@ -64,8 +64,9 @@ const NOT_WRITTEN_DOWN: Reasons = {
     "whoever takes the lock from somebody who is gone looks at every terminal",
   "tables::terminals::show": "the page draws once more than it must",
   "tables::terminals::save": "what can be seen, once the change is done",
-  "notes::serve": "the size that the page has asked for, once the terminal has it",
-  "line::flush": "the page may look at the output at any time, and what it has seen is gone",
+  "terminals::notes::serve": "the size that the page has asked for, once the terminal has it",
+  "terminals::line::flush":
+    "the page may look at the output at any time, and what it has seen is gone",
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
@@ -86,10 +87,11 @@ const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::write": "room in a pipe that its row does not count yet",
-  "screen::put": "room in the output of a terminal that nobody can see yet",
-  "line::append": "room behind the line that is being typed",
-  "line::finish_line": "where a line ends that nobody knows of yet",
-  "master::write": "room for typed bytes that the row does not count yet",
+  "terminals::screen::push": "room in the output of a terminal that nobody can see yet",
+  "terminals::screen::print": "the same",
+  "terminals::line::append": "room behind the line that is being typed",
+  "terminals::line::finish_line": "where a line ends that nobody knows of yet",
+  "terminals::master::write": "room for typed bytes that the row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",
   "writes::copy_in":

@@ -16,7 +16,6 @@ import {
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
-import { OTHER } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
 
@@ -85,6 +84,11 @@ const raw = (p: Program, least = 1, tenths = 0): Answer =>
     local: Lflag.ICANON | Lflag.ECHO | Lflag.ISIG | Lflag.IEXTEN,
     keys: { [Cc.MIN]: least, [Cc.TIME]: tenths },
   })
+/** Much goes through this at once, and otherwise byte by byte. */
+function strangeAndRaw(p: Program): void {
+  strange(p)
+  raw(p)
+}
 /** A child in a group of its own, in the background. The next calls are the child's. */
 function inBackground(p: Program): void {
   const child = p.fork()
@@ -127,15 +131,18 @@ function leavesOne(p: Program, task: Child): void {
   as(p, task, () => thread(p, false))
   p.kernel.end(task.slot, THREAD_OVER)
 }
-/** Its second thread has asked for another program. That waits, because the Worker of the first one may still write. */
+/** A Worker that was told to stop and may still write. */
+const CONDEMNED = 9
+/** Its second thread has asked for another program. That waits for the Worker of the first one. */
 function waitsForNext(p: Program, task: Child): void {
   const { kernel } = p
   as(p, task, () => {
     const second = thread(p)
     const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
     kernel.replace(second, job)
-    kernel.setProc(task.slot, P.HeldBy, OTHER + 1)
-    for (const slot of [task.slot, second]) kernel.end(slot, 0)
+    kernel.setProc(task.slot, P.Worker, CONDEMNED)
+    kernel.condemn(CONDEMNED)
+    kernel.end(second, 0)
   })
 }
 /** The caller has only the master, and a child leads the session of the terminal. Then `leaves` says what becomes of the child. */
@@ -280,7 +287,7 @@ const OPENING: Cases = {
       isOwn(p, Signal.HUP, SignalMode.IGNORE)
       for (const act of [
         (): unknown => p.read(SLAVE, 10),
-        (): unknown => p.write(SLAVE, OUT_RING, 100),
+        (): unknown => p.write(SLAVE, OUT_RING + 100),
       ])
         as(p, child(p), () => {
           close(p, MASTER)
@@ -565,7 +572,7 @@ const READING: Cases = {
       neverWaits(p, MASTER)
       for (let i = 0; i < 4; i++) p.write(MASTER, 5000)
     },
-    call: (p) => p.read(SLAVE, 16_000),
+    call: (p) => p.read(SLAVE, 8000),
   },
   "read in the background": {
     prepare: (p) => {
@@ -620,7 +627,7 @@ const READING: Cases = {
       p.write(SLAVE, OUT_RING)
       as(p, child(p), () => p.write(SLAVE, 100))
     },
-    call: (p) => p.read(MASTER, 20_000),
+    call: (p) => p.read(MASTER, 8000),
   },
   "read the master, and let keys show": {
     prepare: (p) => {
@@ -629,7 +636,7 @@ const READING: Cases = {
       neverWaits(p, MASTER)
       type(p, "ab\r")
     },
-    call: (p) => p.read(MASTER, 20_000),
+    call: (p) => p.read(MASTER, 8000),
   },
   "read the master after the other side has gone": {
     prepare: (p) => {
@@ -665,14 +672,26 @@ const PRINTING: Cases = {
     },
     call: (p) => print(p, "\ra\rb\nc"),
   },
-  "print much": { prepare: strange, call: (p) => p.write(SLAVE, 5000) },
-  "print more than there is room for": { prepare: strange, call: (p) => p.write(SLAVE, 40_000) },
+  "print much": { prepare: strangeAndRaw, call: (p) => p.write(SLAVE, 5000) },
+  "print more than there is room for": {
+    prepare: strangeAndRaw,
+    call: (p) => p.write(SLAVE, 40_000),
+  },
   "print more than there is room for, without waiting": {
     prepare: (p) => {
-      strange(p)
+      strangeAndRaw(p)
       neverWaits(p, SLAVE)
     },
     call: (p) => p.write(SLAVE, 40_000),
+  },
+  "print lines where there is little room": {
+    prepare: (p) => {
+      strangeAndRaw(p)
+      neverWaits(p, SLAVE)
+      p.write(SLAVE, OUT_RING - 9)
+      set(p, { output: Oflag.OPOST })
+    },
+    call: (p) => print(p, "ab\ncd\nef\n"),
   },
   "print when it is full, without waiting": {
     prepare: (p) => {
@@ -953,6 +972,14 @@ const SETTING: Cases = {
     notInRust: true,
   },
   "ask nothing": { call: (p) => ioctl(p, 9, Ioctl.TCGETS) },
+  "ask a file whether it is a terminal": {
+    prepare: (p) => open(p, "/etc/passwd"),
+    call: (p) => ioctl(p, 0, Ioctl.TCGETS),
+  },
+  "ask a pipe whether it is a terminal": {
+    prepare: (p) => pipe(p),
+    call: (p) => ioctl(p, 0, Ioctl.TIOCGWINSZ),
+  },
   "ask for the size": { prepare: terminal, call: (p) => ioctl(p, SLAVE, Ioctl.TIOCGWINSZ) },
   "set the size": {
     prepare: (p) => {

@@ -38,6 +38,8 @@ const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
+/** With this import a program can have threads. Then its calls keep their open files until they are over. */
+const SPAWNS = { module: "wasi", name: "thread-spawn" } as const
 const encoder = new TextEncoder()
 
 class MustWait extends Error {}
@@ -202,7 +204,7 @@ export class Program {
       throw new MustWait()
     })
     const place = makePlace(
-      { wanted: [{ module, name }] },
+      { wanted: [{ module, name }, SPAWNS] },
       calls,
       placement,
       kernel.core as RustCore | undefined,
