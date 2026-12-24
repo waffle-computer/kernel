@@ -1144,8 +1144,11 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
   const how = await run(file, function* (system) {
     const { store, w, locks } = system
     const whileClosing: FileState[] = []
+    const savedByThen: unknown[] = []
     file.close = () => {
       whileClosing.push(fileState(w))
+      // The page may end this Worker from here on.
+      savedByThen.push(valueOf(afterCrash(file.memory), "/before"))
       EndingFile.prototype.close.call(file)
     }
     put(store, "/before", 1)
@@ -1155,8 +1158,7 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
     expect(whileClosing).toEqual([FileState.CLOSING])
     expect(locks).toEqual(["given"])
     expect(file.isLost).toBe(true)
-    // Saved before it was closed.
-    expect(valueOf(afterCrash(file.memory), "/before")).toBe(1)
+    expect(savedByThen).toEqual([1])
     put(store, "/meanwhile", 2)
     const ticket = store.askSync()
     const before = newStat()
