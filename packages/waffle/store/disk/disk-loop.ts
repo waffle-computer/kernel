@@ -235,7 +235,7 @@ class DiskLoop {
     disk.save(true, true)
     this.tellUnsaved()
     // What did not work is tried again once the browser has answered.
-    if (file.isLost || disk.isRefusing) return
+    if (file.isLost || w[Head.SYNC_ERRNO] !== NO_ERROR) return
     disk.answer(want)
     this.calm.reset()
   }
