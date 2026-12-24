@@ -251,7 +251,10 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
     this.space.beginSave(mustFit)
+    const { isRefusing } = this.space
     this.guarded(() => this.saveAll(isSync))
+    // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
+    if (this.space.isRefusing && !isRefusing) this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
       this.guarded(() => {
@@ -498,7 +501,8 @@ export class SharedDisk {
 
   /** The next save could make the file grow. */
   get isTight(): boolean {
-    if (performance.now() < this.growAt) return false
+    // A longer file does not help on a full device. The next save asks whether it still is.
+    if (performance.now() < this.growAt || this.space.isRefusing) return false
     return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   /**
@@ -645,6 +649,7 @@ export class SharedDisk {
   isStillMine(): boolean {
     this.isProven = false
     this.isOurs = false
+    this.space.forgetRefusal()
     this.trees.drop()
     return this.root.isStill()
   }
@@ -761,16 +766,27 @@ export class SharedDisk {
   }
   /** False when there is nothing to do for the tree on disk. */
   private advance(): boolean {
-    if (!this.trees.isWriting && !this.begin()) return false
+    const hasTree = this.trees.isWriting || this.begin()
     // It is written, and the commit that is due soon flushes it as well.
-    if (this.trees.isWritten && (this.isGathering || isDirty(this.w))) return false
+    if (hasTree && this.trees.isWritten && (this.isGathering || isDirty(this.w))) return false
     try {
+      if (!hasTree) return this.fill()
       this.stepTree()
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
       this.isProven = false
     }
     return true
+  }
+  /** Room on the device for what a later deletion needs. */
+  private fill(): boolean {
+    if (!this.isOurs || !this.hasTakenOver) return false
+    try {
+      return this.space.fill()
+    } catch (error) {
+      if (!(error instanceof NotWritten)) throw error
+      return false
+    }
   }
   private stepTree(): void {
     const started = performance.now()

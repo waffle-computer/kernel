@@ -2,7 +2,7 @@ import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { isThereFrom } from "./flushes.ts"
-import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
+import { SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /**
  * The log is a chain of 1 MiB segments anywhere in the volume's file. It holds groups of chunks. One group is one
@@ -100,7 +100,9 @@ export class SegmentLog {
     this.here = found?.here ?? { ...place, ...UNWRITTEN }
     this.segments = found?.segments ?? [place.segment]
     this.before = found?.before ?? place
-    for (const segment of this.segments) space.markLog(segment)
+    for (const segment of this.segments)
+      if (found) space.foundLog(segment)
+      else space.markLog(segment)
   }
 
   /** Bytes in this log so far, since it was opened. */
@@ -206,7 +208,7 @@ export class SegmentLog {
     const w = this.words
     w.set([0, CHUNK_MAGIC, this.id[0], group, piece, (used - Chunk.WORDS) * 4, flags, next, sum])
     w[Chunk.SUM] = checksum(w, Chunk.MAGIC, used, this.id[1])
-    writeAll(this.space.file, this.chunk.subarray(0, used * 4), segment * SEGMENT + at)
+    this.space.writeAt(this.chunk.subarray(0, used * 4), segment * SEGMENT + at)
     this.here = after(this.here, used * 4, group, w[Chunk.SUM]!)
   }
 
@@ -216,7 +218,7 @@ export class SegmentLog {
     const reader = new Reader(this.space.file, this.id, this.before)
     const words = reader.group()
     if (!words) throw new Damaged("the last commit")
-    for (const { at, bytes } of reader.chunks) writeAll(this.space.file, bytes, at)
+    for (const { at, bytes } of reader.chunks) this.space.writeAt(bytes, at)
     return words
   }
 
@@ -228,7 +230,7 @@ export class SegmentLog {
    */
   clearNext(): void {
     const { segment, at } = this.here
-    writeAll(this.space.file, new Uint8Array(PAGE), segment * SEGMENT + at)
+    this.space.writeAt(new Uint8Array(PAGE), segment * SEGMENT + at)
   }
 
   /**
