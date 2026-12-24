@@ -14,9 +14,11 @@ export const KILLED_FROM_OUTSIDE: Script = [
   `ends wait epoll & kept=$!; for what in ${WAITS.join(" ")}; do ends wait $what & all="$all $!"; done; sleep 0.5; kill -9 $all; for one in $all $kept; do [ $one = $kept ] && kill $one; wait $one; echo $?; done; rm socket`,
   "137\n".repeat(WAITS.length).concat("143\n"),
 ]
-/** In the page's report: the program of a lane sleeps until its call is answered. */
-const SLEEPING = /turn 1, asleep 1/g
-const WITHIN_MS = 10_000
+/** Once all of them are in their lanes, long enough for them to wait. Those that don't yet are ended too. */
+const REST_MS = 500
+const OVER_WITHIN_MS = 10_000
+/** A process that the Worker for lanes has, in what the page tells about all of them. */
+const IN_LANE = new RegExp(`, Worker ${LANES},`, "g")
 const LOOK_MS = 20
 const STORM_SECONDS = 10
 /** Longest rest between two ends. The programs take about a second, and are to be ended at their later steps too. */
@@ -56,13 +58,6 @@ export async function endWorkers(
     await run.test(name, work, { limitMs: LIMIT_MS, describe })
   }
 }
-async function until(isSo: () => Promise<boolean>): Promise<boolean> {
-  for (const end = performance.now() + WITHIN_MS; performance.now() < end;) {
-    if (await isSo()) return true
-    await Bun.sleep(LOOK_MS)
-  }
-  return false
-}
 async function waitersEnd(
   page: KernelPage,
   path: string,
@@ -71,20 +66,29 @@ async function waitersEnd(
 ): Promise<string | undefined> {
   const waits = WAITS.map((what) => `${path}/ends wait ${what} &`).join(" ")
   await page.call("begin", `${waits} wait; rm socket; echo all over`)
-  // A program that the shell starts after the Worker has ended would wait for the next one.
-  const allWait = await until(
-    async () => (await page.call<string>("whereabouts")).match(SLEEPING)?.length === WAITS.length,
-  )
-  if (!allWait) return `they did not wait: ${await page.call<string>("printed")}`
+  if (!(await haveLanes(page, WAITS.length))) return "they did not all get a lane"
+  await Bun.sleep(REST_MS)
+  const early = await page.call<string>("printed")
+  if (early !== "") return `they did not wait: ${early}`
   await page.call("kill", LANES, isTold)
   let text = ""
-  await until(async () => {
+  for (const end = performance.now() + OVER_WITHIN_MS; performance.now() < end;) {
     text = await page.call<string>("printed")
-    return text.includes("status")
-  })
+    if (text.includes("status")) break
+    await Bun.sleep(LOOK_MS)
+  }
   if (!text.startsWith("all over\nstatus 0")) return `the shell printed ${JSON.stringify(text)}`
   await page.call("start", LANES)
   return wrongAfter(page, script)
+}
+/** Whether so many processes are in lanes soon. One that comes only when the Worker is gone would wait for the next one. */
+async function haveLanes(page: KernelPage, count: number): Promise<boolean> {
+  for (const end = performance.now() + OVER_WITHIN_MS; performance.now() < end;) {
+    const where = await page.call<string>("whereabouts")
+    if ((where.match(IN_LANE)?.length ?? 0) >= count) return true
+    await Bun.sleep(LOOK_MS)
+  }
+  return false
 }
 /** What is wrong once there are new lanes: with the output of a program behind one, or with the tables of the kernel, sockets, events and locks. */
 async function wrongAfter(page: KernelPage, [script, out]: Script): Promise<string | undefined> {
