@@ -36,6 +36,7 @@ import {
   MAX_TERMINALS,
   MODULE_BASE,
   MOST_PROCS,
+  OpenFlag,
   P,
   PIPE_BASE,
   PROC_BASE,
@@ -253,6 +254,14 @@ export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
 
+/** The call of the thread `slot` keeps the file of a program, as a start does for another Worker. Answers 0, or why it can't. */
+export function keepProgram({ calls, files }: World, slot: number): number {
+  calls.actFor(slot)
+  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
+  const errno = calls.keepProgram(slot, opened)
+  files.close(opened)
+  return errno
+}
 /** The mask as a program gets it: the quick way first. */
 export function maskIn(
   { five, calls, seat, kernel }: World,

@@ -52,6 +52,7 @@ import {
   copyOf,
   differences,
   GONE,
+  keepProgram,
   LONG,
   newWorker,
   OTHER,
@@ -715,9 +716,9 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "close the program that was read": {
     prepare: (h) => {
-      const { calls, kernel } = h.world
+      const { kernel } = h.world
       const { slot } = h.task
-      if (calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0) throw new Error("no program")
+      if (keepProgram(h.world, slot) !== 0) throw new Error("no program")
       kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
       kernel.setProc(slot, P.Uses, 0)
     },

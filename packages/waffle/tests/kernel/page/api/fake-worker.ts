@@ -136,7 +136,7 @@ class FakeWorker {
       files.actFor(USER, USER)
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
-      if (!files.mayRun(stat.row)) return -Errno.ACCES
+      if (!files.mayRun(stat)) return -Errno.ACCES
       const missing = await this.whole(slot, path)
       if (missing < 0) return missing
       const head = this.headOf(path)
