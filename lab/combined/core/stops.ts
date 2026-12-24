@@ -33,6 +33,8 @@ export interface Stop {
   readonly inPlace?: boolean
   /** It wakes somebody when the change is done. Of a Worker that is lost before that, whoever buries it wakes everybody, and nobody buries it here. */
   readonly wakes?: boolean
+  /** It is several changes, and when it is made again after it was cut off, the rest of them follow. */
+  readonly again?: boolean
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
 const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
@@ -143,7 +145,7 @@ export const repair = {
     files.lock.drop()
   },
 }
-export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false }: Stop, durable: boolean, fate: Fate = Fate.ENDS): Tried {
+export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false, again = false }: Stop, durable: boolean, fate: Fate = Fate.ENDS): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
   const { kernel: { memory }, at, tasks } = hand.world
@@ -166,11 +168,12 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     if (relics.length === 0) relics.push(copyOf(live))
     throw new Stopped()
   }
+  let doomed = hand.world
   /** False when the call was over before step `at`. */
   const run = (steps: number): boolean => {
     restore(live, before)
     left = Infinity
-    const doomed = newWorker(memory, at, WORKER, tasks, step)
+    doomed = newWorker(memory, at, WORKER, tasks, step)
     view(witness)
     left = steps
     relics.length = 0
@@ -204,7 +207,13 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter((text) => (!inPlace || !isPage(text)) && (!wakesInVain || !isWake(text)))
-    const notDone = differences(live, after, true).filter((text) => !wakes || !isWake(text))
+    const findNotDone = (): string[] => differences(live, after, true).filter((text) => !wakes || !isWake(text))
+    let notDone = findNotDone()
+    if (goesOn && again && notDone.length > 0) {
+      call(hand.with(doomed))
+      notDone = findNotDone()
+      for (const text of notDone.concat(broken(judge))) say(`made again: ${text}`)
+    }
     const isOld = notOld.length === 0
     const isDone = notDone.length === 0
     if (isOld) count.old++

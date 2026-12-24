@@ -560,13 +560,14 @@ async function tryEnd(
   }
 }
 
-/** The end of a process or thread as a call that is cut off, while its Worker goes on. */
+/** The end of a process or thread as a call that is cut off, while its Worker goes on and ends it once more. */
 function cutEnd(end: End): Stop {
   let leaving: number = NONE
   return {
     prepare: (h) => void (leaving = readyToEnd(h, end)),
     call: (h) => h.world.kernel.end(leaving, end.status ?? STATUS),
     wakes: true,
+    again: true,
   }
 }
 const cutEnds: Readonly<Record<string, Stop>> = Object.fromEntries(
