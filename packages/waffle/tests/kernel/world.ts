@@ -464,6 +464,30 @@ export function joinWaiting({ kernel: words, at }: Tables): void {
   }
 }
 
+/** Only a row that differs asks for some things, and most have none. */
+function once<T>(make: () => T): () => T {
+  let made: T | undefined
+  return () => (made ??= make())
+}
+/** So many words are compared in one go. */
+const STRETCH = 16384
+/** Whether both are the same there. Without `Buffer`, as in a browser, nobody knows it yet. */
+function isSame(one: Int32Array, two: Int32Array, from: number, end: number): boolean {
+  if (typeof Buffer === "undefined") return false
+  const bytes = ({ buffer, byteOffset }: Int32Array): Buffer =>
+    Buffer.from(buffer, byteOffset + from * WORD_BYTES, (end - from) * WORD_BYTES)
+  return Buffer.compare(bytes(one), bytes(two)) === 0
+}
+/** The first word from `from` on that differs, or `end`. */
+function nextDifference(one: Int32Array, two: Int32Array, from: number, end: number): number {
+  let word = from
+  while (word < end && one[word] === two[word]) {
+    const stop = Math.min(end, word + STRETCH)
+    word = word % STRETCH === 0 && isSame(one, two, word, stop) ? stop : word + 1
+  }
+  return word
+}
+
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
@@ -471,12 +495,8 @@ export function joinWaiting({ kernel: words, at }: Tables): void {
  */
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
-  const [freeA, freeB] = undone
-    ? [freeNames(a), freeNames(b)]
-    : [new Set<number>(), new Set<number>()]
-  const [unusedA, unusedB] = undone
-    ? [unusedPages(a), unusedPages(b)]
-    : [new Set<number>(), new Set<number>()]
+  const [freeA, freeB] = [once(() => freeNames(a)), once(() => freeNames(b))]
+  const [unusedA, unusedB] = [once(() => unusedPages(a)), once(() => unusedPages(b))]
   const tables: readonly Table[] = [
     {
       name: "globals",
@@ -575,7 +595,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       rows: at.dentries,
       words: D.WORDS,
       idle: IDLE_NAME,
-      isFree: (table, row) => (table === a.store ? freeA : freeB).has(row),
+      isFree: (table, row) => (table === a.store ? freeA : freeB)().has(row),
     },
     {
       name: "handle",
@@ -603,14 +623,14 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!),
       words: PAGE_WORDS,
       idle: PAGE_FIELDS,
-      isFree: (table, row) => (table === a.store ? unusedA : unusedB).has(row),
+      isFree: (table, row) => (table === a.store ? unusedA : unusedB)().has(row),
     },
   ]
   const bad: string[] = []
   for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
-    const [one, two] = [a[of], b[of]]
-    for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
-      if (one[word] === two[word]) continue
+    const [one, two, end] = [a[of], b[of], from + rows * words]
+    const next = (word: number): number => nextDifference(one, two, word, end)
+    for (let word = next(from); word < end && bad.length < MOST; word = next(word + 1)) {
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field

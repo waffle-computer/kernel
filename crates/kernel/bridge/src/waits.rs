@@ -63,6 +63,8 @@ mod state {
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
+// The highest bit of `layout::step`.
+const _: () = assert!(step::HANDLES <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
