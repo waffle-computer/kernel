@@ -1,4 +1,5 @@
 /* broken-stack WHO: the first thread or another one forks after it has broken the place where its stack is saved. */
+#include <pthread.h>
 #include "common.h"
 #include "../handler-forks/saved-stack.h"
 

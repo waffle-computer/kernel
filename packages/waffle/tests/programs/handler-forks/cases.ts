@@ -29,7 +29,6 @@ const cases: readonly Case[] = PLACES.map((where) => interrupted(where, "exit", 
     name: "a program that has broken its saved stack and forks in a handler ends, and its child too",
     script: "broken-stack",
     out: lines("all have ended"),
-    limitMs: LIMIT_MS,
   },
 )
 export default cases

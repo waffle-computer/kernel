@@ -88,8 +88,9 @@ static void forks(int signal) {
   if (is(what, "jump")) siglongjmp(out, 1);
 }
 
+/* One that jumps sets the next alarm after the jump. An alarm that waits would come before the jump is over, and be a part of it. */
 static void alarm_every(int us) {
-  struct itimerval time = {{0, us}, {0, us}};
+  struct itimerval time = {{0, is(what, "jump") ? 0 : us}, {0, us}};
   setitimer(ITIMER_REAL, &time, NULL);
 }
 /* Fails if it loses its place or a value. */
