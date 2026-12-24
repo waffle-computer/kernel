@@ -141,7 +141,8 @@ fn closing(file: Option<FileId>) -> Closing {
             return Closing::NotHere;
         }
     }
-    let Some(handle) = row.handle().get() else {
+    // Nor is it for here to tell somebody who watches files.
+    let Some(handle) = row.handle().get().filter(|_| !is_watched()) else {
         return Closing::NotHere;
     };
     let Some(inode) = handle.row().inode().get() else {
