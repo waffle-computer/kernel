@@ -211,6 +211,10 @@ export class Root {
   get isNewestSafe(): boolean {
     return !this.isWritten && this.isSafe(this.place)
   }
+  /** It leads to what this goes by, so once it is old enough it can be left as the only one. */
+  get isNewestInUse(): boolean {
+    return this.safeFrom[this.place] !== NEVER
+  }
   /** A record that leads to something new can be written, and the other one is good enough if that does not arrive. */
   get isReady(): boolean {
     return this.isSafe(0) || this.isSafe(1)

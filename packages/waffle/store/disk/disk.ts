@@ -462,9 +462,10 @@ export class SharedDisk {
   private claim(): boolean {
     if (this.isOurs) return true
     // Perhaps only the newest record tells of a gap. Until that one is old enough, ours would go over it, and a disk that
-    // refuses the write in the middle would leave nobody who knows of the gap.
+    // refuses the write in the middle would leave nobody who knows of the gap. One whose tree is missing never is.
     const { root, volume } = this
-    if (!this.flushUntil(() => (volume.hasGap ? root.isNewestSafe : root.isReady))) return false
+    const mustStay = volume.hasGap && root.isNewestInUse
+    if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false
     this.root.claim(this.savedGroup)
     this.isOurs = true
     return true
