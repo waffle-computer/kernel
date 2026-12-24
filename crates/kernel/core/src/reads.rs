@@ -5,22 +5,19 @@
 //! A position that another process has too moves under the lock, together with the copy. A later step goes on only where the one
 //! before has stopped: when somebody else has read on, the call ends with what it has. So what one read gets is in one piece.
 //!
-//! A page that is only on disk is asked for as TypeScript does it, in the row that each process has for that. The disk Worker
-//! answers and wakes whoever waits.
+//! For a page that is only on disk a read waits.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
+use crate::loads::ask_for;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
-use crate::waits::wait_on;
-use abi::layout::{Device, FileKind, FileType, LoadState, told};
+use abi::layout::{Device, FileKind, FileType, told};
 use abi::{Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, PageId, Slot, WorkerId};
+use ground::ids::{FileId, InodeId, PageId};
 use ground::lock::{self, Locked, Outside};
-use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::global;
-use ground::tables::store::{Inode, Load, PAGE_BYTES, Place, head};
+use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
 use ground::word::Word;
 
 const TRIES: u32 = 64;
@@ -88,9 +85,10 @@ fn read_file(
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
             Err(Halt::Torn) => {}
-            // TypeScript holds the open file while a thread waits.
-            Err(Halt::Cold(_)) if !me.is_alone() => return Err(Refusal::NotHere.into()),
-            Err(Halt::Cold(page)) => ask(outside, me, Reader::of(file)?, page, bytes)?,
+            Err(Halt::Cold(page)) => {
+                let count = Reader::of(file)?.pages_from(page, bytes);
+                return Err(ask_for(outside, me, fd, step, page, count));
+            }
         }
     }
     Err(Refusal::NotHere.into())
@@ -98,14 +96,14 @@ fn read_file(
 
 /// The file behind an open file.
 #[derive(Clone, Copy)]
-struct Reader {
-    inode: InodeId,
+pub struct Reader {
+    pub inode: InodeId,
     row: &'static Inode,
     position: &'static Word<f64>,
 }
 impl Reader {
     #[inline(always)]
-    fn of(file: FileId) -> Result<Reader, Refusal> {
+    pub fn of(file: FileId) -> Result<Reader, Refusal> {
         let handle = file.row().handle().get().ok_or(Refusal::NotHere)?.row();
         let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
         Ok(Reader {
@@ -115,8 +113,18 @@ impl Reader {
         })
     }
     #[inline(always)]
-    fn is_file(self) -> bool {
+    pub fn is_file(self) -> bool {
         self.row.mode().get().is(FileType::File)
+    }
+    /// On so many pages is what a read of `bytes` wants, from the page `first` on.
+    #[inline(always)]
+    fn pages_from(self, first: u32, bytes: u32) -> u32 {
+        /// The disk is asked for so much of a file at once. The pages of more might not fit in memory together.
+        const LONGEST: u32 = 1 << 20;
+        const MOST: u32 = LONGEST / PAGE_BYTES;
+        let last = page_index(self.position.get() + (bytes.min(LONGEST) - 1) as f64);
+        // Another thread may have moved the position.
+        (last.saturating_sub(first) + 1).min(MOST)
     }
     /// Without the lock: nobody else has this open file.
     #[inline(always)]
@@ -217,88 +225,4 @@ pub fn mark_used(page: PageId) {
     if before <= 0 {
         used.put(before + 1);
     }
-}
-
-// Asking the disk Worker
-
-/// Has the disk Worker bring the page `first` of a file, and what the read wants after it. Then the file has to be looked at again.
-#[inline(always)]
-fn ask(
-    outside: &mut Outside,
-    me: Caller,
-    reader: Reader,
-    first: u32,
-    bytes: u32,
-) -> Result<(), Stop> {
-    /// It is asked for so much of a file at once. The pages of more might not fit in memory together.
-    const LONGEST: u32 = 1 << 20;
-    let last = page_index(reader.position.get() + (bytes.min(LONGEST) - 1) as f64);
-    let count = last.saturating_sub(first) + 1;
-    ask_for(outside, me.worker, me.slot, reader.inode, first, count).unpack()
-}
-#[inline(never)]
-pub fn ask_for(
-    outside: &mut Outside,
-    worker: WorkerId,
-    slot: Slot,
-    inode: InodeId,
-    first: u32,
-    count: u32,
-) -> Packed<Result<(), Stop>> {
-    Packed::new(ask_and_wait(outside, worker, slot, inode, first, count))
-}
-#[inline(always)]
-fn ask_and_wait(
-    outside: &mut Outside,
-    worker: WorkerId,
-    slot: Slot,
-    inode: InodeId,
-    first: u32,
-    count: u32,
-) -> Result<(), Stop> {
-    let row = slot.load();
-    let state = row.state().load();
-    let is_same = row.inode().is(Some(inode)) && row.first().is(first);
-    let has_failed = state == Some(LoadState::Done) && is_same && !row.errno().is(0);
-    // An error, or no disk any more. TypeScript asks once more and says so.
-    if has_failed || is_disk_gone() {
-        return Err(Refusal::NotHere.into());
-    }
-    if state != Some(LoadState::Asked) {
-        put_question(row, inode, first, count);
-        // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
-        if is_disk_gone() {
-            return Err(Refusal::NotHere.into());
-        }
-        head().disk_wake().without_lock().wake();
-    }
-    let seen = lock::with(outside, worker, |locked| {
-        Ok::<_, Refusal>(wait_on(locked, slot, global::disk_wait()))
-    })?;
-    // It may have answered before it could see who waits, and then it wakes nobody.
-    if row.state().load() == Some(LoadState::Asked) {
-        Err(Stop::FromDisk(seen))
-    } else {
-        Ok(())
-    }
-}
-/// The row is this process's own until its state says that it is asked.
-#[inline(always)]
-fn put_question(row: &Load, inode: InodeId, first: u32, count: u32) {
-    row.inode().without_lock().put(Some(inode));
-    row.first().without_lock().put(first);
-    row.count().without_lock().put(count);
-    row.state().without_lock().store(LoadState::Asked);
-}
-#[inline(always)]
-fn is_disk_gone() -> bool {
-    head().is_disk_gone().load()
-}
-/// A read that waited for the disk is over, whatever ended it. What the disk has answered was for it alone.
-#[unsafe(no_mangle)]
-pub extern "C" fn file_over(caller: u32) {
-    let state = Caller::of(caller).slot.load().state();
-    state
-        .without_lock()
-        .replace(LoadState::Done, LoadState::None);
 }

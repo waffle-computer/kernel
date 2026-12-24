@@ -4,12 +4,12 @@
 use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use crate::inodes::{Times, lacks_room, touch_file};
+use crate::loads::ask_for;
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
 use crate::pipes;
-use crate::reads::ask_for;
 use abi::layout::{Device, Errno, FileKind, FileType, open_flag, store, told};
 use abi::{Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
@@ -18,7 +18,7 @@ use ground::host;
 use ground::ids::{InodeId, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::files::{Descriptor, File};
+use ground::tables::files::File;
 use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 
 /// The first `bytes` of the stage go out, or as many as there is room for.
@@ -52,7 +52,7 @@ fn write_from_stage(
     if kind == Some(FileKind::Device) {
         return Ok(write_device(row, bytes)?);
     }
-    write_file(outside, me, fd, bytes)
+    write_file(outside, me, fd, bytes, step)
 }
 /// Bytes for a device are gone.
 #[inline(always)]
@@ -67,36 +67,31 @@ fn write_device(row: &File, bytes: u32) -> Result<u32, Refusal> {
 }
 
 #[inline(always)]
-fn write_file(outside: &mut Outside, me: Caller, fd: i32, bytes: u32) -> Result<u32, Stop> {
-    const TRIES: u32 = 8;
+fn write_file(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
     let ms = host::now(outside);
-    for _ in 0..TRIES {
-        let written = edit(outside, me.worker, |edit| {
-            let (handle, inode) = file_of(me, fd)?;
-            let from = me.area().stage().part(0, bytes);
-            write_next(edit, handle, inode, from, ms)
-        });
-        match written {
-            Ok(count) => return Ok(count),
-            Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Cold(page)) if me.is_alone() => {
-                let (_, inode) = file_of(me, fd)?;
-                ask_for(outside, me.worker, me.slot, inode, page, 1).unpack()?;
-            }
-            // TypeScript holds the open file while a thread waits.
-            Err(Halt::Cold(_) | Halt::Torn) => return Err(Refusal::NotHere.into()),
-        }
+    let written = edit(outside, me.worker, |edit| {
+        let (handle, inode) = file_of(me, fd, step)?;
+        let from = me.area().stage().part(0, bytes);
+        write_next(edit, handle, inode, from, ms)
+    });
+    match written {
+        Ok(count) => Ok(count),
+        Err(Halt::Refused(refusal)) => Err(refusal.into()),
+        Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
+        // Nobody changes a file while this has the lock.
+        Err(Halt::Torn) => Err(Refusal::NotHere.into()),
     }
-    Err(Refusal::NotHere.into())
 }
 /// The file of the store that a descriptor can write.
 #[inline(always)]
-fn file_of(me: Caller, fd: i32) -> Result<(&'static Handle, InodeId), Refusal> {
-    let row = me
-        .descriptor(fd)
-        .map(Descriptor::file)
-        .ok_or(Refusal::NotHere)?
-        .row();
+fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId), Refusal> {
+    let row = opened(me, fd, step)?.row();
     // Whoever watches files wants to hear of this.
     let is_usual = row.kind().is(FileKind::Regular)
         && row.flags().get().may_write()

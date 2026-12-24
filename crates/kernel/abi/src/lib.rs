@@ -120,6 +120,13 @@ impl Refusal {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Seen(pub u32);
+impl Seen {
+    /// What a word said that has changed since. To wait with this is over at once.
+    #[inline(always)]
+    pub const fn over(self) -> Seen {
+        Seen(self.0.wrapping_sub(1))
+    }
+}
 
 /// Why a step of a call that can wait has no result, or none yet.
 #[derive(Clone, Copy, PartialEq, Eq)]

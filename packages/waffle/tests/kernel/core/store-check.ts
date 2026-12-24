@@ -28,9 +28,8 @@ const WITHOUT_LOCK: Reasons = {
   "calls::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
   "reads::mark_used": "a hint for the disk Worker",
-  "reads::ask_and_wait": "the word on which the disk Worker sleeps",
-  "reads::put_question": "the question for the disk Worker, which is the process's own",
-  "reads::file_over": "the same",
+  "loads::ask_and_wait": "the word on which the disk Worker sleeps",
+  "loads::file_over": "the question for the disk Worker, which is the thread's own",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
@@ -53,7 +52,8 @@ const NEEDS_NO_NOTE = /^((lock|undo|change)::fill|lock::fill_from|free::clear|lo
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
   "reads::mark_used": "a hint for the disk Worker",
-  "pages::take_page": "the same hint, for a page that no file names yet",
+  "loads::put_question": "the question for the disk Worker, which is the thread's own",
+  "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
 }
 /** The same for bytes. The words that these change are written down. */

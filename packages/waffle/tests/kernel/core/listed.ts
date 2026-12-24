@@ -27,6 +27,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read everything",
     "read of several steps in a thread",
     "read in a thread that has to wait",
+    "read in a thread that waits for the disk",
     "read that an epoll hears of",
   ],
   write: [

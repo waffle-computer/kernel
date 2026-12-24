@@ -3,15 +3,16 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock } from "../../../kernel/abi/wire.ts"
+import { Clock, Open } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -23,7 +24,7 @@ const SHORT_SLEEP_MS = 20
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
-const [OLD, NEW] = [0x4f, 0x4e]
+const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
@@ -77,6 +78,33 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.isTrue(`${name} was never made`, taken > 0)
 }
 const textOf = (told: Told): string => told.map(([events, fd]) => `${events} of ${fd}`).join()
+
+const FILES = { old: "/open/old", other: "/open/other" } as const
+/**
+ * Two files that a program with threads has open. The first page of one is only on disk. When a call of its first thread waits
+ * for that, another one puts the second file in its place.
+ */
+function coldInPlaceOfAnother(
+  f: Findings,
+  h: Hand,
+): { program: Program; one: number; two: number; file: ColdFile; waits: () => number } {
+  const program = new Program(h)
+  const [one, two] = ([FILES.old, FILES.other] as const).map((path, index) => {
+    const fd = h.open(path, { flags: Open.CREAT, write: true })
+    writes(f, program, fd, [OLD, NEW][index]!)
+    f.equal("seek", program.seekTo(fd, 0), 0)
+    return fd
+  }) as [number, number]
+  const other = secondThread(h)
+  const file = new ColdFile(h, FILES.old)
+  const waits = onFirstWait(program, () => {
+    f.isTrue("the thread keeps no file while it waits", kept(h) !== 0)
+    f.isTrue("nobody has asked for the page", file.isAsked)
+    f.equal("the other file", h.world.calls.dup(other, two, one, true, false), one)
+    file.answer()
+  })
+  return { program, one, two, file, waits }
+}
 
 const cases: Readonly<Record<string, Case>> = {
   "another thread puts a pipe in the place of the one that a read waits for"(f) {
@@ -187,6 +215,39 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
     isInRust(f, h, "fd_read")
+  },
+  "another thread puts a file in the place of the one that a read asks the disk for"(f) {
+    const h = new Hand(true)
+    const { program, one, two, file, waits } = coldInPlaceOfAnother(f, h)
+    reads(f, program, one, OLD)
+    f.equal("waits", waits(), 1)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
+    f.equal("seek", program.seekTo(two, 0), 0)
+    reads(f, program, one, NEW)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "another thread puts a file in the place of the one that a write asks the disk for"(f) {
+    const h = new Hand(true)
+    const { program, one, file, waits } = coldInPlaceOfAnother(f, h)
+    program.fill(WRITTEN)
+    program.list([BUFFER, LITTLE / 2])
+    f.equal("write", program.write(one), 0)
+    f.equal("its count", program.moved, LITTLE / 2)
+    f.equal("waits", waits(), 1)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
+    isInRust(f, h, "fd_write")
+    const half = (byte: number): string => `${byte},`.repeat(LITTLE / 2)
+    const contentOf = (path: string): string => {
+      program.list([BUFFER, LITTLE])
+      f.equal(`read of ${path}`, program.read(h.open(path)), 0)
+      return `${program.bytes.subarray(BUFFER, BUFFER + LITTLE).join()},`
+    }
+    f.equal("the file that was open", contentOf(FILES.old), half(WRITTEN) + half(OLD))
+    f.equal("the other one", contentOf(FILES.other), half(NEW) + half(NEW))
+    f.isWhole(h)
   },
   "a sleep is over with its time"(f) {
     const h = new Hand(false)

@@ -5,7 +5,12 @@
 import { Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import {
+  COLD_MAP,
+  DiskState,
+  InodeField,
+  PAGE,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -94,6 +99,17 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
+}
+/** The first process waits for a page of its file that only the disk has, and is woken without it. */
+function askDisk(h: Hand): void {
+  const { files, kernel, calls } = h.world
+  h.open("/open/a", { write: true })
+  // It has no page of before, which nobody would free.
+  for (const size of [0, 2 * PAGE]) calls.truncate(h.task, 0, size)
+  const row = files.at.inode + h.look("/open/a").ino * InodeField.WORDS
+  files.w[row + InodeField.DIRECT] = COLD_MAP
+  waits(() => read(h, 0, 100))
+  kernel.wakeDiskWaiters()
 }
 /** The first pages of a file are in its row, and this is the first one that is on a page of the map. */
 const FIRST_MAPPED = 7 * 4096
@@ -190,6 +206,14 @@ const single: Readonly<Record<string, Stop>> = {
   "read in a thread that has to wait": {
     prepare: (h) => {
       pipe(h)
+      thread(h, true)
+    },
+    call: (h) => waits(() => read(h, 0, 100)),
+  },
+  // It has asked already, and only gets on the list once more. A question is no part of the change.
+  "read in a thread that waits for the disk": {
+    prepare: (h) => {
+      askDisk(h)
       thread(h, true)
     },
     call: (h) => waits(() => read(h, 0, 100)),
@@ -697,7 +721,11 @@ async function tryEnd(
 }
 
 /** TypeScript keeps the open file of a thread's call in a change of its own, before the one that puts the thread on the list. */
-const KEEPS_FIRST = ["write in a thread that has to wait", "read in a thread that has to wait"]
+const KEEPS_FIRST = [
+  "write in a thread that has to wait",
+  "read in a thread that has to wait",
+  "read in a thread that waits for the disk",
+]
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {

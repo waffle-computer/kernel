@@ -4,13 +4,7 @@
  */
 import { Worker } from "node:worker_threads"
 import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import {
-  COLD_MAP,
-  InodeField,
-  LoadField,
-  LoadState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { InodeField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/lane/runners.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -31,7 +25,7 @@ import {
 import { answering, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 
@@ -688,30 +682,54 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a read asks the disk for a page that is not here"(f) {
     const h = new Hand(true)
-    const { words, at, files } = h.world
     const reader = new Program(h)
     const fd = h.open("/etc/passwd")
-    const { ino } = h.look("/etc/passwd")
-    const w = words.subarray(at.base)
-    const page = at.inode + ino * InodeField.WORDS + InodeField.DIRECT
-    const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
-    const kept = w[page]!
-    w[page] = COLD_MAP
+    const file = new ColdFile(h, "/etc/passwd")
     let parks = 0
     reader.onPark = () => {
       parks++
-      f.equal("the question", w[question + LoadField.STATE], LoadState.ASKED)
-      f.equal("its first page", w[question + LoadField.FIRST], 0)
-      f.equal("the lock meanwhile", files.lock.holder, 0)
-      w[page] = kept
-      w[question + LoadField.STATE] = LoadState.DONE
+      f.isTrue("nobody has asked for the page", file.isAsked)
+      f.equal("the lock meanwhile", h.world.files.lock.holder, 0)
+      file.answer()
     }
     reader.list([BUFFER, PIPE_BUF])
     f.equal("read", reader.read(fd), 0)
     f.equal("its bytes", reader.moved, 100)
     f.equal("waits", parks, 1)
-    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.equal("the question afterwards", file.state, LoadState.NONE)
     f.isWhole(h)
+  },
+  "the disk answers before a read is on the list of those who wait"(f) {
+    for (const hasThreads of [false, true]) {
+      const h = new Hand(true)
+      const { kernel, at, tasks } = h.world
+      const fd = h.open("/etc/passwd")
+      if (hasThreads) {
+        thread(h, h.task, true)
+        h.task.threaded = true
+      }
+      const file = new ColdFile(h, "/etc/passwd")
+      let answers = 0
+      h.with(
+        newWorker(kernel.memory, at, WORKER, tasks, () => {
+          if (!file.isAsked) return
+          answers++
+          file.answer()
+        }),
+      )
+      const reader = new Program(h)
+      reader.onPark = () => {
+        const wake = h.world.kernel.proc(h.task.slot, P.Wake)
+        if (wake === h.world.kernel.parkedAt) throw new Asleep("nobody wakes it")
+      }
+      reader.list([BUFFER, PIPE_BUF])
+      f.equal("read", reader.read(fd), 0)
+      f.equal("its bytes", reader.moved, 100)
+      f.equal("answers", answers, 1)
+      f.equal("the question afterwards", file.state, LoadState.NONE)
+      f.equal("a file that is still kept", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+      f.isWhole(h)
+    }
   },
   "somebody may be sending a signal while a program blocks it"(f) {
     const h = new Hand(false)
@@ -783,6 +801,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
@@ -791,6 +810,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "somebody changes a file for as long as stat looks without the lock",
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
   "somebody has the lock when a long read goes on",
   "a long write that threw leaves a file, and the next one goes to another pipe",
