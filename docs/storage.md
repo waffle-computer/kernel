@@ -122,9 +122,9 @@ file:
 | A damaged record, and no whole one                     | Fails with `CORRUPT_DISK`, and changes nothing                  |
 | A record that the device can't read, and no whole one  | Fails with `EIO`, and changes nothing                           |
 
-One whole record is enough for a start. The same goes for anything else that the device can't read: the
-start goes on without it when the rest says everything that was saved, and otherwise fails with `EIO`. It
-may be there the next time, so it never counts as damage.
+When one record is whole, the start goes on with it. Whatever the device can't read, a record or anything
+else, may be there the next time, so it never counts as damage. The start goes on without it when the rest
+says everything that was saved, and otherwise fails with `EIO`.
 
 So a power cut never leaves a new site that can't start, and a volume that was saved more often than that
 is never begun anew. When only its records are gone, the contents of its files are still in there, but a
