@@ -1,6 +1,6 @@
 /** A command whose first program runs behind a lane, and the browser gives no Worker for it. */
 import { afterEach, expect, test } from "bun:test"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/core.ts"
 import { appCount, Errno, exited, Job, P, startErrnoOf } from "../core.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, openLanes, type Plan } from "./lane-page.ts"
