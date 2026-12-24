@@ -23,6 +23,7 @@ import {
   type Kernel,
   type KernelLayout,
   NONE,
+  OpenFlag,
   P,
   ROOT_INO,
   startErrnoOf,
@@ -252,7 +253,9 @@ test(
 class SwappingFiles extends Files {
   private isSwapped = false
   override open(...given: Parameters<Files["open"]>): number {
-    if (!this.isSwapped && [LANE, PLAIN].includes(given[1])) this.swap()
+    const [, path, flags] = given
+    // Whoever makes the files opens them too, but not like a start.
+    if (!this.isSwapped && flags === OpenFlag.PATH && [LANE, PLAIN].includes(path)) this.swap()
     return super.open(...given)
   }
   private swap(): void {
