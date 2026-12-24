@@ -77,7 +77,7 @@ import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { argumentsFor, forgetLingers, remind } from "./left-out.ts"
+import { argumentsFor, Forgotten, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
 
@@ -220,6 +220,8 @@ export class Side {
   readonly wrong: string[] = []
   /** Somebody's send has waited and is over since the last look. */
   hasSentLate = false
+  /** Of the core in TypeScript, when its programs talk. */
+  readonly forgotten?: Forgotten
   readonly tables: Tables
   constructor(
     readonly name: string,
@@ -238,6 +240,7 @@ export class Side {
     // The first one gets another number by that.
     kernel.beFirst(0)
     for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)
+    if (habits.talks && !kernel.core) this.forgotten = new Forgotten(kernel)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
@@ -382,6 +385,7 @@ export class Side {
   /** Everybody who was woken goes on, one after the other, until nobody can. */
   async goOn(): Promise<void> {
     for (let turn = 0; turn < MOST_TURNS; turn++) {
+      this.forgotten?.wake()
       for (const { kernel } of this.workers) kernel.takeWoken((slot) => void this.woken.add(slot))
       const slot = Array.from(this.waiting.keys())
         .filter((slot) => this.woken.has(slot))
@@ -1180,6 +1184,7 @@ async function run(
     for (const side of sides) await side.goOn()
     if (typescript.hasSentLate) remind(typescript.workers[0]!.kernel, rust.workers[0]!.kernel)
     typescript.hasSentLate = false
+    typescript.forgotten?.look()
     const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
     if (wrong.length > 0)
       return result(
