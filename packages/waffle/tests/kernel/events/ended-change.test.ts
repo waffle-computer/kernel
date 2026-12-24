@@ -93,18 +93,20 @@ for (const kind of [LockKind.FLOCK, LockKind.PROCESS, LockKind.FILE])
     expect(steps).toBeGreaterThan(0)
   })
 
-test("a watch that is set to other events", () => {
+test("a watch between two others that is set to other events", () => {
   const { world, slot, from, to } = scene()
   const { kernel } = world
   const epoll = addedTo(kernel).epolls.create(slot, true)
   const control =
-    (how: Ctl, events: number, data: number): Change =>
+    (how: Ctl, fd: number, events: number, data: number): Change =>
     (one) =>
-      addedTo(one).epolls.control(slot, epoll, how, from, events, data, data)
-  expect(control(Ctl.ADD, Ready.In, 1)(kernel)).toBe(0)
-  // So that it is also among those with something to tell.
+      addedTo(one).epolls.control(slot, epoll, how, fd, events, data, data)
+  const middle = kernel.dup(slot, from, 0, false, false)
+  const last = kernel.dup(slot, from, 0, false, false)
+  for (const fd of [from, middle, last]) expect(control(Ctl.ADD, fd, Ready.In, fd)(kernel)).toBe(0)
+  // So that all three are also among those with something to tell.
   kernel.writePipe(slot, kernel.fileWord(kernel.file(slot, to), F.Target), false, byte)
-  const { steps, wrong } = leftOvers(world, control(Ctl.MOD, Ready.In | EpollBit.ET, 2))
+  const { steps, wrong } = leftOvers(world, control(Ctl.MOD, middle, Ready.In | EpollBit.ET, 0))
   expect(wrong).toEqual([])
   expect(steps).toBeGreaterThan(0)
 })
