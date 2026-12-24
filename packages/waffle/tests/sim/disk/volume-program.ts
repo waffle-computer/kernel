@@ -314,6 +314,8 @@ export class Volume {
     this.answer = { ...awaited, errno: w[OWN_LOAD + LoadField.ERRNO]! }
     this.awaited = undefined
     this.onPage()
+    // By now that call has been made again. If it went another way and did not take the answer, the next one must not get it.
+    this.answer = undefined
   }
   /** A call ended because it has to wait for a page. */
   get waitsForPage(): boolean {

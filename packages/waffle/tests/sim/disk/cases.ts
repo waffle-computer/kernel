@@ -913,6 +913,20 @@ export const cases = {
     ),
     pages: SMALL_CACHE,
   },
+  /**
+   * The same on a disk that is full for a moment. The program that waited hears of it. The one that reads the file after the
+   * next sync does not.
+   */
+  "contents-wait-for-room-on-a-full-disk": {
+    ...scenario(
+      CHROMIUM,
+      turn([pendLarge, other, sync, meanwhile(arrive), sync, read], {
+        faults: [fault({ call: IoCall.WRITE, nth: 1, times: 2, kind: FaultKind.FULL })],
+      }),
+      turn([read]),
+    ),
+    pages: SMALL_CACHE,
+  },
   /** Meanwhile another program throws them away, and writes something else. */
   "contents-go-while-they-wait-for-room": {
     ...scenario(
