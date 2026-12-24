@@ -583,9 +583,10 @@ export class SuspendHost extends Host {
     const { seat, imports } = image.place
     const { proc } = seat
     const exit = imports.wasi_snapshot_preview1?.proc_exit
-    const goesOn = proc.over !== undefined || proc.next || proc.moved || this.captured(image)
-    if (!exit || goesOn || proc.slot !== proc.home || !this.calls.wouldHoldBack(proc))
+    const isOver = proc.over !== undefined || this.captured(image)
+    if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
       return this.left(image, undefined)
+    if (!this.calls.wouldHoldBack(proc)) return this.left(image, undefined)
     Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }
