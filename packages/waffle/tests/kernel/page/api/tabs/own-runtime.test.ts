@@ -46,6 +46,23 @@ test("another tab goes on with a parked workspace, and the first one follows it 
   expect([a.starts, b.starts]).toEqual([1, 1])
   expect(a.presence.state.error).toBeUndefined()
 })
+test("a parked leader that is back before another tab has started leads again, and that one follows it", async () => {
+  const all = site()
+  const a = all.open("a", { parks: true })
+  await a.leads()
+  a.hide()
+  const b = all.open("b")
+  const { promise, resolve } = Promise.withResolvers<void>()
+  b.before = () => promise
+  await until(() => b.starts === 1, "the other tab's start")
+  a.show()
+  await a.leads()
+  await b.follows(a)
+  expect(b.signals[0]!.aborted).toBe(true)
+  resolve()
+  await quiet()
+  expect([a.role, a.starts, b.role, b.starts]).toEqual(["leader", 1, "follower", 1])
+})
 test("a tab whose volume another one has written to starts anew when that one is gone", async () => {
   const all = site()
   const a = all.open("a", { parks: true })
@@ -125,6 +142,24 @@ test("a tab waits with its start until the page's runtime before it has ended", 
   expect(a.starts).toBe(0)
   a.held = undefined
   resolve()
+  await a.leads()
+  expect(a.starts).toBe(1)
+})
+test("a tab that hides just when its page is free starts nothing until it is seen", async () => {
+  const a = site().open("a")
+  const { promise, resolve } = Promise.withResolvers<void>()
+  a.held = promise
+  await a.waits("retirement")
+  a.presence.onChange = ({ role, wait }) => {
+    if (role === "starting" && !wait && a.starts === 0 && !a.view.isHidden()) a.hide()
+  }
+  a.held = undefined
+  resolve()
+  await until(() => a.role === "joining", "it was put off")
+  await quiet()
+  expect(a.starts).toBe(0)
+  a.presence.onChange = undefined
+  a.show()
   await a.leads()
   expect(a.starts).toBe(1)
 })

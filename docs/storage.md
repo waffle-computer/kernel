@@ -405,9 +405,8 @@ what it created before it rejects. Every page passes the same workspace name to 
 | `"ended"`    | `leave()` ran, a start failed, the runtime hit a `fault` or lost its storage, or the app disposed it. `state.error` holds a failure.                       |
 
 While `role` is `"starting"`, `wait: "retirement"` means this page is waiting for a previous
-runtime to release it. Presence calls `start` only once the page is free. If cleanup leaves
-the page unavailable, presence ends with the error. Hiding the page, following another leader
-or leaving cancels the wait.
+runtime to release it. Presence calls `start` only once the page is free. Hiding the page, following
+another leader or leaving cancels the wait.
 
 A hidden page never starts a runtime; it waits until shown. When the leader page closes or crashes,
 the first visible follower starts its own runtime, which boots from what is stored. The leader's
