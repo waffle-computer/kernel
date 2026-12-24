@@ -64,4 +64,6 @@ export interface Prepared {
   readonly shared: boolean
   /** Whether it asks if its turn is over, beside its loop checks. */
   readonly long: boolean
+  /** What its tables take in each instance at most, in pages. Only counted for a program that nobody vouches for. */
+  readonly tables: number
 }

@@ -4,7 +4,7 @@
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
 import { type Kernel } from "../core.ts"
-import { dropLarge, type Image, sizeOf } from "./program.ts"
+import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {
@@ -27,24 +27,65 @@ export const MEMORY: MemoryLimits = {
   shared: 1 << 16,
 }
 
+/** Memory that counts although no program has it. */
+export interface Held {
+  /** It is not needed any more. Only the first call does something. */
+  back(): void
+}
+
 export class MemoryBudget {
-  /** `shared` answers how many pages the memories have that threads share. They belong to no Worker, so none counts them. */
+  /**
+   * `shared` answers how many pages the memories have that threads share. They belong to no Worker, so none counts them.
+   * With `checked` it throws when a Worker has given back more than it had.
+   */
   constructor(
     private readonly kernel: Kernel,
     private readonly shared: () => number,
     private readonly limits: MemoryLimits = MEMORY,
+    private readonly checked = false,
   ) {}
 
-  /** `make` an instance that begins with `pages`. Throws a `RangeError` when there are none left, like an engine. */
-  made(pages: number, make: () => Image): Image {
+  /** `make` an instance with a memory of its own. Throws a `RangeError` when there is none left, like an engine. */
+  made({ first: { pages }, tables }: Program, make: () => Image): Image {
+    return this.counted(pages + tables, () => {
+      const image = make()
+      const has = sizeOf(image)
+      // What it has is given back when it goes. If that were more than was counted, the others could have too much.
+      if (has !== pages)
+        throw new WebAssembly.CompileError(`a memory of ${has} pages that says it has ${pages}`)
+      return image
+    })
+  }
+  /** The same for one on a shared memory, which has only its tables for itself. */
+  madeOnShared({ tables }: Program, make: () => Image): Image {
+    return tables === 0 ? make() : this.counted(tables, make)
+  }
+  private counted(pages: number, make: () => Image): Image {
     if (!this.reserve(pages, this.mostFor(pages)))
       throw new RangeError("the programs of this page have no memory left")
     try {
       return make()
     } catch (error) {
-      this.kernel.countMemory(-pages)
+      this.count(-pages)
       throw error
     }
+  }
+  /** Count `bytes` that are needed before a program runs. Undefined when there is no room. */
+  hold(bytes: number): Held | undefined {
+    // What is smaller than a page doesn't count, so that a script can start when others have taken everything.
+    let pages = Math.floor(bytes / PAGE)
+    if (pages > 0 && !this.reserve(pages, this.mostFor(pages))) return undefined
+    return {
+      back: () => {
+        this.count(-pages)
+        pages = 0
+      },
+    }
+  }
+  /** The programs of this Worker have `pages` more, or fewer. */
+  count(pages: number): void {
+    const has = this.kernel.countMemory(pages)
+    if (this.checked && has < 0) throw new Error(`the programs of a Worker have ${has} pages`)
   }
   /**
    * Make a memory at least `missing` pages larger, for its program. It gets half as much again as it has grown since it
@@ -64,7 +105,7 @@ export class MemoryBudget {
       return make()
     } finally {
       // From here on `shared` has them, or nobody.
-      this.kernel.countMemory(-missing)
+      this.count(-missing)
     }
   }
   /** Make it `pages` large, for a saved program that comes in. That was let in before, so it may have everything. */
@@ -83,7 +124,7 @@ export class MemoryBudget {
       image.memory.grow(pages)
       return true
     } catch {
-      this.kernel.countMemory(-pages)
+      this.count(-pages)
       return false
     }
   }

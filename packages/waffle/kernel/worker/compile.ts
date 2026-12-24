@@ -135,15 +135,24 @@ export function compileNow(
 function compiledFrom(
   id: number,
   module: WebAssembly.Module,
-  { first, again, shared, long }: Prepared,
+  { first, again, shared, long, tables }: Prepared,
   source: Uint8Array<ArrayBuffer>,
 ): Compiled {
   const fork = forkPartsOf(module, source, id !== NONE)
-  return { id, module, first, again, shared, long, fork }
+  return { id, module, first, again, shared, long, tables, fork }
 }
 function unpack(id: number, module: WebAssembly.Module): Compiled {
   const { first, again, shared, long, fork } = packedOf(module)
-  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, shared, long, fork }
+  return {
+    id,
+    module,
+    first: { ...first, bytes: new Uint8Array(0) },
+    again,
+    shared,
+    long,
+    tables: 0,
+    fork,
+  }
 }
 /** Undefined for a program that never forks. */
 export function forkPartsOf(

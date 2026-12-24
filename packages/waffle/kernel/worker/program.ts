@@ -99,6 +99,8 @@ export class Program {
   shared = false
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
   long = false
+  /** What its tables take in each instance, in pages. 0 for a program of ours. */
+  tables = 0
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
   /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
@@ -198,6 +200,7 @@ export interface Compiled {
   readonly again: boolean
   readonly shared: boolean
   readonly long: boolean
+  readonly tables: number
   readonly fork: ForkParts | undefined
   readonly outside?: Limits | undefined
   /** Only once a process of it has forked, and it may come again with more. */
@@ -210,7 +213,7 @@ export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork, outside, source }: Compiled,
+  { module, first, again, shared, long, tables, fork, outside, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -218,6 +221,7 @@ export function adopt(
   program.again = again
   program.shared = shared
   program.long = long
+  program.tables = tables
   program.fork = fork
   program.outside = outside
   program.source = source
@@ -342,6 +346,8 @@ function addCopies(image: Image, companion: WebAssembly.Module): void {
 
 /** The size of its memory, in pages. */
 export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
+/** What counts for an instance with a memory of its own, in pages. */
+export const weightOf = (image: Image): number => sizeOf(image) + image.program.tables
 /** The numbers of the program's functions that the kernel calls when a process or a thread starts or goes on. */
 export const rootsOf = ({ exports }: Image): number[] =>
   [exports._start, exports.wasi_thread_start, exports.__wafflify_rewind_thread].flatMap((root) =>

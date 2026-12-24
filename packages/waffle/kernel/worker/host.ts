@@ -78,7 +78,7 @@ import {
   whole,
 } from "./program.ts"
 import { pack, packState, unpack, unpackState } from "./hand-over.ts"
-import { keyOf, ProgramFile } from "./program-file.ts"
+import { keyOf, type Lent, ProgramFile } from "./program-file.ts"
 import { SCRIPT_LINE, Starting } from "./starting.ts"
 import { MemoryBudget } from "./memory-budget.ts"
 import { type Counters, type HostOptions, Spread } from "./options.ts"
@@ -155,14 +155,15 @@ export abstract class Host implements Lifecycle {
   ) {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
-    this.budget = new MemoryBudget(kernel, () => this.shared.held, options.memory)
+    this.budget = new MemoryBudget(kernel, () => this.shared.held, options.memory, options.checked)
     const { core, coreOf = usualCore } = options
     this.core = core && coreOf(core, kernel)
     kernel.core = this.core
     this.slots = new Slots(
       options.kept,
       options.checked ? (program) => this.untouched(program) : undefined,
-      (pages) => kernel.countMemory(-pages),
+      (pages) => this.budget.count(-pages),
+      () => this.shared.makeRoom(),
     )
     this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, this.budget, (known) =>
       options.shareMemory?.(known),
@@ -172,7 +173,7 @@ export abstract class Host implements Lifecycle {
     engine.doing = (what) => kernel.doing(what)
     // The buffer of a host before this one, as tests have it, counts for the kernel of that one.
     dropLarge()
-    spareMemory.counts = (pages) => kernel.countMemory(pages)
+    spareMemory.counts = (pages) => this.budget.count(pages)
     const calls = new CombinedCalls(
       kernel,
       files,
@@ -316,12 +317,22 @@ export abstract class Host implements Lifecycle {
     program.work = undefined
     this.wakeWaiting(program)
   }
-  /** Compile without waiting for it. Whoever waits looks for the program again, and may find the original then. */
+  /** Compile without waiting for it. The bytes stay as they are. Whoever waits looks for the program again, and may find the original then. */
   protected load(program: Program, bytes: Uint8Array): void {
+    // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
+    this.loadWith(program, async (signal) => this.identify(program, bytes.slice(), signal))
+  }
+  /** The same for a program from a file. */
+  protected loadFile(program: Program, lent: Lent): void {
+    if (program.work) return lent.back()
+    this.loadWith(program, (signal) =>
+      this.identify(program, lent.bytes, signal).finally(() => lent.back()),
+    )
+  }
+  private loadWith(program: Program, make: (signal: AbortSignal) => Promise<Made>): void {
     void this.workOn(
       program,
-      // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
-      async (signal) => this.identify(program, bytes.slice(), signal),
+      make,
       ({ is, compiled }) => {
         if (is !== program) program.same = is
         if (compiled) this.compiled(is, compiled)
@@ -329,7 +340,7 @@ export abstract class Host implements Lifecycle {
       (error) => this.refuse(program, error),
     ).then(() => this.prepareFork(program.same ?? program))
   }
-  /** Finds out what a file is, and compiles it. `source` is this Worker's own copy, so what is compiled is what was compared. */
+  /** Finds out what a file is, and compiles it. Nobody else changes `source`, so what is compiled is what was compared. */
   private async identify(
     program: Program,
     source: Uint8Array<ArrayBuffer>,
@@ -448,7 +459,7 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     this.slots.counts.made++
-    const image = this.budget.made(program.first.pages, () => this.make(program))
+    const image = this.budget.made(program, () => this.make(program))
     const { first } = program
     // It has not run yet, so its memory is what every later run must find.
     if (first.bytes.length < first.length)
@@ -494,20 +505,24 @@ export abstract class Host implements Lifecycle {
     // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
     image.exports.__waffle_clear(before * PAGE, had * PAGE)
     memory.size.value = size
-    // The bytes that came with the instance are gone now as well. Another one brings them again.
-    if (program.first.length > 0) return this.threadImage(program, memory)
+    if (program.first.length > 0) {
+      // The bytes that came with the instance are gone now as well. Another one brings them again.
+      this.shared.drop(image)
+      return this.threadImage(program, memory)
+    }
     if (pages === 0) fillMemory(image)
     return image
   }
   private threadImage(program: Program, memory: SharedMemory): Image {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
-    this.shared.counts.made++
-    return instantiate(
-      program,
-      makePlace(program, this.calls, this.placement, this.core, memory.memory),
-      this.entrance,
-      memory,
+    return this.shared.make(program, () =>
+      instantiate(
+        program,
+        makePlace(program, this.calls, this.placement, this.core, memory.memory),
+        this.entrance,
+        memory,
+      ),
     )
   }
   protected launch(p: Task): Image | undefined {
@@ -723,7 +738,7 @@ export abstract class Host implements Lifecycle {
   }
   /** What was saved is not needed any more. */
   protected release(snapshot: Snapshot): void {
-    this.kernel.countMemory(-heldBy(snapshot))
+    this.budget.count(-heldBy(snapshot))
     forget(snapshot)
   }
   // Fork
@@ -836,7 +851,7 @@ export abstract class Host implements Lifecycle {
     this.counters.forks++
     const parent = image.place.seat.proc
     const saved = save(image, parent, parent.borrowed)
-    this.kernel.countMemory(heldBy(saved))
+    this.budget.count(heldBy(saved))
     const slot = this.kernel.fork(parent.slot)
     parent.borrowed = false
     if (slot < 0) {
@@ -954,7 +969,7 @@ export abstract class Host implements Lifecycle {
   /** A `vfork` parent with a copy of the memory that it shared with its child. */
   protected detached(image: Image, lender: Snapshot): Snapshot {
     const all = whole(image, lender)
-    this.kernel.countMemory(heldBy(all) - heldBy(lender))
+    this.budget.count(heldBy(all) - heldBy(lender))
     return all
   }
   /** Put a saved process back into an instance. */
@@ -1010,14 +1025,19 @@ export abstract class Host implements Lifecycle {
   private prepared(p: Task, { file }: Starting, program: Program): number {
     if (program.module || program.failure) return 0
     const asker = this.calls.caller ?? p
-    // Its bytes are with the compiler already.
-    if (program.work) return this.waitFor(asker, program)
     // Only a program without a number is compiled from its file.
-    const bytes = program.id === NONE ? file!.readAll(asker.slot) : this.image.bytesOf(program.id)
-    if (typeof bytes === "number") return bytes
-    const waits = this.await(asker, program, () => bytes)
+    if (program.id === NONE && !program.work) return this.compileFile(asker, program, file!)
+    // Its bytes are in the image, or with the compiler already.
     file?.forget()
-    return waits
+    if (program.work) return this.waitFor(asker, program)
+    return this.await(asker, program, () => this.image.bytesOf(program.id))
+  }
+  /** `BLOCK` while `program` is read and compiled, or why it can't be read. */
+  private compileFile(p: Task, program: Program, file: ProgramFile): number {
+    const bytes = file.readAll(p.slot)
+    if (typeof bytes === "number") return bytes
+    this.loadFile(program, file.lend())
+    return this.waitFor(p, program)
   }
   /** Follow the name to a file, and open that unless it is certain already what is in it. */
   private follow(p: Task, start: Starting): number {
@@ -1034,7 +1054,7 @@ export abstract class Host implements Lifecycle {
     if (handle < 0) return handle
     // The name may lead to another file by now. From here on only the one that is open counts.
     files.fstat(handle, stat)
-    start.opens(new ProgramFile(files, handle, stat))
+    start.opens(new ProgramFile(files, handle, stat, this.budget))
     return files.mayRun(stat) ? 0 : -EACCES
   }
   /** Find out what is in the file that is open. A script names another one, which is next. */
@@ -1053,7 +1073,7 @@ export abstract class Host implements Lifecycle {
     const known = this.inImage(stat)
     if (known !== NONE) return start.finds(this.programOf(known))
     if (stat.aux !== 0) return this.whole(p, row)
-    start.opens(new ProgramFile(files, handle, stat))
+    start.opens(new ProgramFile(files, handle, stat, this.budget))
     return 0
   }
   /** Whether another Worker will read this program. It has no number by which that one could know it. */
@@ -1428,7 +1448,7 @@ export abstract class Host implements Lifecycle {
     const file = kernel.proc(slot, P.Program) - 1
     const handle = file === NONE ? 0 : kernel.fileWord(file, F.Target)
     const isOpen = handle !== 0 && files.fstat(handle, stat) === 0
-    return isOpen ? new ProgramFile(files, handle, stat) : undefined
+    return isOpen ? new ProgramFile(files, handle, stat, this.budget) : undefined
   }
   /** The program before it, or its own once that has been read. */
   private closeFile(slot: number): void {

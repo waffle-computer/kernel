@@ -114,7 +114,8 @@ export function prepareShared(
   if (start) module.replace(Section.START, [])
   const places = strict ? ALL_SIZE_CALLS : SIZE_CALL_COUNT
   const calls = [FUNCREF, HAS_MAXIMUM, places, places]
-  if (strict) module.replace(Section.TABLE, smallTables(module).concat(new Uint8Array(calls)))
+  const tables = strict ? smallTables(module, functions.growing) : undefined
+  if (tables) module.replace(Section.TABLE, tables.section.concat(new Uint8Array(calls)))
   else module.append(Section.TABLE, calls)
   if (extra) module.append(Section.GLOBAL, ...extra.globals.map(({ first }) => counter(first)))
   const pages = imported.initial
@@ -127,6 +128,7 @@ export function prepareShared(
     again: !functions.lasting && length === 0,
     shared: true,
     long: functions.long,
+    tables: tables?.pages ?? 0,
   }
 }
 /** Gives its arguments to a function of the kernel. */

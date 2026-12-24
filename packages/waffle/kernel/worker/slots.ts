@@ -4,7 +4,7 @@
  * its Worker has nothing else to do or at the latest when it is taken.
  */
 import { GLOBAL_PREFIX } from "./first-memory.ts"
-import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
+import { dropLarge, type Image, PAGE, type Program, sizeOf, weightOf } from "./program.ts"
 
 export interface SlotLimits {
   /** How many instances a Worker keeps, and how many pages they have together. */
@@ -44,6 +44,8 @@ export class Slots {
     private readonly most = LIMITS,
     private readonly fresh?: (program: Program) => Image,
     private readonly onDrop: (pages: number) => void = () => {},
+    /** Lets go of what this Worker keeps elsewhere, and answers how many instances those were. */
+    private readonly others: () => number = () => 0,
   ) {}
 
   /** What they have, in pages. */
@@ -54,7 +56,7 @@ export class Slots {
     const at = this.idle.findLastIndex((image) => image.program === program)
     if (at < 0) return undefined
     const [image] = this.idle.splice(at, 1) as [Image]
-    this.pages -= sizeOf(image)
+    this.pages -= weightOf(image)
     if (image.used) this.putBack(image)
     if (this.fresh) this.check(image, "taken")
     this.counts.reused++
@@ -69,14 +71,14 @@ export class Slots {
       return this.drop(image)
     image.used = true
     this.idle.push(image)
-    this.pages += sizeOf(image)
+    this.pages += weightOf(image)
     this.shrink(this.most.slots, this.most.pages)
   }
   /** Those unused for longest go first. */
   private shrink(slots: number, pages: number): void {
     while (this.idle.length > slots || this.pages > pages) {
       const oldest = this.idle.shift()!
-      this.pages -= sizeOf(oldest)
+      this.pages -= weightOf(oldest)
       this.drop(oldest)
     }
   }
@@ -104,12 +106,13 @@ export class Slots {
     if (this.fresh) this.check(image, "put back")
   }
   private drop(image: Image): void {
-    this.onDrop(sizeOf(image))
+    this.onDrop(weightOf(image))
     this.counts.dropped++
     this.dead++
   }
   /** Another Worker cannot get a memory. No engine has a call to collect, but V8 does it when a new one is asked for in vain. */
   makeRoom(): void {
+    this.dead += this.others()
     for (const image of this.idle.splice(0)) this.drop(image)
     this.pages = 0
     if (dropLarge()) this.dead++

@@ -26,8 +26,15 @@ export enum Work {
 }
 /** An entry of a table takes an engine about as long as so many bytes, as a power of two. */
 export const ENTRY_SHIFT = 6
-/** Filling a table is one instruction, and nothing can split it. With so many entries it takes a few milliseconds. */
+/**
+ * So many entries all tables of a program have together. Filling a table is one instruction, and nothing can split it.
+ * With so many entries it takes a few milliseconds. Each thread has the tables again, which takes `ENTRY_BYTES` for each.
+ */
 export const MOST_ENTRIES = 1 << 19
+/** What an engine needs for a table without entries is not more than for so many. */
+export const EMPTY_TABLE = 16
+/** What one takes in the engine that needs most for it. */
+export const ENTRY_BYTES = 40
 export interface Places {
   /** The global that counts. */
   readonly left: number

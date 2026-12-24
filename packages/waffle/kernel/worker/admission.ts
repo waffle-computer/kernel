@@ -3,6 +3,7 @@ import { InterruptProfile, type InterruptRewriteProfile } from "../../core/inter
 import type { Prepared } from "./first-memory.ts"
 import { prepare } from "./prepare/prepare.ts"
 import { sharesMemory } from "./prepare/shared.ts"
+import { HEADER_BYTES } from "./wasm-code.ts"
 
 /**
  * Adds the checks that let the kernel stop a program, also in the middle of a loop. In a program with threads the kernel
@@ -13,12 +14,33 @@ export type Admit = (
   options: { readonly profile: InterruptRewriteProfile },
 ) => Uint8Array<ArrayBuffer>
 
+/** What compilers write has up to 26, half of them with debug information. WebKit takes four times as long for twice as many. */
+const MOST_SECTIONS = 1000
+const LEB_BITS = 7
+const MOST_LEB_BITS = 35
+/** Whether there are more. Nobody has looked yet whether `bytes` are a module at all. */
+function hasTooManySections(bytes: Uint8Array): boolean {
+  let at = HEADER_BYTES
+  for (let sections = 0; at < bytes.length; sections++) {
+    if (sections === MOST_SECTIONS) return true
+    at++
+    let size = 0
+    for (let shift = 0, more = true; more && shift < MOST_LEB_BITS; shift += LEB_BITS) {
+      const byte = bytes[at++] ?? 0
+      size += (byte & 0x7f) * 2 ** shift
+      more = byte > 0x7f
+    }
+    at += size
+  }
+  return false
+}
 /** Whatever is added to a program gets the next free numbers. So a program that uses numbers it does not have is refused before that. */
 export function admitted(
   source: Uint8Array<ArrayBuffer>,
   admit: Admit,
   checked: boolean,
 ): Prepared {
+  if (hasTooManySections(source)) throw new WebAssembly.CompileError("too many sections")
   if (!WebAssembly.validate(source)) throw new WebAssembly.CompileError("not a valid module")
   try {
     const profile = sharesMemory(source) ? InterruptProfile.Supervised : InterruptProfile.Ordinary

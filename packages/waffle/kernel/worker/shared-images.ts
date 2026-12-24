@@ -31,7 +31,7 @@ export class SharedImages {
   constructor(
     private readonly kernel: Kernel,
     private readonly maximum: number,
-    private readonly budget: Pick<MemoryBudget, "share">,
+    private readonly budget: Pick<MemoryBudget, "share" | "madeOnShared" | "count">,
     private readonly share: (known: KnownMemory) => void,
   ) {}
 
@@ -105,10 +105,24 @@ export class SharedImages {
     this.counts.reused++
     return image
   }
+  make(program: Program, make: () => Image): Image {
+    this.counts.made++
+    return this.budget.madeOnShared(program, make)
+  }
   give(image: Image): void {
-    if (image.spoiled || !image.program.again) return
+    if (image.spoiled || !image.program.again) return this.drop(image)
     this.idle.push(image)
-    if (this.idle.length > KEPT_IMAGES) this.idle.shift()
+    if (this.idle.length > KEPT_IMAGES) this.drop(this.idle.shift()!)
+  }
+  /** Nobody runs in it any more. */
+  drop({ program: { tables } }: Image): void {
+    if (tables > 0) this.budget.count(-tables)
+  }
+  /** Another Worker can't get a memory. Answers how many instances are gone. */
+  makeRoom(): number {
+    const gone = this.idle.splice(0)
+    for (const image of gone) this.drop(image)
+    return gone.length
   }
   /**
    * Makes room for `pages`, and answers how many there were. Only those that it adds are sure to be zero. Throws a

@@ -81,7 +81,10 @@ function ownMemory(module: Module): { readonly code: Part; readonly initial: num
   const code = module.part(Section.CODE)
   if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1)
     fail("it needs one memory of its own")
-  const { flags, initial } = limits(new Cursor(module.source, memory.from + 1))
+  const cursor = new Cursor(module.source, memory.from)
+  // How many memories there are, which a module may write in more than one byte.
+  cursor.skip()
+  const { flags, initial } = limits(cursor)
   if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
   return { code, initial }
 }
@@ -141,10 +144,9 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
   added.add(afterStart(module, FIRST_ENTRY, added.type, added.func))
   added.putInto(module, functions)
   module.append(Section.GLOBAL, ...counters.map(({ first }) => counter(first)))
-  module.replace(
-    Section.TABLE,
-    smallTables(module).concat(new Uint8Array([FUNCREF, HAS_MAXIMUM, ASK_COUNT, ASK_COUNT])),
-  )
+  const tables = smallTables(module, functions.growing)
+  const asking = new Uint8Array([FUNCREF, HAS_MAXIMUM, ASK_COUNT, ASK_COUNT])
+  module.replace(Section.TABLE, tables.section.concat(asking))
   module.replace(Section.START, [])
   const first = firstMemory(module, initial)
   const again = !functions.lasting && first !== undefined
@@ -154,6 +156,7 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
     again,
     shared: false,
     long: functions.long,
+    tables: strict ? tables.pages : 0,
   }
 }
 

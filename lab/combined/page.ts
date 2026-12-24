@@ -78,6 +78,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async pageAudit() {
     return system!.audit()
   },
+  /** How many pages of 64 KiB count for the programs of all Workers together. */
+  async memoryHeld() {
+    return system!.kernel.memoryHeld()
+  },
   async storm(plan: StormPlan) {
     return storm(system!, plan)
   },

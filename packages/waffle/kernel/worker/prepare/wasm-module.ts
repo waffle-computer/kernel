@@ -1,6 +1,6 @@
 /** A Wasm module whose sections can get more entries, and what is found in its sections: memories, tables, globals, exports and data. */
 import { CLEAR_BLOCK, type FirstMemory } from "../first-memory.ts"
-import { MOST_ENTRIES } from "../long-work.ts"
+import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../long-work.ts"
 import {
   Cursor,
   fail,
@@ -20,6 +20,7 @@ export const SHARED = 2
 export const MUTABLE = 1
 /** Most pages a 32-bit memory can have. */
 export const PAGE_LIMIT = 65536
+const PAGE_BYTES = 65536
 /** Before the type of a table whose entries do not begin as null, with a zero behind it. */
 const WITH_FIRST_VALUE = 0x40
 const WITH_FIRST_VALUE_BYTES = 2
@@ -215,6 +216,7 @@ const WITH_NUMBER = 2
 export function firstMemory(module: Module, pages: number): FirstMemory | undefined {
   const part = module.part(Section.DATA)
   const segments: { readonly at: number; readonly bytes: Uint8Array }[] = []
+  let [first, last] = [Infinity, 0]
   const cursor = new Cursor(module.source, part?.from)
   for (let left = part ? cursor.u32() : 0; left > 0; left--) {
     const flags = cursor.u32()
@@ -223,43 +225,77 @@ export function firstMemory(module: Module, pages: number): FirstMemory | undefi
     const at = flags === PASSIVE ? 0 : cursor.i32() >>> 0
     if (flags !== PASSIVE && cursor.byte() !== Op.END) return undefined
     const length = cursor.u32()
-    if (flags !== PASSIVE)
+    if (flags !== PASSIVE) {
       segments.push({ at, bytes: module.source.subarray(cursor.at, cursor.at + length) })
+      first = Math.min(first, at)
+      last = Math.max(last, at + length)
+    }
     cursor.pass(length)
   }
   if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0), length: 0 }
-  const from = Math.floor(Math.min(...segments.map(({ at }) => at)) / CLEAR_BLOCK) * CLEAR_BLOCK
-  const end =
-    Math.ceil(Math.max(...segments.map(({ at, bytes }) => at + bytes.length)) / CLEAR_BLOCK) *
-    CLEAR_BLOCK
+  const from = Math.floor(first / CLEAR_BLOCK) * CLEAR_BLOCK
+  const end = Math.ceil(last / CLEAR_BLOCK) * CLEAR_BLOCK
   if (end - from > MOST_FIRST) return undefined
   const all = new Uint8Array(end - from)
   for (const { at, bytes } of segments) all.set(bytes, at - from)
   return { pages, from, bytes: all, length: all.length }
 }
-/** The module's tables, each with a maximum of `MOST_ENTRIES` or less, after the count of them and one more. */
-export function smallTables(module: Module): Uint8Array[] {
+interface Table {
+  readonly type: Uint8Array
+  readonly initial: number
+  /** The maximum that it may have. */
+  most: number
+  /** The instructions that make its first value, if it has some. */
+  readonly first: Uint8Array
+}
+/** The module's own tables. */
+function tablesOf(module: Module): Table[] {
   const { source } = module
   const part = module.part(Section.TABLE)
   const cursor = new Cursor(source, part?.from)
-  const count = part ? cursor.u32() : 0
-  const all: Uint8Array[] = [new Uint8Array(u32(count + 1))]
-  for (let left = count; left > 0; left--) {
+  return Array.from({ length: part ? cursor.u32() : 0 }, () => {
     const from = cursor.at
     const hasFirst = source[from] === WITH_FIRST_VALUE
     if (hasFirst) cursor.pass(WITH_FIRST_VALUE_BYTES)
     skipType(cursor)
     const type = source.subarray(from, cursor.at)
-    const { flags, initial, most = MOST_ENTRIES } = limits(cursor)
+    const { flags, initial, most = Infinity } = limits(cursor)
     if (flags & ~HAS_MAXIMUM) fail("a table of another kind")
-    if (initial > MOST_ENTRIES) fail("a table that is too large")
-    all.push(
-      type,
-      new Uint8Array([HAS_MAXIMUM].concat(u32(initial), u32(Math.min(most, MOST_ENTRIES)))),
-    )
     const valueAt = cursor.at
     if (hasFirst) walk(cursor, () => {})
-    all.push(source.subarray(valueAt, cursor.at))
+    return { type, initial, most, first: source.subarray(valueAt, cursor.at) }
+  })
+}
+/** The tables of a module, and what they take in an instance. */
+export interface Tables {
+  /** The module's own, after the count of them and one more. */
+  readonly section: readonly Uint8Array[]
+  /** In pages, when they are as large as they can become. */
+  readonly pages: number
+}
+/**
+ * All tables of a program share `MOST_ENTRIES`. What their first sizes leave over is divided among those that it makes
+ * larger, so the engine itself refuses more. `growing` has their numbers.
+ */
+export function smallTables(module: Module, growing: ReadonlySet<number>): Tables {
+  const tables = tablesOf(module)
+  const imported = module.count(Section.TABLE, Kind.TABLE) - tables.length
+  const isGrowing = (_: Table, at: number): boolean => growing.has(imported + at)
+  let entries = tables.reduce((sum, { initial }) => sum + initial + EMPTY_TABLE, 0)
+  if (entries > MOST_ENTRIES) fail("tables that are too large")
+  const some = tables.filter(isGrowing)
+  const each = Math.floor((MOST_ENTRIES - entries) / some.length)
+  for (const table of some) {
+    table.most = Math.min(table.most, table.initial + each)
+    entries += table.most - table.initial
   }
-  return all
+  const section = tables.flatMap(({ type, initial, most, first }) => [
+    type,
+    new Uint8Array([HAS_MAXIMUM].concat(u32(initial), u32(Math.min(most, MOST_ENTRIES)))),
+    first,
+  ])
+  return {
+    section: [new Uint8Array(u32(tables.length + 1))].concat(section),
+    pages: Math.ceil((entries * ENTRY_BYTES) / PAGE_BYTES),
+  }
 }

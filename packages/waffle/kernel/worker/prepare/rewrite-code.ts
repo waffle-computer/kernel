@@ -25,6 +25,8 @@ export interface Code {
   readonly lasting: boolean
   /** Whether one has an instruction that can take long. */
   readonly long: boolean
+  /** The numbers of the tables that one makes larger. */
+  readonly growing: ReadonlySet<number>
 }
 /** The instructions that take the place of others. */
 interface Instead {
@@ -65,6 +67,12 @@ export const shares =
       return Array.from({ length: cursor.at - at }, () => Op.NOP)
     return sizes(size, grow)(op, sub, cursor, at)
   }
+/** The table that the `table.grow` at `at` makes larger. */
+function grownBy({ bytes }: Cursor, at: number): number {
+  const cursor = new Cursor(bytes, at + 1)
+  cursor.skip()
+  return cursor.u32()
+}
 /** The offset of an atomic instruction. */
 function offsetOf({ bytes }: Cursor, at: number): number {
   const cursor = new Cursor(bytes, at + 1)
@@ -91,6 +99,7 @@ export function rewriteCode(
   let copied = cursor.at
   let lasting = false
   let long = false
+  const growing = new Set<number>()
   let changes: { readonly at: number; readonly end: number; readonly by: Uint8Array }[] = []
   /** Count what a bulk instruction does, unless it is a small constant. */
   const measure = (at: number, sub: number, constant: number): void => {
@@ -140,7 +149,9 @@ export function rewriteCode(
           return
         }
         lasting ||= op === Op.TABLE_SET || (op === Op.MISC && LASTING.has(sub))
-        if (op === Op.MISC) measure(at, sub, constant)
+        if (op !== Op.MISC) return
+        measure(at, sub, constant)
+        if (sub === Misc.TABLE_GROW) growing.add(grownBy(cursor, at))
       },
       ways && ((op, at) => ways.see(op, at)),
     )
@@ -158,7 +169,7 @@ export function rewriteCode(
       copied = end
     }
   }
-  return { chunks: chunks.concat(source.subarray(copied, part.end)), lasting, long }
+  return { chunks: chunks.concat(source.subarray(copied, part.end)), lasting, long, growing }
 }
 /** Put the changed functions in, with `more` after them. */
 export function replaceCode(module: Module, { chunks }: Code, more: readonly Uint8Array[]): void {
