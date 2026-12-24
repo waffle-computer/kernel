@@ -16,11 +16,18 @@ const MIN_REGEX_KEYWORD_LENGTH = 2
 const MAX_REGEX_KEYWORD_LENGTH = 10
 const FRAMEWORK_ENTRY_REL = join("testing", "page-runner", "framework.ts")
 const FRAMEWORK_PAGE_REL = join("testing", "page-runner", "framework-page.ts")
-/** Node gets what these import, and no more. The kernel's Workers are not among it. */
+/** Node gets what these import, and no more. The last ones are found by address: a runtime starts them as threads. */
 const CLOSURE_ENTRIES = [
   FRAMEWORK_ENTRY_REL,
   FRAMEWORK_PAGE_REL,
   join("testing", "filesystem.ts"),
+  "index.ts",
+  "workspaces.ts",
+  join("programs", "index.ts"),
+  join("kernel", "node", "machine.ts"),
+  join("kernel", "node", "entry.ts"),
+  join("kernel", "worker", "worker.ts"),
+  join("kernel", "worker", "admission-worker.ts"),
 ] as const
 
 const Char = {
@@ -78,7 +85,7 @@ const REGEX_PREV_KEYWORDS = new Set([
 ])
 
 const IMPORT_META_URL_PARTS = ["import", ".", "meta", ".", "url"] as const
-/** What Node loads. The runtime itself needs a page until the new kernel runs under Node. */
+/** What Node loads, beside `CLOSURE_ENTRIES`. */
 const EMIT_DIRECTORIES = [
   "core",
   "vfs",

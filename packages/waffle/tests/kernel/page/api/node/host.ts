@@ -1,0 +1,95 @@
+/**
+ * A process of Node or Bun that uses the runtime without a page. The suite `host-calls` starts it and asks it for one case after
+ * another. The groups' cases are the ones that a page runs, but for those that need its disk or its server.
+ */
+import { readFile } from "node:fs/promises"
+import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
+import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-image.ts"
+import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { commandCases } from "../commands/cases.ts"
+import { filesCases } from "../files/cases.ts"
+import { rootedCases } from "../rooted/cases.ts"
+import { streamCases } from "../streams/cases.ts"
+import { hostCases, outside } from "./cases.ts"
+
+/** What the suite writes into a file for this process. */
+export interface HostSetup {
+  readonly rows: readonly ProgramRow[]
+  /** Where each program is, also those that aren't installed. */
+  readonly files: Readonly<Record<string, string>>
+}
+export interface Question {
+  readonly id: number
+  readonly op: keyof typeof ops
+  readonly name: string
+}
+export interface Answer {
+  readonly id: number
+  readonly value?: unknown
+  readonly error?: string
+}
+
+const setup = JSON.parse(await readFile(process.argv[2]!, "utf8")) as HostSetup
+const bytesOf = async (id: string): Promise<Uint8Array> =>
+  new Uint8Array(await readFile(setup.files[id]!))
+Place.start = startWithPrograms(() => loadImage(setup.rows, bytesOf))
+Object.assign(outside, setup.files)
+
+const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  commands: commandCases,
+  files: filesCases,
+  host: hostCases,
+  rooted: rootedCases,
+  streams: streamCases,
+}
+const all: ReadonlyMap<string, PageCase> = new Map(
+  Object.entries(CASES).flatMap(([part, cases]) =>
+    cases.map((one) => [`${part}: ${one.name}`, one] as const),
+  ),
+)
+const WORK = "/work"
+const LOOKS = 100
+const LOOK_MS = 10
+let place: Place | undefined
+
+/** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
+const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
+async function leftSince(before: string): Promise<string | undefined> {
+  for (let look = 0; look < LOOKS && resources() !== before; look++) await sleep(LOOK_MS)
+  return resources() === before ? undefined : `left after dispose(): ${resources()}, not ${before}`
+}
+
+const ops = {
+  names: async (): Promise<string[]> => Array.from(all.keys()),
+  /** Answers what is wrong, or nothing. */
+  async run(name: string): Promise<string | undefined> {
+    const { right, got } = all.get(name)!
+    const before = resources()
+    const own = (place = new Place())
+    const answer = await got(own).then((answer) => JSON.stringify(answer), String)
+    await own.runtime.dispose()
+    const wanted = JSON.stringify(right)
+    return answer === wanted ? leftSince(before) : `got ${answer}, not ${wanted}`
+  },
+  /** What a program prints, and its status. */
+  async start(path: string): Promise<string> {
+    const { runtime } = (place = new Place())
+    try {
+      const { exit, stdout } = await runtime.run(path, [], { cwd: WORK, env: ENV })
+      return JSON.stringify([textOf(stdout.bytes), exit?.status])
+    } finally {
+      await runtime.dispose()
+    }
+  },
+  describe: async (): Promise<string> => JSON.stringify(place?.counts()),
+  /** Nobody ends this process. It has to end by itself, once nothing of a runtime is left. */
+  leave: async (): Promise<void> => void setTimeout(() => process.disconnect(), 0),
+}
+const tell = (answer: Answer): void => void process.send!(answer)
+process.on("message", ({ id, op, name }: Question) => {
+  ops[op](name).then(
+    (value) => tell({ id, value }),
+    (error: unknown) => tell({ id, error: String(error) }),
+  )
+})
+tell({ id: -1 })

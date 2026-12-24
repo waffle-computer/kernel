@@ -3,6 +3,7 @@
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
+import type { StartMachine } from "../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
@@ -22,11 +23,13 @@ export interface PageCase {
 }
 /** One runtime, and what it holds. */
 export class Place {
+  /** Without a page there is another one. */
+  static start: StartMachine = startMachine
   private kernel: Kernel | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
     this.runtime = createRuntime(options, async (...given) => {
-      const machine = await startMachine(...given)
+      const machine = await Place.start(...given)
       this.kernel = machine.kernel
       return machine
     })

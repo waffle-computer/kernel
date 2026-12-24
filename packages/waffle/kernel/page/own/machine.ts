@@ -1,10 +1,9 @@
 /** Starts the system with its Workers for a runtime. Only the page's first need of it loads this file. */
-import type { RuntimeOptions } from "../../../runtime.ts"
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { SystemImage } from "../../late/system-image.ts"
-import type { Life, Machine } from "../api/page.ts"
+import type { Life, Machine, StartMachine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
@@ -12,15 +11,22 @@ import { nameMachine } from "./machine-id.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
-export async function startMachine(
-  { workers }: RuntimeOptions,
+/** What a system finds where it runs. A page's server has all that is not given. */
+type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms" | "forkTool">
+
+export const startMachine: StartMachine = ({ workers }, ...rest) =>
+  startSystem({ sources: workers }, ...rest)
+
+/** The same wherever the runtime is. */
+export async function startSystem(
+  around: Surroundings,
   onError: (error: unknown) => void,
   life: Life,
   supplies: Supplies,
 ): Promise<Machine> {
   const zones = new Zones(life.plan.timezone, supplies)
   const supplier = { name: zones.name, contents: supplies.contents }
-  const system = await boot({ supplier, sources: workers }, onError, life)
+  const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
   await furnish(system, zones, onError, life)
   return {
@@ -34,7 +40,7 @@ export async function startMachine(
   }
 }
 async function boot(
-  given: Pick<SystemOptions, "sources" | "supplier">,
+  given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
   { plan, ownership, tellStage, memory, signal, lastCalls }: Life,
 ): Promise<System> {
