@@ -93,6 +93,8 @@ export enum Head {
   TURNS = 335,
   /** In blocks of 4 KiB, as of the last commit: what the volume's file can hold, what of that is free, and what programs can fill. */
   DISK_BLOCKS = 336, DISK_FREE = 337, DISK_AVAILABLE = 338,
+  /** What the page knows of the site's data, a `SiteState`. */
+  SITE = 339,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 352,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -168,6 +170,14 @@ export enum FileState {
   BROKEN = 4,
   /** Whatever could be saved is. The file and the lock are about to be free, in WebKit as soon as the page's own thread has time. */
   CLOSING = 5,
+}
+
+/** Whether the site's data was cleared. The browser gives a sign first, and what it meant is known a moment later. */
+export enum SiteState {
+  KEPT = 0,
+  /** There was a sign. Until the page knows more, nobody may ask the browser for the site's files. */
+  UNSURE = 1,
+  CLEARED = 2,
 }
 
 export enum DiskState {

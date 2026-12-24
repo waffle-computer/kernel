@@ -3,7 +3,7 @@ import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
 import { holdVolume } from "../../store/disk/disk-watch.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
 import type { LineUp } from "./news.ts"
-import { LIMIT_MS, patiently } from "./patience.ts"
+import { LIMIT_MS, patiently } from "../../store/patience.ts"
 import { type RecordBook, Records } from "./record.ts"
 
 /** What it needs of the browser. A test plays it. */

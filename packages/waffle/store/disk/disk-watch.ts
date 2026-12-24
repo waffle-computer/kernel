@@ -1,5 +1,7 @@
-import { doubtFile } from "./disk-hold.ts"
-import { loseDisk, type Layout } from "../../kernel/core.ts"
+import { loseDisk, type Layout, SiteState } from "../../kernel/core.ts"
+import { answerOf } from "../database.ts"
+import { patiently } from "../patience.ts"
+import { tellSite } from "./disk-hold.ts"
 import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
@@ -56,28 +58,58 @@ export function watchDisk(
   )
 }
 
-/** An empty database. Only its connection is of use. */
+/** A database of its own with a random text in it. After a clear there is none, or a new one with another text. */
 const SIGN = "volume-sign"
+interface Sign {
+  readonly database: IDBDatabase
+  readonly text: unknown
+}
+type Databases = Pick<IDBFactory, "open">
+async function findOrMakeSign(databases: Databases): Promise<Sign> {
+  const opening = databases.open(SIGN)
+  opening.onupgradeneeded = () =>
+    void opening.result.createObjectStore(SIGN).put(crypto.randomUUID(), SIGN)
+  const database = await answerOf(opening)
+  try {
+    const text = await answerOf(database.transaction(SIGN).objectStore(SIGN).get(SIGN))
+    return { database, text }
+  } catch (error) {
+    database.close()
+    throw error
+  }
+}
 /**
  * For the page: no browser wakes the holder of an open file when the site's data is cleared, but all of them end the
- * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
- * next commit, and Firefox does not finish the clear before that. Ends with the signal.
+ * connections to databases, and tell their holders within milliseconds. They also do so when only their process for storage
+ * starts again. So look for the same database, which goes with the files, and tell the disk Worker what became of it.
+ *
+ * Nobody may ask for the site's folder instead. If somebody does after a clear, whoever it is, and the open file from before is
+ * closed only then, some versions of Chromium (159 is one) refuse the site's files to all pages until the browser is started
+ * again. Ends with the signal.
  */
 export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
-  databases: Pick<IDBFactory, "open"> = indexedDB,
+  databases: Databases = indexedDB,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const opening = databases.open(SIGN)
-    opening.onerror = () => reject(opening.error ?? new Error("no database"))
-    opening.onsuccess = () => {
-      const database = opening.result
-      database.onclose = () => doubtFile(w)
-      // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
-      if (signal.aborted) database.close()
-      else signal.addEventListener("abort", () => database.close())
-      resolve()
+  const first = await findOrMakeSign(databases)
+  const follow = ({ database }: Sign): void => {
+    // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
+    if (signal.aborted) return database.close()
+    const end = (): void => database.close()
+    signal.addEventListener("abort", end)
+    database.onclose = () => {
+      signal.removeEventListener("abort", end)
+      // It fails only once the page has ended.
+      void lookAgain().catch(() => undefined)
     }
-  })
+  }
+  const lookAgain = async (): Promise<void> => {
+    tellSite(w, SiteState.UNSURE)
+    const patience = { limitMs: Infinity, isAnswer: () => signal.aborted }
+    const sign = await patiently(() => findOrMakeSign(databases), patience)
+    follow(sign)
+    tellSite(w, sign.text === first.text ? SiteState.KEPT : SiteState.CLEARED)
+  }
+  follow(first)
 }

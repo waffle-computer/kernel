@@ -1,21 +1,66 @@
 import { expect, test } from "bun:test"
-import { Head, layoutOf } from "../../kernel/core.ts"
+import { Head, layoutOf, SiteState } from "../../kernel/core.ts"
+import { siteState } from "../../../store/disk/disk-hold.ts"
 import { freeVolume, watchSite } from "../../../store/disk/disk-watch.ts"
 
-/** A database that the browser opens when the test says so. */
-class LateDatabase {
-  isOpen = false
-  onsuccess: () => void = () => {}
-  readonly result = {
-    onclose: () => {},
-    close: () => void (this.isOpen = false),
+/** What the browser has for the page's one database. It answers when the test lets it. */
+class PlayedDatabases {
+  /** What is in the database, or nothing while there is none. */
+  text: unknown
+  /** So many requests fail. */
+  failures = 0
+  opens = 0
+  /** Requests wait for this. */
+  ready: Promise<void> = Promise.resolve()
+  private readonly connections = new Set<{ onclose: () => void }>()
+  get isOpen(): boolean {
+    return this.connections.size > 0
   }
-  open(): IDBOpenDBRequest {
-    return this as unknown as IDBOpenDBRequest
+  get open(): IDBFactory["open"] {
+    return () => {
+      this.opens++
+      return this.request(() => this.connect()) as IDBOpenDBRequest
+    }
   }
-  comes(): void {
-    this.isOpen = true
-    this.onsuccess()
+  /** Ends all connections, as the browser does when its storage starts again, and in a clear. */
+  ends(): void {
+    const ended = Array.from(this.connections)
+    this.connections.clear()
+    for (const connection of ended) connection.onclose()
+  }
+  clears(): void {
+    this.text = undefined
+    this.ends()
+  }
+  private request<T>(work: () => T): IDBRequest<T> {
+    const request = {
+      result: undefined as T,
+      error: new DOMException("not now", "UnknownError"),
+      onsuccess: () => {},
+      onerror: () => {},
+      onupgradeneeded: () => {},
+    }
+    void this.ready.then(() => {
+      if (this.failures-- > 0) return request.onerror()
+      request.result = work()
+      if (this.text === undefined) request.onupgradeneeded()
+      request.onsuccess()
+    })
+    return request as unknown as IDBRequest<T>
+  }
+  private connect(): IDBDatabase {
+    const store = {
+      put: (text: unknown) => void (this.text = text),
+      get: () => this.request(() => this.text),
+    }
+    const connection = {
+      onclose: () => {},
+      close: () => void this.connections.delete(connection),
+      createObjectStore: () => store,
+      transaction: () => ({ objectStore: () => store }),
+    }
+    this.connections.add(connection)
+    return connection as unknown as IDBDatabase
   }
 }
 const tables = (): Int32Array =>
@@ -23,28 +68,80 @@ const tables = (): Int32Array =>
     new SharedArrayBuffer(layoutOf({ inodes: 16, dentries: 32, handles: 4, pages: 4 }).bytes),
   )
 
+/** What the page has told the disk Worker, once nothing is under way any more. */
+const told = (w: Int32Array) => [siteState(w), w[Head.FILE_DOUBTS]]
+
 test("a page that ends before the browser has opened its database leaves none open", async () => {
-  const database = new LateDatabase()
+  const databases = new PlayedDatabases()
+  const late = Promise.withResolvers<void>()
+  databases.ready = late.promise
   const page = new AbortController()
-  const watching = watchSite(tables(), page.signal, database)
+  const watching = watchSite(tables(), page.signal, databases)
   page.abort()
-  database.comes()
+  late.resolve()
   await watching
-  expect(database.isOpen).toBe(false)
+  expect([databases.opens, databases.isOpen]).toEqual([1, false])
 })
 
-test("the database is open until the page ends, and its end in between is a doubt about the file", async () => {
-  const database = new LateDatabase()
+test("one database is open until the page ends", async () => {
+  const databases = new PlayedDatabases()
   const page = new AbortController()
   const w = tables()
-  const watching = watchSite(w, page.signal, database)
-  database.comes()
-  await watching
-  expect([database.isOpen, w[Head.FILE_DOUBTS]]).toEqual([true, 0])
-  database.result.onclose()
-  expect(w[Head.FILE_DOUBTS]).toBe(1)
+  await watchSite(w, page.signal, databases)
+  expect([databases.isOpen, ...told(w)]).toEqual([true, SiteState.KEPT, 0])
+  databases.ends()
+  await Bun.sleep(1)
+  expect(databases.isOpen).toBe(true)
   page.abort()
-  expect(database.isOpen).toBe(false)
+  expect([databases.isOpen, databases.opens]).toEqual([false, 2])
+})
+
+test.each([
+  { what: "the browser's storage starts again", ends: "ends", means: SiteState.KEPT },
+  { what: "the site's data is cleared", ends: "clears", means: SiteState.CLEARED },
+] as const)(
+  "when $what, the disk Worker hears that the page is not sure, and then what it was",
+  async ({ ends, means }) => {
+    const databases = new PlayedDatabases()
+    const page = new AbortController()
+    const w = tables()
+    await watchSite(w, page.signal, databases)
+    const over = Promise.withResolvers<void>()
+    databases.ready = over.promise
+    databases.failures = 2
+    databases[ends]()
+    expect(told(w)).toEqual([SiteState.UNSURE, 1])
+    over.resolve()
+    while (siteState(w) === SiteState.UNSURE) await Bun.sleep(1)
+    expect(told(w)).toEqual([means, 2])
+    page.abort()
+  },
+)
+
+test("after a clear a page isn't misled by the database of a new page", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  await watchSite(w, page.signal, databases)
+  databases.text = "made by a new page"
+  databases.ends()
+  while (siteState(w) === SiteState.UNSURE) await Bun.sleep(1)
+  expect(siteState(w)).toBe(SiteState.CLEARED)
+  page.abort()
+})
+
+test("a page that ends while it looks for its database stops looking", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  await watchSite(tables(), page.signal, databases)
+  databases.failures = Infinity
+  databases.ends()
+  await Bun.sleep(20)
+  page.abort()
+  await Bun.sleep(100)
+  const { opens } = databases
+  await Bun.sleep(100)
+  expect(databases.opens).toBe(opens)
 })
 
 test("where a page has no databases there is no such sign, and whoever starts it hears that like any other failure", async () => {
