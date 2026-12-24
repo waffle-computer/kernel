@@ -31,6 +31,7 @@ const WANTED = [
   [WASI, "fd_renumber"],
   ["runtime_fs", "umask"],
   [PROC, "fd_cloexec"],
+  [PROC, "fd_dup"],
   [WASI, "path_create_directory"],
   [WASI, "path_link"],
   [WASI, "path_remove_directory"],
@@ -197,7 +198,11 @@ export function setLimits(
 }
 export const threadKill = (h: Hand, thread: number, number: number): number =>
   made(h, PROC, "thread_kill", thread, number)
-export const closeAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 1)
+export const closeAtExec = (h: Hand, fd: number, mode = 1): number =>
+  made(h, PROC, "fd_cloexec", fd, mode)
+/** The new descriptor, or an errno below 0. */
+export const dupTo = (h: Hand, fd: number, target: number, flags: number): number =>
+  made(h, PROC, "fd_dup", fd, target, flags)
 export const closesAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 2)
 export const setFlags = (h: Hand, fd: number, flags: number): number =>
   made(h, WASI, "fd_fdstat_set_flags", fd, flags)

@@ -3,7 +3,7 @@ use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, or_negative};
 use abi::fdstat::FdStat;
-use abi::layout::{access, dup_flag};
+use abi::layout::{Errno, access, dup_flag};
 
 mod kernel {
     use abi::Answer;
@@ -62,25 +62,34 @@ pub extern "C" fn dup_lowest(fd: i32) -> Done {
 }
 #[unsafe(export_name = "runtime_proc.fd_dup")]
 pub extern "C" fn fd_dup(fd: i32, target: i32, flags: i32) -> Done {
-    let (exact, cloexec) = (flags & dup_flag::EXACT, flags & dup_flag::CLOEXEC);
     turns(0);
-    let copy = once_free(|| kernel::dup(caller(), fd, target, exact, cloexec));
-    match copy {
+    match copy_to(fd, target, flags) {
         Some(copy) => finish(Call::DupTo, 0, or_negative(copy)),
         None => elsewhere(Call::DupTo, 0, 0, || slow::fd_dup(fd, target, flags)),
     }
 }
 
+#[inline(always)]
+fn copy_to(fd: i32, target: i32, flags: i32) -> Here<u32> {
+    let (exact, cloexec) = (flags & dup_flag::EXACT, flags & dup_flag::CLOEXEC);
+    if flags != exact | cloexec {
+        return Some(Err(Errno::EINVAL.into()));
+    }
+    once_free(|| kernel::dup(caller(), fd, target, exact, cloexec))
+}
+
 /// `mode` 2 asks, 1 sets it and 0 takes it away.
 #[unsafe(export_name = "runtime_proc.fd_cloexec")]
 pub extern "C" fn fd_cloexec(fd: i32, mode: i32) -> Done {
-    const ASK: i32 = 2;
+    const TAKE_AWAY: i32 = 0;
     const SET: i32 = 1;
+    const ASK: i32 = 2;
     turns(0);
-    let told = once_free(|| match mode {
-        ASK => kernel::closes_with_exec(caller(), fd),
-        _ => kernel::close_with_exec(caller(), fd, i32::from(mode == SET)),
-    });
+    let told = match mode {
+        ASK => once_free(|| kernel::closes_with_exec(caller(), fd)),
+        TAKE_AWAY | SET => once_free(|| kernel::close_with_exec(caller(), fd, mode)),
+        _ => Some(Err(Errno::EINVAL.into())),
+    };
     match told {
         Some(told) => finish(Call::CloseWithExec, 0, or_negative(told)),
         None => elsewhere(Call::CloseWithExec, 0, 0, || slow::fd_cloexec(fd, mode)),
