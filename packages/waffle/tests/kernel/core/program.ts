@@ -10,7 +10,7 @@ import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
-const WASI = "wasi_snapshot_preview1"
+export const WASI = "wasi_snapshot_preview1"
 export const PROC = "runtime_proc"
 export const FS = "runtime_fs"
 /** The calls of `eventful-program.ts` and `watching-program.ts`. A kernel without them answers `ENOSYS`. */

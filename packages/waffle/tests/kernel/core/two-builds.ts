@@ -9,6 +9,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
 import { makeWorld, stopClock, WORKER } from "../world.ts"
 import { Core } from "./builds.ts"
+import { eventThings } from "./event-costs.ts"
 import { childOf, thread } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -95,6 +96,7 @@ function thingsOf(): Readonly<Record<string, Once>> {
       forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))
     },
+    ...eventThings(h),
   }
 }
 /** Nanoseconds for each time. */
