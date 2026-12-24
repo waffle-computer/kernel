@@ -222,9 +222,11 @@ export enum P {
   AfterMask = 68,
   /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
   Closing = 77,
+  /** How long the thread had run that called `exec`, until its program goes on as the first thread. */
+  ExecCpu = 82,
   /**
    * Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's
-   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `Closing` and
+   * cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between `ExecCpu` and
    * this is room for more fields.
    */
   Fds = 96,

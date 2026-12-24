@@ -1057,6 +1057,8 @@ export abstract class Host implements Lifecycle {
     name: string,
   ): number {
     const { calls, files, kernel } = this
+    // The next program goes on with the time that this thread has run until now.
+    this.stopClock(p)
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from its file.
     calls.mayWait(p)
     const opened = files.waited(

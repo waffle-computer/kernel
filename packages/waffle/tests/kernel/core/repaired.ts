@@ -184,6 +184,21 @@ const cases: Cases = {
     f.equal("what the parent gets", kernel.proc(h.task.slot, P.CpuChildren), 321)
     f.isWhole(h)
   },
+  "a program that a second thread starts goes on with the time of that thread"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const second = thread(h, task, true)
+    kernel.setTime(task.slot, 600)
+    kernel.setTime(second, 100)
+    kernel.replace(second, START, NEXT)
+    // What follows until it has left is no longer its program's.
+    kernel.setTime(second, 101)
+    for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
+    f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
+    f.isWhole(h)
+  },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
     const h = new Hand(false)
     const { task, world } = h
