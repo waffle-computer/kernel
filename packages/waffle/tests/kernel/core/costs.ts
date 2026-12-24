@@ -13,11 +13,13 @@ import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,
   Files,
+  Job,
   Kernel,
   kernelLayout,
   newMemory,
+  P,
   SharedStore,
-  type Task,
+  Task,
 } from "../core.ts"
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
@@ -123,6 +125,8 @@ const MODE = 0o666
 function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<string, Turns>>] {
   const { files, kernel } = calls
   const task = newTaskIn(calls)
+  // Before a file is open, because one that a child has too is read in another way.
+  const threaded = new Program(calls, childWithThreads(calls, task), () => {})
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
   const waker = new Program(calls, task, () => {})
@@ -134,11 +138,8 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     ],
   })
   const open = (path: string, flags = 0, rights = READ): Made => {
-    const [at, bytes] = program.text(path)
-    return program.call(
-      "path_open_mode",
-      ...[AT_CWD, FOLLOW, at, bytes, flags, rights, 0n, 0, MODE, out],
-    )
+    const [at, size] = program.text(path)
+    return program.call("path_open_mode", AT_CWD, FOLLOW, at, size, flags, rights, 0n, 0, MODE, out)
   }
   const close = program.call("fd_close", { word: out })
   const opened = (path: string, flags?: number, rights?: bigint): number => {
@@ -210,6 +211,8 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     },
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    "pipe, 8 KiB there and back": throughOwnPipe(program, 8 * KIB),
+    "pipe, 8 KiB with two threads": throughOwnPipe(threaded, 8 * KIB),
     // Without what an engine needs to put a program aside.
     "pipe, a read that waits and is woken": { calls: [moved("fd_read", from, 1)] },
     "sleep for no time": {
@@ -225,6 +228,31 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   return [program, costs]
 }
 const BLOCK = 0
+/** A program with threads keeps its open file over a call of several steps. */
+function throughOwnPipe(program: Program, bytes: number): Turns {
+  const [ends, moved, list] = [program.room(8), program.room(4), program.piece(bytes)]
+  program.once(program.call("pipe2", ends, 0))
+  const [from, into] = [program.word(ends), program.word(ends + 4)]
+  return {
+    calls: [
+      program.call("fd_write", into, list, 1, moved),
+      program.call("fd_read", from, list, 1, moved),
+    ],
+  }
+}
+/** A process with two threads, of which the first makes the calls. */
+function childWithThreads({ kernel }: CombinedCalls, parent: Task): Task {
+  const slot = kernel.fork(parent.slot)
+  kernel.setProc(slot, P.Worker, WORKER)
+  kernel.addModule(0, Job.Thread)
+  kernel.begin()
+  kernel.setIdle(false)
+  if (kernel.spawnThread(slot, 0, 0) < 0) throw new Error("no thread")
+  kernel.finishJob(kernel.nextJob())
+  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  task.threaded = true
+  return task
+}
 function newTaskIn(calls: CombinedCalls): Task {
   calls.files.makeDirs("/open")
   return newTask(calls, USERS[0]!)
