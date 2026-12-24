@@ -167,6 +167,21 @@ const UNMETERED = new Set([
 export type AnyImport = (...args: never[]) => unknown
 
 /**
+ * When handlers run at a change of the mask. The C library changes it around each handler too, and asks for none then: the
+ * next one runs after that handler, and not inside it, or a handler that sends its own signal would use up the stack.
+ */
+export function aroundMask<P>(
+  calls: Calls<P>,
+  seat: Seat<P>,
+): Pick<BlockingImport, "holdsBack" | "leavesHandlers"> {
+  const leavesHandlers = (how: number): boolean => (how & NO_DISPATCH) !== 0
+  return {
+    leavesHandlers,
+    holdsBack: (how) => !leavesHandlers(how) && calls.deliverable(seat.proc),
+  }
+}
+
+/**
  * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
  * so one import object serves every instance that uses the seat, one after the other.
  */
@@ -646,7 +661,7 @@ export function makeImports<P>(
     },
     "runtime_proc.signal_mask": {
       ...waits(3, signalMask, Restart.NOINTR),
-      holdsBack: () => calls.deliverable(seat.proc),
+      ...aroundMask(calls, seat),
     },
     "runtime_proc.sigsuspend": {
       ...waits(
