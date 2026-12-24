@@ -7,6 +7,7 @@ import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
@@ -51,7 +52,8 @@ import {
   type World,
 } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
-import { epollsOf } from "./watching.ts"
+import { eventsOf } from "./eventful.ts"
+import { type Asked, inTime, putQuestions } from "./polling.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -59,7 +61,9 @@ const CACHE_PAGES = 512
 const PAGE = 65536
 /** More than a pipe holds. */
 const GUEST_PAGES = 4
-const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
+const [IOVS, OUT, TIME, PATH, QUESTIONS, ANSWERS, BUFFER] = [
+  0, 256, 384, 512, 1024, 2048, 4096,
+] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -74,6 +78,7 @@ const IMPORTS = {
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
+  poll: [WASI, "poll_oneoff", "iiii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
@@ -154,7 +159,7 @@ class Side {
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
     const world = newWorker(memory, at, worker, [], undefined, lifecycle)
-    epollsOf(world.kernel)
+    eventsOf(world)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
     for (const kind of [Job.Thread, Job.Resume]) world.kernel.addModule(0, kind)
@@ -501,32 +506,43 @@ function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces 
 }
 /** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
 const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
+/** Up to four descriptors, and sometimes a clock that is due at once or never. */
+function questionsFrom(dice: Dice, anyFd: () => number): readonly Asked[] {
+  const asked: Asked[] = Array.from({ length: 1 + dice.below(4) }, () => ({
+    tag: dice.of([Sub.FD_READ, Sub.FD_READ, Sub.FD_WRITE, Sub.FD_STATE]),
+    about: anyFd(),
+  }))
+  const seconds = dice.of([undefined, NO_TIME, LONG_TIME])
+  if (seconds !== undefined)
+    asked.splice(dice.below(asked.length + 1), 0, inTime(Clock.MONOTONIC, seconds * 1000))
+  return asked
+}
 /** An epoll in the hands of the TypeScript core. What it tells becomes one number. A thread's descriptors are in its process's row. */
 function watchStep(dice: Dice, fd: number, through: Through): Step {
   const MOST_EVENTS = 8
   const epoll = dice.below(9)
   switch (dice.below(5)) {
     case 0:
-      return through("epoll", ({ kernel }, { slot }) =>
-        epollsOf(kernel).create(kernel.homeOf(slot), false),
+      return through("epoll", (world, { slot }) =>
+        eventsOf(world).epolls.create(world.kernel.homeOf(slot), false),
       )
     case 1:
     case 2: {
       const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
       const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
-      return through(`watch ${epoll} ${how} ${fd} ${events}`, ({ kernel }, { slot }) =>
-        epollsOf(kernel).control(kernel.homeOf(slot), epoll, how, fd, events, fd, 0),
+      return through(`watch ${epoll} ${how} ${fd} ${events}`, (world, { slot }) =>
+        eventsOf(world).epolls.control(world.kernel.homeOf(slot), epoll, how, fd, events, fd, 0),
       )
     }
     default: {
       // It goes on the list of those who wait, and does something else until it is woken.
       const isNow = dice.rarely(2)
-      return through(`news ${epoll}${isNow ? " now" : ""}`, ({ kernel }, { slot }) => {
+      return through(`news ${epoll}${isNow ? " now" : ""}`, (world, { slot }) => {
         let told = 0
         const tell = (_: number, events: number, fd: number): void => {
           told = (Math.imul(told, 31) + events * 64 + fd) | 0
         }
-        const count = epollsOf(kernel).wait(slot, epoll, MOST_EVENTS, isNow, tell)
+        const count = eventsOf(world).epolls.wait(slot, epoll, MOST_EVENTS, isNow, tell)
         return count > 0 ? told >>> 0 : count
       })
     }
@@ -540,7 +556,8 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     ({ task: { slot: other } }) => other !== 0,
   )
   const pidOf = ({ task }: Runner): number => task.pid
-  const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9)
+  const anyFd = (): number => (dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9))
+  const fd = anyFd()
   const call = (name: Name, ...args: number[]): Step => ({
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
@@ -553,7 +570,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const isThread = side.workers[0]!.kernel.homeOf(slot) !== slot
-  switch (dice.below(side.habits.watches ? 32 : 27)) {
+  switch (dice.below(side.habits.watches ? 35 : 30)) {
     case 0:
     case 1:
     case 2: {
@@ -711,6 +728,18 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
         },
       }
     }
+    case 27:
+    case 28:
+    case 29: {
+      const asked = questionsFrom(dice, anyFd)
+      return {
+        text: `poll(${asked.map(({ tag, about, ms }) => `${Sub[tag]} ${ms ?? about}`).join(", ")})`,
+        run: (at) => {
+          putQuestions(new DataView(at.runners.get(slot)!.place.memory!.buffer), QUESTIONS, asked)
+          return at.call(slot, "poll", [QUESTIONS, ANSWERS, asked.length, OUT])
+        },
+      }
+    }
     default:
       return watchStep(dice, fd, through)
   }
@@ -757,7 +786,7 @@ function compareSteps(
     differences(one.comparable(), two.comparable()),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
-        .concat(epollsOf(first!.kernel).audit())
+        .concat(eventsOf(first!).epolls.audit())
         .map((text) => `${name}: ${text}`),
     ),
   )

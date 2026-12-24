@@ -38,6 +38,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write in a thread that has to wait",
     "write that an epoll of an epoll hears of",
   ],
+  poll: [
+    "poll that has to wait for each kind of file",
+    "poll of a timer that is due",
+    "poll of an epoll that watches a signal",
+  ],
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],

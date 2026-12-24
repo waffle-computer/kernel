@@ -8,6 +8,7 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
+import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
@@ -23,6 +24,8 @@ const WANTED = [
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
+  [WASI, "poll_oneoff"],
+  [PROC, "ppoll"],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
 ] as const
@@ -41,6 +44,9 @@ const STAT = 1024
 const STAT_SIZE = STAT + 32
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
+/** What a `poll` asks and hears, each up to the next one or the end of this page. */
+export const QUESTIONS = 65536
+export const ANSWERS = 131072
 const PIECE_BYTES = 8
 const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** An address and a length. */
@@ -149,6 +155,21 @@ export class Program {
   get rawWrite(): (fd: number) => number {
     const write = this.place.imports[WASI]!.fd_write as unknown as (...args: number[]) => number
     return (fd) => write(fd, LIST, this.pieces, OUT)
+  }
+  poll(...asked: readonly Asked[]): number | undefined {
+    putQuestions(this.view, QUESTIONS, asked)
+    return this.call(WASI, "poll_oneoff", QUESTIONS, ANSWERS, asked.length, OUT)
+  }
+  /** With another signal mask for the time of the call, whose bits `mask` has. */
+  ppoll(mask: bigint | undefined, ...asked: readonly Asked[]): number | undefined {
+    putQuestions(this.view, QUESTIONS, asked)
+    this.view.setBigUint64(MASK, mask ?? 0n, true)
+    const at = mask === undefined ? 0 : MASK
+    return this.call(PROC, "ppoll", QUESTIONS, ANSWERS, asked.length, OUT, at)
+  }
+  /** What the last `poll` heard. */
+  get heard(): string {
+    return answersAt(this.view, ANSWERS, this.moved ?? 0).join(", ")
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)

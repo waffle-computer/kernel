@@ -65,7 +65,7 @@ const KERNEL_CWD = 1
 const NO_DISPATCH = 0x100
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
-enum Sub {
+export enum Sub {
   CLOCK = 0,
   FD_READ = 1,
   FD_WRITE = 2,
@@ -74,10 +74,10 @@ enum Sub {
   BYTES = 48,
   EVENT_BYTES = 32,
 }
-const REVENTS_MARK = 0x8000
-const REVENTS_SHIFT = 8
-const RDHUP_MARK = 0x4000
-const HANGUP = 1
+export const REVENTS_MARK = 0x8000
+export const REVENTS_SHIFT = 8
+export const RDHUP_MARK = 0x4000
+export const HANGUP = 1
 export enum PollBit {
   IN = 0x1,
   OUT = 0x4,

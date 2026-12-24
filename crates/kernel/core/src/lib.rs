@@ -10,12 +10,17 @@
 mod calls;
 mod create;
 mod ends;
+mod epoll;
+mod events;
 mod files;
 mod held;
 mod path;
 mod pipes;
+mod polls;
 mod processes;
 mod reads;
+mod ready;
+mod signal_files;
 mod signals;
 mod stat;
 mod timers;

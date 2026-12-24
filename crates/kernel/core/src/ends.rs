@@ -95,7 +95,9 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     match Behind::of(row.kind().get()) {
         Behind::Pipe(_) | Behind::Terminal => return true,
         Behind::Store => {}
-        Behind::Elsewhere => return false,
+        Behind::Event | Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Elsewhere => {
+            return false;
+        }
     }
     let Some(handle) = row.handle().get() else {
         return false;
@@ -122,7 +124,12 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Pipe(end) => close_end(me, row.pipe().get(), end),
         Behind::Terminal => {}
         // The first has gone above, and `can_drop` lets no other come here.
-        Behind::Store | Behind::Elsewhere => ground::trap(),
+        Behind::Store
+        | Behind::Event
+        | Behind::Timer
+        | Behind::Signals
+        | Behind::Epoll
+        | Behind::Elsewhere => ground::trap(),
     }
 }
 /// As `close` does it. The words written down before it stay so.
