@@ -5,6 +5,7 @@ import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import type { Life, Machine } from "../api/page.ts"
+import type { Patience } from "../disk-messages.ts"
 import { NeedsReload, System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
@@ -42,7 +43,7 @@ async function boot(
     return await System.boot({
       ...given,
       volume: plan.volume,
-      patience: plan,
+      patience: patienceIn(plan),
       saveLimitMs: plan.shutdownTimeoutMs,
       lastCalls,
       tellStage,
@@ -77,6 +78,12 @@ async function furnish(
     throw error
   }
 }
+/** The disk Worker gets a copy of it, and the plan's signal can't be copied. */
+const patienceIn = ({ onBusy, reloadGraceMs, handoffTimeoutMs }: Patience): Patience => ({
+  onBusy,
+  reloadGraceMs,
+  handoffTimeoutMs,
+})
 /** Chromium gives an old page no Workers that could have its volume. */
 const lostBy = ({ message }: NeedsReload): VfsError =>
   new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, message)

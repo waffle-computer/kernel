@@ -1,5 +1,6 @@
 /** What a tab needs of its page and of the browser to share a workspace. A test plays both. */
 import type { RuntimeAvailability } from "../../../../core/control/page-owner.ts"
+import { BroadcastChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
 import { isVolumeTaken, whenVolumeFree } from "../../../../store/disk/disk-watch.ts"
 import { StorageUnavailableError } from "../../../../vfs/runtime-error.ts"
 import { runtimeAvailability } from "../life/page-owner.ts"
@@ -45,7 +46,7 @@ export function surroundingsOf(volume: string): Surroundings {
     },
     view: pageView(),
     openChannel(hear) {
-      const channel = new BroadcastChannel(channelName(volume))
+      const channel = new BroadcastChannelConstructor(channelName(volume))
       channel.onmessage = ({ data }) => hear(data)
       return {
         post: (message) => channel.postMessage(message),

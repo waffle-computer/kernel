@@ -58,6 +58,7 @@ const startIn =
   (volume: string, view: PageView | undefined): JoinWorkspaceOptions["start"] =>
   async ({ signal, onStartupStage }) => {
     starts++
+    runtime = undefined
     const options = inVolume(volume, {
       workspaceOwnership: { onBusy: "wait", signal },
       onStartupStage,
@@ -71,7 +72,9 @@ const startIn =
     }
     return (runtime = made)
   }
-const live = (): Runtime => {
+/** A tab leads as soon as it has the volume, and its runtime comes a moment later. */
+async function live(): Promise<Runtime> {
+  await until(() => runtime !== undefined)
   if (!runtime) throw new Error("this tab has no runtime")
   return runtime
 }
@@ -107,10 +110,11 @@ const inPage = {
       published: view?.state,
     }
   },
-  sh: (script: string): Promise<string> => sh(live(), script),
+  sh: async (script: string): Promise<string> => sh(await live(), script),
   /** Goes on for as long as it can. */
-  begin(script: string): void {
-    void sh(live(), script).catch(() => {})
+  async begin(script: string): Promise<void> {
+    const running = await live()
+    void sh(running, script).catch(() => {})
   },
   publish: (state: JsonValue): void => joined().lease!.publish(state),
   leave: (): Promise<string | undefined> => codeOf(joined().leave()),
@@ -130,7 +134,7 @@ const inPage = {
     leftBy(async () => {
       inPage.join(volume, false)
       await until(() => joined().state.role === "leader")
-      await sh(live(), "echo kept >/work/file")
+      await sh(await live(), "echo kept >/work/file")
       await joined().leave()
     }),
   /** The page has had a runtime already when it joins, and ends that one later. Tells what the tab said before that. */
