@@ -3,8 +3,9 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Errno, G, P, Signal, type Task, W, WORKER_BASE } from "../core.ts"
+import { Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Errno, G, P, Signal, Task, W, WORKER_BASE } from "../core.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import { clock, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -14,6 +15,9 @@ import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 
 const ROOM = 4096
+const { STAGE_BYTES } = AREA
+/** More than one step of the module. */
+const LONG = STAGE_BYTES + 3000
 /** Permission bits, without the kind of file. */
 const BITS = 0o7777
 const ARGUMENTS = new TextEncoder().encode("look\0around\0")
@@ -114,6 +118,18 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue(`its number in stat`, look.text(`/proc/${number}/stat`).startsWith(`${number} (`))
     f.isWhole(look.h)
   },
+  "no process has the number 0"(f) {
+    const look = new Look(f)
+    for (const path of ["0", "0/stat", "0/../uptime"])
+      f.equal(path, look.program.stat(`/proc/${path}`), Errno.NOENT)
+    f.equal("open", look.h.open("/proc/0/..", { flags: Open.PATH }), -Errno.NOENT)
+  },
+  "not even root opens a file for writing that nobody can change"(f) {
+    const look = new Look(f)
+    look.h.as(0)
+    for (const path of ["uptime", "self/stat", "sys/kernel/osrelease"])
+      f.equal(path, look.h.open(`/proc/${path}`, { write: true }), -Errno.ACCES)
+  },
   "nobody can wait for a process or a group that no number names"(f) {
     const look = new Look(f)
     const child = look.child()
@@ -151,14 +167,14 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("name the first", name("self", "leader"), 0)
     clock.now += 5000
     const rows = [thread(h, first, true), thread(h, first, true)]
-    const [one, other] = rows.map((row) => kernel.proc(row, P.Pid))
-    for (const pid of [first.pid, one, other]) isCalled(`self/task/${pid}`, "leader")
+    const [leader, one, other] = [first.slot].concat(rows).map((row) => kernel.proc(row, P.Pid))
+    for (const pid of [leader, one, other]) isCalled(`self/task/${pid}`, "leader")
     const beganAt = (path: string): number =>
       Number(look.text(`/proc/${path}/stat`).split(") ")[1]!.split(" ")[19])
     f.equal("ticks later", beganAt(`self/task/${one}`) - beganAt("self"), 500)
     f.equal("name one", name(`self/task/${one}`, "one"), 0)
     for (const path of [`self/task/${one}`, `${one}`]) isCalled(path, "one")
-    for (const path of ["self", `self/task/${first.pid}`, `${other}`]) isCalled(path, "leader")
+    for (const path of ["self", `self/task/${leader}`, `${other}`]) isCalled(path, "leader")
     f.equal("name it at the other path", name(`${one}`, "again"), 0)
     f.equal("name the first again", name("self", "changed"), 0)
     for (const path of [`self/task/${one}`, `${one}`]) isCalled(path, "again")
@@ -167,6 +183,34 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("name a stranger", name(`${stranger.pid}`, "mine"), Errno.INVAL)
     const child = kernel.fork(rows[0]!)
     isCalled(`${kernel.proc(child, P.Pid)}`, "again")
+    f.isWhole(h)
+  },
+  "a long write gives the name that it begins with, and stays in the file that it began with"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    const { kernel } = h.world
+    const { slot, pid } = h.task
+    thread(h, h.task, true)
+    h.task.threaded = true
+    const fd = look.open("/proc/self/comm", { write: true })
+    const another = look.open("/open/another", { flags: Open.CREAT, write: true })
+    let swapped = 0
+    // Another thread puts another file there between the parts of the write.
+    kernel.mutex.onDropped = () => {
+      if (kernel.words[G.Notes] === 0) return
+      kernel.words[G.Notes] = 0
+      swapped++
+      f.equal("dup2", h.other.dup(new Task(slot, pid), another, fd, true, false), fd)
+    }
+    kernel.words[G.Notes] = 1
+    program.fill("a".charCodeAt(0), STAGE_BYTES)
+    program.bytes.fill("b".charCodeAt(0), BUFFER + STAGE_BYTES, BUFFER + LONG)
+    program.list([BUFFER, LONG])
+    f.equal("write", program.write(fd), 0)
+    f.equal("its count", program.moved, LONG)
+    f.equal("times that somebody came in between", swapped, 1)
+    f.equal("the name", kernel.commands.of(slot).name, "a".repeat(15))
+    f.equal("bytes in the other file", h.look("/open/another").size, 0)
     f.isWhole(h)
   },
   "the directory of the threads has a link for each"(f) {
@@ -272,6 +316,23 @@ const cases: Readonly<Record<string, Case>> = {
       goOn(seconds, programs, every)
       isAbout(`after ${seconds} seconds with ${programs}`, loads())
     }
+    f.isWhole(look.h)
+  },
+  "a read goes on in the text that it began, and from any other place it begins a new one"(f) {
+    const look = new Look(f)
+    const { commands } = look.h.world.kernel
+    const call = (name: string): void => commands.rename(look.h.task.slot, name)
+    call("before")
+    const fd = look.open("/proc/self/comm")
+    f.equal("the first piece", look.read(fd, 2), "be")
+    call("after")
+    f.equal("the next one", look.read(fd, 2), "fo")
+    f.equal("seek", look.program.seekTo(fd, 1), 0)
+    f.equal("from another place", look.read(fd, 2), "ft")
+    call("later")
+    f.equal("the next one there", look.read(fd), "er\n")
+    f.equal("the end", look.read(fd), "")
+    f.equal("close", look.program.close(fd), 0)
     f.isWhole(look.h)
   },
   "a text that somebody has begun to read outlives its process"(f) {

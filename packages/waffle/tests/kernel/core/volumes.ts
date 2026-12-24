@@ -25,6 +25,7 @@ import {
   tablesOf,
 } from "../world.ts"
 import { coreFile } from "./files.ts"
+import { Program } from "./program.ts"
 import { Dice } from "./proc-scene.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
@@ -62,6 +63,7 @@ class Scene {
   private readonly core = this.h.world.kernel.core as RustCore | undefined
   private readonly typescript = new Volumes(this.h.world.files)
   private readonly rust = new Volumes(this.h.world.files, this.core)
+  private readonly program = new Program(this.h)
   private readonly open: number[] = []
   constructor(private readonly dice: Dice) {
     this.h.world.files.makeDirs("/proc")
@@ -70,8 +72,14 @@ class Scene {
     const { dice } = this
     return dice.rarely(5) ? dice.of(ODD) : dice.of(PLACES)
   }
+  /** The file that a program finds there. The core remembers it for the next time. */
+  private sees(path: string): string | undefined {
+    const { program } = this
+    return program.stat(path) === 0 ? program.told.file : undefined
+  }
   /** Both do it, each on the same tables. */
-  private both(what: string, act: (volumes: Volumes) => number): void {
+  private both(kind: string, path: string, more: string, act: (volumes: Volumes) => number): void {
+    const what = `${kind} ${path.slice(0, 40)}${more}`
     const { world } = this.h
     const live = tablesOf(world)
     const before = copyOf(live)
@@ -80,8 +88,11 @@ class Scene {
     const want = act(this.typescript)
     const after = copyOf(live)
     restore(live, before)
+    const isPlace = PLACES.includes(path)
+    const seenBefore = isPlace ? this.sees(path) : undefined
     const got = act(this.rust)
-    const [kind] = what.split(" ")
+    if (seenBefore !== undefined && (this.sees(path) === seenBefore) === got >= 0)
+      wrong.push(`${what}: ${got}, and a program that has been there sees ${seenBefore}`)
     const told = `${kind} ${want < 0 ? want : "done"}`
     seen.set(told, (seen.get(told) ?? 0) + 1)
     if (got !== want) wrong.push(`${what}: ${got} instead of ${want}`)
@@ -94,13 +105,11 @@ class Scene {
     const pages = dice.rarely(2) ? undefined : dice.below(20)
     const mode = dice.rarely(3) ? 0o1777 : undefined
     const options = { computed, ...(pages !== undefined && { pages }), ...(mode && { mode }) }
-    this.both(`mount ${path.slice(0, 40)} ${JSON.stringify(options)}`, (volumes) =>
-      volumes.mount(path, options),
-    )
+    const more = ` ${JSON.stringify(options)}`
+    this.both("mount", path, more, (volumes) => volumes.mount(path, options))
   }
-  private unmount(): void {
-    const path = this.place()
-    this.both(`unmount ${path.slice(0, 40)}`, (volumes) => volumes.unmount(path))
+  private unmount(path = this.place()): void {
+    this.both("unmount", path, "", (volumes) => volumes.unmount(path))
   }
   /** A file or a directory somewhere in a volume, perhaps. */
   private make(): void {
@@ -131,8 +140,7 @@ class Scene {
     for (const fd of this.open) h.world.calls.close(h.task, fd)
     h.world.calls.chdir(h.task, "/")
     // The inner ones first.
-    for (let left = PLACES.length; left > 0; left--)
-      for (const path of PLACES) this.both(`unmount ${path}`, (volumes) => volumes.unmount(path))
+    for (let left = PLACES.length; left > 0; left--) for (const path of PLACES) this.unmount(path)
     const { w } = h.world.files
     for (const volume of volumesOf(w))
       wrong.push(

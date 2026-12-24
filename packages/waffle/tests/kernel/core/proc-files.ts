@@ -207,7 +207,7 @@ class Files extends Scene {
     const before = copyOf(live)
     const count = new Proc(kernel, files).write(h.task.slot, this.handle, bytes)
     const row = this.rowOf(pid)
-    if (count >= 0 && row !== h.task.slot) {
+    if (count > 0 && row !== h.task.slot) {
       // TypeScript has named the process instead of its thread.
       const { name } = kernel.commands.of(h.task.slot)
       restore(live, before)
