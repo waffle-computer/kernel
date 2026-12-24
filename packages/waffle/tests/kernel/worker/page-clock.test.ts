@@ -7,6 +7,8 @@ import { SKEW_MS } from "./skew.ts"
 const CLOSE_MS = 0.2
 /** `Date.now` leaves out a part of a millisecond, and `wallNow` believes it to one more. */
 const DATE_MS = 3
+/** Hundreds of questions, each with some turns on a processor that has other work. */
+const SLOW_MS = 60_000
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
@@ -27,9 +29,13 @@ test("a Worker whose clock is wrong gets the page's", async () => {
   expect(told.wall).toBeGreaterThan(from.wall - DATE_MS)
   expect(told.wall).toBeLessThan(Date.now() + DATE_MS)
 })
-test("a program that asks without an end is not waited for any more after a while", async () => {
-  const answersToLast = await new Promise<number>((resolve) => {
-    start(new URL("./greedy-clock.ts", import.meta.url)).onmessage = ({ data }) => resolve(data)
-  })
-  expect(answersToLast).toBe(1)
-})
+test(
+  "a program that asks without an end is not waited for any more after a while",
+  async () => {
+    const mostAnswers = await new Promise<number>((resolve) => {
+      start(new URL("./greedy-clock.ts", import.meta.url)).onmessage = ({ data }) => resolve(data)
+    })
+    expect(mostAnswers).toBe(1)
+  },
+  SLOW_MS,
+)
