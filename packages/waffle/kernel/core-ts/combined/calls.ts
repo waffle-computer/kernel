@@ -209,14 +209,18 @@ export class CombinedCalls implements Calls<Task>, Beside {
   noteOf(seat: Seat<Task>): Note {
     const clear = ({ proc }: Seat<Task>): void => {
       proc.ticket = 0
+      proc.saves = false
       proc.deadline = Infinity
     }
     return {
       putAside() {
         const { proc } = seat
-        const { ticket } = proc
+        const { ticket, saves } = proc
         clear(seat)
-        return () => void (proc.ticket = ticket)
+        return () => {
+          proc.ticket = ticket
+          proc.saves = saves
+        }
       },
       forget: () => {
         clear(seat)
@@ -473,6 +477,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
+        p.saves = (kernel.fileWord(file, F.Flags) & SAVING_FLAGS) !== 0
         return files.waited(files.writeNext(object, from))
       }
       case FileKind.PipeWrite:
@@ -713,16 +718,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
   }
-  /** Something was written to `fd`. `BLOCK` until it is on the disk, if the file was opened with `O_SYNC` or the like. */
-  saveWritten(p: Task, fd: number): number {
-    return this.isSaving(p, fd) ? this.sync(p) : 0
-  }
-  /** A write to `fd` returns only when it is on the disk, or the one that waits has got that far. */
-  isSaving(p: Task, fd: number): boolean {
-    if (p.ticket !== 0) return true
-    const file = this.fileOf(p, fd)
-    if (file < 0 || (this.kernel.fileWord(file, F.Flags) & SAVING_FLAGS) === 0) return false
-    return this.kernel.fileWord(file, F.Kind) === FileKind.Regular
+  /** The write of `p` takes no more bytes than `length`. `BLOCK` until they are on the disk, if it `saves`. */
+  saveWritten(p: Task, length: number): number {
+    if (!p.saves) return 0
+    const result = length > 0 ? this.sync(p) : 0
+    if (result !== BLOCK) p.saves = false
+    return result
   }
 
   // Paths

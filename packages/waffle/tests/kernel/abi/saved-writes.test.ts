@@ -162,3 +162,33 @@ test("no signal ends a write that waits for the disk, but one that waits for a p
   expect(write.restart).toBe(Restart.SYS)
   expect(write.interrupted(into, IOVS, 1, OUT, 0)).toBe(EINTR)
 })
+
+test("a write waits on for its own bytes after a handler has written something else", () => {
+  const scene = new Scene()
+  const { write } = scene
+  const { notes } = scene.world.seat
+  const [fd, plain] = [scene.open(NAME, FdFlag.SYNC), scene.open(PLAIN, 0)]
+  expect(call(write, fd)).toBe(BLOCK)
+  const { progress } = scene.world.seat
+  const restores = notes.map((note) => note.putAside())
+  scene.world.seat.progress = 0
+  expect(call(write, plain)).toBe(0)
+  scene.world.seat.progress = progress
+  for (const restore of restores) restore()
+  expect(write.restart).toBe(Restart.NOINTR)
+  expect(call(write, fd)).toBe(BLOCK)
+  scene.answer()
+  expect(call(write, fd)).toBe(0)
+  expect(scene.end(fd)).toBe(LENGTH)
+})
+
+test("a write that was cut off leaves nothing to the next call", () => {
+  const scene = new Scene()
+  const { write } = scene
+  const { calls, seat } = scene.world
+  expect(call(write, scene.open(NAME, FdFlag.SYNC))).toBe(BLOCK)
+  for (const note of seat.notes) note.forget()
+  seat.progress = 0
+  expect(call(write, calls.pipe(seat.proc, 0) >> 16)).toBe(0)
+  expect(scene.told()).toBe(LENGTH)
+})
