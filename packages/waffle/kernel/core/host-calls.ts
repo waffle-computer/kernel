@@ -108,6 +108,9 @@ export interface WithoutLock {
   allow(worker: number, birth: number): undefined
 }
 
+/** Only programs wait for the disk, so none of the calls here may need it. */
+const needsDisk = (name: string): Error => new Error(`${name} needs something from the disk`)
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -136,6 +139,7 @@ export abstract class HostCalls {
     for (;;) {
       const answer = call(...given)
       if (answer === Answer.NOT_HERE) return undefined
+      if (answer === Answer.NEEDS) throw needsDisk(name)
       if (answer !== Answer.BUSY) return answer
       this.around.awaitLock()
     }
@@ -283,6 +287,7 @@ export abstract class HostCalls {
       const at = this.calls.wait_into(this.caller(slot), which, id, how) / WORD_BYTES
       const [answer, value, status] = [this.words[at]!, this.words[at + 1]!, this.words[at + 2]!]
       if (answer === Answer.NOT_HERE) return undefined
+      if (answer === Answer.NEEDS) throw needsDisk("wait_into")
       if (answer !== Answer.BUSY) return { answer, value, status }
       this.around.awaitLock()
     }

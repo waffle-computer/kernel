@@ -4,6 +4,8 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
 import { Open } from "../../../kernel/abi/wire.ts"
+import { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { DiskState, FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -278,6 +280,23 @@ function callWith(
   const answer = cold.try(call)
   h.with(world)
   return { answer, hasActed }
+}
+
+/** The calls of a host, with a core that needs the disk for each of them. */
+class Needy extends HostCalls {
+  readonly kernel = { create_host: () => Answer.NEEDS, wait_into: () => 0 }
+  readonly worker = WORKER
+  protected readonly words = Int32Array.of(Answer.NEEDS, 0, 0)
+  protected readonly stage = new Uint8Array(0)
+  protected readonly around = { awaitLock() {} }
+}
+function thrownBy(act: () => unknown): string {
+  try {
+    act()
+  } catch (error) {
+    return String(error)
+  }
+  return "nothing"
 }
 
 const cases: Cases = {
@@ -664,6 +683,22 @@ const cases: Cases = {
         if (steps === 0) f.equal(`${what}, when it is gone already`, answer, Errno.IO)
         f.isWhole(cold.h)
       }
+  },
+  "a call of the host that needs the disk throws with its name, because nobody there waits for it"(
+    f,
+  ) {
+    const host = new Needy()
+    const why = "needs something from the disk"
+    f.equal(
+      "a call",
+      thrownBy(() => host.createHost()),
+      `Error: create_host ${why}`,
+    )
+    f.equal(
+      "a wait",
+      thrownBy(() => host.wait(0, 0, 0, 0)),
+      `Error: wait_into ${why}`,
+    )
   },
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
