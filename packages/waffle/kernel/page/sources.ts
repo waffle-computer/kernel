@@ -1,4 +1,4 @@
-/** Where a page's Workers come from, and what it says when one of them doesn't come. */
+/** Where a page's Workers come from. */
 import type { WorkerSource } from "../../browser/worker/source.ts"
 
 export interface WorkerSources {
@@ -12,9 +12,3 @@ export const sourcesOf = (given: Partial<WorkerSources> = {}): WorkerSources => 
   lanes: given.lanes ?? "/lane-worker.js",
   disk: given.disk ?? "/disk-worker.js",
 })
-/** The browser gives no reason when it can't load a Worker's script. */
-export function reasonOf(source: WorkerSource, { message }: Partial<ErrorEvent>): string {
-  if (message) return message
-  const script = typeof source === "function" ? "its script" : String(source)
-  return `cannot load ${script}. The app has to serve it.`
-}

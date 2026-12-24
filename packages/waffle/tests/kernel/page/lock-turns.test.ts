@@ -162,19 +162,16 @@ test.each<[what: string, listen: (page: Kernel, files: PageFiles) => Promise<Sto
   while (pageWaits(words)) await Bun.sleep(1)
   await stop()
 })
-test("a page whose watcher has thrown asks for the lock again when it is taken the next time", async () => {
+test("a page that failed to take its file events asks for the lock again when it is taken the next time", async () => {
   const { page, files, words, worker, theirs } = pageStore()
   watchesFor(worker, theirs)
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
-  const watches = new PageWatches(page, files, watchesFor(page, files))
+  const tables = watchesFor(page, files)
+  const watches = new PageWatches(page, files, tables)
   const heard: (string | null)[] = []
-  let isFirst = true
   const onBatch = ({ events }: WatchBatch): void => {
     heard.push(...events.map(({ name }) => name))
-    if (!isFirst) return
-    isFirst = false
-    throw new Error("the watcher's own")
   }
   const leave = await watches.watch("/", { onBatch })
   /** The page finds the lock taken when it looks for this change. */
@@ -183,14 +180,38 @@ test("a page whose watcher has thrown asks for the lock again when it is taken t
     worker.lock()
     while (!pageWaits(words)) await Bun.sleep(1)
     expect(heard).not.toContain(name)
-    worker.commit()
   }
   await change("one")
-  expect(String(await thrown.promise)).toContain("the watcher's own")
+  const take = spyOn(tables, "takeFor").mockImplementationOnce(() => {
+    throw new Error("the tables' own")
+  })
+  worker.commit()
+  expect(String(await thrown.promise)).toContain("the tables' own")
+  take.mockRestore()
   report.mockRestore()
-  expect(heard).toContain("one")
   await change("two")
-  while (!heard.includes("two")) await Bun.sleep(1)
+  worker.commit()
+  while (!["one", "two"].every((name) => heard.includes(name))) await Bun.sleep(1)
+  await leave()
+  watches.stop()
+})
+test("file events that can't be taken while the lock is free are reported, and the next look has them", async () => {
+  const { page, files, worker, theirs } = pageStore()
+  watchesFor(worker, theirs)
+  const thrown = Promise.withResolvers<unknown>()
+  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
+  const tables = watchesFor(page, files)
+  const watches = new PageWatches(page, files, tables)
+  const heard = Promise.withResolvers<WatchBatch>()
+  const leave = await watches.watch("/", { onBatch: heard.resolve })
+  const take = spyOn(tables, "takeFor").mockImplementationOnce(() => {
+    throw new Error("the tables' own")
+  })
+  expect(theirs.open(ROOT_INO, "/one", OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+  expect(String(await thrown.promise)).toContain("the tables' own")
+  expect((await heard.promise).events.map(({ name }) => name)).toContain("one")
+  take.mockRestore()
+  report.mockRestore()
   await leave()
   watches.stop()
 })
@@ -203,4 +224,37 @@ test("a watch that is still being opened when all are stopped looks out for noth
   watches.stop()
   worker.commit()
   expect(await opening).toBe(Errno.ECANCELED)
+})
+test("a watcher that throws while the lock is free keeps nothing from the others, nor from itself later", async () => {
+  const { page, files, worker, theirs } = pageStore()
+  watchesFor(worker, theirs)
+  const errors: string[] = []
+  const report = spyOn(globalThis, "reportError").mockImplementation((error) => {
+    errors.push(String(error))
+  })
+  const watches = new PageWatches(page, files, watchesFor(page, files))
+  const heard: string[] = []
+  const hears = (who: string, throws: boolean) => ({
+    onBatch: ({ events }: WatchBatch): void => {
+      heard.push(...events.map(({ name }) => `${who} ${name}`))
+      if (!throws) return
+      queueMicrotask(() => heard.push(...events.map(({ name }) => `later ${name}`)))
+      throw new Error("the watcher's own")
+    },
+  })
+  const leaves = [
+    await watches.watch("/", hears("first", true)),
+    await watches.watch("/", hears("second", false)),
+  ]
+  for (const name of ["one", "two", "three"]) {
+    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+    while (!heard.includes(`later ${name}`)) await Bun.sleep(1)
+    // The second one hears of it in the same turn as the first.
+    expect(heard.slice(0, heard.indexOf(`later ${name}`))).toContain(`second ${name}`)
+  }
+  report.mockRestore()
+  expect(errors.length).toBeGreaterThanOrEqual(3)
+  expect(new Set(errors)).toEqual(new Set(["Error: the watcher's own"]))
+  for (const leave of leaves) await leave()
+  watches.stop()
 })

@@ -20,11 +20,11 @@ import {
   type StoreStat as Stat,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 
 /** Only a limit for a test that hangs. A full machine needs a minute for what takes 19 s otherwise. */
@@ -180,10 +180,13 @@ function randomFrom(seed: number): (end: number) => number {
 }
 
 /** With all names in memory, because a program here cannot wait in the middle of a call. */
-function opened(file: OpenFile, sizes = SIZES): { disk: SharedDisk; memory: SharedArrayBuffer } {
+async function opened(
+  file: OpenFile,
+  sizes = SIZES,
+): Promise<{ disk: SharedDisk; memory: SharedArrayBuffer }> {
   const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
+  const disk = await openWithRetries(memory, at, DISK, file)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   return { disk, memory }
 }
@@ -198,7 +201,7 @@ async function run(
   { sizes = SIZES, ...more }: RunOptions = {},
 ): Promise<string> {
   const at = layoutOf(sizes)
-  const { disk, memory } = opened(file, sizes)
+  const { disk, memory } = await opened(file, sizes)
   disk.checkpointAt = checkpointAt
   const w = new Int32Array(memory)
   const locks: string[] = []
@@ -286,12 +289,53 @@ const busy = (file: EndingFile, rounds = ROUNDS): Program =>
     expect(checkDisk(store, disk)).toEqual([])
   }
 
-/** The first call after mounting. A mount whose handle ends just fails, and the page tries again. */
-function firstCall(memory = new MemoryFile()): number {
+/** The first call after mounting. */
+async function firstCall(memory = new MemoryFile()): Promise<number> {
   const mounted = new EndingFile(memory)
-  opened(mounted)
+  await opened(mounted)
   return mounted.calls + 1
 }
+
+/** What is in memory once the volume in `file` is open. So many pages have to fit on the disk that the file has to grow. */
+async function tablesOf(file: OpenFile): Promise<Buffer> {
+  const at = layoutOf({ ...SIZES, pages: 2048 })
+  const memory = new SharedArrayBuffer(at.bytes)
+  await openWithRetries(memory, at, DISK, file, 100)
+  return Buffer.from(memory)
+}
+
+test("a file that ends at any call while its volume is being opened is opened again, and nothing of the first try is left", async () => {
+  const before = new EndingFile(new MemoryFile())
+  expect(await run(before, busy(before, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
+  const used = (): MemoryFile => before.memory.crashed(() => true)
+  const whole = new EndingFile(used())
+  const tables = await tablesOf(whole)
+  expect(whole.calls).toBeGreaterThan(10)
+  for (let i = 2; i <= 2 * whole.calls + 1; i++) {
+    const file = new EndingFile(used(), (call) => call === i >> 1)
+    file.endsLate = i % 2 === 1
+    expect([i, tables.equals(await tablesOf(file)), file.reopened]).toEqual([i, true, 1])
+  }
+})
+
+test("a new volume opens although its file ends at any call meanwhile", async () => {
+  const calls = await firstCall()
+  expect(calls).toBeGreaterThan(10)
+  for (let i = 2; i < 2 * calls; i++) {
+    const file = new EndingFile(new MemoryFile(), (call) => call === i >> 1)
+    file.endsLate = i % 2 === 1
+    expect([i, await run(file, busy(file)), file.reopened]).toEqual([i, FINISHED, 1])
+  }
+})
+
+test("a volume whose file ends at every try, or is gone, does not open", async () => {
+  const fails = new EndingFile(new MemoryFile(), (call) => call % 5 === 0)
+  await expect(tablesOf(fails)).rejects.toBeInstanceOf(HandleLost)
+  expect(fails.reopened).toBe(3)
+  const cleared = new EndingFile(new MemoryFile(), (call) => call === 5)
+  cleared.isCleared = true
+  await expect(tablesOf(cleared)).rejects.toBeInstanceOf(SiteCleared)
+})
 
 test.each([false, true])(
   "a handle that ends at any call is opened again, and every answered sync is on disk. The next one has to write all again: %p",
@@ -299,7 +343,7 @@ test.each([false, true])(
     const whole = new EndingFile(new MemoryFile())
     expect(await run(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
     expect(whole.calls).toBeGreaterThan(50)
-    for (let i = 2 * firstCall(); i <= 2 * whole.calls + 1; i++) {
+    for (let i = 2 * (await firstCall()); i <= 2 * whole.calls + 1; i++) {
       const end = i >> 1
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       file.endsLate = i % 2 === 1
@@ -322,7 +366,7 @@ test(
     const used = (): MemoryFile => before.memory.crashed(() => true)
     const whole = new EndingFile(used())
     await run(whole, busy(whole, rounds), checkpointAt)
-    for (let end = firstCall(used()); end <= whole.calls; end++) {
+    for (let end = await firstCall(used()); end <= whole.calls; end++) {
       for (let later = 3; later <= 14; later++) {
         const file = new EndingFile(used(), (call) => call === end || call === end + later)
         file.isRepeat = true
@@ -339,8 +383,9 @@ test(
 )
 
 test("a handle that ends again and again does not stop the volume", async () => {
+  const first = await firstCall()
   for (const every of [23, 29, 31]) {
-    const file = new EndingFile(new MemoryFile(), (call) => call % every === 0)
+    const file = new EndingFile(new MemoryFile(), (call) => call >= first && call % every === 0)
     expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
@@ -382,7 +427,7 @@ test(
     const whole = new EndingFile(new MemoryFile())
     await run(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 13)
     let visits = 0
-    for (let end = firstCall(); end <= whole.calls; end++) {
+    for (let end = await firstCall(); end <= whole.calls; end++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       file.isRepeat = true
       file.onReopen = () => {
@@ -403,7 +448,7 @@ test("a tab that ends in its first commit is noticed, or has changed nothing", a
   await run(whole, busy(whole), 1 << 13)
   const all = visit(whole.memory, 7).calls
   let unnoticed = 0
-  for (let end = firstCall(); end <= whole.calls; end += 3) {
+  for (let end = await firstCall(); end <= whole.calls; end += 3) {
     for (let theirs = 1; theirs <= all; theirs++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       file.isRepeat = true
@@ -1203,7 +1248,7 @@ test("a clear that nobody noticed is found out a second later", async () => {
 test("a tab that only looked leaves no mark when it gives the file up, unless a program waits for a sync", async () => {
   for (const asks of [false, true]) {
     const memory = new MemoryFile()
-    const { disk: first, memory: words } = opened(new EndingFile(memory))
+    const { disk: first, memory: words } = await opened(new EndingFile(memory))
     put(new SharedStore(words, layoutOf(SIZES), 1), "/a", 1)
     expect(first.commit()).toBe(0)
     const how = await run(new EndingFile(memory), function* ({ store, w }) {

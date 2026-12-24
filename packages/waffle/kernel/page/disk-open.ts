@@ -118,6 +118,9 @@ export class HandoffStorage implements SiteStorage {
   async getDirectory(): Promise<HandoffDirectory> {
     return new HandoffDirectory(await this.storage.getDirectory(), this)
   }
+  estimate(): ReturnType<SiteStorage["estimate"]> {
+    return this.storage.estimate()
+  }
   /** From now on a file that stays taken is an error like any other. */
   started(): void {
     this.isStarting = false

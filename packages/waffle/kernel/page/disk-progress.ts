@@ -55,4 +55,7 @@ export class ToldFile implements OpenFile {
   reopen(): Promise<boolean> {
     return this.file.reopen()
   }
+  async bytesLeft(): Promise<number | undefined> {
+    return this.file.bytesLeft?.()
+  }
 }

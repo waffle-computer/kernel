@@ -6,6 +6,7 @@ import {
   takeVolume,
   type VolumeLock,
 } from "../../../../kernel/page/disk-open.ts"
+import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
@@ -13,6 +14,7 @@ import { MemoryFile } from "../../../store/memory-file.ts"
 
 const NEVER = 60_000
 const SOON = 5
+const [QUOTA, USED] = [1000, 300]
 const giveBack = (): Promise<void> => Promise.resolve()
 const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(
@@ -102,6 +104,9 @@ class Site implements SiteStorage, Directory {
   getDirectory(): Promise<Directory> {
     return Promise.resolve(this)
   }
+  estimate(): Promise<{ quota: number; usage: number }> {
+    return Promise.resolve({ quota: QUOTA, usage: USED })
+  }
   isSameEntry(other: Directory): Promise<boolean> {
     return Promise.resolve(other === this)
   }
@@ -120,6 +125,10 @@ class Site implements SiteStorage, Directory {
     return Promise.resolve(new MemoryFile())
   }
 }
+const noRoot = (error: Error): SiteStorage => ({
+  getDirectory: () => Promise.reject(error),
+  estimate: () => Promise.reject(error),
+})
 const HELD = "NoModificationAllowedError"
 const LOST = "InvalidStateError"
 const patient = (handoffTimeoutMs: number) =>
@@ -142,6 +151,11 @@ test("a file that its last owner has for a moment longer is waited for, and that
   expect(site.opened).toBe(1)
   expect(file.getSize()).toBe(0)
 })
+test("how much more the site may store reaches whoever saves the volume", async () => {
+  const { file } = await openIn(new Site(), 0, () => {})
+  const told = new ToldFile(file, () => {})
+  expect(await told.bytesLeft()).toBe(QUOTA - USED)
+})
 test("a file that stays taken ends the start, with the browser's own word", async () => {
   const site = siteWithFile(Array.from({ length: 1000 }, () => HELD))
   const reason = await reasonOf(openIn(site, SOON, () => {}))
@@ -159,13 +173,13 @@ test("once the volume is open, a file that is taken is an error like any other",
   expect((await reasonOf(entry.createSyncAccessHandle())) as Error).toMatchObject({ name: HELD })
 })
 test("a browser without this storage, and one that lost track of it, are told apart", async () => {
-  const none: SiteStorage = { getDirectory: () => Promise.reject(new Named("SecurityError")) }
-  expect(await codeOf(openIn(none, 0, () => {}))).toBe("STORAGE_UNAVAILABLE")
+  expect(await codeOf(openIn(noRoot(new Named("SecurityError")), 0, () => {}))).toBe(
+    "STORAGE_UNAVAILABLE",
+  )
   const lost = new Site()
   lost.listingFails = new Named(LOST)
   expect(await codeOf(openIn(lost, 0, () => {}))).toBe("STORAGE_RESTART_REQUIRED")
 })
-const noRoot = (error: Error): SiteStorage => ({ getDirectory: () => Promise.reject(error) })
 test.each(["SecurityError", "NotAllowedError", "UnknownError", "TypeError"])(
   "a browser that answers %s for the site's folder has no storage for it",
   async (name) => {
