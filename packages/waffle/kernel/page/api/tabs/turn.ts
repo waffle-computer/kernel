@@ -83,6 +83,13 @@ export class Turn {
     this.hasEnded = true
     this.endLease(reason)
   }
+  park(reason: string): void {
+    this.isAway = true
+    this.endLease(reason)
+  }
+  comeBack(): void {
+    this.isAway = false
+  }
   /** Calls `onSilence` when it has waited for so long. */
   standInLine(ms: number, onSilence: () => void): void {
     this.leaveLine()
@@ -93,7 +100,7 @@ export class Turn {
     this.isInLine = false
     clearTimeout(this.patience)
   }
-  endLease(reason: string): void {
+  private endLease(reason: string): void {
     this.lease?.end(reason)
     this.lease = undefined
   }
