@@ -152,10 +152,12 @@ const ALARMS: Readonly<Record<string, Stop>> = {
   "the alarm rings": {
     prepare: (h) => isLate(h),
     call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+    wakes: true,
   },
   "the alarm rings, and will again": {
     prepare: (h) => isLate(h, Infinity),
     call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+    wakes: true,
   },
 }
 const PAGES: Readonly<Record<string, Stop>> = {
