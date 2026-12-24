@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
-import { APP_BASE, App, Domain, newAddress, P, SocketType } from "../core.ts"
+import { APP_BASE, App, Domain, newAddress, P, SocketType, WaitFor } from "../core.ts"
 import { Place, type Process } from "./place.ts"
 
 const PORT = 3000
@@ -48,6 +48,45 @@ test("a server that forks keeps its port, and a child has it once the server has
   expect([owner()]).toEqual(programs(second))
   second.end()
   expect(owner()).toBeUndefined()
+})
+
+test("a server that forks twice for each connection stays the owner", async () => {
+  const place = await open()
+  const { page, worker } = place
+  const gone = place.process()
+  const server = place.process()
+  const { listener } = server.listen(PORT)
+  gone.end()
+  const child = worker.fork(server.slot)
+  const between = worker.fork(child)
+  worker.end(child, 0)
+  worker.wait(server.slot, WaitFor.Any, 0, false, new Int32Array(2))
+  // It gets the row that the first child had, before that of the server. Its parent has ended.
+  const grandchild = worker.fork(between)
+  worker.end(between, 0)
+  expect(grandchild).toBeLessThan(server.slot)
+  expect([ownersOf(page).get(listener.number)!]).toEqual(programs(server))
+})
+
+test("a row that gets another process during the look never mixes the two", async () => {
+  const place = await open()
+  const { page, worker } = place
+  const old = place.process()
+  const { listener } = old.listen(PORT)
+  const [before] = programs(old)
+  const look = page.proc.bind(page)
+  let looks = 0
+  page.proc = (slot, word) => {
+    const value = look(slot, word)
+    if (slot !== old.slot || word !== P.Pid || ++looks !== 2) return value
+    old.end()
+    expect(place.process().slot).toBe(slot)
+    worker.setProc(slot, P.App, 1)
+    worker.update(() => worker.set(APP_BASE + App.First, JOB))
+    return value
+  }
+  expect(ownersOf(page).get(listener.number)).toEqual(before)
+  expect(looks).toBeGreaterThan(1)
 })
 
 test("a program says which command it belongs to", async () => {
