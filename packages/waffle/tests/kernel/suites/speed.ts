@@ -3,7 +3,6 @@ import { appendFileSync } from "node:fs"
 import { join } from "node:path"
 import { Kernel, When } from "../runner/names.ts"
 import { buildPrograms } from "../runner/programs.ts"
-import { siteOf } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import {
@@ -28,7 +27,6 @@ const suite: Suite = {
   limitMs: 100 * MINUTE_MS,
   when: When.Night,
   isHidden: true,
-  site: siteOf,
   guests: () => GUESTS,
   async run(run: TestRun): Promise<void> {
     const request = requestFrom(run.plan.wanted)
