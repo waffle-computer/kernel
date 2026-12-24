@@ -28,6 +28,16 @@ interface Scene {
 const wake = ({ kernel, seat }: World, address: number): number =>
   kernel.wakeAt(seat.proc.slot, address, ALL)
 const interrupt = ({ kernel, seat }: World): void => void kernel.kill(seat.proc.pid, Signal.INT)
+/** Somebody wakes `address` just before the thread has the lock the next time. */
+function wakeBeforeLock(world: World, address: number): void {
+  const { kernel } = world
+  const { lock } = kernel
+  kernel.lock = () => {
+    kernel.lock = lock
+    expect(wake(world, address)).toBe(1)
+    kernel.lock()
+  }
+}
 const claim = ({ kernel, seat }: World): void =>
   expect(kernel.claimSignal(seat.proc.slot)).toBe(Signal.INT)
 
@@ -59,7 +69,7 @@ for (const [how, place] of Object.entries(PLACEMENTS)) {
     return { world, whenAsleep, wait: (at, expected) => wait32(at, expected, FOR_EVER, 0) }
   }
 
-  test(`a thread ${how} is woken where its handler waits, and nowhere else`, async () => {
+  const isWokenWhere = async (isWokenBefore: boolean): Promise<void> => {
     const { world, wait, whenAsleep } = scene()
     let inner: number | undefined
     world.seat.dispatch = () => {
@@ -75,12 +85,19 @@ for (const [how, place] of Object.entries(PLACEMENTS)) {
       }
       return typeof answer === "number" ? end(answer) : answer.then(end)
     }
-    whenAsleep.push(() => interrupt(world))
+    whenAsleep.push(() => {
+      if (isWokenBefore) expect(wake(world, OUTER)).toBe(1)
+      interrupt(world)
+    })
     expect(await wait(OUTER, 0)).toBe(WaitResult.Woken)
     expect(inner).toBe(WaitResult.Woken)
     expect(whenAsleep).toEqual([])
     expect(world.kernel.audit()).toEqual([])
-  })
+  }
+  test(`a thread ${how} is woken where its handler waits, and nowhere else`, () =>
+    isWokenWhere(false))
+  test(`the handler of a thread ${how} sleeps until its own wake-up, also when the thread was woken before`, () =>
+    isWokenWhere(true))
   test(`the handler of a thread ${how} doesn't sleep when its word has changed`, async () => {
     const { world, wait, whenAsleep } = scene()
     let inner: Answer | undefined
@@ -93,19 +110,26 @@ for (const [how, place] of Object.entries(PLACEMENTS)) {
     expect(await wait(OUTER, 0)).toBe(WaitResult.Woken)
     expect(inner).toBe(WaitResult.Changed)
   })
-  test(`a thread ${how} keeps the wake-up that came before a signal whose handler doesn't run`, async () => {
+  const keepsWake = async (comes: (world: World) => void): Promise<void> => {
     const { world, wait, whenAsleep } = scene()
     // Another thread takes the signal first.
     world.seat.dispatch = () => {
       claim(world)
       return RAN_NONE
     }
-    whenAsleep.push(() => {
-      expect(wake(world, OUTER)).toBe(1)
-      interrupt(world)
-    })
+    whenAsleep.push(() => comes(world))
     // Nobody wakes it a second time.
     expect(await wait(OUTER, 0)).toBe(WaitResult.Woken)
     expect(world.kernel.endWaitAt(world.seat.proc.slot)).toBe(false)
-  })
+  }
+  test(`a thread ${how} keeps the wake-up that came before a signal whose handler doesn't run`, () =>
+    keepsWake((world) => {
+      expect(wake(world, OUTER)).toBe(1)
+      interrupt(world)
+    }))
+  test(`a thread ${how} keeps the wake-up that comes while it leaves its wait for a handler`, () =>
+    keepsWake((world) => {
+      interrupt(world)
+      wakeBeforeLock(world, OUTER)
+    }))
 }

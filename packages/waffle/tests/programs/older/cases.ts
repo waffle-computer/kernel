@@ -22,9 +22,7 @@ const PROGRAMS = {
     "values handlers pre before after alone peer kill resume default signaled exit-ppoll exit-read exit-sem_wait caught pending canceled worker race".split(
       " ",
     ),
-  // Its scenes `nested` and `pending` hang now and then on the new kernel: a handler that calls `raise` can wait for the
-  // thread that sent its signal, and isn't woken. They belong here once the case in `threads` for that is right.
-  "interrupted-waits": "interrupt restart ignored post inner busy objects race".split(" "),
+  "interrupted-waits": "nested pending interrupt restart ignored post inner busy objects race".split(" "),
   io: ["pipe", "leave", "nonblock", "pipe2", "replace", "offsets", "append"],
   "old-kill": "self sibling main exited zero invalid esrch raise mask wait".split(" "),
   // Its other scenes join threads and start as many again. A joined thread keeps its place until its Worker has left it, so
