@@ -79,10 +79,11 @@ pub extern "C" fn rename(
         move_name(outside, me, given, other, Aside::put(me, other))
     })
 }
-/// Gives the file at the first path the second as another name.
+/// Gives the file at the first path the second as another name. `follow` is for a link at the end of the first.
 #[unsafe(no_mangle)]
 pub extern "C" fn link(
     caller: u32,
+    follow: i32,
     from: i32,
     from_bytes: u32,
     to: i32,
@@ -96,7 +97,7 @@ pub extern "C" fn link(
     g: v128,
     h: v128,
 ) -> Answer {
-    let given = named(from, from_bytes, Head64(a, b, c, d));
+    let given = Given::new(from, follow != 0, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
     with_paths(caller, |outside, me| {
         add_name(outside, me, given, other, Aside::put(me, other))

@@ -164,8 +164,8 @@ export const rmdir = withPath("path_remove_directory")
 export const unlink = withPath("path_unlink_file")
 export const symlink = (h: Hand, target: string, path: string): number =>
   made(h, WASI, "path_symlink", ...text(h, 1, target), AT_CWD, ...text(h, 0, path))
-export const link = (h: Hand, from: string, to: string): number =>
-  made(h, WASI, "path_link", AT_CWD, 0, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+export const link = (h: Hand, from: string, to: string, flags = 0): number =>
+  made(h, WASI, "path_link", AT_CWD, flags, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
 export const rename = (h: Hand, from: string, to: string): number =>
   made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
 

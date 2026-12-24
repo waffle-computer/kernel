@@ -5,7 +5,7 @@
 import { Open } from "../../../kernel/abi/wire.ts"
 import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, Head } from "../core.ts"
+import { Errno, FOLLOW, Head } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -128,6 +128,22 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
     f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
+    f.isWhole(h)
+  },
+  "a second name is one of the link, or with a flag one of the file"(f) {
+    const h = new Hand(false)
+    symlink(h, "/open/a", "/open/way")
+    symlink(h, "/open/none", "/open/nowhere")
+    symlink(h, "/open/d", "/open/folder")
+    const { NOENT, PERM } = Errno
+    f.equal("of the link", link(h, "/open/way", "/open/link"), 0)
+    f.equal("of the file", link(h, "/open/way", "/open/file", FOLLOW), 0)
+    const number = (path: string): number => h.look(path, { nofollow: true }).ino
+    f.equal("the link", number("/open/link"), number("/open/way"))
+    f.equal("the file", number("/open/file"), number("/open/a"))
+    f.equal("the names of the file", h.look("/open/a").nlink, 2)
+    f.equal("of nothing", link(h, "/open/nowhere", "/open/c", FOLLOW), NOENT)
+    f.equal("of a directory", link(h, "/open/folder", "/open/c", FOLLOW), PERM)
     f.isWhole(h)
   },
   // `access` said yes to everything but running a file.

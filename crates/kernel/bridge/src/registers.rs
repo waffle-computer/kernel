@@ -45,7 +45,7 @@ global_asm!(
     ".functype rename (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
     ".import_module rename, kernel",
     ".import_name rename, rename",
-    ".functype link (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".functype link (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
     ".import_module link, kernel",
     ".import_name link, link",
     ".functype symlink (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
@@ -332,19 +332,21 @@ pub fn set_times_at(
 }
 /// Calls with two paths, each with the directory where it starts.
 macro_rules! with_two_paths {
-    ($($name:ident)+) => {$(
+    ($($name:ident($($how:ident)?))+) => {$(
         #[inline(always)]
-        pub fn $name(from: i32, path: Path, to: i32, other: Path) -> Answer {
+        pub fn $name($($how: i32,)? from: i32, path: Path, to: i32, other: Path) -> Answer {
             let answer: i32;
             // SAFETY: as in `stat`, for both of them.
             unsafe {
                 asm!(
-                    "local.get {caller}", "local.get {from}", "local.get {bytes}", "local.get {to}", "local.get {other_bytes}",
+                    "local.get {caller}",
+                    $(concat!("local.get {", stringify!($how), "}"),)?
+                    "local.get {from}", "local.get {bytes}", "local.get {to}", "local.get {other_bytes}",
                     head_of!("path"),
                     head_of!("other"),
                     concat!("call ", stringify!($name)),
                     "local.set {answer}",
-                    caller = in(local) caller(), from = in(local) from, bytes = in(local) path.bytes(),
+                    caller = in(local) caller(), $($how = in(local) $how,)? from = in(local) from, bytes = in(local) path.bytes(),
                     to = in(local) to, other_bytes = in(local) other.bytes(),
                     path = in(local) path.start(), other = in(local) other.start(), answer = out(local) answer,
                     options(nostack),
@@ -354,7 +356,7 @@ macro_rules! with_two_paths {
         }
     )+};
 }
-with_two_paths! { rename link symlink }
+with_two_paths! { rename() link(follow) symlink() }
 /// The number of a child, or 0, and its status. `how` as the kernel's `wait` has it.
 #[inline(always)]
 pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32) {

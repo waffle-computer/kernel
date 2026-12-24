@@ -4,6 +4,7 @@ use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free, with_path};
 use abi::Answer;
+use abi::layout::wire;
 
 mod kernel {
     use abi::Answer;
@@ -152,7 +153,7 @@ pub extern "C" fn path_link(
     other_bytes: u32,
 ) -> Done {
     let linked = with_both(path, bytes, other, other_bytes, |path, other| {
-        registers::link(from, path, to, other)
+        registers::link(flags & wire::FOLLOW, from, path, to, other)
     });
     match linked {
         Some(linked) => finish(Call::Link, bytes + other_bytes, errno_of(linked)),
