@@ -102,3 +102,21 @@ test("a page without a volume that is given up while its disk Worker starts make
   await Bun.sleep(QUIET_MS)
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
 })
+
+test("a Worker that asks for the tool for `fork` while it is being ended starts no download", async () => {
+  const told: unknown[] = []
+  const locks = new PlayedLocks()
+  const booting = System.boot({ locks, onError: (error) => told.push(error) })
+  while (workers.length === 0) await Bun.sleep(1)
+  const [first] = workers
+  first!.onmessage!({ data: { ready: true } })
+  const system = await booting
+  const burial = system.kill(0)
+  expect(first!.isEnded).toBe(false)
+  first!.onmessage!({ data: { forkTool: 1 } })
+  await burial
+  await Bun.sleep(QUIET_MS)
+  // This site has no such file, so a download would have failed by now.
+  expect(told).toEqual([])
+  await system.stop()
+})

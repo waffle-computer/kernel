@@ -19,7 +19,8 @@ import {
 } from "../../kernel/core.ts"
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, HandleLost, SiteCleared } from "./disk-file.ts"
+import { LOSSES_MOST, type OpenFile } from "./disk-loop.ts"
 import { Held } from "./held.ts"
 import { contentsLeft, Index, type Run } from "./index.ts"
 import { Item } from "./items.ts"
@@ -85,6 +86,27 @@ export function openInMemory(
   const space = new Space(file, places)
   const found = { ...create(file, space), held: new Held(space, 0) }
   return new SharedDisk(memory, at, owner, { ...found, leftovers: new Int32Array(0) }, places)
+}
+
+/**
+ * The same for a file that the browser can end meanwhile. Nobody uses `memory` before a volume is open, so all of it is done
+ * again from the start.
+ */
+export async function openWithRetries(
+  memory: SharedArrayBuffer,
+  at: Layout,
+  owner: number,
+  file: OpenFile,
+  places = 0,
+): Promise<SharedDisk> {
+  for (let losses = 1; ; losses++) {
+    try {
+      return openVolume(memory, at, owner, file, places)
+    } catch (error) {
+      if (!(error instanceof HandleLost) || losses > LOSSES_MOST) throw error
+    }
+    if (!(await file.reopen())) throw new SiteCleared()
+  }
 }
 
 type Found = Omit<Volume, "leftovers">

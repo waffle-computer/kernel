@@ -27,6 +27,8 @@ export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: num
   SharedStore.format(memory, at, false)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.DURABLE] = Durable.WORKER
+  // The Worker keeps these up to date once it is there.
+  w[Head.DISK_BLOCKS] = w[Head.DISK_FREE] = w[Head.DISK_AVAILABLE] = pages
   w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages
 }
 

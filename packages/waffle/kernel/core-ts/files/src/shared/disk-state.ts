@@ -1,6 +1,7 @@
 import { Errno, ROOT_INO } from "../store.ts"
-import { END, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER } from "./layout.ts"
+import { Durable, END, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "./layout.ts"
 import { freeFor } from "./lock.ts"
+import { mountRow } from "./mounts.ts"
 import { settle } from "./undo.ts"
 
 /** Programs have changed something since the last commit. */
@@ -13,6 +14,39 @@ export function isDirty(w: Int32Array): boolean {
  */
 export function isSaved(w: Int32Array): boolean {
   return Atomics.load(w, Head.SYNC_ERRNO) === 0 && Atomics.load(w, Head.COMMITTING) === 0 && !isDirty(w)
+}
+
+/** Where a file is. The last four hold no files with names, and have no room. */
+export enum RoomKind { DISK = 0, MEMORY = 1, COMPUTED = 2, PIPES = 3, SOCKETS = 4, TERMINALS = 5, OTHER = 6 }
+/** In blocks of a page: how many there are, how many nothing uses, and how many programs can still fill. */
+export interface Room { kind: RoomKind; blocks: number; free: number; available: number }
+/** The room that a volume has. What programs have changed and nobody has saved yet takes its room already. */
+export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): void {
+  if (volume !== FIRST_VOLUME) {
+    const row = mountRow(volume)
+    const isComputed = (w[at.inode + w[row + MountField.ROOT]! * I.WORDS + I.MODE]! & ModeFlag.NAMES_COMPUTED) !== 0
+    out.kind = isComputed ? RoomKind.COMPUTED : RoomKind.MEMORY
+    out.blocks = out.free = out.available = 0
+    if (isComputed) return
+    // All volumes in memory have a limit together too.
+    const left = [row, mountRow(FIRST_VOLUME)].map((each) => w[each + MountField.LIMIT]! - w[each + MountField.PAGES]!)
+    out.blocks = w[row + MountField.LIMIT]!
+    out.free = out.available = Math.max(0, Math.min(...left))
+    return
+  }
+  const durable = Atomics.load(w, Head.DURABLE)
+  if (durable === Durable.NO) {
+    out.kind = RoomKind.MEMORY
+    out.blocks = at.pages
+    out.free = out.available = Atomics.load(w, Head.PAGES_LEFT)
+    return
+  }
+  out.kind = durable === Durable.DISK ? RoomKind.DISK : RoomKind.MEMORY
+  out.blocks = Atomics.load(w, Head.DISK_BLOCKS)
+  // The three are not written at once, so they may not fit each other for a moment.
+  const free = Math.min(out.blocks, Atomics.load(w, Head.DISK_FREE)) - Atomics.load(w, Head.DIRTY_PAGE_COUNT)
+  out.free = Math.max(0, free)
+  out.available = Math.min(out.free, Atomics.load(w, Head.DISK_AVAILABLE))
 }
 
 /** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */

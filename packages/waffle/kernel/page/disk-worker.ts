@@ -10,7 +10,7 @@ import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { FileInMemory } from "../../store/disk/memory-file.ts"
-import { openInMemory, openVolume } from "../../store/disk/volume.ts"
+import { openInMemory, openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import type { DiskSetup, FromDisk, MemorySetup } from "./disk-messages.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
@@ -42,7 +42,7 @@ async function serveVolume(data: DiskSetup, kernel: Kernel): Promise<void> {
   const giveBack = await holdVolume(name)
   const file = await VolumeFile.open(name, root)
   const started = performance.now()
-  const disk = openVolume(memory, at, STORE_OWNER, file, places)
+  const disk = await openWithRetries(memory, at, STORE_OWNER, file, places)
   if (checkpointAt) disk.checkpointAt = checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped

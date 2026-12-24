@@ -52,6 +52,7 @@ import { nsAt } from "../../store/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
+import { forkErrno } from "./fork-errno.ts"
 import { stepped } from "./stepped.ts"
 import {
   adopt,
@@ -741,18 +742,11 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     // Its stack is not under this call any more when the call is made again after a wait.
     if (!program.isWhole) p.callers ??= this.lookAtStack(image)
-    const waits =
-      this.coversCallers(program, p) || program.companionFailed
-        ? 0
-        : this.awaitCompanion(p, program)
-    if (waits !== 0) return waits
+    const failure = this.takeForkFailure(program, p)
     const isCovered = this.coversCallers(program, p)
+    if (!isCovered && failure === 0) return this.awaitCompanion(p, program)
     p.callers = undefined
-    if (!isCovered) {
-      // The next fork tries again.
-      program.companionFailed = false
-      return -EAGAIN
-    }
+    if (!isCovered) return -failure
     if (!p.borrowed && !this.budget.hasRoom(pagesOf(image))) return -ENOMEM
     makeForkable(image)
     return 0
@@ -778,10 +772,15 @@ export abstract class Host implements Lifecycle {
       !mapOf(program).coversSaved(place.guest.bytes, arenaOf(image), program.copies)
     )
   }
+  /** Why the copies that `p` has waited for did not come, or 0. Its next fork tries again. */
+  protected takeForkFailure({ forkFailures }: Program, p: Task): number {
+    const failure = forkFailures.get(p) ?? 0
+    forkFailures.delete(p)
+    return failure
+  }
   willFork({ image }: Task): void {
     const { program } = image!
-    if (program.fork && program.companions.length === 0 && !program.companionFailed)
-      this.loadCompanion(program)
+    if (program.fork && program.companions.length === 0) this.loadCompanion(program)
   }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number
@@ -821,7 +820,12 @@ export abstract class Host implements Lifecycle {
   }
   protected noCompanion(program: Program, error: unknown): void {
     this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
-    program.companionFailed = !program.isWhole && program.waiting.length > 0
+    if (program.isWhole) return
+    const errno = forkErrno(error)
+    for (const slot of program.waiting) {
+      const p = this.tasks.get(slot)
+      if (p) program.forkFailures.set(p, errno)
+    }
   }
   private canFork(program: Program, companions: readonly WebAssembly.Module[]): void {
     if (companions.length <= program.companions.length) return

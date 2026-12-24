@@ -8,6 +8,7 @@ import { formatInMemory, untilNeeded } from "../../../kernel/page/memory-files.t
 import {
   check,
   Files,
+  FIRST_VOLUME,
   Head,
   kernelLayout,
   LOAD_NAMES,
@@ -18,6 +19,8 @@ import {
   newMemory,
   OpenFlag,
   PAGE,
+  type Room,
+  RoomKind,
   ROOT_INO,
   SharedStore,
   StoreErrno as Errno,
@@ -146,6 +149,31 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
   isEmpty = false
   expect(store.unlink(ROOT_INO, "/a")).toBe(0)
   expect(check(store)).toEqual([])
+})
+
+test("programs hear about the same room before the Worker is there and after", () => {
+  const { store, keeper, fill, asked } = world(new FileInMemory(), LARGE_LIMIT)
+  const room: Room = { kind: RoomKind.OTHER, blocks: 0, free: 0, available: 0 }
+  const taken = (): number => {
+    store.room(FIRST_VOLUME, room)
+    expect([room.kind, room.blocks, room.available]).toEqual([
+      RoomKind.MEMORY,
+      LARGE_LIMIT,
+      room.free,
+    ])
+    return LARGE_LIMIT - room.free
+  }
+  expect(taken()).toBe(0)
+  fill("/a", 32)
+  expect([taken(), asked()]).toEqual([32, 0])
+  fill("/b", 1000)
+  expect(asked()).toBeGreaterThan(0)
+  keeper().commit()
+  expect(Math.abs(taken() - 1032)).toBeLessThan(LEEWAY)
+  expect(fill("/c").answer).toBe(-Errno.NOSPC)
+  keeper().commit()
+  taken()
+  expect(room.free).toBeLessThan(LEEWAY)
 })
 
 test("nothing waits for a save, and nothing is called saved", () => {
