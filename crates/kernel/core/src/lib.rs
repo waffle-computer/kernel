@@ -139,3 +139,25 @@ core::arch::global_asm!(
     "end_function",
     ".export_name wait, wait",
 );
+// `take_signal` answers four, see `masks.rs`.
+core::arch::global_asm!(
+    ".functype take_signal_into (i32, i32, i32) -> (i32)",
+    ".globl take_signal",
+    ".type take_signal, @function",
+    "take_signal:",
+    ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "call take_signal_into",
+    "local.tee 0",
+    "i32.load 0",
+    "local.get 0",
+    "i32.load 4",
+    "local.get 0",
+    "i32.load 8",
+    "local.get 0",
+    "i32.load 12",
+    "end_function",
+    ".export_name take_signal, take_signal",
+);

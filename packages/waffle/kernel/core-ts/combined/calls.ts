@@ -135,7 +135,7 @@ export interface Lifecycle {
 }
 
 /** `SI_TKILL`. */
-const FROM_THREAD = -6
+export const FROM_THREAD = -6
 /** The number that libc gives the signal of `pthread_cancel`. */
 export const LIBC_CANCEL = 34
 const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)

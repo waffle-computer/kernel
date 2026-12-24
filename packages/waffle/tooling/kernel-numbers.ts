@@ -22,6 +22,7 @@ import {
 } from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
+  FROM_THREAD,
   LIBC_CANCEL,
   SPACE_CHILD_STOP,
   SPACE_CHILD_WAIT,
@@ -293,6 +294,7 @@ const program: readonly Numbers[] = [
     MASK_BYTES,
     NO_DISPATCH,
     LIBC_CANCEL,
+    FROM_THREAD,
   }),
 ]
 const core: readonly Numbers[] = [

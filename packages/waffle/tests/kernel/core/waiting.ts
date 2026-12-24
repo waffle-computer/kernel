@@ -4,7 +4,15 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Access, Clock, FdFlag, Open, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import {
+  Access,
+  ChildCode,
+  Clock,
+  FdFlag,
+  Open,
+  Signal,
+  SignalMode,
+} from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
@@ -19,7 +27,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
-import { setpgid, signal, threadKill } from "./programs.ts"
+import { kill, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -57,6 +65,9 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
 const BUDGETS = [1000, 0] as const
 
 const WAIT = "__waffle_wait32"
+const TAKE = "sigtimedwait"
+/** As the tables have the status of a program that has ended by itself. */
+const EXITED_WITH_3 = 3 << 8
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A second thread of the first process. */
@@ -741,6 +752,63 @@ const cases: Readonly<Record<string, Case>> = {
       end = error
     }
     f.isTrue("the program goes on", end === LEAVE)
+  },
+  "a wait for a signal takes one that is held back, and no other"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { pid } = h.task
+    program.mask(MaskChange.Block, bitOf(Signal.INT) | bitOf(Signal.TERM))
+    kill(h, pid, Signal.TERM)
+    const waits = onFirstWait(program, () => send(h))
+    f.equal("the wait", program.takeSignal(bitOf(Signal.INT)), 0)
+    f.equal("what it took", program.taken.join(), [Signal.INT, 0, 0, 0].join())
+    f.equal("times that it slept", waits(), 1)
+    f.equal("signals that still wait", program.pending(), bitOf(Signal.TERM))
+    f.equal("a wait that asks nothing", program.takeSignal(bitOf(Signal.TERM), 0n, false), 0)
+    f.equal("what it says", program.taken.join(), [Signal.TERM, -1, -1, -1].join())
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a wait for a signal hears which child has ended, and how"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.mask(MaskChange.Block, bitOf(Signal.CHLD))
+    const child = childOf(h, h.task)
+    h.world.kernel.end(child.slot, EXITED_WITH_3)
+    f.equal("the wait", program.takeSignal(bitOf(Signal.CHLD)), 0)
+    f.equal("the child", program.taken.join(), [Signal.CHLD, ChildCode.EXITED, child.pid, 3].join())
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a handler for another signal ends a wait for one"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    // `SA_RESTART` does nothing for this wait.
+    const handled = handles(h, program, RAN_AND_RESTARTS)
+    const waits = onFirstWait(program, () => send(h))
+    f.equal("the wait", program.takeSignal(bitOf(Signal.TERM)), -Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("times that it slept", waits(), 1)
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
+  },
+  "a wait for a signal is over with its time"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    let sleeps = 0
+    program.onPark = () => {
+      sleeps = sleepsFor(h.task)
+      throw new Asleep("it waits")
+    }
+    const time = BigInt(LONG_SLEEP_MS) * BigInt(NS_PER_SECOND / 1000)
+    f.equal("a long wait", program.takeSignal(bitOf(Signal.INT), time), undefined)
+    f.isTrue(`it sleeps for ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS))
+    f.equal("a wait for no time", program.takeSignal(bitOf(Signal.INT), 0n), -Errno.AGAIN)
+    program.onPark = () => {}
+    f.equal("a short wait", program.takeSignal(bitOf(Signal.INT), 1000n), -Errno.AGAIN)
+    f.equal("a wait for less than no time", program.takeSignal(0n, -1n), -Errno.INVAL)
+    f.isWhole(h)
+    isInRust(f, h, TAKE)
   },
   "a program that was told to end doesn't hear that it can't start a thread"(f) {
     const h = new Hand(false)

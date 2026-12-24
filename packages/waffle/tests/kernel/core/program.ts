@@ -24,6 +24,7 @@ const WANTED = [
   [PROC, "signal_mask"],
   [PROC, "sigsuspend"],
   [PROC, "signal_pending"],
+  [PROC, "sigtimedwait"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
@@ -43,6 +44,9 @@ const TIME_LEFT = 288
 const MASK = 304
 const MASK_BYTES = 8
 const PENDING = 312
+const TAKEN = 320
+const INFO = 328
+const INFO_BYTES = 24
 const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
@@ -53,6 +57,7 @@ const PIECE_BYTES = 8
 /** Where the second path of a call begins. */
 const SECOND_PATH = BUFFER + 256
 const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
+const NS_PER_SECOND = 1_000_000_000n
 /** As a wait of a program says it. */
 const FOR_EVER = -1n
 /** The memory of a program with threads. */
@@ -164,6 +169,20 @@ export class Program {
     this.view.setBigUint64(PENDING, -1n, true)
     this.call(PROC, "signal_pending", PENDING)
     return this.view.getBigUint64(PENDING, true)
+  }
+  /** Waits for one of these signals, for so many nanoseconds or as long as it takes. */
+  takeSignal(set: bigint, time?: bigint, asksWho = true): number | undefined {
+    this.view.setBigUint64(MASK, set, true)
+    this.view.setBigInt64(TIME, (time ?? 0n) / NS_PER_SECOND, true)
+    this.view.setInt32(TIME + 8, Number((time ?? 0n) % NS_PER_SECOND), true)
+    this.view.setInt32(TAKEN, -1, true)
+    this.bytes.fill(0xff, INFO, INFO + INFO_BYTES)
+    const [info, until] = [asksWho ? INFO : 0, time === undefined ? 0 : TIME]
+    return this.call(PROC, "sigtimedwait", MASK, TAKEN, info, until)
+  }
+  /** What it has told: the signal, its code, who sent it, and the status of that child. */
+  get taken(): readonly number[] {
+    return [TAKEN, INFO, INFO + 4, INFO + 8].map((at) => this.view.getInt32(at, true))
   }
   read(fd: number): number | undefined {
     return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)

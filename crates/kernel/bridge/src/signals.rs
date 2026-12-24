@@ -1,13 +1,16 @@
-//! What a thread and its process do with signals: `sigprocmask`, `sigsuspend`, `sigpending`, `sigaction` and `raise`.
+//! What a thread and its process do with signals: `sigprocmask`, `sigsuspend`, `sigtimedwait`, `sigpending`, `sigaction` and
+//! `raise`.
+use crate::children::became;
 use crate::program::Span;
+use crate::sleeps::{TIME_BYTES, milliseconds};
 use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
     turns,
 };
 use crate::waits::{Handled, Tries};
-use crate::{Here, once_free, or_negative};
+use crate::{Here, host, once_free, or_negative, registers};
 use abi::Numbered;
-use abi::layout::{MaskChange, kernel::MAX_SIGNAL, signal, signal_mode, wire};
+use abi::layout::{Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, wire};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -34,6 +37,8 @@ mod slow {
         pub safe fn signal_mask(how: i32, set: u32, old: u32) -> i32;
         #[link_name = "runtime_proc.sigsuspend"]
         pub safe fn sigsuspend(mask: u32, bytes: u32) -> i32;
+        #[link_name = "runtime_proc.sigtimedwait"]
+        pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
         #[link_name = "runtime_proc.signal_pending"]
         pub safe fn signal_pending(out: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
@@ -133,6 +138,64 @@ fn suspend(mask: u32, has_mask: bool) -> Here<u32> {
     with_mask(mask, || {
         Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
     })
+}
+
+/// Without `info` the program doesn't ask who sent the signal, and without `time` it waits as long as it takes.
+#[unsafe(export_name = "runtime_proc.sigtimedwait")]
+pub extern "C" fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> Done {
+    match take(set, signal, info, time) {
+        Some(taken) => finish(Call::TakeSignal, 0, or_negative(taken)),
+        None => elsewhere(Call::TakeSignal, 0, 0, || {
+            slow::sigtimedwait(set, signal, info, time)
+        }),
+    }
+}
+/// A signal of the set ends this, and so does a handler for any other.
+#[inline(always)]
+fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
+    const NUMBER_BYTES: u32 = 4;
+    const INFO_BYTES: u32 = 24;
+    turns(0);
+    let signals = mask_at(set).filter(|_| set != 0)?;
+    let signal = Span::of(signal, NUMBER_BYTES)?.unless_at_zero()?;
+    let info = Span::of(info, INFO_BYTES)?.unless_at_zero();
+    let mut tries = Tries::new(Handled::Ends);
+    if let Some(time) = Span::of(time, TIME_BYTES)?.unless_at_zero() {
+        let Some(time) = milliseconds(time) else {
+            return Some(Err(Errno::EINVAL.into()));
+        };
+        tries = tries.until(host::now() + time);
+    }
+    let mut sender = (0, 0);
+    let taken = tries.until_over(|how| {
+        let (reply, pid, status) = registers::take_signal(signals, how);
+        sender = (pid, status);
+        reply
+    })?;
+    Some(taken.map(|taken| {
+        signal.put_word::<0>(taken & claimed::SIGNAL);
+        if let Some(info) = info {
+            tell(info, taken, sender);
+        }
+        0
+    }))
+}
+/// The code, who sent it and what became of that child. All are 0 when nobody knows.
+#[inline(always)]
+fn tell(info: Span, taken: u32, (pid, status): (u32, i32)) {
+    let (code, value) = if taken & claimed::FROM_THREAD != 0 {
+        (wire::FROM_THREAD, 0)
+    } else if taken == signal::CHLD as u32 {
+        let (code, value) = became(status);
+        (code as i32, value)
+    } else {
+        (0, 0)
+    };
+    info.put_word::<0>(code as u32);
+    info.put_word::<4>(pid);
+    info.put_word::<8>(value as u32);
+    info.put_word::<12>(0);
+    info.put_long::<16>(0);
 }
 
 /// The signals that wait until the program lets them through.
