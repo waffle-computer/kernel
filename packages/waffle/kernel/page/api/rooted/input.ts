@@ -1,11 +1,18 @@
 /** What callers give to the calls of a folder. Everything is checked and copied before the call waits. */
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { OpenFlag } from "../../../core.ts"
+import { LockKind, LockMode, OpenFlag } from "../../../core.ts"
 import { toStore } from "../../own/files/paths.ts"
+import type { LockOrder } from "../../own/rooted/locks.ts"
 import type { OpenOrder } from "../../own/rooted/opened.ts"
 import { Links } from "../../own/rooted/walk.ts"
-import type { BytePath, EntryVersion, OpenOptions, RootOptions } from "../../types/rooted.ts"
+import type {
+  BytePath,
+  EntryVersion,
+  LockRequest,
+  OpenOptions,
+  RootOptions,
+} from "../../types/rooted.ts"
 
 const Default = {
   DIRECTORY_MODE: 0o777,
@@ -80,6 +87,35 @@ export function whenceOf(whence: keyof typeof WHENCE): number {
   const from = WHENCE[whence]
   if (from === undefined) throw wrong(`Unknown whence: ${String(whence)}`)
   return from
+}
+
+const LOCK_KINDS: Readonly<Record<LockRequest["style"], LockKind>> = {
+  flock: LockKind.FLOCK,
+  posix: LockKind.PROCESS,
+  ofd: LockKind.FILE,
+}
+const LOCK_MODES: Readonly<Record<LockRequest["type"], LockMode>> = {
+  shared: LockMode.READ,
+  exclusive: LockMode.WRITE,
+  unlock: LockMode.NONE,
+}
+export function lockOrder(request: LockRequest, closed: AbortSignal): LockOrder {
+  const { style, type, whence = "start", start = 0n, length = 0n, wait = false, signal } = request
+  const kind = LOCK_KINDS[style]
+  const mode = LOCK_MODES[type]
+  if (kind === undefined) throw wrong(`Unknown style: ${String(style)}`)
+  if (mode === undefined) throw wrong(`Unknown type: ${String(type)}`)
+  const from = whenceOf(whence === "set" ? "start" : whence)
+  return {
+    kind,
+    mode,
+    whence: from,
+    start,
+    length,
+    mayWait: wait,
+    ...(signal && { signal }),
+    closed,
+  }
 }
 
 export function pageEntries(asked: number = Default.PAGE_ENTRIES): number {

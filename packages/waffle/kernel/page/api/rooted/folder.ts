@@ -17,12 +17,12 @@ import {
   readLimit,
   versionOf,
 } from "./input.ts"
-import { openFileOf, readerOf } from "./open-file.ts"
+import { type OpenParts, openFileOf, readerOf } from "./open-file.ts"
 import { type PublishingParts, publishingOf, reconciled } from "./publishing.ts"
 import { kindOf, pathStat, syncResult } from "./views.ts"
 
 /** What the folders of one runtime share. */
-export interface Shared extends PublishingParts {
+export interface Shared extends PublishingParts, OpenParts {
   /** Whose folder is whose. */
   readonly folders: WeakMap<RootedFilesystem, Folder>
 }
@@ -150,7 +150,7 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
         const { handle } = await openIn(folder, name, order)
         const isSaved = options.sync === true && session.saving.keeps(volume)
         const file = new OpenedFile(shared, handle, name, order.flags, isSaved)
-        return openFileOf(session, file, volume)
+        return openFileOf(shared, file, volume)
       }),
     openRevision: (path) =>
       call(async () => readerOf(session, await Revision.open(shared, folder, pathOf(path)))),

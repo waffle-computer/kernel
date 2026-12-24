@@ -91,6 +91,7 @@ export class OpenedFile {
   private readonly files: Files
   private readonly steps: Steps
   private holders = 1
+  private finish = (): Promise<unknown> => this.step(() => this.files.close(this.handle))
   /** Calls that use the position come one after another. */
   private lastTurn: Promise<unknown> = Promise.resolve()
 
@@ -98,7 +99,7 @@ export class OpenedFile {
     private readonly parts: OpenedParts,
     readonly handle: number,
     private readonly path: string,
-    private readonly flags: number,
+    readonly flags: number,
     /** Every write is on the disk when it is done. */
     private readonly isSaved: boolean,
   ) {
@@ -111,10 +112,14 @@ export class OpenedFile {
     return this
   }
   async close(): Promise<void> {
-    if (--this.holders === 0) await this.step(() => this.files.close(this.handle))
+    if (--this.holders === 0) await this.finish()
+  }
+  /** Somebody else has the handle now, and closes it this way. */
+  closeWith(finish: () => Promise<unknown>): void {
+    this.finish = finish
   }
   /** A call holds the file too. Otherwise its next step could work on another file, which has the handle by then. */
-  private async during<T>(work: () => Promise<T>): Promise<T> {
+  async during<T>(work: () => Promise<T>): Promise<T> {
     this.share()
     try {
       return await work()

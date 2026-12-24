@@ -1,6 +1,7 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
 import { NONE } from "../../../core.ts"
 import { Folder } from "../../own/rooted/folder.ts"
+import { FileLocks } from "../../own/rooted/locks.ts"
 import { Replacing } from "../../own/rooted/replacing.ts"
 import { Session } from "../../own/rooted/session.ts"
 import type { RuntimeFilesystem } from "../../types/files.ts"
@@ -16,8 +17,9 @@ export interface Rooted {
   end(): Promise<void>
 }
 
-export function startRooted({ files, image }: Started): Rooted {
+export function startRooted({ files, image, kernel, notices }: Started): Rooted {
   const session = new Session(files)
+  const locks = new FileLocks(kernel, files, notices)
   const imageBytes = (source: Int32Array): Uint8Array => {
     const index = image.find(source)
     return index === NONE ? notBuilt("an open file that comes later")() : image.bytesOf(index)
@@ -25,7 +27,7 @@ export function startRooted({ files, image }: Started): Rooted {
   const { steps, saving } = session
   const replacing = new Replacing(session)
   const maps = { folders: new WeakMap(), stages: new WeakMap() }
-  const shared: Shared = { session, steps, saving, imageBytes, replacing, ...maps }
+  const shared: Shared = { session, locks, steps, saving, imageBytes, replacing, ...maps }
   return {
     root: (path, options = {}) =>
       session.call(async () => {
@@ -35,6 +37,10 @@ export function startRooted({ files, image }: Started): Rooted {
       }),
     reconcile: (volume, operation) =>
       session.call(() => reconciled(shared, volumeOf(volume), operation)),
-    end: () => session.end(),
+    end: async () => {
+      locks.interrupt()
+      await session.end()
+      await locks.stop()
+    },
   }
 }
