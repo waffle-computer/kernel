@@ -9,6 +9,7 @@ import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-im
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
+import { observeCases } from "../observe/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
@@ -55,6 +56,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   files: filesCases,
   host: hostCases,
+  observe: observeCases,
   rooted: rootedCases,
   streams: streamCases,
   terminals: terminalCases,
@@ -72,13 +74,17 @@ let place: Place | undefined
 void [process.stdout, process.stderr]
 /** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
 const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
-/** So long may a timer of the kernel still run that finds nobody any more. It has 1 ms. */
-const MOMENT_MS = 20
+/** Every thread has one. */
+const THREAD = "MessagePort"
+/** The kernel looks after an ended Worker with a timer of at most 250 ms. The last one may still run, and finds nobody any more. */
+const LAST_LOOK_MS = 500
 async function leftSince(before: string): Promise<string | undefined> {
   await loading
-  // What was closed is gone in the next turn. A thread that still ends would need longer, and that is wrong.
+  // What was closed is gone in the next turn. `dispose()` has waited for the threads, so none may need longer.
   await new Promise((resolve) => setImmediate(resolve))
-  if (!resources().includes("MessagePort")) await sleep(MOMENT_MS)
+  const until = performance.now() + LAST_LOOK_MS
+  while (resources() !== before && !resources().includes(THREAD) && performance.now() < until)
+    await sleep(1)
   return resources() === before ? undefined : `left after dispose(): ${resources()}, not ${before}`
 }
 

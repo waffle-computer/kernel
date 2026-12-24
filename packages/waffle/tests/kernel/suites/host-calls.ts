@@ -21,13 +21,18 @@ const SCRIPT = join(PACKAGE, "tests/kernel/page/api/node/host.ts")
 const API = join(PACKAGE, "tests/kernel/page/api")
 const HANG_MS = 30_000
 const LEAVE_MS = 10_000
-/** The files of a runtime are in memory here, and these cases are about a disk. The last one counts the Workers of a page. */
+/**
+ * The files of a runtime are in memory here, and these cases are about a disk, but for the last ones: two get their program from
+ * the page's server, and one counts the Workers of a page.
+ */
 const ONLY_IN_PAGE: readonly string[] = [
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
   "files: nothing is left after the end, although calls still ran",
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
+  "observe: the system counts, a program with threads adds its memory once, and nothing is left",
+  "observe: a page with a limit hears what still fits",
   "terminals: nothing is left of any terminal after dispose()",
 ]
 /** The cases bring these themselves. */
