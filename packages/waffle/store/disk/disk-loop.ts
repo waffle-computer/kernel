@@ -52,7 +52,7 @@ export interface OpenFile extends DiskFile {
   isCurrent(): Promise<boolean>
   reopen(): Promise<boolean>
   /** How much more the site may store, or `undefined` when nobody knows. */
-  bytesLeft(): Promise<number | undefined>
+  bytesLeft?(): Promise<number | undefined>
 }
 export interface DiskJob {
   readonly w: Int32Array
@@ -156,9 +156,10 @@ class DiskLoop {
   private asking: Promise<void> | undefined
   askRoom(): void {
     const { disk, file } = this.job
-    const answer = file.bytesLeft().then((bytes) => {
+    const answer = file.bytesLeft?.().then((bytes) => {
       if (bytes !== undefined) disk.learnRoom(bytes)
     })
+    if (!answer) return
     const asking = Promise.race([answer, after(ROOM_MS)]).then(() => {
       if (this.asking === asking) this.asking = undefined
     })
