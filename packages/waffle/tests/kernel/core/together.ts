@@ -100,6 +100,11 @@ export type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
 const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
+/**
+ * These wake others and then wait, in one change. A thread that a signal took out of an earlier wait is still on that list, so it
+ * can wake itself. Its new wait is over at once then, and it looks once more.
+ */
+const WAKE_THEMSELVES: ReadonlySet<Name> = new Set<Name>(["flock", "open"])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -249,8 +254,8 @@ export class Side {
   private sleep({ kernel }: World, { slot }: Task): Promise<void> {
     const hasMoved = kernel.proc(slot, P.Wake) !== kernel.parkedAt
     this.woken.delete(slot)
-    // Whoever gives up a lock and waits for another one in the same change can wake itself. That wait is over at once.
-    if (hasMoved && this.runners.get(slot)!.doing === "flock") this.woken.add(slot)
+    const { doing } = this.runners.get(slot)!
+    if (hasMoved && doing && WAKE_THEMSELVES.has(doing)) this.woken.add(slot)
     else if (hasMoved) this.wrong.push(`${slot} waits for a word that has moved`)
     this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
