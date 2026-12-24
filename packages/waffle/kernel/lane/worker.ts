@@ -3,6 +3,7 @@
 import { admission } from "../worker/admission-office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
+import { takeForkTool } from "../worker/fork-tool.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
 import { LaneHost } from "./lane-host.ts"
@@ -40,6 +41,7 @@ function take(message: ToLaneWorker): void {
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)
+  if ("forkTool" in data) return takeForkTool(data)
   if (host) take(data)
   else early.push(data)
 }

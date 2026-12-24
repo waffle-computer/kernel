@@ -76,14 +76,16 @@ function oneCall({ args, into }: Made, index: number): number[] {
     into === undefined
       ? []
       : pushed(into).concat([Op.GET, ANSWER, Op.I32_STORE, WORD_ALIGNED, NO_OFFSET])
-  return args.flatMap(pushed).concat(
-    [Op.CALL],
-    unsigned(index),
-    [Op.TEE, ANSWER],
-    isWrong,
-    [Op.IF, EMPTY, Op.GET, ANSWER, Op.RETURN, Op.END],
-    kept,
-  )
+  return args
+    .flatMap(pushed)
+    .concat(
+      [Op.CALL],
+      unsigned(index),
+      [Op.TEE, ANSWER],
+      isWrong,
+      [Op.IF, EMPTY, Op.GET, ANSWER, Op.RETURN, Op.END],
+      kept,
+    )
 }
 /** Does `body` until the number in a local is used up. */
 const repeated = (local: number, body: readonly number[]): number[] =>
@@ -106,10 +108,7 @@ export function callerOf(
 ): (times: number) => number {
   const made = calls.concat(after)
   const types = made.map(({ args }) =>
-    [FUNCTION].concat(
-      listed(args.map((argument) => [typeOf(argument)])),
-      listed([[Type.I32]]),
-    ),
+    [FUNCTION].concat(listed(args.map((argument) => [typeOf(argument)])), listed([[Type.I32]])),
   )
   const imports = made.map((_, index) =>
     named("call").concat(named(String(index)), IS_FUNCTION, unsigned(index)),
