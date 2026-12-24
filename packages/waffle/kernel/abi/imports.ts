@@ -29,6 +29,8 @@ import { LEAVE } from "./trap.ts"
 import {
   Access,
   accessOfRights,
+  Clock,
+  clockErrno,
   EFAULT,
   EINTR,
   EINVAL,
@@ -65,10 +67,6 @@ const TIMESPEC_BYTES = 12
 /** A signal mask, or one of the two halves of a limit. */
 const LONG_BYTES = 8
 const NO_DISPATCH = 0x100
-enum Clock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-}
 const TIMER_ABSTIME = 1
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
@@ -95,8 +93,22 @@ export enum PollBit {
 }
 /** The bits that a mark has at their place in `poll`, moved up. */
 const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVAL
-/** What a subscription waits for, by its tag. `FD_STATE` waits for errors only. */
-const WANTED: readonly number[] = [0, Access.READ, Access.WRITE, 0, WANT_END]
+/**
+ * What a subscription waits for, by its tag. `FD_STATE` waits for errors only. A read is over at the end too, so it asks
+ * whether there is one, for a program that wants to hear of both.
+ */
+const WANTED: readonly number[] = [0, Access.READ | WANT_END, Access.WRITE, 0, WANT_END]
+/**
+ * A copy of what a `poll` asks, at most `MOST_PIECES` questions, and when those are due that have a time. They are kept,
+ * because new ones would cost more than the rest of the call. Nothing in them outlives it.
+ */
+const asked = new DataView(new ArrayBuffer(MOST_PIECES * Sub.BYTES))
+const askedBytes = new Uint8Array(asked.buffer)
+const dues = new Float64Array(MOST_PIECES)
+/** When a subscription is due that has a type or a clock that nobody knows: before all others, and also beside what is ready. */
+const REFUSED = -Infinity
+/** Whether a subscription with this tag is about a descriptor. */
+const isWatched = (tag: number): boolean => tag > Sub.CLOCK && tag <= Sub.FD_RDHUP
 const marksOf = (revents: number): number =>
   REVENTS_MARK |
   ((revents & MOVED) << REVENTS_SHIFT) |
@@ -192,7 +204,23 @@ export function makeImports<P>(
   const fdstat = new FdStat()
   const info = new SignalInfo()
   const code = resultOf
-  const path = (ptr: number, len: number): string => guest.path(ptr, len)
+  /** A call with a path. */
+  function onPath(ptr: number, len: number, call: (path: string) => number): number {
+    const path = guest.path(ptr, len)
+    return path === undefined ? EFAULT : code(call(path))
+  }
+  /** A call with two paths. It does nothing when one of them is not inside the memory. */
+  function onPaths(
+    ptr: number,
+    len: number,
+    otherPtr: number,
+    otherLen: number,
+    call: (path: string, other: string) => number,
+  ): number {
+    const path = guest.path(ptr, len)
+    const other = guest.path(otherPtr, otherLen)
+    return path === undefined || other === undefined ? EFAULT : code(call(path, other))
+  }
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
     if (!guest.holds(ptr >>> 0, 4)) return EFAULT
@@ -215,6 +243,7 @@ export function makeImports<P>(
   /** What a call has done so far stays on the seat while it waits, or while others have their turn. */
   function read(fd: number, iovs: number, count: number, out: number): number {
     if (count >>> 0 > MOST_PIECES) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
     const pieces = guest.pieces(iovs >>> 0, count)
     if (!pieces) return endMove(out, EFAULT)
     let skip = seat.progress
@@ -253,6 +282,7 @@ export function makeImports<P>(
   /** A blocking write moves everything. */
   function write(fd: number, iovs: number, count: number, out: number): number {
     if (count >>> 0 > MOST_PIECES) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
     const pieces = guest.pieces(iovs >>> 0, count)
     if (!pieces) return endMove(out, EFAULT)
     let skip = seat.progress
@@ -325,7 +355,8 @@ export function makeImports<P>(
     out: number,
   ): number {
     const access = accessOfRights(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
-    const name = path(ptr, len)
+    const name = guest.path(ptr, len)
+    if (name === undefined || !guest.holds(out >>> 0, 4)) return EFAULT
     return store(
       out,
       alive(
@@ -351,7 +382,9 @@ export function makeImports<P>(
     extended: boolean,
   ): number {
     if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
-    const result = calls.stat(seat.proc, dirfd, path(ptr, len), (flags & FOLLOW) !== 0, stat)
+    const path = guest.path(ptr, len)
+    if (path === undefined) return EFAULT
+    const result = calls.stat(seat.proc, dirfd, path, (flags & FOLLOW) !== 0, stat)
     if (result < 0) return resultOf(result)
     writeStat(guest.view, out >>> 0, stat, extended)
     return 0
@@ -431,34 +464,48 @@ export function makeImports<P>(
     return -EINTR
   }
 
-  /** `tags` says what each of the `count` things is, for the answer. */
-  function pollEntries(
-    asked: DataView,
-    count: number,
-  ): { entries: PollEntry[]; tags: Uint8Array; timeout: number } {
+  /**
+   * Goes through the first `count` questions in `asked`. The first `timed` of `dues` say when those are due that are not
+   * about a descriptor. Their times count from when the call began, and only a call that has such times asks what time that is.
+   */
+  function pollEntries(count: number): {
+    entries: PollEntry[]
+    timed: number
+    timeout: number
+    since: number
+  } {
     const entries: PollEntry[] = []
-    const tags = new Uint8Array(count)
+    let timed = 0
     let timeout = Infinity
+    let since = seat.deadline
     for (let i = 0; i < count; i++) {
       const at = i * Sub.BYTES
       const tag = asked.getUint8(at + 8)
-      tags[i] = tag
-      if (tag !== Sub.CLOCK) {
+      if (isWatched(tag)) {
         entries.push({
           fd: asked.getUint32(at + 16, true),
-          want: WANTED[tag] ?? 0,
+          want: WANTED[tag]!,
           revents: 0,
           bytes: 0,
           errno: 0,
         })
         continue
       }
-      const ms = msOfNs(asked.getBigUint64(at + 24, true))
-      const absolute = (asked.getUint16(at + 40, true) & 1) !== 0
-      timeout = Math.min(timeout, absolute ? ms - performance.timeOrigin : performance.now() + ms)
+      if (since === NO_DEADLINE) since = performance.now()
+      const due = tag === Sub.CLOCK ? dueAt(at, since) : REFUSED
+      dues[timed++] = due
+      timeout = Math.min(timeout, due)
     }
-    return { entries, tags, timeout }
+    return { entries, timed, timeout, since }
   }
+  function dueAt(subscription: number, since: number): number {
+    if (asked.getUint32(subscription + 16, true) > Clock.MONOTONIC) return REFUSED
+    const ms = msOfNs(asked.getBigUint64(subscription + 24, true))
+    const absolute = (asked.getUint16(subscription + 40, true) & 1) !== 0
+    return absolute ? ms - performance.timeOrigin : since + ms
+  }
+  /** Up to when all clocks are due, once the first of them is. */
+  const timeOver = (timed: number, first: number): number => (timed > 1 ? performance.now() : first)
   const poll = (inPtr: number, outPtr: number, count: number, eventsPtr: number): number =>
     pollUnder(false, inPtr, outPtr, count, eventsPtr)
   function pollUnder(
@@ -471,24 +518,29 @@ export function makeImports<P>(
     inPtr >>>= 0
     outPtr >>>= 0
     if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
-    const asked = guest.take(inPtr, count * Sub.BYTES)
-    if (!asked || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
-    if (!guest.holds(eventsPtr >>> 0, 4)) return EFAULT
-    const { entries, tags, timeout } = pollEntries(asked, count)
-    if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
-    const ready = calls.poll(seat.proc, entries, seat.deadline, isMasked)
+    if (!guest.holds(outPtr, count * Sub.EVENT_BYTES) || !guest.holds(eventsPtr >>> 0, 4))
+      return EFAULT
+    if (!guest.copyTo(askedBytes, 0, inPtr, count * Sub.BYTES)) return EFAULT
+    const { entries, timed, timeout, since } = pollEntries(count)
+    const ready = calls.poll(seat.proc, entries, timeout, isMasked)
+    // Each clock has a time of its own, so what stays on the seat is when the call began.
+    seat.deadline = ready === BLOCK ? since : NO_DEADLINE
     if (ready === BLOCK) return BLOCK
-    seat.deadline = NO_DEADLINE
+    const over = ready > 0 ? REFUSED : timeOver(timed, timeout)
     const view = guest.view
     let events = 0
     let nextEntry = 0
+    let nextDue = 0
     for (let i = 0; i < count; i++) {
-      const tag = tags[i]!
-      const watched = tag === Sub.CLOCK ? undefined : entries[nextEntry++]!
-      if (watched ? watched.revents === 0 : ready > 0) continue
+      const at = i * Sub.BYTES
+      const tag = asked.getUint8(at + 8)
+      const watched = isWatched(tag) ? entries[nextEntry++]! : undefined
+      const due = watched ? 0 : dues[nextDue++]!
+      if (watched ? watched.revents === 0 : due > over) continue
+      const refusal = due === REFUSED ? EINVAL : 0
       const to = outPtr + events++ * Sub.EVENT_BYTES
-      view.setBigUint64(to, asked.getBigUint64(i * Sub.BYTES, true), true)
-      view.setUint16(to + 8, watched?.errno ?? 0, true)
+      view.setBigUint64(to, asked.getBigUint64(at, true), true)
+      view.setUint16(to + 8, watched ? watched.errno : refusal, true)
       view.setUint8(to + 10, tag)
       writeU64(view, to + 16, watched?.bytes ?? 0)
       view.setUint16(to + 24, watched ? marksOf(watched.revents) : 0, true)
@@ -511,7 +563,8 @@ export function makeImports<P>(
     if (!set) return -EFAULT
     calls.maskDuring?.(seat.proc, set.getBigUint64(0, true))
     const result = negative(pollUnder(true, inPtr, outPtr, count, eventsPtr))
-    if (result !== BLOCK) calls.endSuspend(seat.proc)
+    // A signal that only this mask kept out can end the process now, and then nobody hears the result.
+    if (result !== BLOCK && calls.endSuspend(seat.proc) === GONE) return GONE
     return result
   }
   const negative = (result: number): number =>
@@ -674,8 +727,9 @@ export function makeImports<P>(
       sizes(calls.environ(seat.proc), count, size),
     "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) =>
       writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
-    "wasi_snapshot_preview1.clock_time_get": (_clock: number, _precision: bigint, out: number) => {
-      if (!guest.holds(out >>> 0, LONG_BYTES)) return EFAULT
+    "wasi_snapshot_preview1.clock_time_get": (clock: number, _precision: bigint, out: number) => {
+      const errno = clockErrno(guest, clock, out)
+      if (errno !== 0) return errno
       writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
       return 0
     },
@@ -730,10 +784,13 @@ export function makeImports<P>(
       return 0
     },
     "wasi_snapshot_preview1.fd_readdir": readdir,
+    // The place comes first, because a position that has changed stays so.
     "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) =>
-      storeLong(out, calls.seek(seat.proc, fd, Number(offset), whence)),
+      guest.holds(out >>> 0, LONG_BYTES)
+        ? storeLong(out, calls.seek(seat.proc, fd, Number(offset), whence))
+        : EFAULT,
     "wasi_snapshot_preview1.path_create_directory": (fd: number, ptr: number, len: number) =>
-      code(calls.mkdir(seat.proc, fd, path(ptr, len), 0o700)),
+      onPath(ptr, len, (path) => calls.mkdir(seat.proc, fd, path, 0o700)),
     "wasi_snapshot_preview1.path_filestat_get": (
       fd: number,
       flags: number,
@@ -750,15 +807,8 @@ export function makeImports<P>(
       toPtr: number,
       toLen: number,
     ) =>
-      code(
-        calls.link(
-          seat.proc,
-          from,
-          path(fromPtr, fromLen),
-          (flags & FOLLOW) !== 0,
-          to,
-          path(toPtr, toLen),
-        ),
+      onPaths(fromPtr, fromLen, toPtr, toLen, (old, path) =>
+        calls.link(seat.proc, from, old, (flags & FOLLOW) !== 0, to, path),
       ),
     "wasi_snapshot_preview1.path_open": (
       fd: number,
@@ -779,7 +829,9 @@ export function makeImports<P>(
       size: number,
       used: number,
     ) => {
-      const target = calls.readlink(seat.proc, fd, path(ptr, len))
+      const path = guest.path(ptr, len)
+      if (path === undefined || !guest.holds(used >>> 0, 4)) return EFAULT
+      const target = calls.readlink(seat.proc, fd, path)
       if (typeof target === "number") return code(target)
       const n = Math.min(size >>> 0, target.length)
       if (!guest.holds(buf >>> 0, n)) return EFAULT
@@ -787,7 +839,7 @@ export function makeImports<P>(
       return store(used, n)
     },
     "wasi_snapshot_preview1.path_remove_directory": (fd: number, ptr: number, len: number) =>
-      code(calls.rmdir(seat.proc, fd, path(ptr, len))),
+      onPath(ptr, len, (path) => calls.rmdir(seat.proc, fd, path)),
     "wasi_snapshot_preview1.path_rename": (
       from: number,
       fromPtr: number,
@@ -795,19 +847,26 @@ export function makeImports<P>(
       to: number,
       toPtr: number,
       toLen: number,
-    ) => code(calls.rename(seat.proc, from, path(fromPtr, fromLen), to, path(toPtr, toLen))),
+    ) =>
+      onPaths(fromPtr, fromLen, toPtr, toLen, (old, path) =>
+        calls.rename(seat.proc, from, old, to, path),
+      ),
     "wasi_snapshot_preview1.path_symlink": (
       targetPtr: number,
       targetLen: number,
       fd: number,
       ptr: number,
       len: number,
-    ) => code(calls.symlink(seat.proc, path(targetPtr, targetLen), fd, path(ptr, len))),
+    ) =>
+      onPaths(targetPtr, targetLen, ptr, len, (target, path) =>
+        calls.symlink(seat.proc, target, fd, path),
+      ),
     "wasi_snapshot_preview1.path_unlink_file": (fd: number, ptr: number, len: number) =>
-      code(calls.unlink(seat.proc, fd, path(ptr, len))),
+      onPath(ptr, len, (path) => calls.unlink(seat.proc, fd, path)),
 
     "runtime_fs.cwd_route": () => KERNEL_CWD,
-    "runtime_fs.chdir": (ptr: number, len: number) => code(calls.chdir(seat.proc, path(ptr, len))),
+    "runtime_fs.chdir": (ptr: number, len: number) =>
+      onPath(ptr, len, (path) => calls.chdir(seat.proc, path)),
     "runtime_fs.getcwd": (buf: number, capacity: number, used: number) => {
       const cwd = calls.getcwd(seat.proc)
       if (typeof cwd === "number") return -cwd
@@ -819,7 +878,7 @@ export function makeImports<P>(
       return 0
     },
     "runtime_fs.umask": (mask: number, out: number) =>
-      store(out, calls.umask(seat.proc, mask & 0o777)),
+      guest.holds(out >>> 0, 4) ? store(out, calls.umask(seat.proc, mask & 0o777)) : EFAULT,
     "runtime_fs.nprocessors": (out: number) => store(out, processors()),
     "runtime_fs.fd_filestat_ext": (fd: number, out: number, len: number) =>
       len === FILESTAT_EXT_BYTES ? fdStat(fd, out, true) : EINVAL,
@@ -832,16 +891,16 @@ export function makeImports<P>(
       size: number,
     ) => (size === FILESTAT_EXT_BYTES ? pathStat(fd, flags, ptr, len, out, true) : EINVAL),
     "runtime_fs.path_access": (fd: number, ptr: number, len: number, mode: number, flags: number) =>
-      code(calls.access(seat.proc, fd, path(ptr, len), mode, (flags & FOLLOW) !== 0)),
+      onPath(ptr, len, (path) => calls.access(seat.proc, fd, path, mode, (flags & FOLLOW) !== 0)),
     "runtime_fs.path_create_directory_mode": (fd: number, ptr: number, len: number, mode: number) =>
-      code(calls.mkdir(seat.proc, fd, path(ptr, len), mode)),
+      onPath(ptr, len, (path) => calls.mkdir(seat.proc, fd, path, mode)),
     "runtime_fs.path_filestat_set_mode": (
       fd: number,
       ptr: number,
       len: number,
       flags: number,
       mode: number,
-    ) => code(calls.chmod(seat.proc, fd, path(ptr, len), (flags & FOLLOW) !== 0, mode)),
+    ) => onPath(ptr, len, (path) => calls.chmod(seat.proc, fd, path, (flags & FOLLOW) !== 0, mode)),
     "runtime_fs.path_open_mode": (
       fd: number,
       dirflags: number,
