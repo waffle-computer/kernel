@@ -31,6 +31,7 @@ row! {
         out: Found = OUT;
         reply: [Own<i32>; 4] = OUT;
         pair: [Own<u64>; 2] = OUT;
+        times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
         /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
@@ -233,9 +234,9 @@ impl From<&'static [Own<i32>; 4]> for Loaded {
         Loaded(reply.as_ptr() as i32)
     }
 }
-impl From<Result<&'static [Own<u64>; 2], Refusal>> for Loaded {
+impl<T: Stored> From<Result<&'static [Own<T>; 2], Refusal>> for Loaded {
     #[inline(always)]
-    fn from(result: Result<&'static [Own<u64>; 2], Refusal>) -> Loaded {
+    fn from(result: Result<&'static [Own<T>; 2], Refusal>) -> Loaded {
         match result {
             Ok(pair) => Loaded(pair.as_ptr() as i32),
             Err(refusal) => Loaded(Answer::from(refusal).number()),

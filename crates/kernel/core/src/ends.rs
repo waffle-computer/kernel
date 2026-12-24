@@ -1,4 +1,5 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
+use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::exec::go_on;
@@ -303,22 +304,6 @@ fn drop_thread(me: Locked, slot: Slot) {
     // Arguments that it reserved for a program, when the process ended first.
     free_blocks(me, slot);
     vacate(me, slot);
-}
-/// The thread that leaves may be the one that rings the alarm of the process. Then another one does from now on, and wakes to
-/// learn when: one that runs, if there is any, because the others still wait for a Worker. After the last one it is the next
-/// program, which has the row of the process.
-fn pass_alarm_on(me: Locked, slot: Slot) {
-    let home = slot.row().home().get();
-    let process = home.row();
-    if !process.alarm_by().is(Some(slot)) {
-        return;
-    }
-    let goes_on = |&other: &Slot| other != slot && (other != home || !process.first_left().get());
-    let others = || threads_of(me.quiet(), home).filter(goes_on);
-    let running = others().find(|other| other.row().state().is(ProcessState::Running));
-    let next = running.or_else(|| others().last()).unwrap_or(home);
-    me.set(process.alarm_by(), Some(next));
-    me.wake(next);
 }
 /// Tell all threads of a process to leave. The first reason counts. A signal still ends a process that was to run another
 /// program.

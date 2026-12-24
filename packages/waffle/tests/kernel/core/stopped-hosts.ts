@@ -15,6 +15,8 @@ import {
   NONE,
   P,
   ProcState,
+  ringAlarm,
+  setAlarm,
   Signal,
   startFor,
 } from "../core.ts"
@@ -129,6 +131,33 @@ function app(h: Hand): number {
   h.world.words[APP_BASE + App.Begins] = 1
   return h.task.pid
 }
+/** For so long that the time makes no difference between two tries. */
+export function setAlarmOf({ world: { kernel } }: Hand, slot: number, every = 0): void {
+  setAlarm(kernel, slot, { left: Infinity, every }, { left: 0, every: 0 })
+}
+/** The caller handles its alarm, and that should have rung long ago. */
+function isLate(h: Hand, every = 0): void {
+  const { kernel } = h.world
+  kernel.dispose(h.task.slot, Signal.ALRM, Disposition.Handle, false)
+  setAlarmOf(h, h.task.slot, every)
+  for (const half of [P.AlarmAt, P.AlarmAt + 1]) kernel.setProc(h.task.home, half, 0)
+}
+const ALARMS: Readonly<Record<string, Stop>> = {
+  "set an alarm": { call: (h) => setAlarmOf(h, h.task.slot, 250) },
+  "stop the alarm": {
+    prepare: (h) => setAlarmOf(h, h.task.slot, 250),
+    call: ({ task, world: { kernel } }) =>
+      setAlarm(kernel, task.slot, { left: 0, every: 0 }, { left: 0, every: 0 }),
+  },
+  "the alarm rings": {
+    prepare: (h) => isLate(h),
+    call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+  },
+  "the alarm rings, and will again": {
+    prepare: (h) => isLate(h, Infinity),
+    call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+  },
+}
 const PAGES: Readonly<Record<string, Stop>> = {
   "a process of the page": { call: (h) => h.world.kernel.createHost(OTHER) },
   "the page signals a group": {
@@ -179,4 +208,9 @@ const PAGES: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
 }
-export const HOST_STOPS: Readonly<Record<string, Stop>> = { ...SPAWNS, ...MASKS, ...PAGES }
+export const HOST_STOPS: Readonly<Record<string, Stop>> = {
+  ...SPAWNS,
+  ...MASKS,
+  ...ALARMS,
+  ...PAGES,
+}

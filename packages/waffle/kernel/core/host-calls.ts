@@ -1,4 +1,5 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
+import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
 import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
@@ -76,6 +77,8 @@ export interface KernelExports {
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
   signal_group(caller: number, group: number, signal: number): number
+  alarm_into(caller: number, changes: number, left: number, every: number): number
+  ring_alarm(caller: number): number
   start_for(caller: number, now: number, ...how: StartWords): number
   end_app(caller: number, app: number, signal: number): number
   app_count(caller: number, app: number): number
@@ -337,6 +340,19 @@ export abstract class HostCalls {
       signal: claimed & Claimed.SIGNAL,
       isFromThread: (claimed & Claimed.FROM_THREAD) !== 0,
     }
+  }
+  /** Puts the alarm of the process into `old`, and sets it anew if there is a `next`. */
+  exchangeAlarm(slot: number, old: AlarmSetting, next?: Readonly<AlarmSetting>): true {
+    const [left, every] = [next?.left ?? 0, next?.every ?? 0]
+    const at = this.ask("alarm_into", this.caller(slot), Number(next !== undefined), left, every)
+    const told = new Float64Array(this.words.buffer, at, 2)
+    old.left = told[0]!
+    old.every = told[1]!
+    return true
+  }
+  /** `undefined` when TypeScript has to do it. */
+  ringAlarm(slot: number): true | undefined {
+    return this.call("ring_alarm", this.caller(slot)) === undefined ? undefined : true
   }
   /** For the system, which may signal everybody. `undefined` when TypeScript has to do it. */
   signalGroup(group: number, signal: number): number | undefined {

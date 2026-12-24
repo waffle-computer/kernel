@@ -45,7 +45,6 @@ import {
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  setAlarm,
   Signal,
   Task,
   THREAD_OVER,
@@ -114,7 +113,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
-import { HOST_STOPS } from "./stopped-hosts.ts"
+import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
@@ -1062,10 +1061,6 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
-function seesToAlarm({ world: { kernel } }: Hand, slot: number): void {
-  const LATER_MS = 60_000
-  setAlarm(kernel, slot, { left: LATER_MS, every: 0 }, { left: 0, every: 0 })
-}
 /** It has a program with two threads and a memory, for whose bytes the caller waits. */
 function hasAnother(h: Hand): void {
   const { kernel } = h.world
@@ -1311,7 +1306,7 @@ const ends: Readonly<Record<string, End>> = {
   "end of a thread that sees to the alarm": {
     prepare: (h) => {
       LAST.at = thread(h, true)
-      seesToAlarm(h, LAST.at)
+      setAlarmOf(h, LAST.at)
     },
     slot: () => LAST.at,
     status: THREAD_OVER,
@@ -1319,7 +1314,7 @@ const ends: Readonly<Record<string, End>> = {
   "end of the first thread, which sees to the alarm": {
     prepare: (h) => {
       thread(h, true)
-      seesToAlarm(h, h.task.slot)
+      setAlarmOf(h, h.task.slot)
     },
     status: THREAD_OVER,
   },
@@ -1480,7 +1475,9 @@ const SPAWNS_FIRST = [
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
 const OPENS_FIRST = ["utimensat", "truncate"]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST))
+const IN_TWO_CHANGES = new Set(
+  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+)
 /** TypeScript stores where a list goes on in no step. */
 const IN_NO_STEP = new Set(["list"])
 

@@ -7,6 +7,7 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod alarms;
 mod apps;
 mod attributes;
 mod burial;

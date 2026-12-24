@@ -1,6 +1,18 @@
 /** What a Worker asks the kernel around a wait or a handler: other masks, parts that nothing may cut short, and the next signal. */
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import { Disposition, Job, MaskChange, Signal as KernelSignal, Task, THREAD_OVER } from "../core.ts"
+import {
+  type AlarmSetting,
+  Disposition,
+  Job,
+  MaskChange,
+  P,
+  readAlarm,
+  ringAlarm,
+  setAlarm,
+  Signal as KernelSignal,
+  Task,
+  THREAD_OVER,
+} from "../core.ts"
 import { as, type Cases, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Program } from "./program.ts"
 
@@ -312,4 +324,88 @@ const THREADS: Cases = {
   },
 }
 
-export const SIGNAL_CASES: Cases = { ...MASKS, ...WAITS, ...PARTS, ...CLAIMS, ...THREADS }
+/** The tables of both versions say the same then, however long one took. */
+const NEVER_MS = Infinity
+const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
+/** Answers what there was before. */
+function alarm(p: Program, { slot = p.task.slot, left = NEVER_MS, every = 0 } = {}): string {
+  const old = { left: 0, every: 0 }
+  setAlarm(p.kernel, slot, { left, every }, old)
+  return told(old)
+}
+function alarmSet(p: Program): string {
+  const now = { left: 0, every: 0 }
+  readAlarm(p.kernel, p.task.slot, now)
+  return told(now)
+}
+/** It should have rung long ago. */
+function overdue(p: Program, how: Parameters<typeof alarm>[1] = {}): void {
+  alarm(p, how)
+  for (const half of [P.AlarmAt, P.AlarmAt + 1]) p.kernel.setProc(p.task.home, half, 0)
+}
+const ring = (p: Program): number => ringAlarm(p.kernel, p.task.slot)
+const ALARMS: Cases = {
+  "set an alarm": { call: (p) => alarm(p, { every: 250 }) },
+  "set it anew": { prepare: (p) => alarm(p, { every: 250 }), call: (p) => alarm(p) },
+  "set it anew in another thread": {
+    prepare: (p) => {
+      thread(p)
+      alarm(p, { every: 250 })
+    },
+    call: (p) => alarm(p, { slot: second(p), every: 100 }),
+  },
+  "stop the alarm of another thread": {
+    prepare: (p) => alarm(p, { slot: thread(p) }),
+    call: (p) => alarm(p, { left: 0 }),
+  },
+  "read an alarm": { prepare: (p) => alarm(p, { every: 250 }), call: alarmSet },
+  "read an alarm that is late": { prepare: (p) => overdue(p), call: alarmSet },
+  "read an alarm that isn't set": { call: alarmSet },
+  "the alarm rings": {
+    prepare: (p) => {
+      handled(p, KernelSignal.ALRM)
+      overdue(p)
+    },
+    call: ring,
+  },
+  "the alarm rings, and nobody handles it": { prepare: (p) => overdue(p), call: ring },
+  "the alarm rings, and will again": {
+    prepare: (p) => {
+      handled(p, KernelSignal.ALRM)
+      overdue(p, { every: NEVER_MS })
+    },
+    call: ring,
+  },
+  "the alarm of another thread doesn't ring here": {
+    prepare: (p) => overdue(p, { slot: thread(p) }),
+    call: ring,
+  },
+  "an alarm that isn't due doesn't ring": { prepare: (p) => alarm(p), call: ring },
+  "the thread leaves that sees to the alarm": {
+    prepare: (p) => alarm(p, { slot: thread(p) }),
+    call: (p) => p.kernel.end(second(p), THREAD_OVER),
+  },
+  "the first thread leaves, and sees to the alarm": {
+    prepare: (p) => {
+      thread(p)
+      alarm(p)
+    },
+    call: (p) => p.kernel.end(p.task.slot, THREAD_OVER),
+  },
+  "the alarm goes to the next program": {
+    prepare: (p) => {
+      alarm(p)
+      goesOn(p)
+    },
+    call: (p) => p.kernel.end(p.task.slot, 0),
+  },
+}
+
+export const SIGNAL_CASES: Cases = {
+  ...MASKS,
+  ...WAITS,
+  ...PARTS,
+  ...CLAIMS,
+  ...THREADS,
+  ...ALARMS,
+}

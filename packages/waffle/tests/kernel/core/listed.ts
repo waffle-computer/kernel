@@ -154,6 +154,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   set_suspended: ["put a wait aside for a handler"],
   critical: ["begin a part that no signal cuts short", "end a part that no signal cuts short"],
   claim_signal: ["a signal to handle"],
+  alarm_into: ["set an alarm", "stop the alarm"],
+  ring_alarm: ["the alarm rings", "the alarm rings, and will again"],
   take_signal: ["take a signal that waits"],
   take_signal_into: ["take a signal that waits"],
   wake_again: ["say again that a thread was woken"],
