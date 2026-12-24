@@ -162,7 +162,7 @@ requires the production thresholds, interval, policy and transform settings.
 
 ## Ship the receipt with the program
 
-Revision 7 receipts record `source` and `output` byte counts and SHA-256
+Revision 8 receipts record `source` and `output` byte counts and SHA-256
 digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
 and `functions` runs mapping output indices to source indices. The receipt
 revision and the continuation ABI revision (2) are separate numbers.
