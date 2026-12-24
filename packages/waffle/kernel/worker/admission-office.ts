@@ -6,6 +6,7 @@ import { reasonOf } from "./script-error.ts"
 const SCRIPT = "/admission-worker.js"
 /** The Worker is ended when nobody asked it for this long. */
 const IDLE_MS = 5000
+const GONE = "nobody waits for the program any more"
 
 interface Question extends ToAdmission {
   readonly answer: PromiseWithResolvers<Prepared>
@@ -25,6 +26,8 @@ export class AdmissionOffice {
     checked: boolean,
     signal?: AbortSignal,
   ): Promise<Prepared> {
+    // The signal has come before the question, and doesn't come again.
+    if (signal?.aborted) return Promise.reject(new Error(GONE))
     const question = { source, checked, answer: Promise.withResolvers<Prepared>() }
     signal?.addEventListener("abort", () => this.withdraw(question), { once: true })
     if (this.asked.push(question) === 1) this.next()
@@ -53,7 +56,7 @@ export class AdmissionOffice {
   private withdraw(question: Question): void {
     const at = this.asked.indexOf(question)
     if (at < 0) return
-    const gone = new Error("nobody waits for the program any more")
+    const gone = new Error(GONE)
     if (at === 0) {
       this.close()
       return this.fail(gone)

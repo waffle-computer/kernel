@@ -7,3 +7,5 @@ A program that can't work is refused with `ENOEXEC` when it starts, and whoever 
 The first line of a script is read as Linux reads it. Only the first 256 bytes count, a path that could go on behind them isn't used, and a zero byte ends the path and the argument.
 
 A program that the page replaces while another Worker starts it can be started again afterwards. That Worker could refuse the new one until the page was loaded again.
+
+A large program that was killed just before its check began no longer keeps that check busy, and other large programs don't wait for it.

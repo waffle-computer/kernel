@@ -60,3 +60,39 @@ test("who waits for a Worker that breaks down is told, and the next one gets a n
   ])
   expect([first.status, second.status]).toEqual(["rejected", "fulfilled"])
 })
+
+testReleased(
+  "the check of a program that was killed before anybody asked for it holds nobody up",
+  async () => {
+    let started = 0
+    const office = new AdmissionOffice(() => {
+      started++
+      return start()
+    })
+    const host = await bootReleased({
+      diagnostic: () => {},
+      away: (source, checked, signal) => office.prepare(source, checked, signal),
+    })
+    const { files, image } = host
+    files.makeDirs("/work")
+    await files.put("/work/good", large(LARGE), 0o755)
+    // Before its check a Worker finds out whether the page vouches for it.
+    const { vouched } = image
+    const numberOf = vouched.numberOf.bind(vouched)
+    const killed = Promise.withResolvers<void>()
+    vouched.numberOf = async (bytes) => {
+      await files.put("/work/looks", new Uint8Array(0), 0o644)
+      await killed.promise
+      return numberOf(bytes)
+    }
+    const kills =
+      "/work/good & until test -e /work/looks; do sleep 0.01; done; kill -9 $!; wait $!; echo $?"
+    expect(await sh(host, kills)).toMatchObject({ out: "137\n" })
+    killed.resolve()
+    await Bun.sleep(1)
+    expect(started).toBe(0)
+    expect(await sh(host, "/work/good; echo $?")).toMatchObject({ out: "0\n" })
+    expect(started).toBe(1)
+  },
+  60_000,
+)
