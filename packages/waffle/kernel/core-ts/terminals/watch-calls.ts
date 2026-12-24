@@ -59,8 +59,8 @@ export function watchImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
         const inotify = inotifyOf(fd)
         if (inotify === -EBADF) return inotify
         if ((mask & Bit.MASK_ADD && mask & Bit.MASK_CREATE) || inotify < 0) return -EINVAL
-        if (!guest.holds(at >>> 0, length >>> 0)) return -EFAULT
         const path = guest.path(at, length)
+        if (path === undefined) return -EFAULT
         if (path.length === 0) return -ENOENT
         const dir = calls.base(seat.proc, AT_CWD, path)
         return files.waited(dir < 0 ? dir : files.withNames(() => kernel.update(() => watchPath(files, watches, inotify, dir, path, mask))))

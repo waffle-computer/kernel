@@ -72,8 +72,9 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
   // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
   const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
+  // The quick one has looked whether the path is inside the memory, and a memory never becomes smaller.
   const statWaiting = (dirfd: number, flags: number, path: number, length: number, out: number): number =>
-    resultOf(calls.statTo(seat.proc, dirfd, guest.path(path, length), (flags & FOLLOW) !== 0, guest.view, out))
+    resultOf(calls.statTo(seat.proc, dirfd, guest.path(path, length)!, (flags & FOLLOW) !== 0, guest.view, out))
   return {
     open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) {
       const errno = open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)

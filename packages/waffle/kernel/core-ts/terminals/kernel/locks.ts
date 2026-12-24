@@ -184,7 +184,7 @@ export class Locks implements DescriptorLocks {
     const { kernel } = this
     const row = LOCK_BASE + claim(kernel, LOCK_BASE, L.WORDS, MAX_LOCKS) * L.WORDS
     kernel.set(row + L.Kind, kind)
-    // The row was free, so nobody reads the rest when this is taken back.
+    // `claim` has noted the whole row, so this is taken back too.
     kernel.words[row + L.Owner] = owner
     kernel.words[row + L.Inode] = inode
     kernel.words[row + L.Mode] = mode
