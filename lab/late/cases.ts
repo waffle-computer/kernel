@@ -7,8 +7,7 @@ import { hexOf, sourceOf } from "./source.ts"
 import type { MountOptions } from "../../packages/waffle/kernel/core-ts/late/volumes.ts"
 
 const encoder = new TextEncoder()
-export const pause = (ms: number): Promise<void> =>
-  new Promise((resolve) => setTimeout(resolve, ms))
+export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 /** When a download that nobody wants goes on for so long, nobody will stop it. */
 const HANG_MS = 10_000
 /** So often the page looks who still waits, before a file comes that a script holds back. */
@@ -129,12 +128,7 @@ export class Shelf implements Supplier {
     await (this.asked.length === 1 && this.held ? this.held : pause(this.delayMs))
   }
   /** A file of `text` that comes when it is wanted, or fails with an errno. */
-  async file(
-    path: string,
-    text: string | Uint8Array,
-    mode = 0o644,
-    fails?: number,
-  ): Promise<number> {
+  async file(path: string, text: string | Uint8Array, mode = 0o644, fails?: number): Promise<number> {
     const bytes = typeof text === "string" ? encoder.encode(text) : text
     const id = this.nextId++
     // Any eight words do that never stand for something else. A copy of a program would not be asked for with its own hash.
@@ -153,13 +147,7 @@ interface Expected {
   readonly asked?: readonly string[]
   readonly aborted?: readonly string[]
 }
-export type Case = readonly [
-  name: string,
-  prepare: (shelf: Shelf) => unknown,
-  script: string,
-  expected: Expected,
-  meanwhile?: (shelf: Shelf) => Promise<void>,
-]
+export type Case = readonly [name: string, prepare: (shelf: Shelf) => unknown, script: string, expected: Expected, meanwhile?: (shelf: Shelf) => Promise<void>]
 
 const LOOK_MS = 20
 const LONG = "0123456789abcde\n".repeat(200_000)
@@ -187,234 +175,64 @@ const lookUntilStopped = async (shelf: Shelf): Promise<void> => {
  */
 export const CASES: readonly Case[] = [
   ["open brings it", file, "cat a; cat a", { out: "hello\nhello\n", asked: ["1"] }],
-  [
-    "names, sizes and modes are there before",
-    (s) => s.file("/work/a", HELLO, 0o640),
-    "late stat a -- path a -- access a; [ -s a ] && echo yes",
-    { out: "6 100640 1\nyes\n", asked: [] },
-  ],
-  [
-    "names change while it is pending",
-    file,
-    "late link a b -- mv a c -- same b c -- stat c; rm b c",
-    { out: "one system same\n6 100644 2\n", asked: [] },
-  ],
+  ["names, sizes and modes are there before", (s) => s.file("/work/a", HELLO, 0o640), "late stat a -- path a -- access a; [ -s a ] && echo yes", { out: "6 100640 1\nyes\n", asked: [] }],
+  ["names change while it is pending", file, "late link a b -- mv a c -- same b c -- stat c; rm b c", { out: "one system same\n6 100644 2\n", asked: [] }],
   ["two want the same", file, "cat a & cat a & wait", { out: "hello\nhello\n", asked: ["1"] }],
-  [
-    "two names of one file",
-    file,
-    "late link a b; cat a & cat b & wait; rm b",
-    { out: "hello\nhello\n", asked: ["1"] },
-  ],
-  [
-    "a long one",
-    (s) => s.file("/work/a", LONG),
-    "sha256sum <a; wc -c <a",
-    {
-      out: "a6ccd06be6ea2da5a402eef6978e465bd1ee94201a4a3bc397d0457881e1d4b2  -\n3200000\n",
-      asked: ["1"],
-    },
-  ],
-  [
-    "it cannot be brought",
-    (s) => s.file("/work/a", HELLO, 0o644, Errno.IO),
-    "cat a; echo $?; cat a; ls a",
-    { out: "1\na\n", err: "cat: a: I/O error\ncat: a: I/O error\n", asked: ["1", "1"] },
-  ],
-  [
-    "the page says why",
-    (s) => s.file("/work/a", HELLO, 0o644, Errno.NOSPC),
-    "cat a; echo $?",
-    { out: "1\n", err: "cat: a: No space left on device\n", asked: ["1"] },
-  ],
-  [
-    "it has another size than was said",
-    async (s) => s.bytes.set(await file(s), encoder.encode("hell")),
-    "cat a; echo $?",
-    { out: "1\n", err: "cat: a: I/O error\n", asked: ["1"] },
-  ],
+  ["two names of one file", file, "late link a b; cat a & cat b & wait; rm b", { out: "hello\nhello\n", asked: ["1"] }],
+  ["a long one", (s) => s.file("/work/a", LONG), "sha256sum <a; wc -c <a", { out: "a6ccd06be6ea2da5a402eef6978e465bd1ee94201a4a3bc397d0457881e1d4b2  -\n3200000\n", asked: ["1"] }],
+  ["it cannot be brought", (s) => s.file("/work/a", HELLO, 0o644, Errno.IO), "cat a; echo $?; cat a; ls a", { out: "1\na\n", err: "cat: a: I/O error\ncat: a: I/O error\n", asked: ["1", "1"] }],
+  ["the page says why", (s) => s.file("/work/a", HELLO, 0o644, Errno.NOSPC), "cat a; echo $?", { out: "1\n", err: "cat: a: No space left on device\n", asked: ["1"] }],
+  ["it has another size than was said", async (s) => s.bytes.set(await file(s), encoder.encode("hell")), "cat a; echo $?", { out: "1\n", err: "cat: a: I/O error\n", asked: ["1"] }],
   ["emptied instead of read", file, "echo new >a; cat a", { out: "new\n", asked: [] }],
-  [
-    "cut to nothing",
-    file,
-    "late truncate a 0; cat a; late truncate a 2 -- stat a",
-    { out: "2 100644 1\n", asked: [] },
-  ],
+  ["cut to nothing", file, "late truncate a 0; cat a; late truncate a 2 -- stat a", { out: "2 100644 1\n", asked: [] }],
   ["cut in the middle", file, "late truncate a 4; cat a", { out: "hell", asked: ["1"] }],
   ["added to", file, "echo new >>a; cat a", { out: "hello\nnew\n", asked: ["1"] }],
-  [
-    "it is there, so O_EXCL fails",
-    file,
-    "set -C; echo new >a; echo $?",
-    { out: "2\n", err: "/usr/bin/dash: 1: cannot create a: File exists\n", asked: [] },
-  ],
-  [
-    "removed on the way",
-    held,
-    `cat a & ${BEGUN}; rm a; ${NOW}; wait $!; echo $?`,
-    { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"] },
-  ],
-  [
-    "replaced on the way",
-    held,
-    `cat a & echo new >b; ${BEGUN}; late mv b a; ${NOW}; wait $!; cat a`,
-    { out: "new\nnew\n", asked: ["1"] },
-  ],
-  [
-    "written on the way",
-    held,
-    `cat a & ${BEGUN}; echo new >a; ${NOW}; wait $!; cat a`,
-    { out: "new\nnew\n", asked: ["1"] },
-  ],
-  [
-    "the program ends",
-    held,
-    `cat a & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`,
-    { out: "143\n", asked: ["1"], aborted: ["1"] },
-    lookUntilStopped,
-  ],
-  [
-    "it ends and another one comes",
-    held,
-    `cat a & p=$!; ${BEGUN}; kill $p; ${STOPPED}; cat a`,
-    { out: HELLO, asked: ["1", "1"], aborted: ["1"] },
-    lookUntilStopped,
-  ],
-  [
-    "one of two ends",
-    heldForTwo,
-    `cat a & p=$!; cat a & ${BEGUN}; kill $p; wait $p 2>/dev/null; ${NOW}; wait`,
-    { out: HELLO, asked: ["1"], aborted: [] },
-  ],
-  [
-    "a handler runs, and open goes on",
-    held,
-    `late ring a ${Sign.BEGUN} ${Sign.NOW}`,
-    { out: "1 hello\n", asked: ["1"] },
-  ],
-  [
-    "a handler ends open",
-    held,
-    `late ring a ${Sign.BEGUN}`,
-    { out: "1 Interrupted system call\n", asked: ["1"], aborted: ["1"] },
-    lookUntilStopped,
-  ],
-  [
-    "a program",
-    async (s) => s.file("/work/a", await s.machine.program("echo"), 0o755),
-    "./a hi; ./a you",
-    { out: "hi\nyou\n", asked: ["1"] },
-  ],
-  [
-    "a program that the page has already",
-    async (s) => {
-      const bytes = await s.machine.program("echo")
-      await s.machine.pend("/work/a", await sourceOf(bytes), bytes.length, 0o755)
-    },
-    "./a hi; cp a b; ./b you; echo more >>a; late same a b -- same a a",
-    { out: "hi\nyou\none system other\none system same\n", asked: [] },
-  ],
-  [
-    "contents that nobody knows",
-    async (s) => s.machine.pend("/work/a", await sourceOf(encoder.encode("lost")), 9, 0o755),
-    "cat a; ./a; echo $?; echo more >>a; late stat a; echo new >a; cat a",
-    {
-      out: "126\n9 100755 1\nnew\n",
-      err: "cat: a: I/O error\n/usr/bin/dash: 1: ./a: I/O error\n/usr/bin/dash: 1: cannot create a: I/O error\n",
-      asked: ["0", "0", "0"],
-    },
-  ],
-  [
-    "a script and what runs it",
-    async (s) => {
-      await s.file("/work/a", "#!/work/b\necho script $1\n", 0o755)
-      await s.file("/work/b", await s.machine.program("dash"), 0o755)
-    },
-    "./a one",
-    { out: "script one\n", asked: ["1", "2"] },
-  ],
-  [
-    "a program that cannot be brought",
-    (s) => s.file("/work/a", HELLO, 0o755, Errno.IO),
-    "./a; echo $?",
-    { out: "126\n", err: "/usr/bin/dash: 1: ./a: I/O error\n", asked: ["1"] },
-  ],
-  [
-    "a file for a child of posix_spawn",
-    (s) => s.file("/work/in", HELLO),
-    "late spawn /usr/bin/cat once in; ls",
-    { out: "hello\nended 0\nin\nonce\n", asked: ["1"] },
-  ],
-  [
-    "posix_spawn of a program from a file",
-    async (s) => {
-      await s.file("/work/a", await s.machine.program("cat"), 0o755)
-      await s.file("/work/in", HELLO)
-    },
-    "late spawn ./a once in; ls",
-    { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] },
-  ],
-  [
-    "posix_spawn of a program that nobody knows",
-    async (s) => {
-      await s.file("/work/a", ending(3), 0o755)
-      await s.file("/work/in", HELLO)
-    },
-    "late spawn ./a once in",
-    { out: "ended 3\n", asked: ["1", "2"] },
-  ],
-  [
-    "posix_spawn gets no file",
-    async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO),
-    "late spawn /usr/bin/cat once in; echo $?",
-    { out: "I/O error\n1\n", asked: ["1"] },
-  ],
-  [
-    "the parent ends in posix_spawn",
-    async (s) => {
-      s.hold()
-      await s.file("/work/in", HELLO)
-    },
-    `late spawn /usr/bin/cat once in & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`,
-    { out: "143\n", asked: ["1"], aborted: ["1"] },
-    lookUntilStopped,
-  ],
-  [
-    "names that come",
-    (s) => s.names.set("/later/a", HELLO),
-    "cat /later/a; cat /later/a; cat /later/b; [ -e /later/c ] || echo none; cat /later/b/d",
-    {
-      out: "hello\nhello\nnone\n",
-      err: "cat: /later/b: No such file or directory\ncat: /later/b/d: No such file or directory\n",
-      asked: ["/later/a", "/later/b", "/later/c", "/later/b"],
-    },
-  ],
-  [
-    "a new file among them",
-    (s) => s.names.set("/later/a", HELLO),
-    "echo new >/later/n; cat /later/n; echo more >>/later/a; cat /later/a",
-    { out: "new\nhello\nmore\n", asked: ["/later/n", "/later/a"] },
-  ],
-  [
-    "a name that cannot be brought",
-    (s) => s.names.set("/later/a", Errno.IO),
-    "cat /later/a; echo $?",
-    { out: "1\n", err: "cat: /later/a: I/O error\n", asked: ["/later/a"] },
-  ],
-  [
-    "a program by its name",
-    (s) => s.names.set("/later/run", "#!/bin/sh\necho ran $1\n"),
-    "PATH=/usr/bin:/later; late chmod /later/run 755; run one",
-    { out: "ran one\n", asked: ["/later/run"] },
-  ],
+  ["it is there, so O_EXCL fails", file, "set -C; echo new >a; echo $?", { out: "2\n", err: "/usr/bin/dash: 1: cannot create a: File exists\n", asked: [] }],
+  ["removed on the way", held, `cat a & ${BEGUN}; rm a; ${NOW}; wait $!; echo $?`, { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"] }],
+  ["replaced on the way", held, `cat a & echo new >b; ${BEGUN}; late mv b a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
+  ["written on the way", held, `cat a & ${BEGUN}; echo new >a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
+  ["the program ends", held, `cat a & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`, { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["it ends and another one comes", held, `cat a & p=$!; ${BEGUN}; kill $p; ${STOPPED}; cat a`, { out: HELLO, asked: ["1", "1"], aborted: ["1"] }, lookUntilStopped],
+  ["one of two ends", heldForTwo, `cat a & p=$!; cat a & ${BEGUN}; kill $p; wait $p 2>/dev/null; ${NOW}; wait`, { out: HELLO, asked: ["1"], aborted: [] }],
+  ["a handler runs, and open goes on", held, `late ring a ${Sign.BEGUN} ${Sign.NOW}`, { out: "1 hello\n", asked: ["1"] }],
+  ["a handler ends open", held, `late ring a ${Sign.BEGUN}`, { out: "1 Interrupted system call\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["a program", async (s) => s.file("/work/a", await s.machine.program("echo"), 0o755), "./a hi; ./a you", { out: "hi\nyou\n", asked: ["1"] }],
+  ["a program that the page has already", async (s) => {
+    const bytes = await s.machine.program("echo")
+    await s.machine.pend("/work/a", await sourceOf(bytes), bytes.length, 0o755)
+  }, "./a hi; cp a b; ./b you; echo more >>a; late same a b -- same a a", { out: "hi\nyou\none system other\none system same\n", asked: [] }],
+  ["contents that nobody knows", async (s) => s.machine.pend("/work/a", await sourceOf(encoder.encode("lost")), 9, 0o755), "cat a; ./a; echo $?; echo more >>a; late stat a; echo new >a; cat a", {
+    out: "126\n9 100755 1\nnew\n", err: "cat: a: I/O error\n/usr/bin/dash: 1: ./a: I/O error\n/usr/bin/dash: 1: cannot create a: I/O error\n", asked: ["0", "0", "0"],
+  }],
+  ["a script and what runs it", async (s) => {
+    await s.file("/work/a", "#!/work/b\necho script $1\n", 0o755)
+    await s.file("/work/b", await s.machine.program("dash"), 0o755)
+  }, "./a one", { out: "script one\n", asked: ["1", "2"] }],
+  ["a program that cannot be brought", (s) => s.file("/work/a", HELLO, 0o755, Errno.IO), "./a; echo $?", { out: "126\n", err: "/usr/bin/dash: 1: ./a: I/O error\n", asked: ["1"] }],
+  ["a file for a child of posix_spawn", (s) => s.file("/work/in", HELLO), "late spawn /usr/bin/cat once in; ls", { out: "hello\nended 0\nin\nonce\n", asked: ["1"] }],
+  ["posix_spawn of a program from a file", async (s) => {
+    await s.file("/work/a", await s.machine.program("cat"), 0o755)
+    await s.file("/work/in", HELLO)
+  }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],
+  ["posix_spawn of a program that nobody knows", async (s) => {
+    await s.file("/work/a", ending(3), 0o755)
+    await s.file("/work/in", HELLO)
+  }, "late spawn ./a once in", { out: "ended 3\n", asked: ["1", "2"] }],
+  ["posix_spawn gets no file", async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO), "late spawn /usr/bin/cat once in; echo $?", { out: "I/O error\n1\n", asked: ["1"] }],
+  ["the parent ends in posix_spawn", async (s) => {
+    s.hold()
+    await s.file("/work/in", HELLO)
+  }, `late spawn /usr/bin/cat once in & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`, { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["names that come", (s) => s.names.set("/later/a", HELLO), "cat /later/a; cat /later/a; cat /later/b; [ -e /later/c ] || echo none; cat /later/b/d", {
+    out: "hello\nhello\nnone\n", err: "cat: /later/b: No such file or directory\ncat: /later/b/d: No such file or directory\n", asked: ["/later/a", "/later/b", "/later/c", "/later/b"],
+  }],
+  ["a new file among them", (s) => s.names.set("/later/a", HELLO), "echo new >/later/n; cat /later/n; echo more >>/later/a; cat /later/a", { out: "new\nhello\nmore\n", asked: ["/later/n", "/later/a"] }],
+  ["a name that cannot be brought", (s) => s.names.set("/later/a", Errno.IO), "cat /later/a; echo $?", { out: "1\n", err: "cat: /later/a: I/O error\n", asked: ["/later/a"] }],
+  ["a program by its name", (s) => s.names.set("/later/run", "#!/bin/sh\necho ran $1\n"), "PATH=/usr/bin:/later; late chmod /later/run 755; run one", { out: "ran one\n", asked: ["/later/run"] }],
 ]
 
 /** What is wrong with one case, or nothing. */
-export async function runCase(
-  machine: Machine,
-  shelf: Shelf,
-  [, prepare, script, expected, meanwhile]: Case,
-): Promise<string[]> {
+export async function runCase(machine: Machine, shelf: Shelf, [, prepare, script, expected, meanwhile]: Case): Promise<string[]> {
   await machine.sh("rm -rf /work/* /later/[a-z]*")
   shelf.clear()
   await prepare(shelf)
@@ -422,18 +240,8 @@ export async function runCase(
   await meanwhile?.(shelf)
   const got = await running
   while (machine.running() > 0) await pause(5)
-  const seen = {
-    out: got.out,
-    err: got.err,
-    status: got.status,
-    asked: shelf.asked,
-    aborted: shelf.aborted,
-  }
+  const seen = { out: got.out, err: got.err, status: got.status, asked: shelf.asked, aborted: shelf.aborted }
   const want = { err: "", status: got.status, asked: shelf.asked, aborted: [], ...expected }
-  const wrong = (Object.keys(seen) as (keyof typeof seen)[]).filter(
-    (key) => JSON.stringify(seen[key]) !== JSON.stringify(want[key]),
-  )
-  return wrong
-    .map((key) => `${key}: ${JSON.stringify(seen[key])}, expected ${JSON.stringify(want[key])}`)
-    .concat(await machine.audit())
+  const wrong = (Object.keys(seen) as (keyof typeof seen)[]).filter((key) => JSON.stringify(seen[key]) !== JSON.stringify(want[key]))
+  return wrong.map((key) => `${key}: ${JSON.stringify(seen[key])}, expected ${JSON.stringify(want[key])}`).concat(await machine.audit())
 }
