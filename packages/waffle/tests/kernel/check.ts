@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url"
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
+  type BellOf,
   SharedStore,
   auditFiles,
   Files,
@@ -44,10 +45,14 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
-type Options = Partial<HostOptions & Pick<Admission, "away">> & {
-  /** How many pages of 4 KiB the files may take. */
-  readonly pages?: number
-}
+type Options = Partial<
+  HostOptions &
+    Pick<Admission, "away"> & {
+      readonly bell: BellOf
+      /** How many pages of 4 KiB the files may take. */
+      readonly pages: number
+    }
+>
 
 export async function boot(
   trace?: (line: string) => void,
@@ -85,7 +90,7 @@ export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string,
   trace?: (line: string) => void,
-  { away, pages, ...more }: Options = {},
+  { away, bell, pages, ...more }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(
@@ -103,7 +108,7 @@ export async function bootWith(
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   addFeatures()
-  const host = new SuspendHost(new Kernel(memory, at, 0), files, image, {
+  const host = new SuspendHost(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
