@@ -87,14 +87,20 @@ fn send_to_next(me: Locked, home: Slot, signal: Signal) {
     }
 }
 /// Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked.
+#[inline(always)]
 fn replaces(me: Locked, home: Slot, signal: Signal) {
-    if STOPS.has(signal) {
-        forget(me, home, SignalSet::of(Signal::CONT));
+    if STOPS.has(signal) || signal == Signal::CONT {
+        take_back(me, home, signal);
     }
-    if signal == Signal::CONT {
-        forget(me, home, STOPS);
-        resume(me, home);
+}
+// Not inlined, because every signal comes by here and few of them are these.
+#[inline(never)]
+fn take_back(me: Locked, home: Slot, signal: Signal) {
+    if signal != Signal::CONT {
+        return forget(me, home, SignalSet::of(Signal::CONT));
     }
+    forget(me, home, STOPS);
+    resume(me, home);
 }
 /// These signals don't wait any more, neither for the process nor for one of its threads.
 pub fn forget(me: Locked, home: Slot, signals: SignalSet) {
