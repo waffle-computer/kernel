@@ -330,15 +330,20 @@ export function copyOf({ at, kernel, store }: Tables): Tables {
   return { at, kernel: kernel.slice(), store: store.slice() }
 }
 let restored = 0
-/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
+/** More than one call can add to a version word. */
+const VERSIONS = 1 << 14
+/**
+ * Put the tables back. Version words go on, also those of rows that were free, so that nobody takes what it remembers from in
+ * between for right.
+ */
 export function restore(into: Tables, { kernel, store }: Tables): void {
   into.kernel.set(kernel)
   into.store.set(store)
-  restored += 2
+  restored = (restored + VERSIONS) | 0
   const { at } = into
   into.store[Head.NAMES]! += restored
   into.store[Head.MOVED]! += restored
-  for (let ino = 0; ino < store[Head.INODE_HIGH]!; ino++)
+  for (let ino = 0; ino < at.inodes; ino++)
     into.store[at.inode + ino * I.WORDS + I.SEQ]! += restored
 }
 

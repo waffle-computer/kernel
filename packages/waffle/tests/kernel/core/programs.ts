@@ -23,6 +23,7 @@ const WANTED = [
   [FS, "fd_filestat_ext"],
   [FS, "fd_filestat_set_mode"],
   [FS, "path_access"],
+  [FS, "path_filestat_ext"],
   [FS, "path_filestat_set_mode"],
   [FS, "path_truncate"],
   [FS, "sync"],
@@ -151,6 +152,13 @@ export function identityOf(h: Hand): string {
   } = placeOf(h.world)
   return [OUT, OUT + 8].map((at) => view.getBigUint64(at, true)).join()
 }
+/** The mode of a file, as `stat` or `fstat` has told it. */
+export const modeOf = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT + 68, true)
+/** Everything that they have told. */
+export const toldOf = (h: Hand): string =>
+  placeOf(h.world)
+    .guest.bytes.subarray(OUT, OUT + STAT_BYTES)
+    .join()
 /** How many bytes the last call has moved. */
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
@@ -208,6 +216,8 @@ export const placeless: Readonly<Record<string, (h: Hand, fd: number) => number>
 
 // ---- What a file is ----
 
+export const stat = (h: Hand, path: string): number =>
+  made(h, FS, "path_filestat_ext", AT_CWD, FOLLOW, ...text(h, 0, path), OUT, STAT_BYTES)
 export const fstat = (h: Hand, fd: number): number =>
   made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
 export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
