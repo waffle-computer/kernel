@@ -236,21 +236,22 @@ export class Line {
     if (!this.isStopped) this.mark()
     this.draining = true
     const mask = this.size.raw - 1
-    this.work = budget
-    while (this.waiting > 0 && this.work > 0) {
+    let work = budget
+    while (this.waiting > 0 && work > 0) {
       const raw = bytes[this.raw + (s[L.RawTail]! & mask)]!
+      const [edited, printed] = [s[L.EditHead]!, s[L.OutHead]!]
       const signal = this.takeKey(raw)
       if (signal === undefined) break
-      this.work--
+      // One key can show a long line anew.
+      work -= 1 + Math.max(0, (edited - s[L.EditHead]!) | 0) + (Math.max(0, (s[L.OutHead]! - printed) | 0) >> 2)
       s[L.RawTail]!++
       if (s[L.OutHead]! - s[L.MarkAt]! >= ECHO_BYTES) this.mark()
       if (signal !== KeySignal.NONE) this.signal(signal)
     }
     this.draining = false
     this.save()
-    return this.work > 0 || words[this.row + L.RawHead] === s[L.RawTail]
+    return work > 0 || words[this.row + L.RawHead] === s[L.RawTail]
   }
-  private work = 0
   private signal(signal: KeySignal): void {
     // The key goes away in the same step that sends the signal.
     this.putState()
@@ -502,7 +503,6 @@ export class Line {
     return start
   }
   private showErased(start: number): boolean {
-    this.work -= this.typed - start
     if (!this.erasedFits(start)) return false
     for (let i = this.typed - 1; i >= start; i--) {
       const count = this.erasedLength(i)
@@ -547,7 +547,6 @@ export class Line {
   private reprint(key: number): boolean {
     const { s } = this
     if (!(this.oflag & Oflag.ONOCR) && this.room < this.typed + 2) return false
-    this.work -= this.typed
     const [head, column, origin] = [s[L.OutHead]!, s[L.Column]!, s[L.Origin]!]
     if (this.echoAgain(key)) return true
     s[L.OutHead] = head
