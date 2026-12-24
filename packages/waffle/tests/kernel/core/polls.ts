@@ -339,6 +339,25 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
   },
+  "a poll keeps its time while another program asks for something else"(f) {
+    const h = new Hand(false)
+    const [program, other] = [new Program(h), new Program(h)]
+    program.pipe()
+    program.pipe()
+    writes(f, other, 3)
+    const untils: number[] = []
+    program.onPark = () => {
+      untils.push(h.task.deadline)
+      if (untils.length > 1) throw new Asleep("it waits again")
+      asks(f, other, "the other one", "1 in, 2 in", toRead(2), toRead(2))
+    }
+    const asked = [toRead(0), inTime(Clock.MONOTONIC, LONG_MS)]
+    f.equal("a poll that has to wait", program.poll(...asked), undefined)
+    f.equal("when it looks again", untils[1], untils[0])
+    f.isTrue("it has no time", untils[0] !== Infinity)
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
+  },
   "every handler ends a poll"(f) {
     const h = new Hand(false)
     const { kernel } = h.world

@@ -95,17 +95,18 @@ impl Poll {
     fn make(self, mask: u32) -> Here<u32> {
         let _masked = Masked::at(mask)?;
         let mut tries = Tries::new(Handled::Ends).saying(step::LATE);
-        let mut began = None;
+        let (mut began, mut woken) = (None, None);
         let told = loop {
-            // Others use the stage while this one waits, so the questions go there each time.
+            // Others use the stage while this one waits, so the questions go there each time, and nothing looks at them before.
             let timed = self.ask()?;
+            if let Some(since) = woken.take() {
+                tries = tries.until(self.first_due(since));
+            }
             match tries.after(kernel::poll(caller(), self.count, tries.how())) {
                 Tried::Done(0) => {}
                 Tried::Done(_) => break self.tell(0.0, f64::NEG_INFINITY),
-                Tried::Again if timed == 0 => continue,
                 Tried::Again => {
-                    let first = began.map_or(f64::INFINITY, |since| self.first_due(since));
-                    tries = tries.until(first);
+                    woken = began;
                     continue;
                 }
                 Tried::Failed(failure) => return Some(Err(failure)),
