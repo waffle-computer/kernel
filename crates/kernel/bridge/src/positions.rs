@@ -3,6 +3,7 @@ use crate::program::{Path, Span};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, once_free, once_free_long, registers, with_path};
+use abi::layout::kernel::NONE;
 use abi::layout::{Whence, access, step};
 use abi::open_how;
 
@@ -113,7 +114,6 @@ fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
 #[inline(always)]
 fn resize_long(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
     const HOW: i32 = access::WRITE | open_how::FOLLOW | open_how::FOR_CALL;
-    const NONE: i32 = -1;
     let path = Path::of(path, bytes)?;
     let tries = Tries::new(Handled::GoesOn).saying(step::MORE | step::AGAIN);
     let opened = once_free(|| {
