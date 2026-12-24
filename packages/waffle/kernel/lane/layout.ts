@@ -65,6 +65,8 @@ export enum Bell {
   Rings = 0,
   WORDS = 16,
 }
+/** How a program ends after an error that nothing has caught. */
+export const FAULT = 1
 /** The first bytes of a window are not used, so that no pointer into it is null. */
 export const WINDOW_START = 8
 export const WINDOW_BYTES = 128 * 1024

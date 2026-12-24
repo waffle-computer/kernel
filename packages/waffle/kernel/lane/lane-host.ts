@@ -23,6 +23,7 @@ import {
   type Limits,
   hasBegun,
   isBeginning,
+  MAX_SIGNAL,
   NONE,
   notStarted,
   P,
@@ -39,6 +40,7 @@ import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
 import {
   Bell,
+  FAULT,
   Flag,
   L,
   type LaneBuffers,
@@ -489,8 +491,10 @@ export class LaneHost extends Host {
   private ended(runner: Runner): void {
     const signal = runner.words[L.Args]!
     if (this.options.traceLanes)
-      console.log(`${runner.task?.pid} ends, signal ${signal}, status ${runner.words[L.Args + 2]!}`)
-    runner.task!.over ??= signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
+      console.log(
+        `${runner.task?.pid} ends, signal ${signal}, status ${runner.words[L.Args + WORDS_PER_ARGUMENT]!}`,
+      )
+    runner.task!.over ??= endOf(signal, runner.words[L.Args + WORDS_PER_ARGUMENT]!)
     this.leave(runner, LEAVE)
   }
   /** The process is over, or goes on with another program. */
@@ -676,6 +680,11 @@ export class LaneHost extends Host {
   }
 }
 
+/** The program writes both words itself. Anything that no process can end with is a fault. */
+function endOf(signal: number, code: number): number {
+  if (signal === 0) return exited(code)
+  return signal > 0 && signal <= MAX_SIGNAL ? signaled(signal) : exited(FAULT)
+}
 /** The arguments of a call, copied out of the lane, which the program may go on writing. */
 const argumentsOf = (shape: Shape, words: Int32Array, wide: BigInt64Array): (number | bigint)[] =>
   shape.wide.map((isWide, i) => {

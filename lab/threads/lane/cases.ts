@@ -1,5 +1,6 @@
 /** Programs whose JavaScript runs in their Worker's realm. `attack` tries to do harm with all that such a realm can reach. */
 import type { Cases } from "../../combined/check.ts"
+import { MAY_STAY } from "../../../packages/waffle/kernel/lane/realm-names.ts"
 
 const js = (script: string): string => `jsguest -e '${script}'`
 /**
@@ -66,8 +67,24 @@ export const LANE_CASES: Cases = [
   ],
   // Bun gives scripts clocks of its own, which ask the program for the time.
   [js(`performance.now = () => os.now(); console.error = () => os.now(); os.write(performance.now() > 0 ? "a time\\n" : "none\\n")`), "a time\n"],
-  // What the kernel relies on in this origin is not there for scripts.
-  [js(`os.write([typeof navigator.locks, typeof navigator.storage, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined\n"],
+  // What the kernel relies on in this origin is not there for scripts, nor the browser's network, nor any name that a browser adds.
+  [js(`os.write([typeof navigator, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel, typeof fetch, typeof WebSocket].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined,undefined\n"],
+  [
+    js(`const may = new Set("${Array.from(MAY_STAY).join(" ")}".split(" "))
+      const namesOf = (owner) => owner === EventTarget.prototype ? [] : Object.getOwnPropertyNames(owner).concat(namesOf(Object.getPrototypeOf(owner)))
+      const names = namesOf(globalThis); os.write(names.filter((name) => !may.has(name)).join() + " " + ["Object", "ReadableStream", "crypto"].every((name) => names.includes(name)) + "\\n")`),
+    " true\n",
+  ],
+  // An adapter can put something of its own into each place, and loads the modules of its scripts from memory.
+  [
+    js(`Object.assign(globalThis, { fetch: 1, postMessage: 2 }); Object.defineProperty(globalThis, "navigator", { value: 3 }); os.write([fetch, postMessage, navigator].join() + "\\n")
+      return import(URL.createObjectURL(new Blob(["export default 4"], { type: "text/javascript" }))).then((module) => os.write(module.default + "\\n"))`),
+    "1,2,3\n4\n",
+  ],
+  [
+    js(`return new Promise((done) => { addEventListener("unhandledrejection", (event) => { event.preventDefault(); os.write("heard " + event.reason + "\\n"); done() }); Promise.reject("this") })`),
+    "heard this\n",
+  ],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],
 ]
 const timed = (call: string): [string, string] => [`head -c 1048576 /dev/zero > /work/big; costs-lane ${call} 3 2 /work/big | wc -l`, "2\n"]
@@ -98,8 +115,8 @@ export const HARM_CASES: Cases = [
   ],
   [`${RINGER}; ${USUAL}; kill -9 $!; wait $!; echo $?; ${USUAL}`, "still here\n137\nstill here\n"],
   // It ends its own Worker, and no message says so.
-  [`${js(`close(); return new Promise((done) => setTimeout(done, 50))`)}; echo $?`, "137\n"],
-  [`${js(`os.write("up\\n"); close(); os.write("on\\n"); return new Promise(() => {})`)}; echo $?`, "up\non\n137\n"],
+  [`${js(`os.closeWorker(); return new Promise((done) => setTimeout(done, 50))`)}; echo $?`, "137\n"],
+  [`${js(`os.write("up\\n"); os.closeWorker(); os.write("on\\n"); return new Promise(() => {})`)}; echo $?`, "up\non\n137\n"],
   // An error that nobody catches ends nothing, also before the first call.
   [`${js(`setTimeout(() => { throw new Error("late") }, 10); return new Promise((done) => setTimeout(done, 100))`)}; echo $?`, "0\n"],
   [USUAL, "still here\n"],

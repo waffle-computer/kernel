@@ -15,7 +15,7 @@ import {
   WORDS_PER_ARGUMENT,
 } from "../../../kernel/lane/layout.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
-import { exited, signaled } from "../core.ts"
+import { exited, MAX_SIGNAL, signaled } from "../core.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, openLanes, type Told } from "./lane-page.ts"
 
@@ -151,6 +151,30 @@ test(
     expect(depth).toBeLessThan(TOO_MANY)
     expect(await ended()).toEqual([program.pid, signaled(Signal.SEGV)])
     expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+
+test(
+  "a program can report only an end that a process can have",
+  async () => {
+    const { begin, ended } = await open()
+    const FAULTED = exited(1)
+    const ends = [
+      { signal: 0, status: exited(STATUS) },
+      { signal: Signal.KILL, status: signaled(Signal.KILL) },
+      { signal: MAX_SIGNAL, status: signaled(MAX_SIGNAL) },
+      { signal: MAX_SIGNAL + 1, status: FAULTED },
+      // For a parent these are a program that has stopped, one that never began, and nothing at all.
+      { signal: 0x137f, status: FAULTED },
+      { signal: 0x6027e00, status: FAULTED },
+      { signal: -1, status: FAULTED },
+    ]
+    for (const [i, { signal, status }] of ends.entries()) {
+      const program = await begin(i)
+      expect(await program.call(Special.Ended, signal, STATUS)).toBe(Reply.Gone)
+      expect(await ended()).toEqual([program.pid, status])
+    }
   },
   HANG_MS,
 )
