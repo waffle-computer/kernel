@@ -19,9 +19,14 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
 const GUESTS = BROUGHT.concat(
-  ["boot/first.c", "commands/tree.c", "rooted/rival.c", "streams/yes.c", "terminals/glass.c"].map(
-    (file) => guestOf(join(API, file)),
-  ),
+  [
+    "boot/first.c",
+    "commands/tree.c",
+    "life/names.c",
+    "rooted/rival.c",
+    "streams/yes.c",
+    "terminals/glass.c",
+  ].map((file) => guestOf(join(API, file))),
   guestOf(join(import.meta.dir, "../../fixtures/pid1-boot-guest.c")),
 )
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */

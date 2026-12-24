@@ -6,10 +6,8 @@ import { addedTo } from "../../core-install.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
-import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
-import { nameMachine } from "./machine-id.ts"
-import { addNameFiles } from "./name-files.ts"
+import { furnish } from "./furnish.ts"
 import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
@@ -23,7 +21,13 @@ export async function startMachine(
   const supplier = { name: zones.name, contents: supplies.contents }
   const system = await boot({ supplier, sources: workers }, onError, life)
   const { kernel, files } = system
-  await furnish(system, zones, onError, life)
+  const { plan, signal } = life
+  try {
+    await furnish(new AsRoot(files), { zones, machineId: plan.machineId, signal, onError })
+  } catch (error) {
+    await system.stop().catch(onError)
+    throw error
+  }
   return {
     kernel,
     files,
@@ -56,25 +60,6 @@ async function boot(
   } catch (error) {
     const loss = lossIn(error)
     if (loss) ownership.lose(loss)
-    throw error
-  }
-}
-/** What a program may ask about the page and the network. A volume that has no room for it is still of use, so that ends no start. */
-async function furnish(
-  system: System,
-  zones: Zones,
-  onError: (error: unknown) => void,
-  { plan, signal }: Life,
-): Promise<void> {
-  const { machineId } = plan
-  const root = new AsRoot(system.files)
-  try {
-    await unlessAborted(zones.open(root), signal)
-    if (machineId) await unlessAborted(nameMachine(root, machineId), signal)
-    await unlessAborted(addNameFiles(root), signal)
-  } catch (error) {
-    if (!signal.aborted) return onError(error)
-    await system.stop().catch(onError)
     throw error
   }
 }
