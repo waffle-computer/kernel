@@ -1,5 +1,25 @@
 /** What each older program prints on Linux, by its name and scene. A last line that is empty is the end of the one before. */
 export const OUTPUTS: Readonly<Record<string, readonly string[]>> = {
+  "cancel committed": ["committed canceled 1 consistent 1", ""],
+  "cancel disabled": ["disabled read 1 old-disabled 1 canceled 1 after-testcancel 0", ""],
+  "cancel exited": ["exited cancel 0 result-kept 1", ""],
+  "cancel futex": [
+    "cond_wait canceled 1",
+    "cond_wait mutex held 1",
+    "sem_wait canceled 1",
+    "pthread_join canceled 1",
+    "joined peer canceled 1",
+    "",
+  ],
+  "cancel lifo": ["lifo canceled 1 handlers 3 order 321", ""],
+  "cancel main": ["main canceled 1", ""],
+  "cancel main-sigwait": ["main canceled 1", ""],
+  "cancel pipe": ["read canceled 1", "write canceled 1", ""],
+  "cancel poll": ["poll canceled 1", "select canceled 1", "epoll_wait canceled 1", ""],
+  "cancel restarting": ["restarting canceled 1", ""],
+  "cancel signal": ["pause canceled 1", "sigsuspend canceled 1", ""],
+  "cancel sleep": ["nanosleep canceled 1", "clock_nanosleep canceled 1", "sleep canceled 1", ""],
+  "cancel socket": ["accept canceled 1", "recv canceled 1", ""],
   "continuation-semaphores": [
     "ping-pong: left 0 0",
     "closed by the child: left 0 0",

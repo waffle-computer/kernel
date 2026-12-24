@@ -15,6 +15,10 @@ const PROGRAMS = {
   // Its scene `pair` needs a page that takes rights away from its folders.
   "threads-c": ["repeat", "nested"],
   "named-semaphores": ["api", "signals", "cancel", "processes", "contend"],
+  cancel:
+    "pipe futex sleep poll socket signal lifo disabled committed restarting exited main main-sigwait".split(
+      " ",
+    ),
   "descriptor-races": ["refused", "exec"],
   // Its scene `due` is right now and then on the new kernel. `while-calling` in `signals` has the same fault, often enough.
   "old-exec": ["mask", "left", "pending", "actions", "refused", "raised"],
@@ -49,6 +53,12 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "libc-udp": {
     linux: "it checks our C library's own numbers for flags",
     new: "it stops at line 124: SO_BROADCAST can be set, as on Linux",
+  },
+  "cancel futex": {
+    new: "until the next C library: a cancel doesn't end `pthread_cond_wait`, `sem_wait` or `pthread_join`",
+  },
+  "cancel restarting": {
+    linux: "glibc makes the read again after the handler. With musl it is right",
   },
   "continuation-semaphores": NO_NAMED_SEMAPHORES,
   "named-semaphores api": NO_NAMED_SEMAPHORES,
