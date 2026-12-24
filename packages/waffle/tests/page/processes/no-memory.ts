@@ -109,7 +109,6 @@ async function large(page: KernelPage): Promise<string | undefined> {
     ? undefined
     : `status ${status}, it said:\n${out}`
 }
-const ENDS = "a program that gets no memory ends with signal 9, and nobody hears why"
 const CASES = [
   {
     name: "a program whose memory may have 3.75 GiB works above 2 GiB",
@@ -119,12 +118,10 @@ const CASES = [
   {
     name: "a program that needs more than there is gets ENOMEM, and others run",
     play: withLittle,
-    known: ENDS,
   },
   {
     name: "without memory nothing starts and nobody ends, and later all goes on",
     play: withoutMemory,
-    known: `${ENDS}. So does one that only wants to fork`,
     /** WebKit gives as many memories as one asks for. */
     engines: [Engine.Chromium, Engine.Firefox],
   },

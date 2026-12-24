@@ -583,6 +583,9 @@ export class LaneHost extends Host {
   protected startCommand(): never {
     return this.enter()
   }
+  protected waitForRoom(): never {
+    return this.enter()
+  }
   protected enter(): never {
     throw new Error("no program runs here")
   }

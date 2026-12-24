@@ -181,9 +181,60 @@ testReleased(
         start: 0,
       } as Shape,
     })
-    const { out } = await sh(host, "/work/huge 2>/dev/null; echo $?")
-    expect(["126\n", "137\n"]).toContain(out)
+    // As a shell on Linux says it when `execve` answers ENOMEM.
+    const huge = "sh: 1: /work/huge: Cannot allocate memory\n126\n"
+    expect(await sh(host, "/work/huge 2>&1; echo $?")).toMatchObject({ out: huge })
     expect(await sh(host, "/work/starts; /work/starts; echo $?")).toMatchObject({ out: "0\n" })
+    isRight(host)
+  },
+  60_000,
+)
+
+/** A shell with 16 MiB whose child waits, so that both need an instance. */
+const LARGE =
+  "(sleep 1; echo go) | (y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done; (read l; echo $l); echo ${#y})"
+const LARGE_PAGES = 256
+/** The most that all programs of `script` have at one time. */
+async function mostOf(script: string): Promise<number> {
+  const host = await withPrograms({})
+  const { kernel } = host
+  const count = kernel.countMemory.bind(kernel)
+  let most = 0
+  kernel.countMemory = (pages) => {
+    count(pages)
+    most = Math.max(most, kernel.memoryHeld())
+  }
+  await sh(host, script)
+  return most
+}
+/** Starts with too little for a second shell of that size, though there is enough to save the first one. */
+const almostEnough = async (): Promise<SuspendHost> => {
+  const pages = (await mostOf(LARGE)) - LARGE_PAGES
+  const host = await bootReleased({ memory: { pages, spare: 0, small: 0 }, diagnostic: () => {} })
+  host.files.makeDirs("/work")
+  return host
+}
+testReleased(
+  "a shell whose child has the last memory goes on once there is room again",
+  async () => {
+    const host = await almostEnough()
+    expect(await sh(host, LARGE)).toMatchObject({ out: "go\n16777216\n", status: 0 })
+    expect(host.counters.starved).toBeGreaterThan(0)
+    isRight(host)
+  },
+  60_000,
+)
+testReleased(
+  "a shell hears that it can't fork when a program got no memory just before",
+  async () => {
+    const host = await almostEnough()
+    await host.files.put("/work/huge", build({ ...growOnce(1), pages: LIMITS.pages }), 0o755)
+    const script = LARGE.replace("(read l", "/work/huge; echo $?; (read l")
+    const { out, err } = await sh(host, `${script}; echo later`)
+    expect({ out, err }).toEqual({
+      out: "126\nlater\n",
+      err: "sh: 1: /work/huge: Cannot allocate memory\nsh: 1: Cannot fork\n",
+    })
     isRight(host)
   },
   60_000,

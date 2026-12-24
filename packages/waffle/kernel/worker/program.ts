@@ -368,14 +368,21 @@ function largeRoom(length: number): Uint8Array {
   const spare = largeSpare
   dropLarge()
   if (spare && spare.length >= length && spare.length <= length + (length >> 2)) return spare
-  return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return newRoom(length)
 }
+/** The engine has no room for a copy of a program. */
+export class NoRoom extends RangeError {}
 function room(length: number): Uint8Array {
   if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
-  return spare && spare.length >= length
-    ? spare
-    : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return spare && spare.length >= length ? spare : newRoom(length)
+}
+function newRoom(length: number): Uint8Array {
+  try {
+    return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  } catch (error) {
+    throw new NoRoom("no room for a copy of a program", { cause: error })
+  }
 }
 export function forget({ bytes }: Snapshot): void {
   if (bytes.length > MOST_SPARE + PAGE) return keepLarge(bytes)

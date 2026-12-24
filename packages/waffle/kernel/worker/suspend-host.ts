@@ -3,7 +3,7 @@
  * another one, so any number of them can wait here.
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
-import { EAGAIN } from "../abi/wire.ts"
+import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
@@ -17,7 +17,7 @@ import {
   signaled,
   type Task,
 } from "../core.ts"
-import { Host, resumeJob } from "./host.ts"
+import { Host, resumeJob, ROOM_TRIES } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
@@ -51,6 +51,9 @@ const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames
 const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
 const COPY_RETRY_MS = 250
+/** A forked process that got no instance of its own tries it again and again, but not for ever. */
+const ROOM_RETRY_MS = 100
+const ROOM_PATIENCE_MS = 3_000
 
 export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
@@ -705,14 +708,32 @@ export class SuspendHost extends Host {
       return
     queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
   }
-  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
-  private moveIn(program: Program, lenders: Snapshot[]): void {
-    for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
-      const home = this.second(program, lender.proc, lender.pages)
-      if (home) return this.goHome(home, lenders, lender)
-      lender.proc.over = signaled(Signal.KILL)
-      this.bury(lender, lenders)
-    }
+  /**
+   * The last of `lenders` that lives gets an instance, and the others wait behind it. `fork` has said already that all is
+   * well, so without room for it they wait. Only one that still gets none `until` then ends, because it may be what the
+   * others wait for that have the memory.
+   */
+  private moveIn(program: Program, lenders: Snapshot[], until?: number): void {
+    const lender = this.nextLender(lenders)
+    if (!lender) return
+    const mostTries = until === undefined ? ROOM_TRIES : 0
+    const home = this.second(program, lender.proc, lender.pages, mostTries)
+    if (home) return this.goHome(home, lenders, lender)
+    if (this.whyNoInstance === ENOMEM && performance.now() < (until ?? Infinity))
+      return this.waitForRoom(program, lenders.concat(lender), until)
+    lender.proc.over = signaled(Signal.KILL)
+    this.bury(lender, lenders)
+    this.moveIn(program, lenders)
+  }
+  protected waitForRoom(
+    program: Program,
+    lenders: Snapshot[],
+    until = performance.now() + ROOM_PATIENCE_MS,
+  ): void {
+    setTimeout(() => {
+      this.slots.makeRoom()
+      this.moveIn(program, lenders, until)
+    }, ROOM_RETRY_MS)
   }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
     home.lenders = lenders
