@@ -26,7 +26,6 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::tables::store::{Handle, Inode, head};
 use ground::undo::{Marked, Notes};
-use ground::word::{OrZero, Word};
 
 /// What a program asks for.
 #[derive(Clone, Copy)]
