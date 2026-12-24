@@ -43,7 +43,7 @@ const encoder = new TextEncoder()
 class MustWait extends Error {}
 
 const isPointer = (given: Given): given is At =>
-  typeof given === "object" && given !== null && "at" in given
+  typeof given === "object" && given !== null && !(given instanceof Uint8Array) && "at" in given
 function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
   const module = SPACES.find((space) => SHAPES.has(`${space}.${name}`))
   if (!module) throw new Error(`lane/shapes.ts knows no call ${name}`)

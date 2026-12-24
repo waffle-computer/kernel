@@ -32,6 +32,11 @@ const childOf = (p: Program): Exclude<ReturnType<Program["fork"]>, number> => {
   if (typeof child === "number") throw new Error(`no child: ${child}`)
   return child
 }
+/** `task` was told to stop, and its first thread still runs. */
+function isStopping({ kernel }: Program, { slot, pid }: Program["task"]): void {
+  kernel.setRunning(slot, true)
+  kernel.kill(pid, Signal.STOP)
+}
 /** Another thread of the caller has started a program, and has left. The first one has still to leave. */
 function goesOn(p: Program): void {
   const { kernel } = p
@@ -126,11 +131,18 @@ const PIPES: Cases = {
 
 const SIGNALS: Cases = {
   "block a signal": { call: (p) => mask(p, MaskChange.Block, Signal.INT) },
+  "block another signal": {
+    prepare: (p) => mask(p, MaskChange.Block, Signal.INT),
+    call: (p) => mask(p, MaskChange.Block, Signal.TERM),
+  },
   "let one signal in and block another": {
     prepare: (p) => mask(p, MaskChange.Block, Signal.INT),
     call: (p) => mask(p, MaskChange.Set, Signal.TERM, Signal.KILL),
   },
-  "change the mask in no way that there is": { call: (p) => p.call("signal_mask", 7, signals(1)) },
+  "change the mask in no way that there is": {
+    notInRust: true,
+    call: (p) => p.call("signal_mask", 7, signals(1)),
+  },
   "uncover a signal that is handled": {
     notInRust: true,
     prepare: (p) => {
@@ -219,6 +231,10 @@ const PROCESSES: Cases = {
   "wait for one that has stopped": {
     prepare: (p) => p.kernel.kill(childOf(p).pid, Signal.STOP),
     call: (p) => wait(p, WaitOption.STOPPED),
+  },
+  "wait for one that still runs after its stop": {
+    prepare: (p) => isStopping(p, childOf(p)),
+    call: (p) => wait(p, WaitOption.STOPPED | WaitOption.CONTINUED | WaitOption.NOHANG),
   },
   "wait for one that goes on": {
     prepare: (p) => childOf(p),
@@ -342,6 +358,15 @@ const ENDS: Cases = {
       thread(p, false)
     },
     call: (p) => end(p),
+  },
+  "end of the thread that a stop waits for": {
+    notInRust: true,
+    isLost: true,
+    prepare: (p) => {
+      thread(p)
+      isStopping(p, p.task)
+    },
+    call: (p) => end(p, THREAD_OVER),
   },
   "end of the first thread": {
     isLost: true,
