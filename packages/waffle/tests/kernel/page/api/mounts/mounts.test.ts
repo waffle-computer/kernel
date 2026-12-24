@@ -182,12 +182,12 @@ test("the system's own come back as they were", async () => {
   const idOf = (place: string): string => mounts.list().find((each) => placeOf(each) === place)!.id
   for (const place of ["/dev/shm", "/proc", "/dev"]) await mounts.unmount(idOf(place))
   expect(await filesystem.stat("/dev/null")).toBeUndefined()
-  expect(await filesystem.readText("/proc/version")).toBeUndefined()
+  expect(await filesystem.readText("/proc/uptime")).toBeUndefined()
   await mounts.mount({ at: "/dev", type: "devfs" })
   await mounts.mount({ at: "/proc", type: "procfs" })
   expect(await filesystem.stat("/dev/null")).toBeDefined()
   expect((await filesystem.stat("/dev/fd", { follow: false }))?.target).toBe("/proc/self/fd")
-  expect((await filesystem.readText("/proc/version"))?.length).toBeGreaterThan(0)
+  expect((await filesystem.readText("/proc/uptime"))?.length).toBeGreaterThan(0)
 })
 test("calls at the same time come one after another", async () => {
   const { runtime } = await start()
