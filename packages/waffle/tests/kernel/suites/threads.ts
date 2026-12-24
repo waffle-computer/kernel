@@ -31,7 +31,9 @@ async function usesFirstMemory(run: TestRun): Promise<void> {
     async () => {
       const { status } = await page.sh("threads join")
       const { length } = await page.call<readonly number[]>("sharedMemories")
-      return status === 0 && length === 1 ? undefined : `status ${status}, ${length} shared memories`
+      return status === 0 && length === 1
+        ? undefined
+        : `status ${status}, ${length} shared memories`
     },
     HANG_MS,
   )
