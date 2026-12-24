@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url"
 import { Worker as Thread } from "node:worker_threads"
 import type { PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { endBusy } from "../terminals/cases.ts"
@@ -62,9 +63,8 @@ async function refusal(place: Place, options: RuntimeOptions): Promise<string> {
   return `${error.name}: ${error.message}`
 }
 
-/** A start takes less, and its first thread is there for most of it. */
-const START_MS = 100
-const STEP_MS = 10
+/** Node tells of the first thread long before the start is over. In Bun these are all in vain, and the runtime ends after its start. */
+const LOOKS = 500
 
 const RUNTIMES = 30
 /** The engines first keep some memory for what comes next. */
@@ -190,18 +190,20 @@ export const hostCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a runtime that ends in the middle of its start has ended its threads by then",
-    right: [],
+    name: "a start that is cut short fails only when its threads have ended",
+    right: "no thread",
     async got(place) {
       await place.runtime.dispose()
-      const left: string[] = []
-      for (let ms = 0; ms < START_MS; ms += STEP_MS) {
-        const { runtime } = new Place()
-        await sleep(ms)
-        await runtime.dispose()
-        if (running.size > 0) left.push(`${running.size} threads after ${ms} ms`)
-      }
-      return left
+      let left = 0
+      const runtime = createRuntime({}, (...given) =>
+        Place.start(...given).catch((error: unknown) => {
+          left = running.size
+          throw error
+        }),
+      )
+      for (let i = 0; i < LOOKS && running.size === 0; i++) await sleep(1)
+      await runtime.dispose()
+      return left === 0 ? "no thread" : `${left} threads`
     },
   },
   {

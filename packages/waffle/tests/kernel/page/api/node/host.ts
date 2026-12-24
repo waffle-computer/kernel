@@ -41,8 +41,7 @@ const bytesOf = async (id: string): Promise<Uint8Array> =>
 let loading: Promise<unknown> = Promise.resolve()
 Place.start = startWithPrograms(() => {
   const image = loadImage(setup.rows, bytesOf)
-  // It keeps none of the programs.
-  loading = Promise.all([loading, image]).then(() => {})
+  loading = image
   return image
 })
 outside.all = setup
