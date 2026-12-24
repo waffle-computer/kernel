@@ -1,5 +1,5 @@
 /** What a suite gets: the plan, a browser when it wants one, and somebody to tell the results. */
-import { appendFileSync } from "node:fs"
+import { appendFileSync, existsSync, readFileSync } from "node:fs"
 import type { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
 import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 
@@ -7,6 +7,10 @@ import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 const LOOK_MS = 3000
 /** So much of what the page said during a case is shown with what was wrong. */
 const SAID_LINES = 20
+/** So much of what the browser's processes wrote is shown with a page that has crashed. Chromium's stack takes about thirty lines. */
+const LAST_WORDS = 40
+/** Playwright marks what comes from their standard error so. */
+const FROM_STDERR = "[err]"
 /** Answers what is wrong, or nothing. */
 export type Work = () => Promise<string | undefined | void>
 interface Ended {
@@ -20,6 +24,8 @@ export class TestRun {
   readonly closers: (() => Promise<void>)[] = []
   /** What the page has said since the case began. */
   private said: string[] = []
+  /** When pages have crashed since the case began. */
+  private crashes: string[] = []
   /** In which case it is, or between which two. Nothing once a misuse of the lock was written down from there. */
   private place: string | undefined = "before the first case"
   constructor(
@@ -47,6 +53,7 @@ export class TestRun {
   ): Promise<boolean> {
     this.write({ kind: RowKind.Begin, name })
     this.said = []
+    this.crashes = []
     this.place = `in "${name}"`
     const started = performance.now()
     const ended = this.limited(work, limitMs, describe)
@@ -59,7 +66,7 @@ export class TestRun {
     const ms = Math.round(performance.now() - started)
     // A Worker that serves a call answers so. Else the page says so, in an error that nobody waits for.
     const misuse = namesMisuse(answer) ? undefined : this.said.find(namesMisuse)
-    const problem = [answer, misuse].filter(Boolean).join("\n")
+    const problem = [answer, answer && this.lastWords(), misuse].filter(Boolean).join("\n")
     // Nobody knew of a misuse, whatever else is known of this case.
     const why = namesMisuse(problem) ? undefined : known
     this.write({
@@ -97,6 +104,24 @@ export class TestRun {
   private withSaid(problem: string): string {
     if (this.said.length === 0) return problem
     return [problem, "The page said:"].concat(this.said.slice(-SAID_LINES)).join("\n")
+  }
+  /**
+   * The process of a page has ended. Whoever waits for a page of WebKit hears only that it was closed. A case may end one on
+   * purpose, so only one that is wrong says it.
+   */
+  pageCrashed(): void {
+    this.crashes.push(new Date().toISOString())
+  }
+  private lastWords(): string | undefined {
+    const { crashes, plan } = this
+    if (crashes.length === 0) return undefined
+    const lines = existsSync(plan.browserLog)
+      ? readFileSync(plan.browserLog, "utf8").split("\n")
+      : []
+    const words = lines.filter((line) => line.includes(FROM_STDERR)).slice(-LAST_WORDS)
+    return [`A page crashed at ${crashes.join(" and ")}. The browser's last words:`]
+      .concat(words)
+      .join("\n")
   }
   log(text: string): void {
     if (this.place && namesMisuse(text)) this.writeMisuse(text)

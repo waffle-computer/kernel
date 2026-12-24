@@ -1,0 +1,57 @@
+/** More commands at once than the tables have room for. */
+import { expect, test } from "bun:test"
+import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { makeRuntime } from "../fake-worker.ts"
+import { openStreams } from "../../../../../kernel/page/api/streams.ts"
+import { openPage } from "./page-process.ts"
+
+const COMMANDS = 300
+
+test("of many commands at once, as many run as there is room for", async () => {
+  let look!: Kernel
+  let rows = 0
+  const programs = { "/bin/sleep": ({ sleep }: { sleep(): Promise<never> }) => sleep() }
+  const { runtime, started } = makeRuntime(programs, {}, (memory, at) => {
+    look = new Kernel(memory, at, PAGE_OWNER)
+    rows = at.processes
+    return Promise.resolve()
+  })
+  try {
+    await runtime.filesystem.ready()
+    const before = look.counts()
+    const room = rows - before.processes
+    const refused: string[] = []
+    const commands = Array.from({ length: COMMANDS }, () => runtime.spawn("/bin/sleep"))
+    for (const { result } of commands)
+      void result.then(({ exit }) => {
+        if (exit?.kind === "start-failed") refused.push(exit.error)
+      })
+    while (refused.length + started.length < COMMANDS) await Bun.sleep(1)
+    expect(started).toHaveLength(room)
+    expect(refused).toEqual(Array.from({ length: COMMANDS - room }, () => "EAGAIN"))
+    await Promise.all(commands.map((command) => command.kill()))
+    while (!Bun.deepEquals(look.counts(), before)) await Bun.sleep(1)
+  } finally {
+    await runtime.dispose()
+  }
+})
+test("a command that finds room for only some of its pipes takes none", async () => {
+  const page = await openPage()
+  try {
+    // The page can have 1024 descriptors, and one of these takes six.
+    for (;;) {
+      const before = page.counts()
+      const opened = await openStreams(page.process, {}).then(
+        () => true,
+        () => false,
+      )
+      if (opened) continue
+      expect(page.counts()).toEqual(before)
+      break
+    }
+    // There is still room for one pipe.
+    await openStreams(page.process, { stdin: "closed", stdout: "closed" })
+  } finally {
+    await page.stop()
+  }
+})
