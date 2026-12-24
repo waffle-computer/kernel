@@ -58,6 +58,7 @@ async function within(
   message: Uint8Array,
   signal: AbortSignal | undefined,
 ): Promise<Uint8Array> {
+  signal?.throwIfAborted()
   const late = new AbortController()
   const timer = setTimeout(() => late.abort(), LIMIT_MS)
   const stop = signal ? AbortSignal.any([signal, late.signal]) : late.signal
