@@ -266,9 +266,12 @@ fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refu
     me.fill(new.field(Pipe::readers), 1);
     me.fill(new.field(Pipe::writers), 1);
     me.set(pipe.row().is_used(), true);
+    // Not a remainder, which brings a text for a count of 0 wherever the compiler can't tell that there is one more.
+    let next = pipe.index() + 1;
+    let is_last = next == PipeId::count();
     me.fill(
         global::pipe_hint(),
-        PipeId::at((pipe.index() + 1) % PipeId::count()),
+        PipeId::at(if is_last { 0 } else { next }),
     );
     let reads = new_file(me, caller, FileKind::PipeRead, pipe, access::READ)?;
     let writes = new_file(me, caller, FileKind::PipeWrite, pipe, access::WRITE)?;
