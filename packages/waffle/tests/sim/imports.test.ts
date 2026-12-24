@@ -4,7 +4,7 @@ import { dirname, join, relative } from "node:path"
 const ROOT = join(import.meta.dir, "../../../..")
 const WORKFLOW = join(ROOT, ".github/workflows/ci.yml")
 /** Where the simulator and everything that it runs begins. */
-const OWN = new Bun.Glob("{packages/waffle/tests/sim,tools/waffle-sim}/**/*.ts")
+const OWN = ["packages/waffle/tests/sim/**/*.ts", "tools/waffle-sim/**/*.ts"]
 
 /** The files that make CI run the simulator. */
 async function filter(): Promise<readonly Bun.Glob[]> {
@@ -33,7 +33,9 @@ async function importedBy(file: string): Promise<readonly string[]> {
 
 test("CI runs the simulator when any file changes that it is built from", async () => {
   const files = new Set(
-    Array.from(OWN.scanSync(ROOT)).filter((file) => !file.includes("node_modules")),
+    OWN.flatMap((pattern) => Array.from(new Bun.Glob(pattern).scanSync(ROOT))).filter(
+      (file) => !file.includes("node_modules"),
+    ),
   )
   // A set also goes through what is added meanwhile.
   for (const file of files) for (const other of await importedBy(file)) files.add(other)

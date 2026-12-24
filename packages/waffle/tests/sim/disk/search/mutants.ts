@@ -11,7 +11,7 @@ const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
 
 /** Every page that is read loses its last word. */
-const LAST_WORD_LOST: Omit<SuiteMutant, "caughtBy"> = {
+const LAST_WORD_LOST: SuiteMutant = {
   name: "last-word-of-a-page-is-lost",
   file: tableFile("page-cache.ts"),
   find: "    return true\n  }\n\n  private arrive(",
@@ -20,6 +20,7 @@ const LAST_WORD_LOST: Omit<SuiteMutant, "caughtBy"> = {
   }
 
   private arrive(`,
+  caughtBy: LateCheck.STAYS,
 }
 /** Faults that the volume really had. Each of these takes a repair away again. All but the last two. */
 export const lateMutants: readonly SuiteMutant[] = [
@@ -78,7 +79,7 @@ export const lateMutants: readonly SuiteMutant[] = [
     replace: "  held.flushed()\n  held.fit()\n",
     caughtBy: LateCheck.STATE,
   },
-  { ...LAST_WORD_LOST, caughtBy: LateCheck.STAYS },
+  LAST_WORD_LOST,
 ]
 
 /** The same with several tabs. */
@@ -158,7 +159,4 @@ export const fixedMutants: readonly FixedMutant[] = [
   },
   { ...LEFT_OUT_RECORD_STAYS, caughtBy: FixedCheck.GONE, foundIn: FixedSearch.TREE_WRITTEN_TWICE },
 ]
-export const leftOutMutants: readonly SuiteMutant[] = [
-  LEFT_OUT_RECORD_STAYS,
-  { ...LAST_WORD_LOST, caughtBy: LeftOutCheck.KEEPS },
-]
+export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]

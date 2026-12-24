@@ -465,8 +465,9 @@ export const orderMutants: readonly SuiteMutant[] = [
     // Its flush has never returned, so nobody misses it.
     name: "commit-on-its-way-counts-as-a-gap",
     file: diskFile("segment-log.ts"),
-    find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
-    replace: "    reader.hasGap = saved > group || reader.later.seen > group\n",
+    find: "    reader.stepBack()\n    if (!before || isWhole(before)) return reader\n",
+    replace:
+      "    reader.stepBack()\n    reader.hasGap = true\n    if (!before || isWhole(before)) return reader\n",
     caughtBy: OrderCheck.TELLS,
   },
   {

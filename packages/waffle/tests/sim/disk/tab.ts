@@ -353,6 +353,8 @@ export class Tab {
     const { device, writer, volume, session } = this
     if (device.isOver) throw new Stopped()
     device.slept()
+    const cause = "a volume saves nothing any more, though no flush or read has failed"
+    session.world.always(DiskCheck.REPLIES, this.reach.isSaving(volume!), cause)
     this.reach.slept()
     if (volume!.isStuck) {
       session.world.always(DiskCheck.GOES_ON, false, "a volume that was taken back stays closed")

@@ -40,4 +40,8 @@ export class Reach {
     if (!volume) return false
     return (isHurt && volume.hasFailed) || (endings >= ENDINGS_MOST && volume.isBroken)
   }
+  /** Whether it goes on saving, or has a reason not to. A write that was refused is none: the disk may have room again. */
+  isSaving(volume: Volume): boolean {
+    return !volume.hasFailed || this.device.isHurt
+  }
 }

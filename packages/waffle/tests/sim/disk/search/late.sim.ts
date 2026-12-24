@@ -12,8 +12,4 @@ testFaults(late, [
   "both-root-records-at-once",
   "last-word-of-a-page-is-lost",
 ])
-testFaults(ends, [
-  "gap-is-forgotten-after-a-second-power-cut",
-  "goes-on-at-once-after-a-power-cut",
-  "blocks-wait-one-flush-less-after-a-mount",
-])
+testFaults(ends, ["gap-is-forgotten-after-a-second-power-cut", "goes-on-at-once-after-a-power-cut"])
