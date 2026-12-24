@@ -43,6 +43,7 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
     readonly program?: WorkerSource
     readonly disk?: WorkerSource
     readonly lanes?: WorkerSource
+    readonly runner?: WorkerSource
     readonly display?: WorkerSource
     readonly media?: WorkerSource
     readonly audioWorklet?: string | URL

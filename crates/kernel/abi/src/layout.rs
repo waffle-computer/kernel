@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1839862032;
+pub const VERSION: i32 = 1870977469;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -104,8 +104,9 @@ pub mod proc {
     pub const PAGES: u32 = 264;
     pub const APP: u32 = 268;
     pub const AFTER_MASK: u32 = 272;
-    pub const FDS: u32 = 320;
-    pub const WORDS: u32 = 4416;
+    pub const VERSION: u32 = 276;
+    pub const FDS: u32 = 384;
+    pub const WORDS: u32 = 4480;
 }
 pub mod file {
     pub const KIND: u32 = 0;
@@ -659,7 +660,8 @@ pub mod terminal {
     pub const MASTER_WAIT: u32 = 512;
     pub const OWNER: u32 = 644;
     pub const WRITER: u32 = 648;
-    pub const END: u32 = 652;
+    pub const INPUT_OVER: u32 = 652;
+    pub const END: u32 = 656;
 }
 pub mod terminal_line {
     pub const RAW_TAIL: u32 = 0;
@@ -1038,6 +1040,7 @@ crate::numbered! { Errno
     ESPIPE = 70,
     ESRCH = 71,
     ETIMEDOUT = 73,
+    ETXTBSY = 74,
     EXDEV = 75,
 }
 pub mod open {

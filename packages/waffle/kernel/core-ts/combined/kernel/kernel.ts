@@ -2,6 +2,7 @@
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
 import { sharedNow } from "../../../../store/clock.ts"
+import { nsAt, putNs } from "../../../../store/time.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
@@ -559,11 +560,11 @@ export class Kernel {
    * Then its processes end and everybody looks again, because the dead Worker may have committed a
    * change and not told anyone.
    */
-  async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
+  async recover(worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
-    else await this.whenTaken(() => this.clearAfter(worker, undone))
+    else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)
     this.wakeEveryone()
     if (this.handles?.mayReap) await this.handles.reapLater()
     return { heldLock, undone }
@@ -620,8 +621,8 @@ export class Kernel {
    * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
    * else: it may have taken some from the list and ended before it woke them.
    */
-  async endDiskWaits(): Promise<void> {
-    await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
+  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
+    await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
 
@@ -947,7 +948,10 @@ export class Kernel {
     this.set(row + P.JobBytes, job.bytes)
     this.set(row + P.JobArena, job.arena)
     this.set(row + P.JobFrom, job.from)
-    if (job.kind !== Job.Exec || job.module !== NONE) return
+    if (job.kind !== Job.Exec) return
+    // That of the program before, whose threads need it no more.
+    this.closeProgramLocked(row)
+    if (job.module !== NONE) return
     this.set(row + P.Program, this.words[rowOf(opener) + P.Uses]!)
     this.set(rowOf(opener) + P.Uses, 0)
   }
@@ -1803,11 +1807,18 @@ export class Kernel {
     return at
   }
 
-  /** Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. */
-  spawnThread(caller: number, module: number, argument: number): number {
-    return this.change(this, this.spawnThreadLocked, caller, module, argument)
+  /**
+   * Another thread for the process of `caller`. An idle Worker gets it, or it waits in the queue. Answers its number. `version`
+   * says which contents of the file `P.Program` the process runs, when that is where its program is.
+   */
+  spawnThread(caller: number, module: number, argument: number, version = 0n): number {
+    return this.change(this, this.spawnThreadLocked, caller, module, argument, version)
   }
-  private spawnThreadLocked(caller: number, module: number, argument: number): number {
+  /** The `version` that this thread was started with. */
+  versionFor(slot: number): bigint {
+    return nsAt(this.words, rowOf(slot) + P.Version)
+  }
+  private spawnThreadLocked(caller: number, module: number, argument: number, version: bigint): number {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
@@ -1830,6 +1841,7 @@ export class Kernel {
       this.set(row + P.Shared, words[row + P.Shared]! | words[row + P.Pending]!)
       this.set(row + P.Pending, 0)
     }
+    putNs(words, at + P.Version, version)
     this.setJob(slot, { kind: Job.Thread, module, block: 0, value: argument, bytes: 0, arena: number, from: words[row + P.Memory]! - 1 })
     this.place(slot)
     return number
@@ -2248,7 +2260,8 @@ export class Kernel {
       if (words[row + M.State] !== MemoryState.None) continue
       words.fill(0, row + 1, row + M.WORDS)
       words[row + M.Maximum] = maximum
-      this.mark(row + M.Known, this.worker, true)
+      // The page has no bit: it runs no program, and its number would be that of the first Worker in `Lost`.
+      if (this.worker < MAX_WORKERS) this.mark(row + M.Known, this.worker, true)
       this.set(row + M.State, slot === NONE ? MemoryState.Free : MemoryState.Used)
       if (slot !== NONE) this.set(rowOf(slot) + P.Memory, memory + 1)
       return memory
@@ -2938,13 +2951,13 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  revive(worker: number): Promise<void> {
+  revive(worker: number, isPointless?: () => boolean): Promise<void> {
     return this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)
       for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
       this.mutex.admit(worker + 1)
-    })
+    }, Infinity, isPointless)
   }
 
   /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */

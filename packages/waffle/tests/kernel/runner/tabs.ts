@@ -53,6 +53,8 @@ export interface Tab {
 export type OpenOptions = {
   readonly checkpointAt?: number
   readonly keepsWhenHidden?: boolean
+  /** Where its Workers come from. */
+  readonly sources?: { readonly disk: string }
 }
 
 interface DiskNumbers {
@@ -172,7 +174,7 @@ export class Tabs {
 
   /** What the next page in this tab would hear. */
   note = async (tab: Tab): Promise<string> => (await tab.call<string[]>("note")).join()
-  /** The same, as soon as there is something. */
+  /** The same, as soon as there is something. Without a note, the case says where the tab's programs are. */
   async noteSoon(tab: Tab): Promise<string> {
     const end = performance.now() + MORE_MS
     while (performance.now() < end) {
@@ -180,6 +182,8 @@ export class Tabs {
       if (note !== "") return note
       await Bun.sleep(LOOK_MS)
     }
+    const seen: unknown = JSON.parse(await tab.call<string>("diagnose"))
+    this.check(`there is a note after ${MORE_MS} ms`, false, seen)
     return ""
   }
   /** Whether there is nothing left to say, after a moment at most. */

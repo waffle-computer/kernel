@@ -12,6 +12,7 @@ import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import { sharesMemory } from "../../../kernel/worker/prepare/shared.ts"
+import { type SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
 import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
@@ -402,13 +403,19 @@ async function turnsDuring<T>(
   isDone = true
   return { turns, result }
 }
+let started: Promise<SuspendHost> | undefined
+/**
+ * One kernel for all tests here. It keeps what its last program had until it runs another one, also a memory of 1 GiB. With a
+ * kernel for each test, those of all tests would be there at once.
+ */
+const theKernel = (): Promise<SuspendHost> => (started ??= bootReleased())
 // A memory of 1 GiB is gone only once it is collected.
 afterEach(() => Bun.gc(true))
 for (const { name, shape, script = "/work/h" } of LONG)
   testReleased(
     `${name} is whole, and others have their turns`,
     async () => {
-      const host = await bootReleased()
+      const host = await theKernel()
       host.files.makeDirs("/work")
       await host.files.put(
         "/work/h",
@@ -432,7 +439,7 @@ for (const { name, shape, script = "/work/h" } of LONG)
 testReleased(
   "a write whose second piece is outside the memory says what it wrote, and the next one is whole",
   async () => {
-    const host = await bootReleased()
+    const host = await theKernel()
     host.files.makeDirs("/work")
     const write = (at: number, count: number): number[] =>
       constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))

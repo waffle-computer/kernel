@@ -18,16 +18,21 @@ const ONLY_IN: Readonly<Record<string, PlaywrightEngine>> = {
 }
 /** Chromium 159 has the fault below, and 161 is free of it. */
 const REPAIRED_CHROMIUM = 161
-const HANGS_AFTER_CLEAR = "site data cleared"
+const CLEARED_WHILE_SHARED: readonly string[] = [
+  "site data cleared",
+  "cleared while a tab is hidden that had the files",
+]
 /**
- * After a clear, the older Chromium nearly always answers InvalidStateError for the new tab's file, and the tab tries again
- * without end. It is not a known failure, because once in a while the case is right.
+ * When the site is cleared while two tabs have its workspace open, the older Chromium often answers InvalidStateError for every file
+ * that the site opens later, until the browser is started again. So the cases that come after such a clear hang, whichever they are.
+ * It is not a known failure, because now and then the browser is right.
  */
-function hangs(run: TestRun, name: string): boolean {
+function losesFiles(run: TestRun, name: string): boolean {
   const isOld = Number.parseInt(run.version, 10) < REPAIRED_CHROMIUM
-  if (run.plan.engine !== Engine.Chromium || !isOld || name !== HANGS_AFTER_CLEAR) return false
+  if (run.plan.engine !== Engine.Chromium || !isOld || !CLEARED_WHILE_SHARED.includes(name))
+    return false
   run.note(
-    `"${name}" not run: Chromium ${run.version} mostly hangs in it, ${REPAIRED_CHROMIUM} doesn't`,
+    `"${name}" not run: Chromium ${run.version} often refuses the site's files after it, ${REPAIRED_CHROMIUM} doesn't`,
   )
   return true
 }
@@ -39,7 +44,7 @@ async function tabs(run: TestRun): Promise<void> {
   if (chosen.length === 0) return
   const opened = await Tabs.open(run)
   for (const { name, work, volume } of chosen)
-    if (!hangs(run, name))
+    if (!losesFiles(run, name))
       await run.test(name, () => opened.run(() => work(opened, volume)), { limitMs: LIMIT_MS })
 }
 const suite: Suite = {

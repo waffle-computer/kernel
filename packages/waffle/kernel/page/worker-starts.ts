@@ -18,7 +18,8 @@ const isLackOfMemory = (error: unknown): boolean =>
 export class WorkerStarts {
   private isOver = false
   private isFull = false
-  private failures = 0
+  /** Since the last one that could be started. */
+  failures = 0
   private nextAt = -Infinity
 
   get isPossible(): boolean {

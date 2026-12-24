@@ -57,6 +57,11 @@ type Options = Partial<
       readonly pages: number
       /** How many files there may be, because none can leave the memory without a disk. */
       readonly fileRows: number
+      /** With the disk of `LAB_DISK`, whatever that says. */
+      readonly disk: boolean
+      /** A Worker that differs from the real one, or its files. */
+      readonly Host: typeof SuspendHost
+      readonly Files: typeof Files
     }
 >
 
@@ -91,22 +96,34 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
-  fileOf: (id: string) => string,
+  fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
   more: Options = {},
 ): Promise<SuspendHost> {
-  const load = async (id: string): Promise<Uint8Array> => new Uint8Array(await readFile(fileOf(id)))
+  const load = async (id: string): Promise<Uint8Array> => {
+    const file = fileOf(id)
+    return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
+  }
   return bootImage(new SystemImage(await loadImage(rows, load)), trace, more)
 }
 export async function bootImage(
   image: SystemImage,
   trace?: (line: string) => void,
-  { away, bell, pages, fileRows, ...more }: Options = {},
+  {
+    away,
+    bell,
+    pages,
+    fileRows,
+    disk = Boolean(process.env.LAB_DISK),
+    Host = SuspendHost,
+    Files: OwnFiles = Files,
+    ...more
+  }: Options = {},
 ): Promise<SuspendHost> {
-  const openStore = process.env.LAB_DISK ? openNear : openInMemory
+  const openStore = disk ? openNear : openInMemory
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
     rows: chosen("LAB_ROWS") ?? fileRows,
@@ -116,12 +133,12 @@ export async function bootImage(
   const core = await modulesFor(version, coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
-  const files = new Files(memory, at, 1)
+  const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   addFeatures()
-  const host = new SuspendHost(new Kernel(memory, at, 0, bell), files, image, {
+  const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
