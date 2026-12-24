@@ -17,18 +17,39 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   busy: { workers: 6, warm: 4 },
   opfs: { workers: 6, warm: 4, volume: "threads" },
 }
+const FIRST = "first"
+const HANG_MS = 30_000
+
+/** Safari sets aside all that a shared memory may ever grow to, so a page must not make one that nobody uses. */
+async function usesFirstMemory(run: TestRun): Promise<void> {
+  const name = `${FIRST}: a page's first program with threads runs in the memory that the page has made for it`
+  if (run.choose([{ name }]).length === 0) return
+  const page = await KernelPage.open(run)
+  await page.boot(WAYS.one)
+  await page.test(
+    name,
+    async () => {
+      const { status } = await page.sh("threads join")
+      const { length } = await page.call<readonly number[]>("sharedMemories")
+      return status === 0 && length === 1 ? undefined : `status ${status}, ${length} shared memories`
+    },
+    HANG_MS,
+  )
+}
+
 const suite: Suite = {
   about: "Programs with threads, git and rg",
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(WAYS),
+  parts: Object.keys(WAYS).concat(FIRST),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
   guests: () => kernelGuests(...USUAL, "threads"),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
+    if (part === FIRST) return usesFirstMemory(run)
     await runInPage(run, named(part, { git: GIT_CASES, threads: THREAD_CASES }), async () => {
       const page = await KernelPage.open(run)
       await page.boot(WAYS[part])
