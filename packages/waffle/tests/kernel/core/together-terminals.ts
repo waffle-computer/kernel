@@ -12,7 +12,7 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, F, MAX_TERMINALS } from "../core.ts"
+import { Disposition, F, MAX_TERMINALS, P, ProcState, T } from "../core.ts"
 import {
   BUFFER,
   type Choose,
@@ -314,7 +314,31 @@ const stepOf: Choose = (dice, side, slot, index) => {
     }
   }
 }
+const ENDED: ReadonlySet<number> = new Set([ProcState.Zombie, ProcState.Free])
+/**
+ * The end of a session's leader sends SIGHUP to the group in the foreground. Of somebody there who is stopped, that is the end in
+ * TypeScript. In Rust and on Linux it waits until they go on, for which `terminal-waits.ts` has a case.
+ */
+function watchLeaders(side: Side): () => boolean {
+  const { kernel } = side.workers[0]!
+  const terminals = terminalsOf(kernel)
+  const homes = Array.from(side.runners.keys()).filter((slot) => kernel.homeOf(slot) === slot)
+  const isHeld = (slot: number): boolean =>
+    kernel.isStopped(slot) &&
+    ((kernel.proc(slot, P.Caught) | kernel.proc(slot, P.Ignored)) & (1 << Signal.HUP)) === 0
+  const held = new Set(homes.filter(isHeld).map((slot) => kernel.proc(slot, P.Group)))
+  const leaders = homes.filter((slot) => {
+    const terminal = kernel.proc(slot, P.Terminal) - 1
+    const leads = kernel.proc(slot, P.Session) === kernel.proc(slot, P.Pid)
+    return leads && terminal >= 0 && held.has(terminals.get(terminal, T.Foreground))
+  })
+  const pids = leaders.map((slot) => kernel.proc(slot, P.Pid))
+  const hasEnded = (slot: number, i: number): boolean =>
+    kernel.proc(slot, P.Pid) !== pids[i] || ENDED.has(kernel.proc(slot, P.State))
+  return () => leaders.some(hasEnded)
+}
 export const TERMINALS: Subject = {
   habitsOf: (seed) => ({ ...PROCESSES_AND_PIPES.habitsOf(seed), watches: false }),
   choose: stepOf,
+  watch: watchLeaders,
 }
