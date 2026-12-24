@@ -111,7 +111,7 @@ test("a tab that is hidden from the start follows without standing in line, and 
   b.show()
   await until(() => all.locks.queued(LOCK).includes("b"), "b stands in line")
 })
-test("of two answers that reach a tab together the later one counts", async () => {
+test("of two answers that a tab hears before it knows whether the lock is taken, the later one counts", async () => {
   const all = site()
   const a = all.open("a")
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -122,7 +122,12 @@ test("of two answers that reach a tab together the later one counts", async () =
   await until(() => a.answers === 2, "the answer of one that still starts")
   resolve()
   await until(() => a.answers === 3, "the word that it is ready")
+  const locks = Promise.withResolvers<void>()
+  b.slowLocks = locks.promise
   all.channels.release(b)
+  await quiet()
+  expect(b.role).toBe("joining")
+  locks.resolve()
   await b.follows(a)
   await quiet()
   expect(b.story).toEqual(["follower"])

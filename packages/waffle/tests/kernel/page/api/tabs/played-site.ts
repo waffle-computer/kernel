@@ -120,6 +120,8 @@ export class PlayedTab implements ChannelPeer {
   app = (startup: PresenceStartup): Promise<LeaderRuntime> => this.startOne(startup)
   /** Something else in this page has a runtime until it is settled. */
   held: Promise<void> | undefined
+  /** The browser says nothing about its locks before that. */
+  slowLocks: Promise<void> | undefined
   private readonly hearers = new Set<(news: VolumeNews) => void>()
 
   constructor(
@@ -137,7 +139,10 @@ export class PlayedTab implements ChannelPeer {
     const mine = locks.manager(name) as Locks
     return {
       lock: {
-        isTaken: () => isTaken(mine, LOCK),
+        isTaken: async () => {
+          await this.slowLocks
+          return isTaken(mine, LOCK)
+        },
         whenFree: (signal) => whenReleased(mine, LOCK, signal),
       },
       view,
