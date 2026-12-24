@@ -130,7 +130,8 @@ export interface ReceivedTransfer {
   }[]
 }
 
-const LocalOp = {
+/** What a service asks for over the port of its listener, and what it hears. */
+export const LocalOp = {
   Send: "send",
   Receive: "receive",
   Close: "close",
