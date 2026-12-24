@@ -1,5 +1,5 @@
 //! What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them.
-use super::has_ended;
+use super::{has_ended, load};
 use crate::commands::{Name, name_of, steady};
 use crate::signals::{rows_in_use, threads_of};
 use abi::layout::{ProcEntry, ProcessState};
@@ -9,11 +9,12 @@ use ground::say;
 use ground::tables::global;
 use ground::tables::processes::{Controls, Pid, Process, Signal};
 use ground::text::Text;
+use ground::word::Word;
 
 const WASM_PAGE: u64 = 65536;
 const MS_PER_SECOND: f64 = 1000.0;
 const NS_PER_MS: f64 = 1e6;
-const TICKS_PER_SECOND: u64 = 100;
+pub const TICKS_PER_SECOND: u64 = 100;
 /// The tables have units of 0.01 ms.
 const UNITS_PER_TICK: u32 = 1000;
 /// The major number of a terminal, 136, above the minor one.
@@ -281,7 +282,11 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
             }
         }
         ProcEntry::Loadavg => {
-            say!(text, "0.00 0.00 0.00 1/");
+            load::count(me, ticks(up_time(now)), ran_together());
+            say_load(text, global::load_one());
+            say_load(text, global::load_five());
+            say_load(text, global::load_fifteen());
+            say!(text, "1/");
             text.number(processes(me.quiet()).count() as u64);
             say!(text, " ");
             text.number(last_pid());
@@ -291,9 +296,9 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
         ProcEntry::MachineStat => say_machine_stat(me, text, now),
         ProcEntry::Uptime => {
             let up = up_time(now);
-            say_seconds(text, ticks(up));
+            say_hundredths(text, ticks(up));
             say!(text, " ");
-            say_seconds(text, idle(me, up, ran_together()));
+            say_hundredths(text, idle(me, up, ran_together()));
             say!(text, "\n");
         }
         ProcEntry::Osrelease => say!(text, "6.18.0-waffle\n"),
@@ -340,12 +345,18 @@ fn last_pid() -> u64 {
 fn up_time(now: f64) -> f64 {
     (now - booted()).max(0.0)
 }
-/// Hundredths of a second, as seconds.
+#[inline(always)]
+fn say_load(text: Text, average: &Word<u32>) {
+    say_hundredths(text, load::hundredths(average));
+    say!(text, " ");
+}
+/// Hundredths, with a point in front of the last two digits.
 #[inline(never)]
-fn say_seconds(text: Text, ticks: u64) {
+fn say_hundredths(text: Text, value: u64) {
     const TEN: u64 = 10;
-    text.number(ticks / TICKS_PER_SECOND);
-    let rest = ticks % TICKS_PER_SECOND;
+    const HUNDRED: u64 = TEN * TEN;
+    text.number(value / HUNDRED);
+    let rest = value % HUNDRED;
     say!(text, ".");
     text.byte(b'0' + (rest / TEN) as u8);
     text.byte(b'0' + (rest % TEN) as u8);

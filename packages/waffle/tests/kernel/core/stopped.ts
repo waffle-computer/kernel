@@ -542,6 +542,14 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => read(h, 0, 4096),
     several: true,
   },
+  "read the load of the machine": {
+    prepare: (h) => {
+      h.addProc()
+      h.open("/proc/loadavg")
+    },
+    call: (h) => read(h, 0, 4096),
+    several: true,
+  },
   "give a process a name": {
     prepare: (h) => {
       h.addProc()

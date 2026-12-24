@@ -71,6 +71,13 @@ globals! {
     proc_high: Word<u32> = PROC_HIGH;
     /// The longest idle time that `/proc` has told anybody, in ticks.
     idle: Word<u32> = IDLE;
+    /// Up to when the load averages count, in ticks, and for how many milliseconds programs had run by then.
+    load_at: Word<u32> = LOAD_AT;
+    load_ran: Word<u32> = LOAD_RAN;
+    /// Those of the last minute, of five and of fifteen, see `proc::load`.
+    load_one: Word<u32> = LOAD_ONE;
+    load_five: Word<u32> = LOAD_FIVE;
+    load_fifteen: Word<u32> = LOAD_FIFTEEN;
     /// Who waits for the disk Worker.
     disk_wait: WaitList = DISK_WAIT;
 }

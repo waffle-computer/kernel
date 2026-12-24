@@ -110,7 +110,14 @@ export enum G {
   Idle = 71,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
-  WORDS = DiskWait + LIST_WORDS,
+  /** Up to when the load averages of `/proc` count, in ticks, and for how many milliseconds programs had run by then. */
+  LoadAt = DiskWait + LIST_WORDS,
+  LoadRan = LoadAt + 1,
+  /** Those of the last minute, of five and of fifteen. The low 11 bits are behind the point. */
+  LoadOne = LoadAt + 2,
+  LoadFive = LoadAt + 3,
+  LoadFifteen = LoadAt + 4,
+  WORDS = LoadAt + 5,
 }
 
 /** One process. The wake word sits on its own cache line. */

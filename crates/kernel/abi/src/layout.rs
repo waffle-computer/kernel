@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 751816295;
+pub const VERSION: i32 = 1670157772;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -31,7 +31,12 @@ pub mod global {
     pub const STARVING: u32 = 272;
     pub const IDLE: u32 = 284;
     pub const DISK_WAIT: u32 = 288;
-    pub const WORDS: u32 = 420;
+    pub const LOAD_AT: u32 = 420;
+    pub const LOAD_RAN: u32 = 424;
+    pub const LOAD_ONE: u32 = 428;
+    pub const LOAD_FIVE: u32 = 432;
+    pub const LOAD_FIFTEEN: u32 = 436;
+    pub const WORDS: u32 = 440;
 }
 pub mod proc {
     pub const STATE: u32 = 0;
@@ -102,6 +107,7 @@ pub mod proc {
     pub const CPU_CHILDREN: u32 = 260;
     pub const PAGES: u32 = 264;
     pub const AFTER_MASK: u32 = 268;
+    pub const ASLEEP: u32 = 288;
     pub const FDS: u32 = 320;
     pub const WORDS: u32 = 4416;
 }
@@ -332,7 +338,7 @@ pub mod kept_rows {
     pub const TERMINALS: i32 = 4;
 }
 pub mod kernel {
-    pub const BLOCK_BASE: i32 = 111529;
+    pub const BLOCK_BASE: i32 = 111534;
     pub const BLOCK_BYTES: i32 = 65536;
     pub const COMMAND_BASE: i32 = 125744;
     pub const COMMAND_WORDS: i32 = 64;
@@ -341,14 +347,14 @@ pub mod kernel {
     pub const FD_FILE: i32 = 65535;
     pub const FD_PREOPEN: i32 = 131072;
     pub const FILE_ACCESS: i32 = 8;
-    pub const FILE_BASE: i32 = 105;
+    pub const FILE_BASE: i32 = 110;
     pub const FILE_FLAGS: i32 = 255;
     pub const FILE_PATH_ONLY: i32 = 4096;
     pub const FIRST_ADDED_KIND: i32 = 16;
     pub const FIRST_PID: i32 = 2;
     pub const HOME: i32 = 0;
     pub const KEPT_BLOCKS: i32 = 24;
-    pub const KNOWN_BASE: i32 = 119593;
+    pub const KNOWN_BASE: i32 = 119598;
     pub const KNOWN_WORDS: i32 = 96;
     pub const LAST_PID: i32 = 4194303;
     pub const LEAVING: i32 = 256;
@@ -363,7 +369,7 @@ pub mod kernel {
     pub const MAX_TERMINALS: i32 = 32;
     pub const MAX_THREADS: i32 = 32;
     pub const MAX_WORKERS: i32 = 64;
-    pub const MEMORY_BASE: i32 = 118313;
+    pub const MEMORY_BASE: i32 = 118318;
     pub const MODULE_BASE: i32 = 191280;
     pub const MODULE_WORDS: i32 = 204800;
     pub const MOST_BLOCKS: i32 = 1024;
@@ -372,15 +378,15 @@ pub mod kernel {
     pub const NONE: i32 = -1;
     pub const OWNER_WORDS: i32 = 3;
     pub const PAGE_OWNER: i32 = 64;
-    pub const PIPE_BASE: i32 = 32873;
+    pub const PIPE_BASE: i32 = 32878;
     pub const PIPE_BUF: i32 = 4096;
     pub const PIPE_BYTES: i32 = 65536;
     pub const PROC_BASE: i32 = 396080;
     pub const PROGRAM_WORDS: i32 = 32;
-    pub const QUEUE_BASE: i32 = 118569;
+    pub const QUEUE_BASE: i32 = 118574;
     pub const ROOT_UID: i32 = 0;
     pub const SMALL_PIPE_BYTES: i32 = 4096;
-    pub const TERMINAL_BASE: i32 = 112553;
+    pub const TERMINAL_BASE: i32 = 112558;
     pub const TERMIOS_WORDS: i32 = 15;
     pub const TEXT_OVER: i32 = -1;
     pub const TEXT_TAG: i32 = 65536;
@@ -388,7 +394,7 @@ pub mod kernel {
     pub const USER: i32 = 1000;
     pub const WANT_END: i32 = 4;
     pub const WORD_BYTES: i32 = 4;
-    pub const WORKER_BASE: i32 = 108649;
+    pub const WORKER_BASE: i32 = 108654;
     pub const WOULD_BLOCK: i32 = -65536;
     pub const INIT_PID: i32 = 1;
     pub const LANES: i32 = 63;

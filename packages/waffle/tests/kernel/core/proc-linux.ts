@@ -4,8 +4,8 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Errno, G, P, type Task } from "../core.ts"
-import { OTHER, stopClock } from "../world.ts"
+import { Errno, G, P, type Task, W, WORKER_BASE } from "../core.ts"
+import { clock, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
@@ -144,6 +144,47 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("when it is collected", newest(), child.pid)
     f.equal("how many began", begun(), count)
   },
+  "the load is that of Linux"(f) {
+    const look = new Look(f)
+    const { words } = look.h.world
+    const ran = WORKER_BASE + OTHER * W.WORDS + W.Ran
+    const loads = (): readonly number[] =>
+      look.text("/proc/loadavg").split(" ").slice(0, 3).map(Number)
+    /** What `calc_load` makes of it, period by period. */
+    const wanted = [0, 0, 0]
+    const isAbout = (what: string, got: readonly number[]): void =>
+      f.isTrue(
+        `${what}: ${got.join(" ")} instead of about ${wanted.join(" ")}`,
+        got.every((load, index) => Math.abs(load - wanted[index]!) <= 0.02),
+      )
+    /** So many programs run all the time, and somebody reads the load every so many seconds. */
+    const goOn = (seconds: number, programs: number, every: number): void => {
+      for (let second = 1; second <= seconds; second++) {
+        clock.now += 1000
+        words[ran]! += 1000 * programs
+        if (second % 5 === 0)
+          for (const index of wanted.keys())
+            wanted[index] =
+              programs + (wanted[index]! - programs) * Math.exp(-5 / (60 * [1, 5, 15][index]!))
+        if (second % every === 0) loads()
+      }
+    }
+    // Until the beginning of a period.
+    clock.now = Number(/^btime (\d+)$/m.exec(look.text("/proc/stat"))![1]) * 1000 + 10_000
+    loads()
+    f.equal("at first", loads().join(), "0,0,0")
+    for (const [seconds, programs, every] of [
+      [60, 1, 60],
+      [120, 3, 7],
+      [30, 0, 1],
+      [600, 0, 600],
+      [3600, 2, 11],
+    ] as const) {
+      goOn(seconds, programs, every)
+      isAbout(`after ${seconds} seconds with ${programs}`, loads())
+    }
+    f.isWhole(look.h)
+  },
   "a text that somebody has begun to read outlives its process"(f) {
     const look = new Look(f)
     const child = look.child()
@@ -163,6 +204,7 @@ const cases: Readonly<Record<string, Case>> = {
 }
 
 stopClock()
+performance.now = () => clock.now - performance.timeOrigin
 await chooseCore(process.env.LAB_CORE, coreFile)
 const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
 await runCases(cases, () => isOld)
