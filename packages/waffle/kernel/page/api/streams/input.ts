@@ -25,7 +25,14 @@ export class Input {
   /** Until there is no more, or until nobody takes it. Throws what the source has failed with. */
   async feed(end: PipeEnd, share: TurnShare): Promise<void> {
     if (this.bytes) await push(end, this.bytes, share)
-    if (this.source) await pump(end, this.source, share)
+    if (this.source) {
+      // A source that has nothing to give would not hear of it by a write. When the runtime ends, `stop` tells it.
+      end.unread().then(
+        () => this.stop(),
+        () => {},
+      )
+      await pump(end, this.source, share)
+    }
     await end.close()
   }
   /** Nobody reads the input any more. A source that is at its end doesn't hear of it. */

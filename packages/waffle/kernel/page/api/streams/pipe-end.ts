@@ -1,5 +1,5 @@
 /**
- * The page's end of a pipe. It has one reader or writer, which makes one call at a time.
+ * The page's end of a pipe. It has one reader or writer, which makes one call at a time. Only `unread` may wait beside that.
  *
  * A descriptor's number goes to somebody else as soon as it is closed, and a call that waits looks its number up again when it
  * goes on. So an end that is closed during a call gives its number back only after that. Otherwise the call could take the
@@ -25,6 +25,10 @@ export class PipeEnd {
   /** How many of these bytes found room, once some did. 0 when nobody reads any more, or when this end is closed. */
   async write(bytes: Uint8Array): Promise<number> {
     return Math.max(await this.use(0, () => this.process.give(this.fd, bytes)), 0)
+  }
+  /** Settled once nobody can read any more, or some time after this end is closed. */
+  unread(): Promise<void> {
+    return this.process.unread(this.fd, () => this.isClosed)
   }
   private async use<T>(nothing: T, call: () => Promise<T>): Promise<T> {
     if (this.isClosed) return nothing

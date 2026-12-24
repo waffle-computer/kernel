@@ -12,6 +12,8 @@ const MOST_IN_A_TURN = 2 * 256 * 1024 + 65_536
 const MUCH = 100_000_000
 /** What an application does with each chunk. */
 const SLOW_MS = 1
+/** Far more than anything here takes. */
+const HANG_MS = 10_000
 /** Long enough for many turns of the page. */
 const SETTLE_MS = 50
 const Y = 0x79
@@ -22,6 +24,7 @@ const COMMANDS = 20
 const MANY = 300
 /** Not all rows are taken here: the requests to start need blocks, of which there are fewer, and the programs need memory of the browser. */
 const FEWEST = 64
+/** The kernel says the first. The second comes from Chromium, which has no memory for so many programs. */
 const NO_ROOM: readonly string[] = ["EAGAIN", "ENOMEM"]
 
 const encoder = new TextEncoder()
@@ -183,6 +186,25 @@ export const streamCases: readonly PageCase[] = [
       const { stream, seen } = source(Infinity, 1000)
       const { stdout } = await runtime.run("/usr/bin/head", ["-c", "3"], { stdin: stream })
       return [textOf(stdout.bytes), seen.cancels, stream.locked]
+    },
+  },
+  {
+    name: "a source with nothing to give hears at once that its program reads no more, and the program goes on",
+    right: [true, "on\n", KILLED, 1],
+    async got({ runtime }) {
+      const told = Promise.withResolvers<boolean>()
+      let cancels = 0
+      const cancel = (): void => {
+        cancels++
+        told.resolve(true)
+      }
+      const command = runtime.spawn(DASH, ["-c", "exec <&-; echo on; exec sleep 1000"], {
+        env: ENV,
+        stdin: new ReadableStream<Uint8Array>({ cancel }),
+      })
+      const isTold = await Promise.race([told.promise, sleep(HANG_MS).then(() => false)])
+      const { stdout, exit } = await command.kill()
+      return [isTold, textOf(stdout.bytes), exit, cancels]
     },
   },
   {

@@ -164,6 +164,39 @@ test("a source hears that nobody reads any more", async () => {
   await streams.close()
   expect(seen.cancels).toBe(1)
 })
+test("a source that has nothing to give hears at once that nobody reads any more", async () => {
+  const { stream, seen } = scripted([encoder.encode("hi")], false)
+  const { streams, fds } = await play({ stdin: stream })
+  await process.take(fds[0], PIPE_BYTES)
+  await Bun.sleep(5)
+  expect(seen.cancels).toBe(0)
+  const before = page.counts()
+  // The program has closed its input, and goes on.
+  await process.close(fds[0])
+  while (seen.cancels === 0) await Bun.sleep(1)
+  // The page has given its end back too.
+  while (page.counts().pipes === before.pipes) await Bun.sleep(1)
+  await streams.close()
+  expect(seen.cancels).toBe(1)
+})
+test("a source hears nothing of the next command, which got the same number", async () => {
+  const first = scripted([encoder.encode("hi")], true)
+  const one = await play({ stdin: first.stream })
+  await process.take(one.fds[0], PIPE_BYTES)
+  expect(await process.take(one.fds[0], PIPE_BYTES)).toBeUndefined()
+  const next = scripted([], false)
+  const two = await play({ stdin: next.stream })
+  await one.end()
+  await one.carried
+  await one.streams.close()
+  await Bun.sleep(5)
+  expect(next.seen.cancels).toBe(0)
+  await two.end()
+  while (next.seen.cancels === 0) await Bun.sleep(1)
+  await two.carried
+  await two.streams.close()
+  expect([first.seen.cancels, next.seen.cancels]).toEqual([0, 1])
+})
 
 // Output
 

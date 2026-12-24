@@ -252,6 +252,14 @@ export class PageProcess {
       return pipe === NONE ? -Errno.BADF : kernel.writePipe(slot, pipe, false, bytes)
     })
   }
+  /**
+   * Settled once nobody can read from a pipe that the page writes to. It may wait while that is written to and closed. After
+   * the close its number can belong to another pipe, so `isClosed` has to say so from before that on.
+   */
+  async unread(fd: number, isClosed: () => boolean): Promise<void> {
+    const end = [{ fd, want: 0, revents: 0 }]
+    await this.until(() => (isClosed() ? 0 : this.kernel.poll(this.slot, end, false)))
+  }
   async close(fd: number): Promise<void> {
     await this.change(() => this.kernel.close(this.slot, fd))
   }
