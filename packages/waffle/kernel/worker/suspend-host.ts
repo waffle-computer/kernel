@@ -5,8 +5,15 @@
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
-import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
+  type Entrance,
+  Jspi,
+  jspiEntrance,
+  jspiPlacement,
+  type Placement,
+} from "../abi/placement.ts"
+import {
+  alarmOf,
   type Files,
   Condemned,
   type Kernel,
@@ -226,6 +233,7 @@ export class SuspendHost extends Host {
     if (host.calling) return 0
     if (this.kernel.isStopped(p.slot)) return this.kernel.blockWhileStopped(p.slot)
     if (this.calls.gone(p)) return GONE
+    if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     const time = performance.now()
     if (this.current !== p) {
@@ -287,6 +295,8 @@ export class SuspendHost extends Host {
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
+      // The thread that saw to it may have left since.
+      if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
       if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
       // A timer drops the part of a millisecond. The program would find itself too early, and Chromium lets the timer after that take 4 ms.
@@ -655,9 +665,21 @@ export class SuspendHost extends Host {
       return this.left(image, undefined)
     }
     done.then(
-      () => this.go(this.only(image, () => this.left(image, undefined))),
+      () => this.go(this.only(image, () => this.returned(image))),
       (error: unknown) => this.go(this.left(image, error)),
     )
+    return undefined
+  }
+  /** `_start` returns when `main` answers 0. That ends the program like `proc_exit`, so a handler that is due runs first here too. */
+  private returned(image: Image): Image | undefined {
+    const { seat, imports } = image.place
+    const { proc } = seat
+    const exit = imports.wasi_snapshot_preview1?.proc_exit
+    const isOver = proc.over !== undefined || this.captured(image)
+    if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
+      return this.left(image, undefined)
+    if (!this.calls.wouldHoldBack(proc)) return this.left(image, undefined)
+    Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }
   /** It ended, called `exec` or forked without ever waiting, so its stack is gone already. */
@@ -801,7 +823,7 @@ export class SuspendHost extends Host {
       const home = this.second(program, lender.proc, lender.pages)
       if (home) return this.goHome(home, lenders, lender)
       lender.proc.over = signaled(Signal.KILL)
-      this.bury(lender)
+      this.bury(lender, lenders)
     }
   }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
