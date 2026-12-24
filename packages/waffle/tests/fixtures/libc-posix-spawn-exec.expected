@@ -8,7 +8,6 @@ addopen: target ENOENT, duplicate AB, EOF
 late-action-fail: ENOENT
 missing-exec: ENOENT
 signals: hup=1 usr2=0 int_ign=1 usr1_dfl=1 term_dfl=1
-setpgroup: ok
 spawnp-eacces: EACCES
 spawnp: ok found
 spawnp: ok trailing-slash

@@ -26,6 +26,7 @@ mod slow {
 
 const MS_PER_SECOND: f64 = 1e3;
 const NS_PER_MS: f64 = 1e6;
+const NS_PER_SECOND: u32 = 1_000_000_000;
 /// `struct timespec`: seconds in 64 bits, and nanoseconds in 32.
 const TIME_BYTES: u32 = 16;
 
@@ -41,10 +42,15 @@ pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) 
 /// Until a time of the clock, or for so long. `left` is where the rest goes when a signal ends it, or 0.
 #[inline(always)]
 fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
-    turns(0)?;
     // Both clocks of a page run together, so a time means the same for both.
-    let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)?;
-    let time = milliseconds(Span::of(time, TIME_BYTES)?);
+    let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)? else {
+        return None;
+    };
+    // Before the look at the clock, because the import that was there before accepts any time.
+    let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
+        return Some(Err(Errno::EINVAL.into()));
+    };
+    turns(0)?;
     let left = Span::of(left, TIME_BYTES)?.unless_at_zero();
     let begin = if is_absolute {
         -host::origin()
@@ -60,10 +66,13 @@ fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
     }
     Some(slept)
 }
+/// Nothing for a time that is none: before 0, or with a whole second or more in its nanoseconds.
 #[inline(always)]
-fn milliseconds(time: Span) -> f64 {
-    let seconds = time.long::<0>() as i64 as f64;
-    seconds * MS_PER_SECOND + time.word::<8>() as i32 as f64 / NS_PER_MS
+fn milliseconds(time: Span) -> Option<f64> {
+    let seconds = time.long::<0>() as i64;
+    let rest = time.word::<8>();
+    (seconds >= 0 && rest < NS_PER_SECOND)
+        .then(|| seconds as f64 * MS_PER_SECOND + f64::from(rest) / NS_PER_MS)
 }
 #[inline(always)]
 fn tell(out: Span, milliseconds: f64) {

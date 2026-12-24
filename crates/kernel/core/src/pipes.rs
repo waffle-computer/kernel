@@ -5,7 +5,7 @@ use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
 use crate::held::{Step, keep, opened};
 use crate::sockets;
-use crate::waits::{wait_if_it_may, wake_waiters};
+use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
 use abi::{Answer, Refusal, Reply, Small, Stop};
 use ground::bytes::Bytes;
@@ -18,8 +18,9 @@ use ground::tables::global;
 
 pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
-// Giving back the blocks of all empty pipes writes down four words for each.
-const _: () = assert!(store::UNDO_PAIRS > 4 * kernel::MOST_PIPES);
+// A write may give back the blocks of all empty pipes, which writes down four words for each. With what it changes itself that
+// has to fit beside the wakes.
+const _: () = assert!(MOST_BESIDE_WAKES >= 4 * kernel::MOST_PIPES + 1024);
 const _: () = assert!(STAGE_BYTES >= PIPE_BUF);
 
 /// How many bytes are in it.

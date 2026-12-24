@@ -34,17 +34,16 @@ mod slow {
     }
 }
 
-/// The tries of a call that is to move `total` bytes.
+/// The longest read that is over after one step, whatever that brings.
+pub const READ_AT_ONCE: u32 = area::STAGE_BYTES;
+/// The same for a write. A longer one goes out in parts when a pipe has too little room, even if it fits onto the stage.
+pub const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
+
+/// The tries of a call that moves bytes. `is_long` says that it can take several steps.
 #[inline(always)]
-pub fn tries_for(total: u32) -> Tries {
-    const PIPE_BUF: u32 = limits::PIPE_BUF as u32;
-    let more = if total > area::STAGE_BYTES {
-        step::MORE
-    } else {
-        0
-    };
-    let whole = if total <= PIPE_BUF { step::WHOLE } else { 0 };
-    Tries::new(Handled::Restarts).saying(more | whole)
+pub fn tries_for(is_long: bool) -> Tries {
+    let length = if is_long { step::MORE } else { step::WHOLE };
+    Tries::new(Handled::Restarts).saying(length)
 }
 /// How a call ended, and how many bytes it has moved by then. Without an end the import that was there before goes on with it.
 pub struct Moved {
@@ -113,7 +112,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
         return elsewhere(Call::Read, 0, 0, make);
     };
-    let mut tries = tries_for(total);
+    let mut tries = tries_for(total > READ_AT_ONCE);
     let mut moved = read_pieces(&mut tries, list, total, EndsWith::Less, |_, wanted, how| {
         kernel::read(caller(), fd, wanted, how)
     });
@@ -174,7 +173,7 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
         return elsewhere(Call::Write, 0, 0, make);
     };
-    let mut tries = tries_for(total);
+    let mut tries = tries_for(total > WRITE_AT_ONCE);
     let mut moved = write_pieces(&mut tries, fd, list, total);
     if moved.is_for_others() {
         tries.let_go();

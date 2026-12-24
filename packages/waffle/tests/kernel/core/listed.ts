@@ -104,6 +104,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   own_address: "bytes for the stage",
   name_of: "bytes for the stage",
   socket_type: "a hint, which it reads without the lock",
+  left_at: "a number of the Worker's own",
+  go_on_from: "the same number",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

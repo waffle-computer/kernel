@@ -16,6 +16,7 @@ import {
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
+  type BellOf,
   CombinedCalls,
   type Lifecycle,
   Device,
@@ -175,8 +176,9 @@ export function newWorker(
   tasks: Task[],
   step?: () => void,
   lifecycle: Lifecycle = idle,
+  bell?: BellOf,
 ): World {
-  const kernel = new Kernel(memory, at, worker)
+  const kernel = new Kernel(memory, at, worker, bell)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step

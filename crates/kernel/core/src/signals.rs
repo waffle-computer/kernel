@@ -210,7 +210,7 @@ fn is_spared(home: Slot) -> bool {
 
 // Stopping and going on
 
-/// The default action of a stop signal. The program itself stops at its next check, and its waits stay where they are. No
+/// The default action of a stop signal. A thread that runs stops at its next check, and one that waits stays where it is. No
 /// terminal waits for it, see `can_leave`.
 fn stop(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
@@ -230,7 +230,26 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
     }
     me.set(row.stopped(), Some(signal));
     me.add(global::stopped(), 1);
-    tell_parent(me, row, ChildNews::Stopped, signal);
+    me.set(row.news(), ChildNews::Stopping);
+    // Without the lock, a thread says that it runs and then looks for a stop, or that it doesn't and then whether somebody wants
+    // to know. One of us sees the other.
+    me.confirm(row.stopped());
+    me.confirm(row.news());
+    stands_still(me, home);
+}
+/// Tells the parent of a process that it has stopped, once none of its threads runs. As on Linux, whoever hears of it can rely on
+/// the program doing nothing any more. To be asked whenever a thread no longer runs.
+pub fn stands_still(me: Locked, home: Slot) {
+    let row = home.row();
+    let Some(signal) = row.stopped().get() else {
+        return;
+    };
+    if !row.news().is(ChildNews::Stopping) {
+        return;
+    }
+    if !threads_of(me.quiet(), home).any(|slot| slot.row().active().load()) {
+        tell_parent(me, row, ChildNews::Stopped, signal);
+    }
 }
 /// SIGCONT continues a process even if it blocks or ignores the signal.
 fn resume(me: Locked, home: Slot) {
@@ -270,7 +289,7 @@ fn tell_parent(me: Locked, row: &Process, news: ChildNews, signal: Signal) {
 pub fn status_of(news: ChildNews, signal: Signal) -> Status {
     match news {
         ChildNews::Stopped => Status::stopped_by(signal),
-        ChildNews::Continued | ChildNews::None => Status::CONTINUED,
+        ChildNews::Continued | ChildNews::Stopping | ChildNews::None => Status::CONTINUED,
     }
 }
 

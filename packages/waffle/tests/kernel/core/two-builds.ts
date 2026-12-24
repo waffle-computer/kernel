@@ -8,8 +8,9 @@ import { Clock, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { makeWorld, stopClock } from "../world.ts"
+import { makeWorld, stopClock, WORKER } from "../world.ts"
 import { Core } from "./builds.ts"
+import { childOf, thread } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import { inet, putAddress, RESULT, type SocketName } from "./socket-steps.ts"
 import "./sockets.ts"
@@ -43,6 +44,11 @@ function thingsOf(): Readonly<Record<string, Once>> {
   mustBeDone("pipe", program.pipe())
   waker.list([BUFFER, 1])
   program.onPark = () => mustBeDone("write", waker.write(1))
+  // Before the file is open, because one that a child has too is read in another way.
+  const threads = new Program(h)
+  threads.by = childOf(h, h.task, WORKER)
+  thread(h, threads.by, true)
+  threads.by.threaded = true
   const file = h.open("/open/file")
   let at = 0
   const readFile = (size: number): Once => {
@@ -56,11 +62,11 @@ function thingsOf(): Readonly<Record<string, Once>> {
       at += size
     }
   }
-  const throughPipe = (size: number): Once => {
+  const throughPipe = (size: number, by = program): Once => {
     return () => {
-      program.list([BUFFER, size])
-      mustBeDone("write", program.write(1))
-      mustBeDone("read", program.read(0))
+      by.list([BUFFER, size])
+      mustBeDone("write", by.write(1))
+      mustBeDone("read", by.read(0))
     }
   }
   const talks = talksOf(h)
@@ -89,6 +95,8 @@ function thingsOf(): Readonly<Record<string, Once>> {
     },
     ...talks,
     "sleep for no time": () => mustBeDone("sleep", program.sleep(Clock.MONOTONIC, 0, true)),
+    "pipe, 8 KiB there and back": throughPipe(8 * KIB),
+    "pipe, 8 KiB with two threads": throughPipe(8 * KIB, threads),
     "fork, exit and wait": () => {
       forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))

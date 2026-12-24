@@ -42,7 +42,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { toRead, toWrite } from "./polling.ts"
-import { pipe, poll, read, wait, waits, write } from "./programs.ts"
+import { joinApp, pipe, poll, read, wait, waits, write } from "./programs.ts"
 import { eventsOf } from "./eventful.ts"
 import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets.ts"
 import { Timing } from "./timers.ts"
@@ -125,6 +125,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.kernel.fork(h.task.slot),
   },
+  "fork in an app": { prepare: (h) => joinApp(h), call: (h) => h.world.kernel.fork(h.task.slot) },
   "fork with the last number": {
     prepare: (h) => {
       h.world.words[G.NextPid] = LAST_PID
@@ -496,6 +497,13 @@ const ends: Readonly<Record<string, End>> = {
       kernel.kill(two.pid, Signal.STOP)
     },
   },
+  "exit of the last of an app": { prepare: (h) => joinApp(h) },
+  "exit while others of its app go on": {
+    prepare: (h) => {
+      joinApp(h)
+      child(h)
+    },
+  },
   "exit whose parent does not ask": {
     prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Ignore, false),
   },
@@ -506,6 +514,14 @@ const ends: Readonly<Record<string, End>> = {
   "exit whose parent is stopped by it": {
     prepare: (h) => {
       LAST.at = grandchild(h, Signal.TSTP)
+    },
+    slot: () => LAST.at,
+  },
+  "exit whose parent is told to stop by it, and still runs": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      LAST.at = grandchild(h, Signal.TSTP)
+      kernel.setRunning(kernel.proc(LAST.at, P.Parent), true)
     },
     slot: () => LAST.at,
   },
@@ -577,6 +593,16 @@ const ends: Readonly<Record<string, End>> = {
       LAST.at = at
     },
     slot: () => LAST.at,
+  },
+  "end of the last thread that runs in a program that has to stop": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      LAST.at = thread(h, true)
+      kernel.setRunning(LAST.at, true)
+      kernel.kill(h.task.pid, Signal.STOP)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
   },
   "end of a thread": {
     prepare: (h) => {
@@ -696,6 +722,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   let total = 0
   const said: string[] = []
   const bad: string[] = []
+  if (only && !STOPPED.includes(only)) throw new Error(`no case is called "${only}"`)
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
   const isInRust = new Hand(false).world.kernel.core !== undefined
   for (const name of Object.keys(single).filter(isMine)) {

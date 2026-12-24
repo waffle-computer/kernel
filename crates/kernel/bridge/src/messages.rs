@@ -2,7 +2,9 @@
 //! as a whole or not at all, so its steps change nothing that anybody sees before the last one.
 use crate::program::{Pieces, Span};
 use crate::sockets::{NamePlace, no_place, staged_address};
-use crate::streams::{EndsWith, Moved, read_pieces, tries_for, write_pieces};
+use crate::streams::{
+    EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_pieces,
+};
 use crate::turns::{Call, Done, caller, elsewhere, finish, spend, turns};
 use crate::waits::Tried;
 use crate::{Here, host, once_free};
@@ -200,7 +202,8 @@ fn type_of(fd: i32) -> Here<u32> {
 /// Answers how many have gone.
 #[inline(always)]
 fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
-    let mut tries = tries_for(bytes).saying(late_if(flags & message::DONTWAIT != 0));
+    let mut tries =
+        tries_for(bytes > WRITE_AT_ONCE).saying(late_if(flags & message::DONTWAIT != 0));
     let moved = write_pieces(&mut tries, fd, Pieces::one(from), bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
     if is_broken && flags & message::NOSIGNAL == 0 {
@@ -242,7 +245,7 @@ fn address_of(at: u32, bytes: u32) -> Here<u32> {
 const TO_PEER: u32 = u32::MAX;
 #[inline(always)]
 fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32) -> Here<()> {
-    let mut tries = tries_for(total);
+    let mut tries = tries_for(total > READ_AT_ONCE);
     let mut done = 0;
     loop {
         let left = total - done;
@@ -462,7 +465,7 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32) -> Here<u32> {
     } else {
         (EndsWith::Less, 0)
     };
-    let mut tries = tries_for(bytes).saying(how_of(flags) | all);
+    let mut tries = tries_for(bytes > READ_AT_ONCE).saying(how_of(flags) | all);
     let list = Pieces::one(into);
     let moved = read_pieces(&mut tries, list, bytes, ends_with, |done, wanted, how| {
         kernel::peek(caller(), fd, wanted, how, done)
@@ -488,7 +491,7 @@ struct Came {
 fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
     const PORT: u32 = 16;
     const LENGTH: u32 = (1 << PORT) - 1;
-    let mut tries = tries_for(total).saying(saying);
+    let mut tries = tries_for(total > READ_AT_ONCE).saying(saying);
     let (mut done, mut left) = (0, pieces);
     loop {
         let reply = kernel::receive(caller(), fd, total - done, tries.how(), done);

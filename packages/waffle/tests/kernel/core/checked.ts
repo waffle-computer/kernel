@@ -124,6 +124,10 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("woken")
     super.woken(slot)
   }
+  protected override ring(): void {
+    this.mustBeFree("ring")
+    super.ring()
+  }
   protected override notes(): void {
     this.mustBeFree("notes")
     super.notes()

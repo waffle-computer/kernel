@@ -46,8 +46,10 @@ const ANY_WAKES = WAKES_LISTENERS + 4
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
+/** Whether a call has found the lock taken. */
+const HAS_WAITED = TEXT_END + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = TEXT_END + 8
+const LOOK_AT = HAS_WAITED + 4
 const LIMIT = LOOK_AT + 8
 const BYTES = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
 
@@ -60,6 +62,7 @@ export const AREA = {
   ANY_WAKES,
   POSITION,
   TEXT_END,
+  HAS_WAITED,
   LOOK_AT,
   LIMIT,
   COUNT,

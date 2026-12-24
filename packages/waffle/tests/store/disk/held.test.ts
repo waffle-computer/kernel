@@ -176,8 +176,7 @@ test.each([1, 2, 3, 4, 5, 6])(
 
 const MIB = SEGMENT / PAGE
 /** A volume that may have so many MiB, filled with files of 1 MiB until nothing more is taken. */
-function full(mib: number): Opened & { file: MemoryFile; made: number } {
-  const file = new MemoryFile()
+function full(mib: number, file = new MemoryFile()): Opened & { file: MemoryFile; made: number } {
   file.limit = mib * SEGMENT
   const opened = volume(file)
   let made = 0
@@ -226,6 +225,41 @@ test("nothing is refused for lack of room while blocks are held back", () => {
   expect(refused).toBeGreaterThan(0)
   expect(store.sync()).toBe(0)
   allRight({ store, disk })
+})
+
+test("a tree that is finished after the disk was found full makes room for whoever asks next", () => {
+  const file = new MemoryFile()
+  file.limit = 24 * SEGMENT
+  const { store, disk } = volume(file)
+  disk.checkpointAt = Infinity
+  // The log gets longer than the file that is refused later.
+  while (disk.log.segments.length < 4) save(store, "/a", 1)
+  let made = 0
+  while (put(store, `/f${made}`, 2, MIB) === 0) made++
+  expect(put(store, `/f${made}`, 2, MIB)).toBe(-Errno.NOSPC)
+  disk.checkpointAt = 1
+  while (disk.step());
+  expect(put(store, `/f${made}`, 2, MIB)).toBe(0)
+  expect(store.sync()).toBe(0)
+  allRight({ store, disk })
+})
+
+test("a write that the disk refuses is tried again when only the tree before this one waits to be free", () => {
+  const file = new MemoryFile()
+  const { store, disk } = volume(file)
+  save(store, "/a", 1)
+  disk.checkpointAt = 1
+  while (disk.step());
+  const { checkpoints } = disk
+  expect(checkpoints).toBeGreaterThan(0)
+  expect(disk.volume.held.count).toBe(0)
+  let refusals = 0
+  file.write = (from, options) => {
+    if (refusals++ === 0) throw new DOMException("no more room", "QuotaExceededError")
+    return MemoryFile.prototype.write.call(file, from, options)
+  }
+  save(store, "/b", 2)
+  expect(look(volume(file).store, "/b")).toBe(2)
 })
 
 test("a volume that was full and is opened again has the room of what was deleted last", () => {
@@ -611,4 +645,83 @@ test("after a gap, a flush that fails while blocks are held back is the last thi
   put(next.store, "/d", 5)
   expect(next.store.sync()).toBe(-Errno.IO)
   expect([next.store.w[Head.FAILED], late]).toEqual([1, []])
+})
+
+/** Full, and the log of one of the last commits is missing. The commits around it gave blocks up. */
+function fullWithGap(): Recorder {
+  const file = new Recorder()
+  const { store } = full(24, file)
+  const flushes = ["/f1", "/f2", "/f3", "/f4"].map((path) => {
+    expect([store.unlink(ROOT_INO, path), store.sync()]).toEqual([0, 0])
+    return file.steps.length - 2
+  })
+  const left = new Recorder(file.after((step, write) => step !== flushes[2] || !isLog(write)))
+  left.limit = file.limit
+  return left
+}
+/** Delete a file while the sync of another program flushes for the `moment`th time after a gap. False if it doesn't flush so often. */
+function deleteDuringSync(moment: number): boolean {
+  const file = fullWithGap()
+  const { store, disk } = volume(file)
+  expect([disk.volume.hasGap, store.w[Head.FULL]]).toEqual([true, Errno.NOSPC])
+  let flushes = 0
+  file.flush = () => {
+    Recorder.prototype.flush.call(file)
+    if (++flushes === moment) store.unlink(ROOT_INO, "/f7")
+  }
+  expect(store.sync()).toBe(0)
+  if (flushes < moment) return false
+  expect(store.sync()).toBe(0)
+  const after = volume(file)
+  expect([moment, look(after.store, "/f7", MIB)]).toEqual([moment, -Errno.NOENT])
+  allRight(after)
+  return true
+}
+
+test("what a program deletes while the sync of another one makes room after a gap stays deleted", () => {
+  let moments = 0
+  while (deleteDuringSync(moments + 1)) moments++
+  expect(moments).toBeGreaterThan(1)
+})
+
+/**
+ * A large file is deleted by the last commit in a segment of the log, and the volume's file is opened anew a few times. Each
+ * time costs a flush, and no commit. So the next commit can give the log a segment that this file had.
+ */
+function withLogInOldSegment(file: MemoryFile, opened: number): Opened {
+  const { store, disk } = volume(file)
+  save(store, "/large", 1, 600)
+  for (let i = 0; disk.log.place.at !== SEGMENT - PAGE; i++) save(store, "/small", i % 200)
+  expect([store.unlink(ROOT_INO, "/large"), store.sync(), disk.log.place.at]).toEqual([0, 0, 0])
+  for (let i = 0; i < opened; i++) {
+    expect(disk.isStillMine()).toBe(true)
+    disk.save()
+  }
+  return { store, disk }
+}
+
+test.each([0, 1, 2, 3, 4, 5])(
+  "a volume opens after a large file was deleted and the page was hidden and shown %d times",
+  (shown) => {
+    const file = new MemoryFile()
+    save(withLogInOldSegment(file, shown).store, "/small", 201)
+    const after = volume(file)
+    expect([look(after.store, "/small"), look(after.store, "/large")]).toEqual([201, -Errno.NOENT])
+    allRight(after)
+  },
+)
+
+test("the log behind a gap is kept, also where the last commit before the gap still held blocks back", () => {
+  const file = new Recorder()
+  const { store, disk } = withLogInOldSegment(file, APART)
+  const missing = file.steps.length - 1
+  save(store, "/lost", 2)
+  const { segment } = disk.log.place
+  for (let i = 0; disk.log.place.segment === segment; i++) save(store, "/small", i % 200)
+  save(store, "/last", 3)
+  const last = disk.log.place.segment
+  const after = volume(file.after((step) => step !== missing))
+  expect(Atomics.load(after.store.w, Head.LOSS)).toBe(LossState.FOUND)
+  expect(after.disk.volume.kept.segments.has(last)).toBe(true)
+  allRight(after)
 })

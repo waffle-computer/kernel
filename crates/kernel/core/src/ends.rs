@@ -3,7 +3,8 @@ use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::pipes::close_end;
 use crate::signals::{
-    comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
+    comes_first, leave_groups, release, rows_in_use, send, stands_still, status_of, threads_of,
+    wake_threads,
 };
 use crate::sockets;
 use crate::waits::wait_alone;
@@ -188,6 +189,8 @@ fn leave(me: Locked, slot: Slot, status: Status) {
         wake_threads(me, home);
     }
     finish_when_left(me, home);
+    // It may be the last one that ran of a program that was told to stop.
+    stands_still(me, home);
 }
 /// Whoever takes the last thread away ends the process.
 pub fn finish_when_left(me: Locked, home: Slot) {
@@ -201,6 +204,8 @@ fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), Lives::In(me.worker()));
+    // What follows closes files, and that can send the process a signal. It must not end once more in the middle of this.
+    me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));
 }
 /// The row stays, because it is also the one of the process.
@@ -217,11 +222,12 @@ fn drop_thread(me: Locked, slot: Slot) {
     let home = row.home().get();
     let process = home.row();
     me.add(process.cpu_past(), row.cpu().get() as i32);
-    let before =
-        threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)));
-    if let Some(before) = before {
-        me.set(before.row().next_thread(), row.next_thread().get());
-    }
+    let Some(before) =
+        threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
+    else {
+        ground::trap();
+    };
+    me.set(before.row().next_thread(), row.next_thread().get());
     me.add(process.threads(), -1);
     unqueue(me, row);
     me.set(row.job(), Job::None);
@@ -325,9 +331,24 @@ fn end_process(me: Locked, slot: Slot, status: Status) {
         }
         me.savepoint();
     }
+    leave_app(me, row);
     tell_parent_of_end(me, slot);
     if global::first().is(Some(slot)) && global::over().is(Over::No) {
         end_system(me, status);
+    }
+}
+/// One that has ended and waits for its parent to ask belongs to no app any more. The last one makes room for another app, and
+/// whoever has started it hears that.
+fn leave_app(me: Locked, row: &Process) {
+    let Some(app) = row.app().get() else {
+        return;
+    };
+    let app = app.row();
+    me.set(row.app(), None);
+    me.add(app.left(), -1);
+    if app.left().is(0) {
+        me.set(app.first(), Pid(0));
+        me.wake(app.owner().get());
     }
 }
 /// Lets go of the open file that a word names, if it names one.
@@ -556,7 +577,7 @@ fn wait_for(
 fn news_of(row: &Process, wait: Wait) -> Option<Status> {
     let news = row.news().get()?;
     let event = match news {
-        ChildNews::None => return None,
+        ChildNews::None | ChildNews::Stopping => return None,
         ChildNews::Stopped => wait_event::STOPPED,
         ChildNews::Continued => wait_event::CONTINUED,
     };
