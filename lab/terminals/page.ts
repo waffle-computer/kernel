@@ -4,7 +4,7 @@ import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus } from "../combined/driver.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { Stat } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { newStat, ROOT_INO } from "../../packages/waffle/kernel/core.ts"
+import { newStat, ROOT_INO, Time } from "../../packages/waffle/kernel/core.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { addDevices, addNameFiles } from "./devices.ts"
@@ -39,7 +39,9 @@ async function told(files: System["files"], ask: (into: Stat) => number): Promis
     return ask(into)
   })
   const { ino, volume, type, mode, uid, gid, nlink, size, times } = into
-  return errno < 0 ? `errno ${-errno}` : [ino, volume, type, mode, uid, gid, nlink, size, ...times].join(" ")
+  // The last time is the store's own version of the contents. No program learns that, so Rust doesn't tell it.
+  const known = times.subarray(0, Time.CONTENTS)
+  return errno < 0 ? `errno ${-errno}` : [ino, volume, type, mode, uid, gid, nlink, size, ...known].join(" ")
 }
 export const place: Place = {
   async open(argv, env = ENV, gateway = 0) {
