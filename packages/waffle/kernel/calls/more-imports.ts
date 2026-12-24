@@ -9,7 +9,7 @@ import {
   EINVAL,
   ENOTSUP,
   ERANGE,
-  type Guest,
+  type GuestMemory,
   pickTime,
   SetTime,
   writeByteString,
@@ -70,9 +70,13 @@ export const MORE: ReadonlySet<string> = new Set([
   "runtime_proc.signal_pending",
 ])
 
+/** Seconds and microseconds, in milliseconds. */
+const timeIn = (record: DataView, at: number): number =>
+  Number(record.getBigInt64(at, true)) * 1000 + Number(record.getBigInt64(at + 8, true)) / 1000
+
 export function moreImports(
   seat: Seat<Task>,
-  guest: Guest,
+  guest: GuestMemory,
   calls: CombinedCalls,
 ): Readonly<Record<string, MoreImport>> {
   const path = (ptr: number, len: number): string => guest.path(ptr, len)
@@ -112,12 +116,6 @@ export function moreImports(
       writeU64(guest.view, at + i * 16 + 8, Math.floor((ms % 1000) * 1000))
     }
   }
-  function readTime(at: number): number {
-    return (
-      Number(guest.view.getBigInt64(at, true)) * 1000 +
-      Number(guest.view.getBigInt64(at + 8, true)) / 1000
-    )
-  }
   function timerErrno(which: Timer): number {
     if (which === Timer.REAL) return 0
     return which === Timer.VIRTUAL || which === Timer.PROF ? -ENOTSUP : -EINVAL
@@ -132,10 +130,10 @@ export function moreImports(
   function setTimer(which: number, next: number, old: number): number {
     const errno = timerErrno(which)
     if (errno !== 0) return errno
-    if (!guest.holds(next >>> 0, ITIMER_BYTES) || !guest.holds(old >>> 0, ITIMER_BYTES))
-      return -EFAULT
-    const every = readTime(next >>> 0)
-    const first = readTime((next >>> 0) + 16)
+    const asked = guest.take(next >>> 0, ITIMER_BYTES)
+    if (!asked || !guest.holds(old >>> 0, ITIMER_BYTES)) return -EFAULT
+    const every = timeIn(asked, 0)
+    const first = timeIn(asked, 16)
     if (every < 0 || first < 0) return -EINVAL
     if (old) writeTimer(old >>> 0)
     seat.proc.alarmEvery = every
