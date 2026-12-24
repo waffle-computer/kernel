@@ -2,7 +2,7 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import { copyOf, differences, restore, type Tables } from "../world.ts"
+import { copyInto, copyOf, differences, nextDifference, restore, type Tables } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
 import { comparable, Side, type Version } from "./side.ts"
@@ -14,8 +14,8 @@ class Stopped extends Error {}
 
 /** Where two memories differ first. */
 function firstDifference<T extends Int32Array | Uint8Array>(a: T, b: T): string | undefined {
-  const at = a.findIndex((value, i) => value !== b[i])
-  return at < 0 ? undefined : `at ${at}: ${a[at]} and ${b[at]}`
+  const at = nextDifference(a, b, 0, a.length)
+  return at === a.length ? undefined : `at ${at}: ${a[at]} and ${b[at]}`
 }
 function differencesNow(sides: readonly [Side, Side]): string[] {
   const [one, two] = sides
@@ -58,23 +58,23 @@ function compareWhole(sides: readonly [Side, Side], tried: Case): string[] {
   )
 }
 
-/** Makes the call up to one of its steps, where its Worker ends. False when it was over before. */
-function endAt(side: Side, step: number): boolean {
+/** Makes the call up to one of its steps, where its Worker ends. False when it was over before. `relic` is room for the tables. */
+function endAt(side: Side, step: number, relic: Tables): boolean {
   const { live } = side
   let left = step
   // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so they are kept.
-  let relic: Tables | undefined
+  let isLeft = false
   try {
     side.callStepped(() => {
       if (left-- > 0) return
-      relic ??= copyOf(live)
+      if (!isLeft) copyInto(relic, live)
+      isLeft = true
       throw new Stopped()
     })
     return false
   } catch (error) {
-    if (!(error instanceof Stopped) || !relic) throw error
-    live.kernel.set(relic.kernel)
-    live.store.set(relic.store)
+    if (!(error instanceof Stopped) || !isLeft) throw error
+    copyInto(live, relic)
     return true
   }
 }
@@ -84,12 +84,12 @@ function endAt(side: Side, step: number): boolean {
  * go on.
  */
 async function stopEverywhere(side: Side, look: (step: number) => boolean): Promise<number> {
-  const before = copyOf(side.live)
+  const [before, relic] = [copyOf(side.live), copyOf(side.live)]
   await side.mend()
   if (!look(NOT_BEGUN)) return 0
   for (let step = 0; ; step++) {
     restore(side.live, before)
-    const isOver = !endAt(side, step)
+    const isOver = !endAt(side, step, relic)
     await side.mend()
     if (!look(step) || isOver) return step
   }

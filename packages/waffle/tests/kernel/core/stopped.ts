@@ -29,6 +29,7 @@ import {
 import {
   broken,
   clock,
+  copyInto,
   copyOf,
   differences,
   newWorker,
@@ -492,26 +493,26 @@ async function tryEnd(
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
   let left = Infinity
-  const relics: Tables[] = []
+  const relic = copyOf(before)
+  let isLeft = false
   const step = (): void => {
     if (left-- > 0) return
-    if (relics.length === 0) relics.push(copyOf(live))
+    if (!isLeft) copyInto(relic, live)
+    isLeft = true
     throw new Stopped()
   }
   const run = (steps: number): boolean => {
     restore(live, before)
     left = Infinity
-    relics.length = 0
+    isLeft = false
     const doomed = newWorker(memory, at, WORKER, tasks, step)
     left = steps
     try {
       doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
-      const [relic] = relics
-      if (!(error instanceof Stopped) || !relic) throw error
-      live.kernel.set(relic.kernel)
-      live.store.set(relic.store)
+      if (!(error instanceof Stopped) || !isLeft) throw error
+      copyInto(live, relic)
       return true
     }
   }

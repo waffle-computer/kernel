@@ -92,6 +92,8 @@ export interface World {
   readonly files: SteppedFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
+  /** It makes one call and ends. */
+  readonly isForOneCall: boolean
 }
 
 /** Times are part of the tables, so the tests set the clock. */
@@ -170,9 +172,12 @@ export class SteppedFiles extends Files {
     this.step()
   }
 }
-/** Those that run `step` make one call and end, so they share this. To make a memory takes longer than the call. */
+/** Those that make one call share this. To make a memory takes longer than the call. */
 const forOneCall = new WebAssembly.Memory({ initial: GUEST_PAGES })
-/** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
+/**
+ * What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change, and a
+ * Worker that has one makes one call.
+ */
 export function newWorker(
   memory: SharedArrayBuffer,
   at: KernelLayout,
@@ -202,6 +207,7 @@ export function newWorker(
     files,
     tasks,
     five: answering.five(calls, seat, guest, step),
+    isForOneCall: step !== undefined,
   }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -336,11 +342,16 @@ export function tablesOf({ words, at }: World): Tables {
 export function copyOf({ at, kernel, store }: Tables): Tables {
   return { at, kernel: kernel.slice(), store: store.slice() }
 }
-let restored = 0
-/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
-export function restore(into: Tables, { kernel, store }: Tables): void {
+/** Puts every word of `from` there. Whoever copies at each step keeps one copy, because to make one takes longer than to fill it. */
+export function copyInto(into: Tables, { kernel, store }: Tables): void {
   into.kernel.set(kernel)
   into.store.set(store)
+}
+let restored = 0
+/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
+export function restore(into: Tables, from: Tables): void {
+  copyInto(into, from)
+  const { store } = from
   restored += 2
   const { at } = into
   into.store[Head.NAMES]! += restored
@@ -405,6 +416,17 @@ function isVersion(at: Layout, word: number): boolean {
   return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
 }
 
+/** The first word from `word` on that differs, or `end`. Nearly all of them are the same, so a long test spends its time here. */
+export function nextDifference<T extends Int32Array | Uint8Array>(
+  one: T,
+  two: T,
+  word: number,
+  end: number,
+): number {
+  while (word < end && one[word] === two[word]) word++
+  return word
+}
+
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
@@ -412,9 +434,13 @@ function isVersion(at: Layout, word: number): boolean {
  */
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
-  const [freeA, freeB] = undone
-    ? [freeNames(a), freeNames(b)]
-    : [new Set<number>(), new Set<number>()]
+  // Only a difference among the names asks for these.
+  const free = new Map<Int32Array, ReadonlySet<number>>()
+  const hasNoName = (table: Int32Array, row: number): boolean => {
+    const names = free.get(table) ?? freeNames(table === a.store ? a : b)
+    free.set(table, names)
+    return names.has(row)
+  }
   const tables: readonly Table[] = [
     {
       name: "globals",
@@ -513,7 +539,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       rows: at.dentries,
       words: D.WORDS,
       idle: IDLE_NAME,
-      isFree: (table, row) => (table === a.store ? freeA : freeB).has(row),
+      isFree: hasNoName,
     },
     {
       name: "handle",
@@ -545,8 +571,12 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   const bad: string[] = []
   for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
     const [one, two] = [a[of], b[of]]
-    for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
-      if (one[word] === two[word]) continue
+    const end = from + rows * words
+    let next = from
+    while (bad.length < MOST) {
+      const word = nextDifference(one, two, next, end)
+      if (word === end) break
+      next = word + 1
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field

@@ -5,7 +5,6 @@
 import { execFileSync } from "node:child_process"
 import {
   closeSync,
-  fsyncSync,
   ftruncateSync,
   mkdtempSync,
   openSync,
@@ -47,9 +46,8 @@ class RealFile implements DiskFile {
   write(from: Uint8Array, { at }: { at: number }): number {
     return writeSync(this.fd, from, 0, from.length, at)
   }
-  flush(): void {
-    fsyncSync(this.fd)
-  }
+  /** Nobody pulls the plug here, and whatever was written is read back in any case. To wait for a real disk takes most of a test. */
+  flush(): void {}
   truncate(size: number): void {
     ftruncateSync(this.fd, size)
   }
