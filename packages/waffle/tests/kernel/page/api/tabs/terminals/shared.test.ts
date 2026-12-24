@@ -322,7 +322,8 @@ test("a tab that waits for room when the terminal closes hears of it", async () 
   )
   await until(() => terminal.waiting === 1, "the keys wait")
   shared.local.close()
-  expect(["room", Errno.EPIPE]).toContain(await room)
+  const answers: readonly unknown[] = ["room", Errno.EPIPE]
+  expect(answers).toContain(await room)
   await has(b, 0)
 })
 test("a slow tab still gets the rest when the terminal has ended", async () => {

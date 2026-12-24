@@ -50,17 +50,20 @@ async function viewer(bench: Bench, name: string, isPhone = false): Promise<Tab>
 }
 /** Nothing when the second tab has drawn what the first one has, from some place on, and its screen started anew that often. */
 async function same(a: Tab, b: Tab, resets = 1): Promise<string | undefined> {
-  let [one, two]: Shown[] = []
+  const look = () => Promise.all([a.call("shown"), b.call("shown")])
   const isSame = async (): Promise<boolean> => {
-    ;[one, two] = await Promise.all([a.call("shown"), b.call("shown")])
-    return two.text !== "" && one.text.endsWith(two.text)
+    const [one, two] = await look()
+    return isEndOf(two, one)
   }
   await untilObserved(isSame, "both tabs see the same", STATE_MS).catch(() => {})
-  if (!one || !two || !(await isSame()))
-    return `the first ends with ${endOf(one)}, and the second with ${endOf(two)}`
+  const [one, two] = await look()
+  if (!isEndOf(two, one))
+    return `the first ends with ${lastOf(one)}, and the second with ${lastOf(two)}`
   return two.resets === resets ? undefined : `${two.resets} new screens, not ${resets}`
 }
-const endOf = (shown: Shown | undefined): string => JSON.stringify(shown?.text.slice(-80))
+const isEndOf = (part: Shown, whole: Shown): boolean =>
+  part.text !== "" && whole.text.endsWith(part.text)
+const lastOf = ({ text }: Shown): string => JSON.stringify(text.slice(-80))
 
 export const TERMINAL_CASES: readonly TabsCase[] = [
   {
