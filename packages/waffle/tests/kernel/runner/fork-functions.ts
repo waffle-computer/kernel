@@ -43,9 +43,13 @@ class NotingHost extends SuspendHost {
     this.note(image)
     super.lend(image)
   }
-  protected override copyApart(image: Image, parent: Task): Image | undefined {
+  protected override copyApart(
+    image: Image,
+    parent: Task,
+    goOn: (copy: Image, child: Task) => void,
+  ): Image | undefined {
     this.note(image)
-    return super.copyApart(image, parent)
+    return super.copyApart(image, parent, goOn)
   }
 }
 
