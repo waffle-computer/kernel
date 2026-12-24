@@ -60,7 +60,8 @@ import {
   idle,
   joinWaiting,
   newTask,
-  newWorker,
+  newProgramMemory,
+  newWorkerWith,
   type Tables,
   tablesFor,
   tablesOf,
@@ -164,11 +165,16 @@ export class Dice {
   }
 }
 
-/** Chromium has room for about a hundred memories at once, so those of programs that have ended are used again. */
+/**
+ * Chromium has room for about a hundred memories at once, and on a busy computer it frees them too late. So those of programs that
+ * have ended are used again.
+ */
 const memories: WebAssembly.Memory[] = []
 const sharedMemories: WebAssembly.Memory[] = []
 const memoriesFor = ({ hasThreads }: Habits): WebAssembly.Memory[] =>
   hasThreads ? sharedMemories : memories
+/** For the program that every Worker of a test has. Nothing here runs it. */
+const unused = newProgramMemory()
 function cleanMemory(habits: Habits): WebAssembly.Memory {
   const memory = memoriesFor(habits).pop()
   if (!memory)
@@ -211,6 +217,8 @@ export class Side {
   readonly woken = new Set<number>()
   readonly wrong: string[] = []
   readonly tables: Tables
+  /** The memories that its programs have now. */
+  private readonly lent = new Set<WebAssembly.Memory>()
   constructor(
     readonly name: string,
     readonly habits: Habits,
@@ -231,7 +239,7 @@ export class Side {
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
-    const world = newWorker(memory, at, worker, [], undefined, lifecycle)
+    const world = newWorkerWith(unused, memory, at, worker, [], undefined, lifecycle)
     epollsOf(world.kernel)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
@@ -243,6 +251,19 @@ export class Side {
   private tick({ calls, kernel }: World, p: Task): number {
     if (calls.gone(p)) return GONE
     return kernel.isStopped(p.slot) ? kernel.blockUntil(p.slot) && BLOCK : 0
+  }
+  private lend(): WebAssembly.Memory {
+    const memory = cleanMemory(this.habits)
+    this.lent.add(memory)
+    return memory
+  }
+  private takeBack(memory: WebAssembly.Memory): void {
+    this.lent.delete(memory)
+    memoriesFor(this.habits).push(memory)
+  }
+  /** Nobody runs or wakes these programs any more, so not even a call that waits still uses its memory. */
+  close(): void {
+    for (const memory of this.lent) this.takeBack(memory)
   }
   add(task: Task, worker: World): Runner {
     const { calls, kernel } = worker
@@ -256,7 +277,7 @@ export class Side {
       calls,
       placement,
       kernel.core as RustCore | undefined,
-      cleanMemory(this.habits),
+      this.lend(),
     )
     place.guest.bind(place.memory!)
     place.seat.proc = task
@@ -407,7 +428,7 @@ export class Side {
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
-    if (!busy) memoriesFor(this.habits).push(place.memory!)
+    if (!busy) this.takeBack(place.memory!)
   }
   fork(slot: number, moves: boolean): number {
     const { worker } = this.runners.get(slot)!
@@ -1068,15 +1089,18 @@ async function run(
       "\n",
     )
   const kinds: Record<string, number> = {}
-  const result = (step: number, bad: readonly string[]): Result => ({
-    steps: step,
-    kinds,
-    bad:
-      bad.length === 0 ? [] : [`seed ${seed}, step ${step}`].concat(said.slice(-8), waits(), bad),
-    inRust: rust.workers
-      .map(({ kernel }) => (kernel.core instanceof CheckedCore ? kernel.core.tally.report() : ""))
-      .join("\n"),
-  })
+  const result = (step: number, bad: readonly string[]): Result => {
+    for (const side of sides) side.close()
+    return {
+      steps: step,
+      kinds,
+      bad:
+        bad.length === 0 ? [] : [`seed ${seed}, step ${step}`].concat(said.slice(-8), waits(), bad),
+      inRust: rust.workers
+        .map(({ kernel }) => (kernel.core instanceof CheckedCore ? kernel.core.tally.report() : ""))
+        .join("\n"),
+    }
+  }
   for (let i = 0; i < steps; i++) {
     clock.now += 1 + dice.below(5000)
     const [free, freeToo] = sides.map((side) =>
