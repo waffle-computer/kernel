@@ -426,6 +426,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [reader, writer, first] = [new Program(h), new Program(h), new Program(h)]
     reader.pipe()
     reader.pipe()
+    for (const program of [reader, first]) program.list([BUFFER, PIPE_BYTES])
     const readers = Array.from({ length: 3 }, () => childOf(h, h.task, WORKER))
     let woken: number[] = []
     kernel.onWake = (slot) => void woken.push(slot)
@@ -1442,11 +1443,13 @@ const cases: Readonly<Record<string, Case>> = {
     const [forBytes, forRoom] = [childOf(h, h.task, WORKER), childOf(h, h.task, WORKER)]
     const woken = new Set<number>()
     kernel.onWake = (slot) => void woken.add(slot)
+    // Those that are woken together take turns, so their order says nothing here.
+    const namesOf = (slots: readonly number[]): string => slots.toSorted((a, b) => a - b).join()
     const wokenBy = (what: string, act: () => number | undefined, ...wanted: Task[]): void => {
       woken.clear()
       f.equal(what, act(), 0)
       kernel.update(() => {})
-      f.equal(`woken by ${what}`, Array.from(woken).join(), wanted.map(({ slot }) => slot).join())
+      f.equal(`woken by ${what}`, namesOf(Array.from(woken)), namesOf(wanted.map((t) => t.slot)))
     }
     const sleeps = (task: Task, epoll: number): void => {
       const { proc } = h.world.seat
