@@ -62,8 +62,9 @@ function writes(f: Findings, program: Program, fd: number, byte: number): void {
   program.list([BUFFER, LITTLE])
   f.equal(`write to ${fd}`, program.write(fd), 0)
 }
-function reads(f: Findings, program: Program, fd: number, byte: number): void {
-  program.list([BUFFER, PIPE_BYTES])
+/** A read of more than a step has keeps its file from the beginning, and any other one only while it waits. */
+function reads(f: Findings, program: Program, fd: number, byte: number, most = PIPE_BYTES): void {
+  program.list([BUFFER, most])
   f.equal(`read of ${fd}`, program.read(fd), 0)
   f.equal(`read of ${fd}, its count`, program.moved, LITTLE)
   f.equal(`read of ${fd}, the pipe`, program.bytes[BUFFER], byte)
@@ -106,7 +107,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("close", h.world.calls.close(other, 0), 0)
       writes(f, writer, 1, OLD)
     })
-    reads(f, reader, 0, OLD)
+    reads(f, reader, 0, OLD, LITTLE)
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.equal("a read afterwards", reader.read(0), Errno.BADF)
     f.isWhole(h)

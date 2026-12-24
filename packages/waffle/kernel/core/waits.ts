@@ -27,20 +27,18 @@ export type Waits = Readonly<
 const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
-  let isAsked = false
   seat.notes.push({
-    // The calls of a handler wait too, and use files of their own. The call that waits looks its descriptor up anew after that,
-    // as on Linux.
+    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux.
     putAside() {
-      const wasAsked = isAsked
-      isAsked = false
       if (calls.kernel.proc(seat.proc.slot, P.Uses) !== 0) letGo()
-      return () => void (isAsked = wasAsked)
+      return nothing
     },
-    forget: () => void (isAsked = false),
+    forget: nothing,
   })
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
-  // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more.
+  // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. When a
+  // handler or an exception has come between the two, the next wait is over at once, and its call only looks once more.
+  let isAsked = false
   const ask = ((seen: number, until: number, isForChild: number): number => {
     isAsked = !isAsked
     if (!isAsked) return 0

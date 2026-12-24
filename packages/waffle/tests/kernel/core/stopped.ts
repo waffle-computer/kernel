@@ -589,21 +589,30 @@ async function tryEnd(
   }
 }
 
+/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that puts the thread on the list. */
+const KEEPS_FIRST = ["write in a thread that has to wait", "read in a thread that has to wait"]
+
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
   let total = 0
   const said: string[] = []
   const bad: string[] = []
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
-  for (const name of Object.keys(single).filter(isMine))
+  const isInRust = new Hand(false).world.kernel.core !== undefined
+  for (const name of Object.keys(single).filter(isMine)) {
+    const stop = single[name]!
+    const several = stop.several ?? (!isInRust && KEEPS_FIRST.includes(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, single[name]!, durable, ({ kernel }) => epollsOf(kernel).audit())
+      const tried = tryAll(name, { ...stop, several }, durable, ({ kernel }) =>
+        epollsOf(kernel).audit(),
+      )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,
       )
       total += tried.steps
       bad.push(...tried.bad)
     }
+  }
   for (const name of Object.keys(ends).filter(isMine)) {
     const tried = await tryEnd(name, ends[name]!)
     said.push(`${name}: ${tried.each}`)
