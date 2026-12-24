@@ -94,7 +94,8 @@ async function withoutMemory(page: KernelPage): Promise<string | undefined> {
     await page.tab.evaluate(giveBack as (argument: never) => void, undefined)
   }
   const said = await printed(page, /^status .*$/m)
-  return said.trimEnd() === `${EXPECTED}status 0` ? undefined : `it said:\n${said}`
+  // What the kernel tells the page comes behind that.
+  return said.startsWith(`${EXPECTED}status 0`) ? undefined : `it said:\n${said}`
 }
 async function withLittle(page: KernelPage): Promise<string | undefined> {
   await page.boot({ host: { memory: LITTLE } })
