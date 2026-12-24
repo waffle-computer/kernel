@@ -130,7 +130,8 @@ class LateHistory {
   private since(first: number): readonly Commit[] {
     if (first >= 0) return this.commits.slice(first)
     const files = new Map(this.files.names.map((name) => [name, GONE]))
-    return [{ flushes: 0, files, isLoose: false }].concat(this.commits)
+    const empty: Commit = { flushes: 0, files, isLoose: false }
+    return [empty].concat(this.commits)
   }
   /** Without a power cut the files are those of the last save. */
   private compare(found: Values): void {

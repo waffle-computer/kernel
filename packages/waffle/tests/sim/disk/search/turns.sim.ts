@@ -11,7 +11,11 @@ const [turns, late, young] = turnSuites
 testSeeds(turns, SEEDS)
 testSeeds(late, SEEDS)
 testSeeds(young, SEEDS)
-testFaults(turns, ["reader-writes-its-mark", "mark-kept-after-opening"])
+testFaults(turns, [
+  "reader-writes-its-mark",
+  "mark-kept-after-opening",
+  "own-record-counts-as-a-strange-one",
+])
 testFaults(late, ["sync-without-a-mark"])
 testSeeds(rootSuite, SEEDS)
 testFaults(rootSuite)

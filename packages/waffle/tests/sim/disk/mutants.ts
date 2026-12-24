@@ -31,6 +31,30 @@ const RECORD_WRITTEN =
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 
+/** The mark of a new owner got there, although its write threw. */
+export const OWN_RECORD_STRANGE: SuiteMutant = {
+  name: "own-record-counts-as-a-strange-one",
+  file: ROOT,
+  find: "    const hasLanded = tried !== undefined && isSame(now[tried]!, attempt!)\n",
+  replace: "    const hasLanded = false\n",
+  caughtBy: DiskCheck.GOES_ON,
+}
+/** A power cut can go back to a commit that still names it. */
+export const FREED_BLOCK_USED: SuiteMutant = {
+  name: "freed-block-used-at-once",
+  file: diskFile("held.ts"),
+  find: "from: this.flushes + 1 + APART })",
+  replace: "from: this.flushes + 1 })",
+  caughtBy: OrderCheck.STATE,
+}
+export const GAP_NOT_TOLD: SuiteMutant = {
+  name: "gap-not-told",
+  file: diskFile("segment-log.ts"),
+  find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
+  replace: "    reader.hasGap = saved > group\n",
+  caughtBy: OrderCheck.TELLS,
+}
+
 export interface DiskDefect extends SuiteMutant {
   /** A directed case that shows it. */
   readonly foundIn: CaseName
@@ -373,6 +397,15 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "rescue-knows-half-of-a-file",
   },
   {
+    // It says that nothing is missing.
+    name: "rescue-leaves-out-the-log",
+    file: diskFile("rescue.ts"),
+    find: "    (group) => index.apply(group, NOBODY),\n    () => true,\n",
+    replace: "    () => {},\n    () => true,\n",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+  },
+  {
     // The program gets zeros and no error.
     name: "unreadable-contents-are-empty",
     file: tableFile("page-cache.ts"),
@@ -397,13 +430,8 @@ export const mutants: readonly DiskDefect[] = [
 
 /** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */
 export const orderMutants: readonly SuiteMutant[] = [
-  {
-    name: "gap-not-told",
-    file: diskFile("segment-log.ts"),
-    find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
-    replace: "    reader.hasGap = saved > group\n",
-    caughtBy: OrderCheck.TELLS,
-  },
+  GAP_NOT_TOLD,
+  FREED_BLOCK_USED,
   {
     // The old tree is given up while the new one can still be missing.
     name: "second-record-at-once",
@@ -522,8 +550,8 @@ export const orderMutants: readonly SuiteMutant[] = [
 
 /**
  * Each takes one thing away that keeps a volume whole when a root record arrives only in part. Random tabs with a whole
- * volume find only the last one. For the others a tab has to write over the older record while the newest one counts as old,
- * which only the search with the two records alone reaches often enough: it finds all three.
+ * volume do not reach the first two: there a tab has to write over the older record while the newest one counts as old, which
+ * only the search with the two records alone does often enough.
  */
 export const tornMutants: readonly SuiteMutant[] = [
   {
@@ -561,4 +589,5 @@ export const tornMutants: readonly SuiteMutant[] = [
 `,
     caughtBy: OrderCheck.OPENS,
   },
+  OWN_RECORD_STRANGE,
 ]

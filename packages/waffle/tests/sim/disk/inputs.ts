@@ -4,6 +4,7 @@ import { KEPT, OpKind, type Op } from "./model.ts"
 import { ALWAYS_ON, BLOCK, FILLED, ONE_LOG, type DiskInput } from "./scenario.ts"
 import { fc } from "../engine.ts"
 import { End, type Turn } from "./tab.ts"
+import { ROOT_BYTES } from "./whole-roots.ts"
 
 /** What a search tries. Few files on a crowded volume, so that blocks are given up and used again all the time. */
 const PATHS = ["/a", "/a", "/a", "/b", "/b", "/b", "/d", "/d/a", FILLED, KEPT]

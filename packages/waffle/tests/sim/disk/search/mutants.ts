@@ -1,5 +1,5 @@
 import type { SuiteMutant } from "../../engine.ts"
-import { tornMutants } from "../mutants.ts"
+import { FREED_BLOCK_USED, GAP_NOT_TOLD, OWN_RECORD_STRANGE, tornMutants } from "../mutants.ts"
 import { diskFile, tableFile } from "../sources.ts"
 import { FixedCheck, LateCheck, LeftOutCheck, RootCheck, TurnCheck } from "./checks.ts"
 import { FixedSearch } from "./fixed-input.ts"
@@ -25,14 +25,7 @@ const LAST_WORD_LOST: SuiteMutant = {
 }
 /** Faults that the volume really had. Each of these takes a repair away again. All but the last two. */
 export const lateMutants: readonly SearchMutant[] = [
-  {
-    // A power cut can go back to a commit that still names it.
-    name: "freed-block-used-at-once",
-    file: HELD,
-    find: "from: this.flushes + 1 + APART })",
-    replace: "from: this.flushes + 1 })",
-    caughtBy: LateCheck.STATE,
-  },
+  { ...FREED_BLOCK_USED, caughtBy: LateCheck.STATE },
   {
     name: "freed-block-waits-for-one-flush-less",
     file: HELD,
@@ -125,17 +118,19 @@ export const turnMutants: readonly SuiteMutant[] = [
   if (whole.length > 0) return whole.toSorted(`,
     caughtBy: TurnCheck.OPENS,
   },
+  { ...OWN_RECORD_STRANGE, caughtBy: TurnCheck.OWN },
 ]
 
 const [TORN_PLACE, TORN_RECORD, STRANGE_RECORD] = tornMutants
-/** The same three as with a whole volume, where random tabs do not reach the first two. */
+/** The same as with a whole volume, where random tabs do not reach the first two. */
 export const rootMutants: readonly SuiteMutant[] = [
   { ...TORN_PLACE!, caughtBy: RootCheck.WHOLE },
   { ...TORN_RECORD!, caughtBy: RootCheck.WHOLE },
   { ...STRANGE_RECORD!, caughtBy: RootCheck.OVER },
+  { ...OWN_RECORD_STRANGE, caughtBy: RootCheck.OWN },
 ]
 
-/** Four more that the volume really had, each with the short history that found it. */
+/** Each with the short history that finds it. */
 export interface FixedMutant extends SuiteMutant {
   readonly foundIn: FixedSearch
 }
@@ -176,5 +171,6 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.LOST_BEGINNING,
   },
   { ...LEFT_OUT_RECORD_STAYS, caughtBy: FixedCheck.GONE, foundIn: FixedSearch.TREE_WRITTEN_TWICE },
+  { ...GAP_NOT_TOLD, caughtBy: FixedCheck.TOLD, foundIn: FixedSearch.BIG_COMMIT },
 ]
 export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]
