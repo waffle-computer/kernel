@@ -501,6 +501,18 @@ const FIXTURES: &[(&str, &str, [Expect; 2])] = &[
         ORDINARY_ONLY,
     ),
     (
+        "lengths that count in the memory of threads",
+        r#"(module
+            (import "env" "memory" (memory 1 2 shared))
+            (func (export "f") (param $n i32)
+              (memory.fill (i32.const 0) (i32.const 1) (local.get $n))
+              (memory.copy (i32.const 0) (i32.const 1) (local.get $n))
+              (memory.fill (i32.const 0) (i32.const 1) (i32.eqz (local.get $n)))
+              (memory.copy (i32.const 0) (i32.const 1) (i32.eqz (local.get $n)))
+              (memory.fill (i32.const 0) (i32.const 1) (i32.const 1025))))"#,
+        both(Rewritten),
+    ),
+    (
         "entries of tables without a memory",
         r#"(module
             (table $t 2 10 funcref)
