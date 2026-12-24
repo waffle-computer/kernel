@@ -25,13 +25,18 @@ const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
 const SHORT_SLEEP_MS = 20
 const TIMER_BYTES = 8
+const NS_PER_SECOND = 1_000_000_000
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW] = [0x4f, 0x4e]
 const chosen = coreNamed(process.env.LAB_CORE)
-/** In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. */
+/**
+ * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. And it takes
+ * any time for a sleep.
+ */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
 ])
@@ -398,6 +403,27 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "clock_nanosleep")
     f.equal("a clock that is none", program.sleep(7 as Clock, 0, true), -Errno.INVAL)
     f.isWhole(h)
+  },
+  "a sleep for a time that is none"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const times: readonly (readonly [seconds: number, nanoseconds: number])[] = [
+      [0, NS_PER_SECOND],
+      [0, -1],
+      [-1, 0],
+      [-1, NS_PER_SECOND - 1],
+    ]
+    for (const isLong of [true, false])
+      for (const [seconds, rest] of times)
+        f.equal(
+          `${seconds} s and ${rest} ns`,
+          program.sleepFor(Clock.MONOTONIC, seconds, rest, isLong),
+          -Errno.INVAL,
+        )
+    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, false)
+    f.equal("the last one of a second, long ago", last, 0)
+    f.isWhole(h)
+    isInRust(f, h, "clock_nanosleep")
   },
   "a handler ends a sleep, and the program gets the rest"(f) {
     const h = new Hand(false)
