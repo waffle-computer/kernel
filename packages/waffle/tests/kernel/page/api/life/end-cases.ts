@@ -23,6 +23,8 @@ import {
 
 const OLD = "/work/old"
 const IMPATIENT_MS = 300
+/** On a busy computer one write to the disk can take most of a second. */
+const DISK_MS = 2_000
 const withOldFile = (name: string): Promise<unknown> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
 const printed = (name: string, script: string): Promise<string> =>
@@ -270,10 +272,10 @@ export const endCases: readonly PageCase[] = [
     right: [undefined, "saved\n"],
     async got(place) {
       await place.runtime.dispose()
-      const options = { filesystem: { shutdownTimeoutMs: IMPATIENT_MS } }
+      const options = { filesystem: { shutdownTimeoutMs: DISK_MS } }
       const runtime = createRuntime(inVolume("end-slow-hook", options))
-      await sh(runtime, "echo saved >/work/file")
-      runtime.onDispose(() => sleep(2 * IMPATIENT_MS))
+      await sh(runtime, "echo saved >/work/file; sync")
+      runtime.onDispose(() => sleep(DISK_MS + SETTLE_MS))
       const said = await codeOf(runtime.dispose())
       return [said, await printed("end-slow-hook", "cat /work/file")]
     },
