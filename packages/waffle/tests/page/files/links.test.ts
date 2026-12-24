@@ -27,7 +27,7 @@ test("a link that leads nowhere gets no folder, and a file is none", async () =>
   expect(await codeOf(filesystem.mkdirp("/file-link/new"))).toBe("ENOTDIR")
   expect(await filesystem.readText("/a/file")).toBe("kept")
 })
-test.failing("a file at the end of the path is no folder", async () => {
+test("a file at the end of the path is no folder", async () => {
   const { filesystem } = startWithLinks({ "/file-link": "a/file" })
   await filesystem.mkdirp("/a")
   await filesystem.writeFile("/a/file", "kept")
