@@ -56,7 +56,17 @@ import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
-import { bytesOf, fill, joinApp, list, truncate } from "./programs.ts"
+import {
+  bytesOf,
+  fill,
+  fstat,
+  identityOf,
+  joinApp,
+  list,
+  pipe,
+  stat,
+  truncate,
+} from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -569,6 +579,21 @@ const cases: Readonly<Record<string, Case>> = {
     const names = new TextDecoder("latin1").decode(bytesOf(h))
     for (const name of ["uptime", "self", String(h.task.pid)])
       f.isTrue(`${name} is missing`, names.includes(name))
+    f.isWhole(h)
+  },
+  // `fstat` is in Rust, and TypeScript follows a name in `/proc`.
+  "the name of a descriptor leads to the same pipe as the descriptor"(f) {
+    const h = new Hand(false)
+    h.addProc()
+    // So that the number of the pipe is not that of either end.
+    h.open("/open/a")
+    pipe(h)
+    for (const fd of [1, 2]) {
+      f.equal(`fstat of ${fd}`, fstat(h, fd), 0)
+      const opened = identityOf(h)
+      f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
+      f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
+    }
     f.isWhole(h)
   },
   "the thread that sees to the alarm leaves"(f) {

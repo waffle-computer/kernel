@@ -567,7 +567,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const added = this.added[kind]
     const pipe = kind !== FileKind.Terminal && !added
     out.dev = fileSystemOf(kind)
-    out.ino = 1 + file
+    // In Rust both ends of a pipe are one file, and a name in `/dev/fd` has to lead to the same one.
+    out.ino = 1 + (pipe && kernel.core ? object : file)
     out.type = added?.type ?? (pipe ? FT_UNKNOWN : FT_CHAR)
     out.fifo = pipe
     out.mode = 0o600
