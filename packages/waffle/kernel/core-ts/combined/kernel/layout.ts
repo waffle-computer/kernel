@@ -62,6 +62,8 @@ export enum G {
   Uses = 17,
   /** Where to look first for a free row of an open file. It may be wrong. */
   FileHint = 18,
+  /** When the system began, as `sharedNow` counts, a double. The wall clock can be set, so nobody may measure from that. */
+  Began = 20,
   /** How many blocks are taken. */
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */

@@ -80,7 +80,7 @@ import {
   WorkerState,
   WOULD_BLOCK,
 } from "./layout.ts"
-import type { KernelLayout } from "./memory.ts"
+import { beganIn, type KernelLayout } from "./memory.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
 const WORD_BITS = 32
@@ -264,6 +264,8 @@ export class Kernel {
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
+  /** When the system began, as `sharedNow` counts. */
+  readonly began: number
 
   constructor(
     readonly memory: SharedArrayBuffer,
@@ -276,6 +278,7 @@ export class Kernel {
     this.words = new Int32Array(memory)
     this.bytes = new Uint8Array(memory)
     this.commands = new Commands(this.words, at.processes)
+    this.began = beganIn(memory)[0]!
     this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
