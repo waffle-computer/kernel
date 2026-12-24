@@ -45,6 +45,8 @@ export interface Page extends Place {
   refuseWorkers(): void
   /** The same for Workers that programs run in, or not any more. */
   refuseWorkersInside(isRefused: boolean): Promise<void>
+  /** The engine has no room for the second module of a program, with which forked processes go on. The first `but` in each Worker still come. */
+  refuseCopies(but: number): Promise<void>
   /** Workers go on after they were ended, until the case is over. */
   keepWorkers(): void
   /** Gives the system up, and says whether its files were saved. */
@@ -161,6 +163,20 @@ export const CASES: readonly Case[] = [
     await page.refuseWorkersInside(false)
     // The program is as it was, so what failed for want of a Worker works now.
     await prints(page, "./large two; echo $?", "plain two\n0\n")
+  } },
+  { fault: 1, name: "a fork beside other threads when the engine has no room for the child", async inPage(page) {
+    await page.start({ workers: 2 })
+    // The shell doesn't fork for this. The first module is for the program itself.
+    await page.refuseCopies(1)
+    await prints(page, "exec faults fork-beside", "fork ENOMEM, and the other thread goes on\n")
+    await page.refuseCopies(Infinity)
+    await prints(page, "faults fork-beside; echo on | cat", "fork ok, and the other thread goes on\non\n")
+  } },
+  { fault: 1, name: "a fork of a program that has broken its saved stack, beside others", async inPage(page) {
+    await page.start({ workers: 2 })
+    // The second Worker knows the program then.
+    await prints(page, "faults fork-beside | cat", "fork ok, and the other thread goes on\n")
+    await prints(page, "faults fork-broken 2>/dev/null | cat; echo on | cat", "heard 20 lines\non\n")
   } },
 
   // 2. Somebody who does not answer
