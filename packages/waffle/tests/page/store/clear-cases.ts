@@ -24,8 +24,7 @@ const COMPARED: ReadonlySet<Trouble> = new Set([
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
 ])
-/** A start that waits for nobody is over by then. */
-const START_MS = 3000
+const LOOK_MS = 20
 /** The page is busy so long, in tasks of this length. */
 const BUSY_MS = 4000
 const TASK_MS = 300
@@ -35,9 +34,19 @@ async function clear(t: Tabs): Promise<void> {
   const page = await t.visit(CLEAR)
   await page.close()
 }
-/** Undefined when `work` isn't over yet. */
-const soon = <T>(work: Promise<T>): Promise<{ value: T } | undefined> =>
-  Promise.race([work.then((value) => ({ value })), Bun.sleep(START_MS).then(() => undefined)])
+/** Goes on once a start of `page` is over, or waits for the volume's lock. Undefined then. */
+async function overOrWaiting<T>(
+  { call }: StorePage,
+  volume: string,
+  start: Promise<T>,
+): Promise<{ value: T } | undefined> {
+  const over = start.then((value) => ({ value }))
+  for (;;) {
+    const done = await Promise.race([over, Bun.sleep(LOOK_MS)])
+    if (done) return done
+    if (await call("isWaiting", volume)) return undefined
+  }
+}
 
 /** A tab that has the volume. An older Chromium may need a second clear, see `Deed.BREAK`. */
 async function startedOrCleared(
@@ -147,16 +156,16 @@ async function clearedDuring(
   const fresh = await openPage(t)
   const opening = fresh.call("start", volume)
   // The old one may have the lock. Otherwise the new tab is ready first, and has a file already when the old one goes on.
-  const isBefore = (await soon(opening)) !== undefined
+  const isBefore = (await overOrWaiting(fresh, volume, opening)) !== undefined
   if (!isBefore) await old.call("go")
-  // A slow new tab can still be the first one. Then the old one waits in line until it ends.
+  // The new tab can still be the first one. Then the old one waits in line until it ends.
   const isFirst =
     isBefore || (await Promise.race([opening.then(() => true), starting.then(() => false)]))
   const next = isFirst ? await startedOrCleared(t, fresh, volume, opening) : fresh
   if (isFirst) await next.call("write", FILE, NEW)
   if (isBefore) await old.call("go")
-  // It may wait for the lock now.
-  const early = await soon(starting)
+  // Whatever it does to the new tab's files, it has done then.
+  const early = await overOrWaiting(old, volume, starting)
   const lost = isFirst ? await next.call("stop") : null
   const failed = early ? early.value : await starting
   if (failed === null) t.check("it shows no old files", !(await isKept(old)), "kept")
@@ -170,7 +179,8 @@ async function clearedDuring(
   if (isFirst) {
     const names = await namesOf(next, volume)
     t.check("the end of the new tab says when its files are gone", names.length === 1, names)
-    return expectNew(t, volume)
+    if (names.length > 0) await expectNew(t, volume)
+    return
   }
   await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
 }
