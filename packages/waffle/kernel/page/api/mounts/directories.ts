@@ -1,17 +1,22 @@
 /** The one list of directories that a runtime has open for its callers. */
+import { memoizeLoad } from "../../../../core/control/memoize-load.ts"
 import type { Directories } from "../../own/directories.ts"
 import type { Ending } from "../../own/ending.ts"
 import type { Started } from "../page.ts"
 
+type Code = typeof import("../../own/directories.ts")
+
 export function sharedDirectories(
-  started: Promise<Started>,
+  started: Promise<Pick<Started, "files">>,
   ending: Ending,
+  download = (): Promise<Code> => import("../../own/directories.ts"),
 ): () => Promise<Directories> {
   let directories: Promise<Directories> | undefined
-  const load = async (): Promise<Directories> => {
-    const [{ files }, own] = await Promise.all([started, import("../../own/directories.ts")])
+  // A download that failed is asked for again.
+  const load = memoizeLoad(async () => {
+    const [{ files }, own] = await Promise.all([started, download()])
     return new own.Directories(files)
-  }
+  })
   // After the hooks of whoever uses the runtime, which may hold some, and before the files are saved.
   ending.onDispose(async () => {
     const all = await directories?.catch(() => undefined)
@@ -19,6 +24,6 @@ export function sharedDirectories(
   })
   return async () => {
     ending.mustHaveFiles()
-    return (directories ??= load())
+    return (directories = load())
   }
 }
