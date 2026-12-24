@@ -1,6 +1,6 @@
 /** `createPending` and `fillPending` of a folder, with files in memory, on a disk, and on one that forgets what it can. */
 import { afterEach, describe, expect, test } from "bun:test"
-import type { FileStat, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
+import type { PathStat, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { ROOT_INO, USER } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
@@ -234,7 +234,7 @@ test("the next page after a crash finds the same file, first pending and then fi
   expect(await read(last, "dir/tool")).toBe(TEXT)
   expect((await last.stat("dir/tool")).version).toEqual(original.version)
 })
-const same = ({ dev: _, ...stat }: FileStat): unknown => stat
+const same = ({ dev: _, ...stat }: PathStat): unknown => stat
 
 test("a durable fill needs a volume that is kept, and it is kept when the call is over", async () => {
   const file = new MemoryFile()
