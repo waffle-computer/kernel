@@ -191,7 +191,7 @@ export interface OwnVolume {
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
-/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way. */
+/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`. */
 export async function openOwn(
   name: string,
   patience: Patience,
