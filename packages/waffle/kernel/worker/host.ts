@@ -1376,8 +1376,9 @@ export abstract class Host implements Lifecycle {
   }
   /** Let another Worker go on with a captured process. False when none is idle and it may not `queue`. */
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
-    if (this.isScarce) return false
-    const { proc: p, bytes, ranges, arena } = snapshot
+    const { proc: p, bytes, ranges, arena, pages } = snapshot
+    // Nobody could tell it that there is no room.
+    if (this.isScarce || !this.budget.hasRoom(pages)) return false
     const { from, end } = ranges[0]!
     if (
       !this.handOver(
@@ -1504,43 +1505,21 @@ export abstract class Host implements Lifecycle {
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const image =
       memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
+    if (!image) return this.cannotStart(task)
     task.forkResult = job.value
-    const snapshot: Snapshot = {
+    this.occupy(image, task)
+    restore(image, {
       proc: task,
       bytes: data,
       ranges: [{ from: job.from, end }],
       pages,
       arena: job.arena,
       shared: false,
-    }
-    if (!image) return this.startsLater(program, snapshot, memory)
-    this.occupy(image, task)
-    restore(image, snapshot)
+    })
     rewind(image, job.arena, task.entry, this.entrance)
     kernel.finishJob(slot)
     return image
   }
-  /** The process in `snapshot` got no instance here. With no `memory` of its own it waits until there is room. */
-  private startsLater(program: Program, snapshot: Snapshot, memory: number): undefined {
-    const { proc } = snapshot
-    const kept =
-      memory === NONE && this.whyNoInstance === ENOMEM ? this.copyOf(snapshot) : undefined
-    if (!kept) return this.cannotStart(proc)
-    this.kernel.finishJob(proc.slot)
-    this.waitForRoom(program, [kept])
-  }
-  /** What another Worker has sent, out of the data area. */
-  private copyOf(snapshot: Snapshot): Snapshot | undefined {
-    try {
-      const bytes = snapshot.bytes.slice()
-      this.kernel.countMemory(heldBy(snapshot))
-      return { ...snapshot, bytes }
-    } catch {
-      return undefined
-    }
-  }
-  /** The last of `lenders` that lives gets an instance once there is room, and the others wait behind it. */
-  protected abstract waitForRoom(program: Program, lenders: Snapshot[]): void
 
   /** Find the first program of a command, bring and compile it, and then `launchCommand`. */
   protected abstract startCommand(p: Task, given: StartedAs): void

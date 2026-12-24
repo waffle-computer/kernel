@@ -725,7 +725,7 @@ export class SuspendHost extends Host {
     this.bury(lender, lenders)
     this.moveIn(program, lenders)
   }
-  protected waitForRoom(
+  private waitForRoom(
     program: Program,
     lenders: Snapshot[],
     until = performance.now() + ROOM_PATIENCE_MS,
