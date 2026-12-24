@@ -17,6 +17,7 @@ const SPREAD = 7
 const WORDS = PAGE / 4
 /** Each page of a file has its version twice, and then its own number. */
 const NAME_WORDS = 3
+const INDEX_WORD = NAME_WORDS - 1
 
 const pageName = (version: number, index: number): number => version * FILLING_PAGES + index
 
@@ -55,7 +56,13 @@ export class LateFiles {
   contentsOf(version: number): Uint8Array {
     const length = this.lengthOf(version)
     const words = new Int32Array(length * WORDS).fill(version)
-    for (let i = 0; i < length; i++) words[i * WORDS + NAME_WORDS - 1] = i
+    for (let i = 0; i < length; i++) words[i * WORDS + INDEX_WORD] = i
     return new Uint8Array(words.buffer)
+  }
+  /** Whether every word of a page is as it was written. */
+  isPage(page: Int32Array, version: number, index: number): boolean {
+    for (let i = 0; i < WORDS; i++)
+      if (page[i] !== (i === INDEX_WORD ? index : version)) return false
+    return true
   }
 }

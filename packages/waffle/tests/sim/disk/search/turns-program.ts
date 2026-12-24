@@ -46,7 +46,7 @@ interface Tab extends Mounted {
   hasAsked: boolean
   /** Since this tab was here last, somebody else has changed a byte of a root record. */
   isTouched: boolean
-  /** The same, and has saved something. */
+  /** Since then, somebody else has saved something. */
   isOvertaken: boolean
 }
 
@@ -61,7 +61,9 @@ function valueOf(store: SharedStore, path: string): number {
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
   store.read(h, into, 0)
+  const more = store.read(h, new Uint8Array(PAGE), PAGE)
   store.close(h)
+  if (more !== 0) fails(TurnCheck.SAVED, "a file is longer than it was written", path)
   if (into.some((byte) => byte !== into[0]))
     fails(TurnCheck.SAVED, "a file has bytes of two writes", path)
   return into[0]!
@@ -103,6 +105,7 @@ class Turns {
     this.file.disarm()
     if (!tab.file.isLost) this.leave(tab, leaves)
     if (!tab.hasAsked && !this.isNew) this.referee.sometimes(TurnWitness.ONLY_LOOKED)
+    this.referee.checked(TurnCheck.LOOKS)
     if (this.lookers.length > 0)
       fails(
         TurnCheck.LOOKS,
@@ -131,6 +134,7 @@ class Turns {
   // ---- What the tabs do ----
 
   private mount(file: DiskFile): Mounted {
+    this.referee.checked(TurnCheck.OPENS)
     try {
       return mounted(file, SIZES)
     } catch (error) {
@@ -168,6 +172,7 @@ class Turns {
     const isMine = this.ask(tab)
     const found = isMine ? "still mine" : "somebody else was here"
     this.referee.note(`${number} comes back: ${found}`)
+    this.referee.checked(isMine ? TurnCheck.OVER : TurnCheck.OWN)
     if (isMine && isOvertaken)
       fails(TurnCheck.OVER, "a tab goes on over what another one has saved")
     if (!isMine && !isTouched && file.torn.size === 0)
@@ -252,10 +257,11 @@ class Turns {
     this.referee.note(`${tab.number} leaves, ${isDone ? "all saved" : "not all saved"}`)
     if (isDone && tab.unsaved.size > 0) this.keep(tab)
   }
-  /** Whatever this tab sees now has to stay. */
+  /** Whatever this tab sees now has to stay. But first it has to be what was saved before, or was written since. */
   private keep(tab: Tab): void {
+    this.look(tab)
     this.hasSaved = true
-    const others = this.tabs.filter((one) => one && one !== tab && one.isTouched)
+    const others = this.tabs.filter((one) => one && one !== tab)
     if (tab.unsaved.size > 0) for (const one of others) one!.isOvertaken = true
     this.file.disarm()
     for (const path of PATHS) this.saved.set(path, valueOf(tab.store, path))
@@ -277,6 +283,7 @@ class Turns {
 
   /** Each file as it was saved last, or as somebody has written it since. */
   private look({ store, disk }: Mounted): void {
+    this.referee.checked(TurnCheck.SAVED)
     for (const [path, saved] of this.saved) {
       const now = valueOf(store, path)
       const made = this.tabs
@@ -289,6 +296,7 @@ class Turns {
           `${path} is ${now}, saved was ${saved}`,
         )
     }
+    this.referee.checked(TurnCheck.WHOLE)
     const [bad] = checkDisk(store, disk)
     if (bad !== undefined)
       fails(TurnCheck.WHOLE, "the volume's own check finds something", String(bad))

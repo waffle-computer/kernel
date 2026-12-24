@@ -134,6 +134,7 @@ class LateHistory {
     if (sure < 0) last.push({ flushes: 0, files: nothing, isLoose: false })
     const isThere = ({ files }: Commit): boolean =>
       this.files.names.every((name) => isSame(found.get(name)!, files.get(name)!))
+    this.referee.checked(LateCheck.STAYS)
     if (!last.some(isThere))
       throw new Wrong({
         check: LateCheck.STAYS,
@@ -177,6 +178,7 @@ class LateHistory {
       return wrote
     })
     this.values.set(name, version)
+    this.referee.checked(LateCheck.REPLIES)
     if (count === bytes.length) {
       this.referee.note(`${name} = ${version}, ${this.files.lengthOf(version)} pages`)
       return true
@@ -240,18 +242,21 @@ class LateHistory {
     if (h < 0) return h
     const page = new Int32Array(PAGE / 4)
     const bytes = new Uint8Array(page.buffer)
-    let value = store.read(h, bytes, 0)
-    if (value > 0) value = page[0]!
-    if (value === 0) value = MIXED
-    // The end of a file of one page is not looked for.
+    const first = store.read(h, bytes, 0)
+    const value = first === PAGE ? page[0]! : MIXED
     const pages = value > 0 ? this.files.lengthOf(value) : 0
-    for (let i = 0; i < pages && value > 0; i++) {
-      const count = i === 0 ? PAGE : store.read(h, bytes, i * PAGE)
-      if (count < 0) value = count
-      else if (page[0] !== value || page[2] !== i) value = MIXED
+    let isWhole = pages > 0 && this.files.isPage(page, value, 0)
+    let error = Math.min(first, 0)
+    for (let i = 1; i < pages && isWhole; i++) {
+      const count = store.read(h, bytes, i * PAGE)
+      error = Math.min(count, 0)
+      isWhole = count === PAGE && this.files.isPage(page, value, i)
     }
+    // It ends there.
+    isWhole &&= store.read(h, bytes, pages * PAGE) === 0
     store.close(h)
-    return value
+    if (error < 0) return error
+    return isWhole ? value : MIXED
   }
 
   // ---- After a power cut ----
@@ -291,6 +296,7 @@ class LateHistory {
     const found = this.valuesOf(after)
     const isTold = lostSince(after.store.w) !== undefined
     if (isTold) this.referee.sometimes(LateWitness.TOLD)
+    this.referee.checked(LateCheck.STATE)
     if (last.some((_, i) => this.isState(found, last, i, cut))) return
     const told = isTold ? "it says that something is missing" : "it says nothing"
     throw new Wrong({
@@ -300,6 +306,7 @@ class LateHistory {
     })
   }
   private opened(file: DiskFile, what: string): Mounted {
+    this.referee.checked(LateCheck.OPENS)
     try {
       return this.tab(file)
     } catch (error) {

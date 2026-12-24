@@ -57,6 +57,7 @@ function cut(file: Recorder, referee: Referee): void {
   check(left, referee, `after flush ${end}, the writes came: ${came.join(" ")}`)
 }
 function check(left: MemoryFile, referee: Referee, detail: string): void {
+  referee.checked(LeftOutCheck.OPENS)
   let old: number
   try {
     const store = storeOn(left)
@@ -66,6 +67,7 @@ function check(left: MemoryFile, referee: Referee, detail: string): void {
     const what = `${(error as Error).message}, ${detail}`
     throw new Wrong({ check: LeftOutCheck.OPENS, cause: "a volume does not open", detail: what })
   }
+  referee.checked(LeftOutCheck.KEEPS)
   if (old !== OLD)
     throw new Wrong({
       check: LeftOutCheck.KEEPS,

@@ -245,14 +245,22 @@ function refusedMark(refusals: number): void {
     fails(FixedCheck.SAVED, "a sync is called saved without a mark", `after ${refusals} refusals`)
 }
 
-const SEARCHES: Readonly<Record<FixedSearch, (referee: Referee) => void>> = {
-  [FixedSearch.WIPED_COMMIT]: wipedCommit,
-  [FixedSearch.TREE_WRITTEN_TWICE]: treeWrittenTwice,
-  [FixedSearch.LOST_BEGINNING]: lostBeginning,
-  [FixedSearch.BIG_COMMIT]: bigCommit,
-  [FixedSearch.ONLY_LOOKS]: onlyLooks,
-  [FixedSearch.SYNC_WITHOUT_ROOM]: syncWithoutRoom,
+interface FixedHistory {
+  readonly checks: readonly string[]
+  run(referee: Referee): void
+}
+const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
+  [FixedSearch.WIPED_COMMIT]: { checks: [FixedCheck.GONE], run: wipedCommit },
+  [FixedSearch.TREE_WRITTEN_TWICE]: { checks: [FixedCheck.GONE], run: treeWrittenTwice },
+  [FixedSearch.LOST_BEGINNING]: { checks: [FixedCheck.GONE], run: lostBeginning },
+  [FixedSearch.BIG_COMMIT]: { checks: [FixedCheck.SAVED, FixedCheck.TOLD], run: bigCommit },
+  [FixedSearch.ONLY_LOOKS]: { checks: [FixedCheck.LOOKS], run: onlyLooks },
+  [FixedSearch.SYNC_WITHOUT_ROOM]: { checks: [FixedCheck.SAVED], run: syncWithoutRoom },
 }
 export function play({ search }: FixedInput, referee: Referee): Finding | undefined {
-  return findingOf(() => SEARCHES[search](referee))
+  const { checks, run } = SEARCHES[search]
+  return findingOf(() => {
+    run(referee)
+    for (const check of checks) referee.checked(check)
+  })
 }

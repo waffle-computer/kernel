@@ -1,6 +1,6 @@
 import type { SuiteMutant } from "../../engine.ts"
 import { tornMutants } from "../mutants.ts"
-import { diskFile } from "../sources.ts"
+import { diskFile, tableFile } from "../sources.ts"
 import { FixedCheck, LateCheck, LeftOutCheck, RootCheck, TurnCheck } from "./checks.ts"
 import { FixedSearch } from "./fixed-input.ts"
 
@@ -10,7 +10,18 @@ const VOLUME = diskFile("volume.ts")
 const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
 
-/** Faults that the volume really had. Each of these takes a repair away again. */
+/** Every page that is read loses its last word. */
+const LAST_WORD_LOST: Omit<SuiteMutant, "caughtBy"> = {
+  name: "last-word-of-a-page-is-lost",
+  file: tableFile("page-cache.ts"),
+  find: "    return true\n  }\n\n  private arrive(",
+  replace: `    for (let i = 1; i <= count; i++) this.incomingWords[i * PAGE_WORDS - 1] = 0
+    return true
+  }
+
+  private arrive(`,
+}
+/** Faults that the volume really had. Each of these takes a repair away again. All but the last two. */
 export const lateMutants: readonly SuiteMutant[] = [
   {
     // A power cut can go back to a commit that still names it.
@@ -59,10 +70,27 @@ export const lateMutants: readonly SuiteMutant[] = [
     replace: "",
     caughtBy: LateCheck.STATE,
   },
+  {
+    // As if one flush more had returned since the last commit.
+    name: "blocks-wait-one-flush-less-after-a-mount",
+    file: VOLUME,
+    find: "  held.fit()\n",
+    replace: "  held.flushed()\n  held.fit()\n",
+    caughtBy: LateCheck.STATE,
+  },
+  { ...LAST_WORD_LOST, caughtBy: LateCheck.STAYS },
 ]
 
 /** The same with several tabs. */
 export const turnMutants: readonly SuiteMutant[] = [
+  {
+    // What another tab has saved since then is lost.
+    name: "mark-kept-after-opening",
+    file: DISK,
+    find: "    this.isOurs = false\n",
+    replace: "",
+    caughtBy: TurnCheck.OVER,
+  },
   {
     // The tab that wrote the last commit thinks that this has failed, and writes over it after coming back.
     name: "sync-without-a-mark",
@@ -130,4 +158,7 @@ export const fixedMutants: readonly FixedMutant[] = [
   },
   { ...LEFT_OUT_RECORD_STAYS, caughtBy: FixedCheck.GONE, foundIn: FixedSearch.TREE_WRITTEN_TWICE },
 ]
-export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]
+export const leftOutMutants: readonly SuiteMutant[] = [
+  LEFT_OUT_RECORD_STAYS,
+  { ...LAST_WORD_LOST, caughtBy: LeftOutCheck.KEEPS },
+]

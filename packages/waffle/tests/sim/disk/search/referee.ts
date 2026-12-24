@@ -4,6 +4,8 @@ export interface Referee {
   pick(count: number): number
   /** A line of the story, for whoever reads the trace. */
   note(what: string): void
+  /** Something was looked at that this check is about. */
+  checked(check: string): void
   /** A state that is rare, and that a search has to reach. */
   sometimes(witness: string): void
 }

@@ -35,14 +35,19 @@ export function save(store: SharedStore, path: string, value: number): void {
   const errno = store.sync()
   if (errno !== 0) throw new Error(`${path} is not saved: ${errno}`)
 }
-/** What fills a file, or the error. */
+/** No file is filled with that. */
+export const MIXED = 0
+/** What fills a file of one page, or the error. */
 export function look(store: SharedStore, path: string): number {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return h
   const page = new Uint8Array(PAGE)
   const count = store.read(h, page, 0)
+  const isWhole = count === PAGE && page.every((byte) => byte === page[0])
+  const isAll = isWhole && store.read(h, new Uint8Array(PAGE), PAGE) === 0
   store.close(h)
-  return count < 0 ? count : page[0]!
+  if (count < 0) return count
+  return isAll ? page[0]! : MIXED
 }
 
 /** The writes since the last flush, or before the `step`th one. */

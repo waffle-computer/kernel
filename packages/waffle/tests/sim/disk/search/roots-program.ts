@@ -116,6 +116,7 @@ class Records {
     if (this.current === number && stays) return tab
     const isStill = tab.root.isStill()
     this.referee.note(`${number} comes back: ${isStill}`)
+    this.referee.checked(isStill ? RootCheck.OVER : RootCheck.OWN)
     if (!isStill && this.file.changes === tab.changes && tab.torn.size === 0)
       fails(RootCheck.OWN, "a tab gives up places that nobody else has touched")
     if (isStill && this.saves !== tab.saves)
@@ -180,6 +181,7 @@ class Records {
   private look(bytes: Uint8Array, when: string): void {
     const { now } = this.file
     this.file.now = bytes
+    this.referee.checked(RootCheck.WHOLE)
     try {
       if (readRoots(this.file).length === 0) fails(RootCheck.WHOLE, "no root record is there", when)
     } catch (error) {

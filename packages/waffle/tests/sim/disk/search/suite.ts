@@ -15,14 +15,15 @@ export interface SearchOptions<Input> {
   readonly mutants?: readonly SuiteMutant[]
 }
 
-const refereeOf = (world: World): Referee => ({
+const refereeOf = (world: World, checked: Set<string>): Referee => ({
+  checked: (check) => void checked.add(check),
   pick: (count) => world.pick(STREAM, count),
   note: (what) => world.note(what),
   sometimes: (witness) => world.sometimes(witness),
 })
-function judge(world: World, checks: readonly string[], found: Finding | undefined): void {
+function judge(world: World, checked: ReadonlySet<string>, found: Finding | undefined): void {
+  for (const check of checked) world.always(check, true, "")
   if (found) world.always(found.check, false, found.cause, found.detail)
-  else for (const check of checks) world.always(check, true, "")
 }
 
 /**
@@ -51,8 +52,9 @@ export function searchSuite<Input>({
         fingerprint: built.fingerprint,
         async run(world, input) {
           const worker = world.spawn("search", built)
+          const checked = new Set<string>()
           await world.call(worker, "play", ({ play }) =>
-            judge(world, checks, play(input, refereeOf(world))),
+            judge(world, checked, play(input, refereeOf(world, checked))),
           )
         },
       }
