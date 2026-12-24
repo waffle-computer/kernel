@@ -14,18 +14,18 @@ unopened. For a [custom bundle](bundlers.md), set `workers.display` to the
 built `@waffle-os/runtime/workers/display` entry when creating the runtime.
 
 ```ts
-const display = await runtime.display();
-const surface = display.createSurface(canvas);
-const width = 320;
-const height = 200;
-const pixels = new Uint32Array(width * height);
-pixels.fill(0x00336699);
+const display = await runtime.display()
+const surface = display.createSurface(canvas)
+const width = 320
+const height = 200
+const pixels = new Uint32Array(width * height)
+pixels.fill(0x00336699)
 await surface.presentShm({
   width,
   height,
   format: display.formats.Xrgb8888,
   pixels: pixels.buffer,
-});
+})
 ```
 
 `presentShm` transfers the `ArrayBuffer`. Allocate a fresh buffer for the
@@ -45,8 +45,8 @@ for the window and its title bar, submit both in one call.
 const result = await display.stageRevision(1, 1, [
   { surface, frame: windowFrame },
   { surface: titleBar, frame: titleFrame },
-]);
-if (!result.applied) console.log("Displayed revision", result.latchedRevision);
+])
+if (!result.applied) console.log("Displayed revision", result.latchedRevision)
 ```
 
 The Worker prepares bitmaps. On a page animation frame, Waffle selects at
@@ -62,12 +62,12 @@ supplies `windows.register` to track clients by PID and image generation.
 
 ```ts
 const graphics = display.createGraphicsSession((client) => {
-  windows.register(client.pid, client.generation, client);
-});
+  windows.register(client.pid, client.generation, client)
+})
 try {
-  await runtime.spawn("/bin/editor", [], { graphics }).result;
+  await runtime.spawn("/bin/editor", [], { graphics }).result
 } finally {
-  graphics.revoke();
+  graphics.revoke()
 }
 ```
 
