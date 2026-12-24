@@ -20,11 +20,15 @@ const STORM_SECONDS = 5
 /** The share of Workers that are told before they are ended. */
 const MARKS = [1, 0.3]
 const STORM_LIMIT_MS = 50_000
+/** With so many files, names leave memory. Those of the programs must not: nobody could bring them back. */
+const MANY = 3600
+const FILL = `i=0; while [ $i -lt ${MANY} ]; do : >many$i; i=$((i+1)); done; files record saved 1 >/dev/null; echo filled`
 const SYNC_FOREVER =
   "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; files record later 1; echo more | cat"
 /** What the shell prints once the disk is lost. */
 const REFUSED = "refused\nopen: I/O error\nmore\nstatus 0"
 const REFUSED_WITHIN_MS = 10_000
+const FILLED_WITHIN_MS = 30_000
 const LOOK_MS = 20
 
 interface Storm {
@@ -61,16 +65,22 @@ async function likeNew(page: KernelPage): Promise<string> {
 }
 /** Whoever waits for the disk must be told, and so must whoever creates a file later. The shell goes on. */
 async function diskEnds(page: KernelPage): Promise<string | undefined> {
-  await page.call("begin", SYNC_FOREVER)
+  await page.call("begin", `${FILL}; ${SYNC_FOREVER}`)
+  if (!(await prints(page, "filled", FILLED_WITHIN_MS))) return `no files: ${await seen(page)}`
   await Bun.sleep(300)
   await page.call("killDisk")
-  const end = performance.now() + REFUSED_WITHIN_MS
-  let text = ""
+  return (await prints(page, REFUSED, REFUSED_WITHIN_MS)) ? undefined : await seen(page)
+}
+async function prints(page: KernelPage, text: string, limitMs: number): Promise<boolean> {
+  const end = performance.now() + limitMs
   while (performance.now() < end) {
-    text = await page.call<string>("printed")
-    if (text.includes(REFUSED)) return undefined
+    if ((await page.call<string>("printed")).includes(text)) return true
     await Bun.sleep(LOOK_MS)
   }
+  return false
+}
+async function seen(page: KernelPage): Promise<string> {
+  const text = await page.call<string>("printed")
   return `the shell printed ${JSON.stringify(text)}\n${await page.describe()}`
 }
 const suite: Suite = {
