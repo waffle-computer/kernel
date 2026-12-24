@@ -5,6 +5,7 @@
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
 import { type Files, newStat, type StoreStat as Stat, Time } from "../core.ts"
 import { nsAt } from "../../store/time.ts"
+import type { Adapted } from "../late/adapted.ts"
 
 /** Of a program's file at a time. Its pages have to be in memory together. */
 const READ_BYTES = 1 << 18
@@ -23,6 +24,8 @@ export class ProgramFile {
   readonly isPending: boolean
   /** Where the store has it, for as long as it is open. */
   readonly row: number
+  /** The number of the adapter that the page gave it with these contents, or `NO_ADAPTER`. */
+  readonly adapter: number
   private readonly size: number
   private bytes = new Uint8Array(0)
   /** So many of them are there. */
@@ -33,8 +36,10 @@ export class ProgramFile {
     private readonly files: Files,
     readonly handle: number,
     stat: Stat,
+    adapted: Adapted,
   ) {
     this.key = keyOf(stat)
+    this.adapter = adapted.of(stat)
     this.isPending = stat.aux !== 0
     this.row = stat.row
     this.size = stat.size

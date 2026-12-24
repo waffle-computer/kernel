@@ -44,6 +44,10 @@ export enum Special {
   Handled = -1,
   /** The program ended without a call for it. The arguments are the signal that ends it or 0, and its exit code. */
   Ended = -2,
+  /** The first word of a runner, which has the adapter and is about to run code of the program. */
+  Begins = -3,
+  /** Or this one: it can't run it, and the window says why. The argument is the length of that text in bytes. */
+  Refuses = -4,
 }
 /** What the dispatcher returns, as docs/host-abi.md has it. */
 export enum Handled {
@@ -66,6 +70,8 @@ export enum Bell {
 /** The first bytes of a window are not used, so that no pointer into it is null. */
 export const WINDOW_START = 8
 export const WINDOW_BYTES = 128 * 1024
+/** Of the reason why a program can't run, in UTF-8. */
+export const REASON_BYTES = 1024
 /**
  * So many bytes of a message at a time, and of other data of which a call may give less than it was asked for. A whole
  * datagram is smaller, and an address and some descriptors fit into the window beside it.

@@ -3,6 +3,7 @@ import type { ToolReply } from "../worker/fork-tool.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { FromWorker } from "../worker/messages.ts"
 import type { Compiled } from "../worker/program.ts"
+import type { NumberedAdapter } from "./adapters.ts"
 import type { CallerOptions } from "./caller.ts"
 import type { LaneBuffers } from "./layout.ts"
 
@@ -14,14 +15,28 @@ export interface LaneSetup {
   /** How many Workers wait for a program. */
   readonly spare: number
   readonly spins?: number
+  /** Those that the page has told of so far. */
+  readonly adapters: readonly NumberedAdapter[]
+}
+/** A program that could not run, because its adapter could not. */
+export interface RefusedStart {
+  /** The path that it was started by. */
+  readonly program: string
+  readonly adapter: number
+  readonly why: string
 }
 export type ToLaneWorker =
   | { readonly setup: WorkerSetup; readonly lanes: LaneSetup }
   | { readonly compiled: Compiled }
   | { readonly shared: unknown }
   | { readonly lost: number }
+  | { readonly adapter: NumberedAdapter }
   | ToolReply
-export type FromLaneWorker =
-  | FromWorker
+/** About the Workers for one program. */
+export type RunnerNews =
   | { readonly wanted: number; readonly init: RunnerInit }
   | { readonly spent: number }
+  | { readonly refused: RefusedStart }
+export type FromLaneWorker = FromWorker | RunnerNews
+export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
+  "wanted" in message || "spent" in message || "refused" in message

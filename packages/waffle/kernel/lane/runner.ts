@@ -6,7 +6,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { takePageClock } from "../worker/page-clock.ts"
-import { type Adapter, adapterOf } from "./adapters.ts"
+import { type Adapter, makerAt } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import type { RunnerInit } from "./messages.ts"
@@ -60,22 +60,35 @@ function takeAway(owner: object, names: readonly string[]): void {
       throw new Error(`${name} stays`)
 }
 
-async function run(
+interface Ready {
+  readonly adapter: Adapter
+  readonly imports: WebAssembly.Imports
+}
+/** What the program needs before its first instruction. Nothing when it can't run or is gone, and the kernel's end knows that. */
+async function prepare(
   caller: Caller,
   guest: Guest,
-  { name, module, outside, adapter: url, argv, environ }: RunnerStart,
-): Promise<void> {
+  { module, adapter: url, argv, environ }: RunnerStart,
+): Promise<Ready | undefined> {
   try {
-    const adapter = (await adapterOf(name, url))?.(guest, caller)
-    const imports = joined(
-      caller.imports(
-        (WebAssembly.Module.imports(module) as readonly GuestImport[]).concat(ALWAYS),
-        argv,
-        environ,
-      ),
-      adapter?.imports,
-    )
+    const adapter = (await makerAt(url))(guest, caller)
+    const wanted = WebAssembly.Module.imports(module) as readonly GuestImport[]
+    const imports = caller.imports(wanted.concat(ALWAYS), argv, environ)
+    const all = joined(imports, adapter.imports)
     closeRealm()
+    caller.begins()
+    return { adapter, imports: all }
+  } catch (error) {
+    if (error !== LEAVE) leave(() => caller.refuse(String(error)))
+    return undefined
+  }
+}
+async function run(caller: Caller, guest: Guest, start: RunnerStart): Promise<void> {
+  const ready = await prepare(caller, guest, start)
+  if (!ready) return
+  const { adapter, imports } = ready
+  const { name, module, outside } = start
+  try {
     const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
     const instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
     const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
@@ -90,10 +103,10 @@ async function run(
       Ask.GROW,
       wrapped("i", ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue),
     )
-    caller.dispatch = adapter?.dispatch ?? __waffle_signal_dispatch
-    adapter?.start?.(instance.exports)
+    caller.dispatch = adapter.dispatch ?? __waffle_signal_dispatch
+    adapter.start?.(instance.exports)
     _start()
-    caller.end(0, (await adapter?.after?.(instance)) ?? 0)
+    caller.end(0, (await adapter.after?.(instance)) ?? 0)
   } catch (error) {
     if (error === LEAVE) return
     report(`${name}: ${String(error)}`)

@@ -23,6 +23,7 @@ import {
   L,
   type LaneBuffers,
   PIECE_BYTES,
+  REASON_BYTES,
   Reply,
   ring,
   Special,
@@ -177,6 +178,18 @@ export class Caller implements LaneCalls, Cut {
     this.results.push(...results)
     this.isCut = isCut || endsWaits(flags)
     return flags
+  }
+  /** The first word over a lane, before any code of the program runs. That could say it too, and is not listened to. */
+  begins(): void {
+    this.ask(Special.Begins)
+  }
+  /** Instead of `begins`: the program can't run, and why. The answer is that it is gone, which this throws. */
+  refuse(why: string): never {
+    const text = new TextEncoder().encode(why).subarray(0, REASON_BYTES)
+    this.window.set(text, WINDOW_START)
+    this.put(0, text.length)
+    this.ask(Special.Refuses)
+    throw LEAVE
   }
   /** The program returned or threw. The answer is that it is gone, which this throws. */
   end(signal: number, code: number): never {

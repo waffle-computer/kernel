@@ -5,7 +5,7 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC } from "../abi/wire.ts"
 import {
   type BlockingImport,
   ENDLESS,
@@ -34,20 +34,25 @@ import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
+import type { ProgramFile } from "../worker/program-file.ts"
+import { NO_ADAPTER } from "../late/adapted.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
+import type { NumberedAdapter } from "./adapters.ts"
 import {
   Bell,
   Flag,
   L,
   type LaneBuffers,
   makeLane,
+  REASON_BYTES,
   Reply,
   Special,
   Turn,
+  WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import type { RunnerInit } from "./messages.ts"
+import type { RefusedStart, RunnerInit } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
@@ -60,22 +65,22 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 
 /** To the Worker of a program, once. */
 export interface RunnerStart {
+  /** The path that it was started by, for reports. */
   readonly name: string
   readonly module: WebAssembly.Module
   /** The memory that it wants from outside. */
   readonly outside: Limits | undefined
   /** Where its adapter is. */
-  readonly adapter: string | undefined
+  readonly adapter: string
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
 export interface LaneOptions extends HostOptions {
-  /** For programs with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
-  readonly adapters?: Readonly<Record<string, string>>
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
   readonly onSpent: (runner: number) => void
+  readonly onRefused: (refused: RefusedStart) => void
   /** How many Workers wait for a program. */
   readonly spare: number
   /** How long to look for the next call before going to sleep, in tries. */
@@ -96,13 +101,15 @@ class Runner {
   readonly wide: BigInt64Array
   /** A call is being answered, so it is not the program's turn whatever the lane says. */
   busy = false
-  /** Its program has made a call, so the message that starts it has arrived. */
+  /** It has said whether it can run its program, so the message that starts it has arrived. */
   began = false
   /** Its wait is over, and its call has neither been answered nor begun to wait again. */
   moving = false
   /** Who waits for the program's signal handlers, the innermost last. */
   readonly handling: ((flags: number) => void)[] = []
   task: Task | undefined
+  /** The number of the one that its program has. */
+  adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
@@ -130,6 +137,12 @@ interface Waiter {
   readonly p: Task
   readonly go: () => void
 }
+/** A process with a program that is compiled. It waits for a runner. */
+interface Ready {
+  readonly p: Task
+  readonly program: Program
+  readonly adapter: number
+}
 
 export class LaneHost extends Host {
   protected readonly placement: Placement<Task>
@@ -137,8 +150,11 @@ export class LaneHost extends Host {
   private readonly bell: Int32Array
   private readonly runners: Runner[] = []
   private nextRunner = 0
-  /** Processes that wait for a runner or for their program. */
-  private readonly starting: Task[] = []
+  private readonly unplaced: Ready[] = []
+  /** So many processes wait for their programs. */
+  private preparing = 0
+  /** Where they are, by number. */
+  private readonly adapters = new Map<number, string>()
   private readonly waiting = new Map<number, Waiter>()
   private turned = (): void => {}
   private readonly turns = new Turns(() => this.turned())
@@ -225,24 +241,28 @@ export class LaneHost extends Host {
     }
   }
 
+  /** The page tells of each before a file has it. The message may come after the first process that needs it. */
+  hearOf({ number, url }: NumberedAdapter): void {
+    this.adapters.set(number, url)
+  }
+
   /** The page has no Worker for this one. When there is no other, whoever waits for one ends, and the next program makes the page try again. */
   lose(number: number): void {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost || lost.began) return
     this.runners.splice(this.runners.indexOf(lost), 1)
     const hasOther = this.runners.some(({ task }) => !task)
-    for (const p of (lost.task ? [lost.task] : []).concat(
-      hasOther ? [] : this.starting.splice(0),
-    )) {
-      p.next = undefined
-      if (!this.calls.gone(p)) p.over = this.notBegun(p)
-      this.conclude(p, LEAVE)
-      this.finish(p)
-    }
+    const others = hasOther ? [] : this.unplaced.splice(0).map(({ p }) => p)
+    for (const p of (lost.task ? [lost.task] : []).concat(others)) this.failStart(p, EAGAIN)
   }
-
-  private notBegun({ slot }: Task): number {
-    return isBeginning(this.kernel, slot) ? notStarted(EAGAIN) : exited(CANNOT_START)
+  /** `p` is over, and no code of its program has run. `errno` is for whoever asks why, unless somebody has ended it. */
+  private failStart(p: Task, errno: number): void {
+    if (!this.calls.gone(p)) p.over = this.notBegun(p, errno)
+    this.conclude(p, LEAVE)
+    this.finish(p)
+  }
+  private notBegun({ slot }: Task, errno: number): number {
+    return isBeginning(this.kernel, slot) ? notStarted(errno) : exited(CANNOT_START)
   }
 
   // The loop
@@ -291,11 +311,12 @@ export class LaneHost extends Host {
     return false
   }
   /**
-   * Somebody waits for a program that this Worker compiles, or that the page sends. The message can come a little after
-   * the ring that announces it, and only a turn of the event loop lets it in.
+   * Somebody waits for a program that this Worker compiles, or for something that the page sends. The message can come a
+   * little after the ring that announces it, and only a turn of the event loop lets it in.
    */
   private get isLoading(): boolean {
-    if (this.starting.some(({ next }) => !next!.module && !next!.failure)) return true
+    if (this.preparing > 0 || this.unplaced.some(({ adapter }) => !this.adapters.has(adapter)))
+      return true
     return (
       this.waiting.size > 0 &&
       Array.from(this.programs.values()).some(({ work }) => work !== undefined)
@@ -358,8 +379,7 @@ export class LaneHost extends Host {
     const { words, wide } = runner
     const index = words[L.Import]!
     runner.busy = true
-    if (!runner.began) hasBegun(this.kernel, runner.task!.slot)
-    runner.began = true
+    if (!runner.began) return this.begin(runner)
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
     const served = runner.served[index]
@@ -369,6 +389,26 @@ export class LaneHost extends Host {
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  /** Its first word. No code of the program has run yet, so this is true. */
+  private begin(runner: Runner): void {
+    runner.began = true
+    if (runner.words[L.Import] !== Special.Begins) return this.refused(runner)
+    hasBegun(this.kernel, runner.task!.slot)
+    this.done(runner, 0)
+  }
+  private refused(runner: Runner): void {
+    const { words, lane, adapter } = runner
+    const p = runner.task!
+    const length = Math.min(words[L.Args]!, REASON_BYTES)
+    const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
+    const why = new TextDecoder().decode(text)
+    this.own.onRefused({ program: this.nameOf(p), adapter, why })
+    p.over ??= this.notBegun(p, ENOEXEC)
+    this.leave(runner, LEAVE)
+  }
+  private nameOf({ slot }: Task): string {
+    return this.kernel.commands.of(slot).path
   }
   /**
    * Makes a call, with whatever is in front of it. One that seldom waits is made again as a whole after its wait, because
@@ -504,35 +544,56 @@ export class LaneHost extends Host {
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ
-      p.next = this.programOf(job.module)
-      this.starting.push(p)
+      void this.makeReady(p)
       found = true
     }
-    if (found) this.keepSpare()
     return found
+  }
+  /** Compiles the program of `p`. Which adapter that has is asked of the open file again: somebody may have written to it since. */
+  private async makeReady(p: Task): Promise<void> {
+    const file = this.fileFor(p.slot)
+    if (!file || file.adapter === NO_ADAPTER) return this.failStart(p, ENOEXEC)
+    const program = this.knownIn(this.stat) ?? this.programIn(file.key)
+    this.preparing++
+    const errno = await this.compiledFrom(p, program, file)
+    this.preparing--
+    this.kernel.closeProgram(p.slot)
+    if (errno !== 0) return this.failStart(p, errno)
+    this.unplaced.push({ p, program: program.toRun, adapter: file.adapter })
+    this.keepSpare()
+  }
+  /** 0 when `program` is compiled or `p` was ended meanwhile, or why it can't be. */
+  private async compiledFrom(p: Task, program: Program, file: ProgramFile): Promise<number> {
+    let waits = this.prepared(p, { file }, program.toRun)
+    while (waits === BLOCK && !this.calls.gone(p)) {
+      await this.wait(p)
+      waits = this.prepared(p, { file }, program.toRun)
+    }
+    if (program.toRun.module || this.calls.gone(p)) return 0
+    return waits === 0 ? this.failureOf(program) : -waits
   }
   /** Give processes that wait for one a Worker. */
   private place(): boolean {
     let found = false
-    for (const p of this.starting.splice(0)) {
+    for (const ready of this.unplaced.splice(0)) {
+      const { p, program, adapter } = ready
       const runner = this.runners.find(({ task }) => task === undefined)
-      if (this.calls.gone(p)) {
-        p.next = undefined
-        this.conclude(p, LEAVE)
-        this.finish(p)
-      } else if (runner && p.next!.module) this.assign(runner, p, p.next!)
-      else {
-        this.starting.push(p)
+      const url = this.adapters.get(adapter)
+      if (this.calls.gone(p)) this.failStart(p, 0)
+      else if (runner && url !== undefined) {
+        runner.adapter = adapter
+        this.assign(runner, p, program, url)
+      } else {
+        this.unplaced.push(ready)
         continue
       }
       found = true
     }
     return found
   }
-  private assign(runner: Runner, p: Task, program: Program): void {
+  private assign(runner: Runner, p: Task, program: Program, adapter: string): void {
     const wanted = program.wanted.concat(ALWAYS)
     const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.placement)
-    p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
     p.isWatched = guest.isShared
@@ -552,10 +613,10 @@ export class LaneHost extends Host {
     })
     this.attend(runner)
     const start: RunnerStart = {
-      name: program.name,
+      name: this.nameOf(p),
       module: program.module!,
       outside: program.outside,
-      adapter: this.own.adapters?.[program.name],
+      adapter,
       argv: p.argv,
       environ: p.environ,
     }

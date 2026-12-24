@@ -59,7 +59,7 @@ import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termi
 import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
-import { LANES } from "../kernel/lane/runners.ts"
+import { LANES } from "../kernel/lane/number.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
