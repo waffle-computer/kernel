@@ -14,6 +14,7 @@ import {
   writeSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PLACES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
@@ -26,15 +27,24 @@ const QUIET_MS = 4
 /** `LAB_DISK` for one that forgets only what it must. */
 const CALM = "calm"
 
-class RealFile implements DiskFile {
-  private readonly fd: number
-  /** Empty, or a copy of the volume at `from`. It has no name once it is open, so nothing is left of it however the process ends. */
-  constructor(from?: string) {
-    const directory = mkdtempSync(`${tmpdir()}/late-disk-`)
-    const path = `${directory}/volume`
+/**
+ * An open file that has no name any more, empty or a copy of the volume at `from`. The system frees it when the process ends,
+ * however that happens. Nobody else could: `bun test` runs no `exit` handlers.
+ */
+function openNameless(from: string | undefined, folder: string): number {
+  const directory = mkdtempSync(join(folder, "late-disk-"))
+  const path = join(directory, "volume")
+  try {
     if (from) execFileSync("cp", ["--reflink=auto", "--sparse=always", from, path])
-    this.fd = openSync(path, from ? "r+" : "w+")
+    return openSync(path, from ? "r+" : "w+")
+  } finally {
     rmSync(directory, { recursive: true })
+  }
+}
+export class RealFile implements DiskFile {
+  private readonly fd: number
+  constructor(from?: string, folder = tmpdir()) {
+    this.fd = openNameless(from, folder)
   }
   close(): void {
     closeSync(this.fd)

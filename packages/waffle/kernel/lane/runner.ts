@@ -93,7 +93,8 @@ async function run(
     caller.dispatch = adapter?.dispatch ?? __waffle_signal_dispatch
     adapter?.start?.(instance.exports)
     _start()
-    caller.end(0, (await adapter?.after?.(instance)) ?? 0)
+    const exit = imports.wasi_snapshot_preview1!.proc_exit as (status: number) => never
+    exit((await adapter?.after?.(instance)) ?? 0)
   } catch (error) {
     if (error === LEAVE) return
     report(`${name}: ${String(error)}`)
