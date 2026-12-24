@@ -12,6 +12,7 @@ import {
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
+import { type Room, RoomKind } from "../files/src/shared/disk-state.ts"
 import { TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
@@ -732,6 +733,17 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const errno = this.files.waited(result)
     if (errno === 0) return this.fill(out)
     return result === OPEN_FILE ? this.statRow(this.proc.opened.file, out) : errno
+  }
+  /** The room of the volume that a name leads to. What is in no volume, like a pipe behind `/dev/fd/3`, has none. */
+  room(p: Task, dirfd: number, path: string, follow: boolean, out: Room): number {
+    const dir = this.base(p, dirfd, path)
+    const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
+    const errno = this.files.waited(result)
+    if (errno === 0) this.files.room(this.found.volume, out)
+    if (result !== OPEN_FILE) return errno
+    out.kind = RoomKind.COMPUTED
+    out.blocks = out.free = out.available = 0
+    return 0
   }
   /** For what the tables alone do not know, see `Fast.stat`. */
   statTo(p: Task, dirfd: number, path: string, follow: boolean, view: DataView, out: number): number {
