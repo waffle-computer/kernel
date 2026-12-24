@@ -238,8 +238,8 @@ class DiskLoop {
 
   /**
    * Wait for the browser's answer. In WebKit it comes only when the page has time, so programs go on meanwhile. They get what
-   * they read. Saves for their syncs may begin until `trustedUntil`, as long as they fit into the file as it is. One that has
-   * begun is answered when it ends, also if that is later. False if the file is to be given up before the answer has come.
+   * they read. Their syncs are saved and answered until `trustedUntil`, as long as what has changed fits into the file as it is.
+   * False if the file is to be given up before the answer has come.
    */
   private async workUntil(asking: Promise<void>, trustedUntil = 0): Promise<boolean> {
     const { file } = this.job
@@ -271,8 +271,8 @@ class DiskLoop {
     disk.save(true, true)
     this.syncedAt = performance.now()
     this.tellUnsaved()
-    // What did not work is tried again once the browser has answered.
-    if (file.isLost || w[Head.SYNC_ERRNO] !== NO_ERROR) return
+    // What did not work, or took too long, is tried again once the browser has answered.
+    if (file.isLost || w[Head.SYNC_ERRNO] !== NO_ERROR || this.syncedAt > trustedUntil) return
     disk.answer(want)
     this.calm.reset()
   }
@@ -287,6 +287,10 @@ class DiskLoop {
     this.pause *= 2
   }
 
+  /** The last question about the file is so old that nobody may be told of a save before the next answer. */
+  private get isAnswerOld(): boolean {
+    return performance.now() - this.askedAt >= ASK_EVERY_MS
+  }
   /** Is the file still the site's? If not, the mount is over, unless only the handle has ended. */
   private async ask(): Promise<void> {
     const { file } = this.job
@@ -297,21 +301,23 @@ class DiskLoop {
 
   /**
    * Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it.
-   * Not when the file is given up, also if that happens meanwhile: a page that is left waits for this answer, and WebKit answers
-   * a Worker only while its page is not busy. It then stops the Worker, which would keep the file.
+   * Nobody hears that something is saved on an answer about the file that is older than `ASK_EVERY_MS`.
+   * Only when the file is given up, also if that happens meanwhile, nobody waits for the browser: a page that is left waits for
+   * this save, and WebKit answers a Worker only while its page is not busy. It then stops the Worker, which would keep the file.
    */
   private async commit(isLast = false): Promise<void> {
     const { w, disk, file } = this.job
     const want = Atomics.load(w, Head.SYNC_WANT)
-    const asking =
-      isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
+    const early = isLast || !this.isAnswerOld ? undefined : this.ask()
     // If saving throws, that is the error that counts.
-    asking?.catch(() => undefined)
+    early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
     disk.save(isSync, isLast)
     if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
+    // A save can take so long that whoever waits for it needs a newer answer.
+    const asking = isSync && !isLast && this.isAnswerOld ? this.ask() : early
     if (asking) await this.workUntil(asking)
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
     // go back to its event loop to hear the truth. So no program is told of a full disk before that. If the file has to go
