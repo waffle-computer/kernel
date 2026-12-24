@@ -187,6 +187,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         reply
     })?;
     Some(taken.map(|taken| {
+        let taken = taken - 1;
         signal.put_word::<0>(taken & claimed::SIGNAL);
         if let Some(info) = info {
             tell(info, taken, sender);
@@ -213,14 +214,15 @@ fn claim(info: u32) -> Option<i32> {
     loop {
         let (reply, pid, status) = registers::take_signal(0, step::HANDLES);
         match reply.result() {
+            // None is due.
+            Ok(0) => return Some(0),
             Ok(taken) => {
+                let taken = taken - 1;
                 tell(info, taken, (pid, status));
                 return Some(from_tables(taken & claimed::SIGNAL));
             }
             Err(StopOf::Refused(RefusalOf::Busy)) => host::wait_for_lock(),
-            Err(StopOf::Refused(RefusalOf::NotHere)) => return None,
-            // None is due.
-            Err(_) => return Some(0),
+            Err(_) => return None,
         }
     }
 }

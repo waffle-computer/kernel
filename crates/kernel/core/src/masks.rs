@@ -258,13 +258,18 @@ pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loade
     let signals = SignalSet::from_bits(signals).without(NEVER);
     let mut sender = (Pid(0), Status::NONE);
     let taken = lock::with(&mut outside, me.worker, |locked| {
-        let next = if Step(how).handles() {
+        let handles = Step(how).handles();
+        let next = if handles {
             claim(locked, me)
         } else {
             take_next(locked, me, signals)
         };
         let Some(claimed) = next else {
-            return Err(if Step(how).is_late() || Step(how).handles() {
+            // An error would take back that the thread has taken nothing any more.
+            if handles {
+                return Ok(next.small());
+            }
+            return Err(if Step(how).is_late() {
                 Errno::EAGAIN.into()
             } else {
                 Stop::NotYet(wait_alone(me.slot))
@@ -276,7 +281,7 @@ pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loade
         } else if claimed.signal == Signal::CHLD {
             sender = (process.child_pid().get(), process.child_status().get());
         }
-        Ok(claimed.small())
+        Ok(next.small())
     });
     let (answer, claimed) = Reply::from(taken).words();
     let reply = me.area().reply();
