@@ -1,7 +1,7 @@
 /** What the store says of a file, in the words of the page's calls. */
 import type { Entry, EntryMetadata, PathStat, ResolvedEntry } from "../../types/files.ts"
 import type { SyncResult } from "../../types/rooted.ts"
-import { FileSystem, FileType, FIRST_VOLUME, type StoreStat, Time } from "../../../core.ts"
+import { type FileFacts, FileSystem, FileType, FIRST_VOLUME, Time } from "../../../core.ts"
 import { msAt } from "../../../../store/time.ts"
 import type { Looked, Resolved } from "../../own/files/tree.ts"
 import type { Saved } from "../../own/files/saving.ts"
@@ -14,7 +14,7 @@ const KINDS: ReadonlyMap<number, Kind> = new Map([
   [FileType.LINK, "symlink"],
   [FileType.FIFO, "fifo"],
 ])
-const kindOf = ({ type }: StoreStat): Kind => KINDS.get(type) ?? "file"
+const kindOf = ({ type }: FileFacts): Kind => KINDS.get(type) ?? "file"
 
 export function statOf({ stat, target }: Found): PathStat {
   const { ino, nlink, size, mode, times, volume } = stat

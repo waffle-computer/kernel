@@ -1,9 +1,9 @@
-/** What each Worker's instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
+/** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
+import { MASK_WORDS, PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
 
 const ALIGNED = 64
-/** Workers that run programs. The page and the disk Worker have no instance. */
-export const COUNT = 64
+/** The Workers that run programs, and the page, which has the number after theirs. The disk Worker has no instance. */
+export const COUNT = PAGE_OWNER + 1
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
 const LONGEST_PATH = PATH_BYTES - 1
@@ -99,4 +99,18 @@ export const AREA = {
   KEPT_BYTES,
   BYTES,
 } as const
-export const AREAS_BYTES = COUNT * BYTES
+const AREAS_BYTES = COUNT * BYTES
+
+/** What the page has in the place of a program's memory, for the paths and bytes of one call, see `page.ts`. */
+const ROOM_ANSWER = 1024
+export const ROOM = {
+  /** Behind the areas. */
+  FROM: AREAS_BYTES,
+  /** What the kernel answers, and lists of pieces. */
+  ANSWER: 0,
+  PATH: ROOM_ANSWER,
+  /** For a call with two paths. */
+  OTHER_PATH: ROOM_ANSWER + PATH_ROOM,
+  DATA: ROOM_ANSWER + 2 * PATH_ROOM,
+  BYTES: ROOM_ANSWER + 2 * PATH_ROOM + STAGE_BYTES,
+} as const

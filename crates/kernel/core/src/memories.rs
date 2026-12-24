@@ -50,7 +50,7 @@ pub extern "C" fn grow_memory(memory: u32, from: u32, to: u32) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn begin_starving(caller: u32) {
     let (me, mut outside) = begin(caller);
-    global::starves(me.worker, true);
+    global::starves(me.worker.as_worker(), true);
     lock::wake_everybody(&mut outside, me.worker);
 }
 #[unsafe(no_mangle)]
@@ -114,12 +114,13 @@ pub extern "C" fn release_memory(caller: u32) -> Answer {
 #[unsafe(no_mangle)]
 pub extern "C" fn take_memory(caller: u32, preferred: u32) -> Answer {
     let (me, mut outside) = begin(caller);
+    let worker = me.worker.as_worker();
     lock::with(&mut outside, me.worker, |locked| {
         let is_free = |memory: &MemoryId| {
             let row = memory.row();
             // A Worker that was told to stop may still write into one that it has lost.
             let is_lost = !row.lost().at(0).is(0) || !row.lost().at(1).is(0);
-            row.state().is(MemoryState::Free) && !is_lost && has_memory(me.worker, Some(*memory))
+            row.state().is(MemoryState::Free) && !is_lost && has_memory(worker, Some(*memory))
         };
         let is_preferred = |memory: &MemoryId| preferred & 1u32.wrapping_shl(memory.index()) != 0;
         let mut free = MemoryId::first(MemoryId::MOST).filter(is_free);
@@ -149,7 +150,12 @@ pub extern "C" fn add_memory(caller: u32, maximum: u32) -> Answer {
         let memory = new.id();
         new.clear(locked.quiet());
         locked.fill(new.field(Memory::maximum), maximum);
-        put_bit(locked, memory.row().known(), me.worker.index(), true);
+        put_bit(
+            locked,
+            memory.row().known(),
+            me.worker.as_worker().index(),
+            true,
+        );
         locked.set(memory.row().state(), MemoryState::Used);
         locked.set(me.process.memory(), Some(memory));
         Ok(Some(memory))
@@ -162,7 +168,7 @@ pub extern "C" fn learn_memory(caller: u32, memory: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let known = MemoryId::at(memory).row().known();
-        put_bit(locked, known, me.worker.index(), true);
+        put_bit(locked, known, me.worker.as_worker().index(), true);
         Ok::<_, Refusal>(())
     })
     .into()

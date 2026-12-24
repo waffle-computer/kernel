@@ -1,4 +1,4 @@
-/** The Rust module in one Worker, and the small module beside each program that calls it. */
+/** The Rust module in one Worker or in the page, and the small module beside each program that calls it. */
 import { sharedNow } from "../../store/clock.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
@@ -52,7 +52,7 @@ interface Offered {
   readonly module: string
   readonly name: string
 }
-function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
+export function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
   const functions = WebAssembly.Module.exports(bridge).filter(
     ({ kind, name }) => kind === "function" && name.includes("."),
   )
@@ -83,9 +83,12 @@ export interface Around {
    */
   awaitLock(): void
 }
-interface Versioned {
+/** What the module offers that takes no lock, so it always has an answer. */
+interface AtOnce {
   version(): number
+  file_over(caller: number): void
 }
+
 export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
@@ -98,7 +101,7 @@ export class RustCore extends HostCalls {
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
   constructor(
-    private readonly modules: CoreModules,
+    readonly modules: CoreModules,
     public around: Around,
     sim: Imports = {},
   ) {
@@ -125,7 +128,7 @@ export class RustCore extends HostCalls {
       ...sim,
     }).exports
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if ((this.kernel as unknown as Versioned).version() !== TABLES_VERSION)
+    if (this.atOnce.version() !== TABLES_VERSION)
       throw new Error("the kernel's module was built for other tables")
   }
   protected now(): number {
@@ -148,6 +151,13 @@ export class RustCore extends HostCalls {
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
+  }
+  private get atOnce(): AtOnce {
+    return this.kernel as unknown as AtOnce
+  }
+  /** A call of this process that has waited for the disk is over, so what the disk has answered is of no use any more. */
+  fileOver(slot: number): void {
+    this.atOnce.file_over(this.caller(slot))
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the

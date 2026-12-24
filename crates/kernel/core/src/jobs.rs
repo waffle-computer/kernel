@@ -7,7 +7,7 @@ use abi::layout::{Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal};
 use core::cmp::Reverse;
-use ground::ids::{BlockId, MemoryId, ProgramId, Slot, WorkerId};
+use ground::ids::{BlockId, MemoryId, Owner, ProgramId, Slot, WorkerId};
 use ground::lock::{self, Locked};
 use ground::tables::files::BlockOwner;
 use ground::tables::global;
@@ -167,13 +167,13 @@ fn stamp(now: Moment) -> i32 {
 /// The Worker with the lowest number that has nothing to do and all that the job needs, so that those which the page has added last
 /// have the least to do and can go again. Never `own`, which wants to give it away.
 fn idle_worker(
-    own: WorkerId,
+    own: Owner,
     program: Option<ProgramId>,
     kind: Job,
     memory: Option<MemoryId>,
 ) -> Option<WorkerId> {
     WorkerId::first(WorkerId::MOST).find(|&worker| {
-        worker != own
+        Owner::from(worker) != own
             && worker.row().state().is(WorkerState::Idle)
             && knows(worker, program, kind)
             && has_memory(worker, memory)
@@ -212,7 +212,7 @@ pub extern "C" fn add_program(caller: u32, program: u32, kind: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let kind = Job::from_number(kind).ok_or(Refusal::NotHere)?;
-        let known = programs(me.worker, kind);
+        let known = programs(me.worker.as_worker(), kind);
         put_bit(locked, known, ProgramId::at(program).index(), true);
         Ok(())
     })
@@ -228,33 +228,33 @@ pub extern "C" fn add_program(caller: u32, program: u32, kind: i32) -> Answer {
 #[unsafe(no_mangle)]
 pub extern "C" fn next_job(caller: u32, may_queue: i32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
-    let now = stamp(now);
+    let (worker, now) = (me.worker.as_worker(), stamp(now));
     // Without the lock first, because this is asked often and seldom true.
     let seems_there =
-        given_to(me.worker).is_some() || may_queue != 0 && queued_for(me.worker, now).is_some();
+        given_to(worker).is_some() || may_queue != 0 && queued_for(worker, now).is_some();
     if !seems_there {
         return Ok::<Option<Slot>, Refusal>(None).into();
     }
     lock::with(&mut outside, me.worker, |locked| {
-        let given = given_to(me.worker);
+        let given = given_to(worker);
         if given.is_some() || may_queue == 0 {
             return Ok::<_, Refusal>(given);
         }
-        Ok(take_queued(locked, now))
+        Ok(take_queued(locked, worker, now))
     })
     .into()
 }
 #[inline(always)]
-fn take_queued(me: Locked, now: i32) -> Option<Slot> {
-    let state = me.worker().row().state();
+fn take_queued(me: Locked, worker: WorkerId, now: i32) -> Option<Slot> {
+    let state = worker.row().state();
     // One that has not begun would count as idle from then on. And the page marks a Worker before it ends it.
     if !matches!(state.get(), Some(WorkerState::Idle | WorkerState::Busy)) {
         return None;
     }
-    let slot = queued_for(me.worker(), now)?;
+    let slot = queued_for(worker, now)?;
     let row = slot.row();
     me.set(row.state(), ProcessState::Running);
-    me.set(row.worker(), Lives::In(me.worker()));
+    me.set(row.worker(), Lives::In(worker));
     me.add(global::queued(), -1);
     if state.is(WorkerState::Idle) {
         me.set(state, WorkerState::Busy);

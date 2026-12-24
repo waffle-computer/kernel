@@ -6,7 +6,7 @@
 //!
 //! What the end has to do is noted in the Worker's area. So the closure gets one register, and functions may pass it on.
 use crate::abi::Refusal;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{InodeId, Owner};
 use crate::layout::DiskState;
 use crate::lock::{Ending, Held, Locked, Outside};
 use crate::rows::Cut;
@@ -48,7 +48,7 @@ impl<'held> Deref for Edit<'held> {
 #[inline(always)]
 pub fn edit<T, E: Ending>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     work: impl FnOnce(Edit<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let Some(held) = Held::take_rarely(outside, worker) else {
@@ -77,7 +77,7 @@ pub(crate) fn end(held: Held, takes_back: bool) {
 #[inline(always)]
 pub fn edit_hot<T, E: Ending>(
     outside: &mut Outside,
-    worker: WorkerId,
+    worker: Owner,
     work: impl FnOnce(Edit<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
     let Some(held) = Held::take(outside, worker) else {
