@@ -30,9 +30,11 @@ static int sleeps(int out) {
   rest(QUIET / 2);
   return 6;
 }
-static int stops_itself(void) {
+/* When it goes on, a handler for that runs before `raise` returns. */
+static int stops_itself(int hears_it) {
+  if (hears_it) handle(SIGCONT, count, 0);
   raise(SIGSTOP);
-  _exit(7);
+  _exit(hears_it && handled != 1 ? 1 : 7);
 }
 
 static pid_t begin(const char *role) {
@@ -121,23 +123,39 @@ static void while_it_sleeps(void) {
   hears(child, 0);
   finish();
 }
-static void by_itself(void) {
+static void by_itself(const char *how) {
   int heard = 0;
   for (int i = 0; i < TIMES; i++) {
     int status = 0;
-    pid_t child = start("itself", "");
+    pid_t child = start("itself", how);
     waitpid(child, &status, WUNTRACED);
     if (!WIFSTOPPED(status)) continue;
     kill(child, SIGCONT);
     waitpid(child, &status, 0);
     heard += WIFEXITED(status) && WEXITSTATUS(status) == 7;
   }
-  printf("stops itself: %d of %d\n", heard, TIMES);
+  printf("stops itself, %s: %d of %d\n", how, heard, TIMES);
+}
+/* For a command that says something and then computes, perhaps in code that never looks for signals. */
+static int holds(char **command) {
+  posix_spawn_file_actions_t actions;
+  pid_t child;
+  pipe(from_child);
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, from_child[1], 1);
+  if (posix_spawnp(&child, command[0], &actions, NULL, command, environ)) return 1;
+  one();
+  comes(QUIET);
+  stop(child);
+  kill(child, SIGKILL);
+  hears(child, 0);
+  return 0;
 }
 
 int main(int count_, char **arguments) {
   self = arguments[0];
   setvbuf(stdout, NULL, _IOLBF, 0);
+  if (count_ > 3) return holds(arguments + 1);
   if (count_ == 3) {
     const char *role = arguments[1];
     int out = 0, in = 0;
@@ -146,12 +164,13 @@ int main(int count_, char **arguments) {
     if (!strcmp(role, "computes")) return computes(out);
     if (!strcmp(role, "answers")) return answers(out, in);
     if (!strcmp(role, "sleeps")) return sleeps(out);
-    return stops_itself();
+    return stops_itself(!strcmp(arguments[2], "with a handler"));
   }
   while_it_writes();
   while_it_computes();
   while_it_waits();
   while_it_sleeps();
-  by_itself();
+  by_itself("without a handler");
+  by_itself("with a handler");
   return 0;
 }

@@ -71,6 +71,8 @@ const PARTS: Readonly<Record<string, Part>> = {
     },
   },
 }
+/** JavaScript that computes makes no call which could hold it. Whoever stops it hears of that all the same. */
+const HELD: Script = [`stops jsguest -e 'os.write("up"); for (;;);'`, "stopped by 19\nended by 9\n"]
 /** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
@@ -84,8 +86,10 @@ async function programsPart(): Promise<Part> {
     return withPath([script, out, status])
   })
   return {
-    lanes: cPrograms(cases).map(({ name }) => name),
-    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)] },
+    lanes: cPrograms(cases)
+      .map(({ name }) => name)
+      .concat("jsguest"),
+    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)], held: [withPath(HELD)] },
   }
 }
 

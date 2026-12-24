@@ -6,7 +6,7 @@ import type { TestRun } from "../runner/test-run.ts"
 
 /** It starts a program with `posix_spawn`, and prints how that ends. */
 const STARTER = "late"
-/** Larger ones are checked in another Worker. */
+/** Larger ones are checked in another Worker, and small ones are often through before anybody could sleep. */
 const LARGE = 300 * 1024
 const LIMIT_MS = 20_000
 
@@ -25,14 +25,14 @@ const PROGRAMS: Readonly<Record<string, Prepare>> = {
   "one that another program has written": copied(0),
   "a large one": copied(LARGE),
   "one that the page has written": (page, name, status) =>
-    putAt(page, `/work/${name}`, ending(status)),
+    putAt(page, `/work/${name}`, ending(status, LARGE)),
   "one that the page vouches for": async (page, name, status) => {
-    const bytes = ending(status)
+    const bytes = ending(status, LARGE)
     await page.call("vouch", Array.from(bytes))
     return putAt(page, `/work/${name}`, bytes)
   },
   "one that a script names": async (page, name, status) => {
-    await putAt(page, `/work/${name}.runs`, ending(status))
+    await putAt(page, `/work/${name}.runs`, ending(status, LARGE))
     return putAt(page, `/work/${name}`, new TextEncoder().encode(`#!/work/${name}.runs\n`))
   },
 }

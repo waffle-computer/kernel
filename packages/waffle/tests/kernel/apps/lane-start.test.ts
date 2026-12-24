@@ -1,75 +1,71 @@
 /** Programs behind a lane start others that nobody has compiled. Their Worker does that, and must not sleep meanwhile. */
-import { afterAll, beforeAll, expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
+import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import { exited } from "../core.ts"
-import { type Lanes, openLanes } from "./lane-page.ts"
+import { type Lanes, openLanes, type Plan } from "./lane-page.ts"
 import { ending, execs, spawns } from "./lane-programs.ts"
 
 const HANG_MS = 20_000
-const [EXECS, SPAWNS] = ["/work/execs", "/work/spawns"]
-/** Each program ends with a status of its own, so each is another one for the kernel. */
-let next = 1
-let lanes: Lanes
-beforeAll(async () => {
-  const workers: Worker[] = []
-  // One for each way to start, because a program that is compiled already needs no wait.
-  const system = { "by-exec": ending(next++), "by-spawn": ending(next++) }
-  const starters = { execs: execs(EXECS), spawns: spawns(SPAWNS) }
-  const wanted = (_: unknown, number: number, init: { readonly port: MessagePort }): void => {
-    const runner = new Worker(new URL("./lane-runner.ts", import.meta.url))
-    runner.postMessage(init, [init.port])
-    workers[number] = runner
-  }
-  const compiled = ({ send }: { send(message: object): void }, compiled: object): void =>
-    send({ compiled })
-  lanes = await openLanes({ ...system, ...starters }, Object.keys(starters), { wanted, compiled })
-  afterAll(() => {
-    for (const runner of workers) runner.terminate()
-    lanes.close()
-  })
-})
+const STARTED = "/started"
+/** How the program ends that is started. */
+const STATUS = 7
+/** Small ones are often through before their Worker could sleep. */
+const LARGE = 300 * 1024
+const STARTERS = { exec: execs(STARTED), spawn: spawns(STARTED) }
 
-type Put = (at: string, status: number) => Promise<unknown> | void
-const put = (path: string, bytes: Uint8Array): void => lanes.host.files.putNow(path, bytes, 0o755)
-const fromFile: Put = (at, status) => put(at, ending(status))
-const KINDS: Readonly<Record<string, Put>> = {
-  "in a file": fromFile,
-  "in a large file": (at, status) => put(at, ending(status, 300 * 1024)),
-  "that the page vouches for": async (at, status) => {
-    const bytes = ending(status)
-    lanes.vouched.add(await sourceOf(bytes), bytes.length)
-    put(at, bytes)
-  },
-  "that a script names": (at, status) => {
-    fromFile(`${at}-runs`, status)
-    put(at, new TextEncoder().encode(`#!${at}-runs\n`))
+const workers: Worker[] = []
+let lanes: Lanes | undefined
+afterEach(() => {
+  lanes?.close()
+  for (const worker of workers.splice(0)) worker.terminate()
+})
+const plan: Plan = {
+  compiled: ({ send }, compiled) => send({ compiled }),
+  wanted: ({ send }, number, init) => {
+    const runner = new Worker(new URL("./lane-runner.ts", import.meta.url))
+    workers.push(runner)
+    tellClock(runner)
+    runner.onerror = () => send({ lost: number })
+    runner.postMessage(init, [init.port])
   },
 }
-const WAYS = { exec: ["/usr/bin/execs", EXECS], spawn: ["/usr/bin/spawns", SPAWNS] } as const
-const started = async (way: keyof typeof WAYS): Promise<number> => {
-  const pid = lanes.start(WAYS[way][0])
-  const [who, status] = await lanes.ended()
-  expect(who).toBe(pid)
-  return status
+
+type Prepare = (lanes: Lanes) => Promise<void> | void
+const put = ({ host }: Lanes, path: string, bytes: Uint8Array): void =>
+  host.files.putNow(path, bytes, 0o755)
+const script = (names: string): Uint8Array => new TextEncoder().encode(`#!${names}\n`)
+const KINDS: Readonly<Record<string, Prepare>> = {
+  "in a file": (page) => put(page, STARTED, ending(STATUS)),
+  "in a large file": (page) => put(page, STARTED, ending(STATUS, LARGE)),
+  "that the page vouches for": async (page) => {
+    const bytes = ending(STATUS, LARGE)
+    page.vouched.add(await sourceOf(bytes), bytes.length)
+    put(page, STARTED, bytes)
+  },
+  "that a script names": (page) => {
+    put(page, "/named", ending(STATUS, LARGE))
+    put(page, STARTED, script("/named"))
+  },
+  "of the system": (page) => put(page, STARTED, script("/usr/bin/system")),
 }
-for (const way of ["exec", "spawn"] as const) {
+for (const way of ["exec", "spawn"] as const)
   for (const [kind, prepare] of Object.entries(KINDS))
     test(
       `${way} of a program ${kind}`,
       async () => {
-        const status = next++
-        await prepare(WAYS[way][1], status)
-        expect(await started(way)).toBe(exited(status))
-        expect(await started(way)).toBe(exited(status))
+        lanes = await openLanes(
+          { [way]: STARTERS[way], system: ending(STATUS, LARGE) },
+          [way],
+          plan,
+        )
+        await prepare(lanes)
+        // The second time it is compiled already.
+        for (let round = 0; round < 2; round++) {
+          const pid = lanes.start(`/usr/bin/${way}`)
+          expect(await lanes.ended()).toEqual([pid, exited(STATUS)])
+        }
+        expect(lanes.kernel.audit()).toEqual([])
       },
       HANG_MS,
     )
-  test(
-    `${way} of a program of the system`,
-    async () => {
-      lanes.host.files.putNow(WAYS[way][1], new TextEncoder().encode(`#!/usr/bin/by-${way}\n`))
-      expect(await started(way)).toBe(exited(way === "exec" ? 1 : 2))
-    },
-    HANG_MS,
-  )
-}

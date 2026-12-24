@@ -160,7 +160,7 @@ export const CASES: readonly Case[] = [
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],
   ["posix_spawn of a program that nobody knows", async (s) => {
-    await s.file("/work/a", ending(3), 0o755)
+    await s.file("/work/a", ending(3, 300 * 1024), 0o755)
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in", { out: "ended 3\n", asked: ["1", "2"] }],
   ["posix_spawn gets no file", async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO), "late spawn /usr/bin/cat once in; echo $?", { out: "I/O error\n1\n", asked: ["1"] }],

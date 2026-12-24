@@ -16,4 +16,5 @@ ended by 9
 stopped by 19
 it ends while it is stopped: 0
 exit 6
-stops itself: 20 of 20
+stops itself, without a handler: 20 of 20
+stops itself, with a handler: 20 of 20

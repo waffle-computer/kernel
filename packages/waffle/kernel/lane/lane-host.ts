@@ -370,11 +370,25 @@ export class LaneHost extends Host {
   // Calls
 
   private answer(runner: Runner): void {
+    const p = runner.task!
+    runner.busy = true
+    if (!runner.began) hasBegun(this.kernel, p.slot)
+    runner.began = true
+    if (this.mayRun(p)) return this.perform(runner)
+    this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
+  }
+  /**
+   * Others see nothing of a program here but its calls, so it counts as running only while one is being answered. A stop
+   * holds it at its next call. Its parent hears of the stop at once, although the program's own code may go on computing.
+   */
+  private async holdBack(runner: Runner, p: Task): Promise<void> {
+    await this.wait(p)
+    if (this.calls.gone(p)) return this.leave(runner, LEAVE)
+    this.perform(runner)
+  }
+  private perform(runner: Runner): void {
     const { words, wide } = runner
     const index = words[L.Import]!
-    runner.busy = true
-    if (!runner.began) hasBegun(this.kernel, runner.task!.slot)
-    runner.began = true
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
     const served = runner.served[index]
@@ -402,21 +416,10 @@ export class LaneHost extends Host {
       )
       .catch((error: unknown) => this.leave(runner, error))
   }
-  /**
-   * Whatever a call has noted on its seat ends with it, or the next one would take it for its own. A program that is stopped
-   * gets its answer when it goes on.
-   */
+  /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
   private done(runner: Runner, result: number): void {
     clearSeat(runner.seat!)
-    if (this.kernel.isStopped(runner.task!.slot))
-      return void this.hold(runner, runner.task!, result)
     this.reply(runner, Reply.Done, result)
-  }
-  private async hold(runner: Runner, p: Task, result: number): Promise<void> {
-    this.kernel.blockWhileStopped(p.slot)
-    await this.wait(p)
-    if (this.calls.gone(p)) return this.leave(runner, LEAVE)
-    this.done(runner, result)
   }
   /** The answer that the call which has just returned will have later. */
   private takeLate(): Promise<number> | undefined {
@@ -452,6 +455,7 @@ export class LaneHost extends Host {
     runner.moving = false
     Atomics.store(words, L.Turn, Turn.Program)
     if (Atomics.load(words, L.Asleep) !== Flag.Down) Atomics.notify(words, L.Turn)
+    if (runner.task) this.standStill(runner.task)
   }
   private handled(runner: Runner, flags: number): void {
     const done = runner.handling.pop()
@@ -558,7 +562,7 @@ export class LaneHost extends Host {
         p.next = undefined
         this.conclude(p, LEAVE)
         this.finish(p)
-      } else if (runner && p.next!.module && this.mayRun(p)) this.assign(runner, p, p.next!)
+      } else if (runner && p.next!.module) this.assign(runner, p, p.next!)
       else {
         this.starting.push(p)
         continue
