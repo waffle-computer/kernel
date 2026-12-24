@@ -7,19 +7,17 @@
 //! moved already. It looks at the clock and lets others have theirs.
 use crate::program::{Pieces, Span};
 use crate::turns::{Call, caller, finish, missed, spend, turns, turns_after};
-use crate::{Here, errno_of, host, once_free};
+use crate::waits::{Handled, Tried, Tries};
+use crate::{Here, errno_of, host};
 use abi::layout::{Errno, area, kernel as limits, step, wire};
-use abi::{Failure, RefusalOf, Seen, StopOf};
 
 mod kernel {
-    use abi::{Answer, Reply};
+    use abi::Reply;
     // SAFETY: the kernel's module offers functions with these types. They take numbers.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
-        pub safe fn file_over(caller: u32);
-        pub safe fn let_go(caller: u32) -> Answer;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -34,66 +32,46 @@ mod slow {
     }
 }
 
-/// What a step says about itself, when the call has moved `done` of `total` bytes.
+/// The tries of a call that is to move `total` bytes.
 #[inline(always)]
-fn how(done: u32, total: u32) -> u32 {
+fn tries_for(total: u32) -> Tries {
     const PIPE_BUF: u32 = limits::PIPE_BUF as u32;
-    let later = if done > 0 { step::LATER } else { 0 };
     let more = if total > area::STAGE_BYTES {
         step::MORE
     } else {
         0
     };
     let whole = if total <= PIPE_BUF { step::WHOLE } else { 0 };
-    later | more | whole
+    Tries::new(Handled::Restarts).saying(more | whole)
 }
-/// How a call ended, and how many bytes it has moved by then.
+/// How a call ended, and how many bytes it has moved by then. Without an end the import that was there before goes on with it.
 struct Moved {
     bytes: u32,
     end: Here<()>,
 }
-impl Moved {
-    /// The call is over, unless the import that was there before goes on with it. That needs the open file still.
-    #[inline(always)]
-    fn settled(self, total: u32) -> Moved {
-        let goes_on = self.bytes > 0 && self.end.is_none();
-        if !goes_on {
-            let_go(total);
-        }
-        self
-    }
-}
-/// A call of several steps kept its open file.
+/// Tells the program what came of its call, and answers the errno. Nothing when the import that was there before goes on behind
+/// what is moved already.
 #[inline(always)]
-fn let_go(total: u32) {
-    if total > area::STAGE_BYTES && once_free(|| kernel::let_go(caller())).is_none() {
-        host::let_go();
-    }
-}
-/// Waits until the step can be made again. A call that has done a part ends with that when a handler has run.
-#[inline(always)]
-fn wait(done: u32, seen: Seen) -> Result<(), Failure> {
-    if done > 0 {
-        host::wait_for_rest(seen)
-    } else {
-        host::wait(seen)
-    }
-}
-/// The import that was there before goes on behind what is moved already, in the same open file.
-#[inline(always)]
-fn hand_over(call: Call, fd: i32, bytes: u32) {
-    if bytes > 0 {
-        host::progress(bytes, fd);
+fn settle(call: Call, fd: i32, out: Span, tries: Tries, moved: Moved) -> Option<i32> {
+    let bytes = moved.bytes;
+    let Some(end) = moved.end else {
+        tries.hand_over(bytes, fd);
         spend(bytes);
+        missed(call, 0, 0);
+        return None;
+    };
+    let errno = if bytes > 0 {
+        wire::SUCCESS
+    } else {
+        errno_of(end)
+    };
+    if errno == wire::SUCCESS {
+        out.put_word::<0>(bytes);
     }
-    missed(call, 0, 0);
-}
-/// Tells the program how many bytes were moved.
-#[inline(always)]
-fn finish_with(call: Call, out: Span, bytes: u32) -> i32 {
-    out.put_word::<0>(bytes);
     spend(bytes);
-    finish(call, 0, wire::SUCCESS)
+    let errno = finish(call, 0, errno);
+    tries.over();
+    Some(errno)
 }
 /// Where the count goes, the list and how much is in it. With nothing to move there is still a descriptor to look at, so that is
 /// for the import that was there before.
@@ -111,84 +89,57 @@ fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_read")]
 pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
-    if let Some((out, pieces, total)) = begin(pieces, count, out) {
-        let moved = read_pieces(fd, pieces, total);
-        match moved.end {
-            None => hand_over(Call::Read, fd, moved.bytes),
-            Some(Err(failure)) if moved.bytes == 0 => {
-                return finish(Call::Read, 0, failure.number());
-            }
-            Some(_) => return finish_with(Call::Read, out, moved.bytes),
-        }
-    } else {
+    let Some((out_there, list, total)) = begin(pieces, count, out) else {
         missed(Call::Read, 0, 0);
-    }
-    slow::fd_read(fd, pieces, count, out)
+        return slow::fd_read(fd, pieces, count, out);
+    };
+    let mut tries = tries_for(total);
+    let moved = read_pieces(&mut tries, fd, list, total);
+    settle(Call::Read, fd, out_there, tries, moved)
+        .unwrap_or_else(|| slow::fd_read(fd, pieces, count, out))
 }
 #[inline(always)]
-fn read_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
-    /// A read of a file asks the disk this often. More means that its pages push each other out of memory.
-    const MOST_LOADS: u32 = 32;
+fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
     let mut done = 0;
-    let mut loads = 0;
     let end = loop {
         let wanted = total - done;
-        let waited = match kernel::read(caller(), fd, wanted, how(done, total)).result() {
-            Ok(came) => {
-                let placed = pieces.scatter(came);
-                done += placed;
-                if placed < came {
-                    // Another thread has changed the list. What had no place is lost, and the call says so if nothing had one.
-                    break Some(Err(Errno::EFAULT.into()));
-                }
-                if came < wanted.min(area::STAGE_BYTES) || done == total {
-                    break Some(Ok(()));
-                }
-                if turns_after(done).is_none() {
-                    break None;
-                }
-                Ok(())
-            }
-            Err(StopOf::NotYet(seen)) => wait(done, seen),
-            Err(StopOf::FromDisk(_)) if loads == MOST_LOADS => break None,
-            Err(StopOf::FromDisk(seen)) => {
-                loads += 1;
-                wait(done, seen)
-            }
-            Err(StopOf::Refused(RefusalOf::Busy)) => {
-                host::wait_for_lock();
-                Ok(())
-            }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => break None,
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) => Err(failure),
+        let came = match tries.after(kernel::read(caller(), fd, wanted, tries.how())) {
+            Tried::Done(came) => came,
+            Tried::Again => continue,
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
         };
-        if waited.is_err() {
-            break Some(waited);
+        let placed = pieces.scatter(came);
+        done += placed;
+        if placed < came {
+            // Another thread has changed the list. What had no place is lost, and the call says so if nothing had one.
+            break Some(Err(Errno::EFAULT.into()));
+        }
+        if came < wanted.min(area::STAGE_BYTES) || done == total {
+            break Some(Ok(()));
+        }
+        tries.has_done_a_part();
+        if turns_after(done).is_none() {
+            break None;
         }
     };
-    if loads > 0 {
-        kernel::file_over(caller());
-    }
-    Moved { bytes: done, end }.settled(total)
+    Moved { bytes: done, end }
 }
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
 pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
-    if let Some((out, pieces, total)) = begin(pieces, count, out) {
-        let moved = write_pieces(fd, pieces, total);
-        match moved.end {
-            None => hand_over(Call::Write, fd, moved.bytes),
-            Some(end) if moved.bytes == 0 => return finish(Call::Write, 0, errno_of(end)),
-            Some(_) => return finish_with(Call::Write, out, moved.bytes),
-        }
-    } else {
+    let Some((out_there, list, total)) = begin(pieces, count, out) else {
         missed(Call::Write, 0, 0);
-    }
-    slow::fd_write(fd, pieces, count, out)
+        return slow::fd_write(fd, pieces, count, out);
+    };
+    let mut tries = tries_for(total);
+    let moved = write_pieces(&mut tries, fd, list, total);
+    settle(Call::Write, fd, out_there, tries, moved)
+        .unwrap_or_else(|| slow::fd_write(fd, pieces, count, out))
 }
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
-fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
+fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {
     let mut done = 0;
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
@@ -197,38 +148,30 @@ fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
         if staged == 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
-        let waited = match kernel::write(caller(), fd, staged, how(done, total)).result() {
-            Ok(gone) => {
-                if gone == staged {
-                    pieces = ahead;
-                } else {
-                    pieces.skip(gone);
-                }
-                done += gone;
-                if done == total {
-                    break Some(Ok(()));
-                }
-                if turns_after(done).is_none() {
-                    break None;
-                }
-                Ok(())
-            }
-            Err(StopOf::NotYet(seen) | StopOf::FromDisk(seen)) => wait(done, seen),
-            Err(StopOf::Refused(RefusalOf::Busy)) => {
-                host::wait_for_lock();
-                Ok(())
-            }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => break None,
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) if failure.is(Errno::EPIPE) => {
+        let gone = match tries.after(kernel::write(caller(), fd, staged, tries.how())) {
+            Tried::Done(gone) => gone,
+            Tried::Again => continue,
+            Tried::Failed(failure) if failure.is(Errno::EPIPE) => {
                 // The handler makes calls of its own, and it may jump away.
-                let_go(total);
+                tries.let_go();
                 break Some(host::broken_pipe());
             }
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) => Err(failure),
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
         };
-        if waited.is_err() {
-            break Some(waited);
+        if gone == staged {
+            pieces = ahead;
+        } else {
+            pieces.skip(gone);
+        }
+        done += gone;
+        if done == total {
+            break Some(Ok(()));
+        }
+        tries.has_done_a_part();
+        if turns_after(done).is_none() {
+            break None;
         }
     };
-    Moved { bytes: done, end }.settled(total)
+    Moved { bytes: done, end }
 }

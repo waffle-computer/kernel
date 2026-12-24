@@ -9,7 +9,7 @@ use ground::ids::FileId;
 use ground::lock::{self, Locked};
 use ground::tables::files::Descriptor;
 
-/// Which step of a call this is, in the bits of `layout::step`.
+/// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
 pub struct Step(pub u32);
 impl Step {
@@ -17,9 +17,19 @@ impl Step {
     pub fn is_later(self) -> bool {
         self.0 & step::LATER != 0
     }
+    /// The call has begun already, so the file that its thread keeps is its own.
     #[inline(always)]
-    fn is_first_of_several(self) -> bool {
-        self.0 & (step::MORE | step::LATER) == step::MORE
+    fn goes_on(self) -> bool {
+        self.0 & (step::LATER | step::AGAIN) != 0
+    }
+    #[inline(always)]
+    fn has_more(self) -> bool {
+        self.0 & step::MORE != 0
+    }
+    /// The time of the call is over. When it cannot be done now, it says so and does not wait.
+    #[inline(always)]
+    pub fn is_late(self) -> bool {
+        self.0 & step::LATE != 0
     }
     /// Its bytes have to go out together.
     #[inline(always)]
@@ -28,25 +38,33 @@ impl Step {
     }
 }
 
-/// What `fd` stands for, or for a later step of a call what it stood for at the first.
+/// What `fd` stands for, or for a call that goes on what it stood for when that began. A handler that ran meanwhile has let go of
+/// the file, and then the descriptor counts again.
 ///
-/// An exception or a handler that jumped away may have ended an earlier call of the thread, and then its file is still kept. The
-/// first step of several must not go on in that one. So this answers `NotHere` to it, and the bridge lets go of the file. It is
-/// for every kind of file, because the later steps look at what is kept before they know the kind.
+/// An exception or a handler that jumped away may have ended an earlier call of the thread, and then its file is still kept. A
+/// call that begins must not take that for its own. So this answers `NotHere` to it, and the file is let go of. It is for every
+/// kind of file, because a call that goes on looks at what is kept before it knows the kind.
 #[inline(always)]
 pub fn opened(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     let kept = me.thread.uses().get();
-    if step.is_first_of_several() && kept.is_some() {
+    if kept.is_some() && !step.goes_on() {
         return Err(Refusal::NotHere);
     }
-    kept.filter(|_| step.is_later())
-        .or_else(|| me.descriptor(fd).map(Descriptor::file))
+    kept.or_else(|| me.descriptor(fd).map(Descriptor::file))
         .ok_or(Refusal::NotHere)
 }
-/// The first step of several keeps the file, if there is anybody who could close it. `opened` has looked that none is kept yet.
+/// A step that may not be the last keeps the file.
 #[inline(always)]
 pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
-    if step.is_first_of_several() && me.has_threads() {
+    if step.has_more() {
+        hold(locked, me, file);
+    }
+}
+/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it. `opened` has looked that it
+/// keeps none of another call.
+#[inline(always)]
+pub fn hold(locked: Locked, me: Caller, file: FileId) {
+    if me.has_threads() && me.thread.uses().is(None) {
         locked.set(me.thread.uses(), Some(file));
         locked.add(file.row().refs(), 1);
     }

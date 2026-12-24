@@ -18,6 +18,7 @@ mod processes;
 mod reads;
 mod signals;
 mod stat;
+mod waits;
 
 /// A panic is a trap. The host then treats this Worker as lost.
 #[panic_handler]

@@ -49,6 +49,11 @@ impl Span {
             None
         }
     }
+    /// Nothing for a pointer that is 0, with which a program says that it wants no answer there.
+    #[inline(always)]
+    pub fn unless_at_zero(self) -> Option<Span> {
+        if self.at == 0 { None } else { Some(self) }
+    }
     #[inline(always)]
     fn is_empty(self) -> bool {
         self.bytes == 0

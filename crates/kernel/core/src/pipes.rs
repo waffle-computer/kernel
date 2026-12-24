@@ -1,18 +1,18 @@
 //! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go over the Worker's stage: `write` finds them there, and `read`
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
-use crate::calls::{Caller, begin, is_called};
+use crate::calls::{Caller, begin};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
+use crate::waits::{wait_in, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
-use abi::{Answer, Refusal, Reply, Seen, Small, Stop};
-use ground::Cut;
+use abi::{Answer, Refusal, Reply, Small, Stop};
 use ground::bytes::Bytes;
 use ground::free::Fresh;
-use ground::ids::{BlockId, Fd, FileId, PipeId, Slot};
-use ground::lock::{self, Locked, Outside, Quiet, bit_of};
+use ground::ids::{BlockId, Fd, FileId, PipeId};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe, WaitList, mask_words};
+use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
 
 const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
@@ -34,44 +34,14 @@ fn ring(pipe: PipeId) -> &'static Bytes {
         .get()
         .map_or(pipe.small_ring(), BlockId::bytes)
 }
-/// Whether something outside this module wants to hear of a list.
-#[inline(always)]
-fn is_watched(row: &Pipe) -> bool {
-    row.read_wait().is_watched.get() || row.write_wait().is_watched.get()
-}
-
-// Who waits
-
-pub fn wake_waiters(me: Locked, list: &WaitList) {
-    for part in 0..mask_words() {
-        let word = list.waiting.at(part);
-        let mut waiting = word.get();
-        if waiting == 0 {
-            continue;
-        }
-        me.set(word, 0);
-        while waiting != 0 {
-            me.wake(Slot::at(part * u32::BITS + waiting.trailing_zeros()));
-            waiting &= waiting - 1;
-        }
-    }
-}
-/// Puts a process on a list, and answers its wake word as it is now. Whoever wakes it from here on changes that.
-#[inline(always)]
-pub fn wait_on(me: Locked, slot: Slot, list: &WaitList) -> Seen {
-    let word = list.waiting.at(slot.index() / u32::BITS);
-    me.set(word, word.get() | bit_of(slot));
-    Seen(slot.row().wake().load() as u32)
-}
 
 // Reading and writing
 
 /// The pipe behind an open file that is this end of one, open for this. Anything else is not for here.
 #[inline(always)]
 fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
-    let pipe = row.pipe().get();
-    if row.kind().is(end) && is_open && !is_watched(pipe.row()) {
-        Ok(pipe)
+    if row.kind().is(end) && is_open {
+        Ok(row.pipe().get())
     } else {
         Err(Refusal::NotHere)
     }
@@ -100,9 +70,6 @@ pub fn read(
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
-        if is_called(me) {
-            return Err(Refusal::NotHere.into());
-        }
         let row = pipe.row();
         let there = held(row);
         if there == 0 {
@@ -110,7 +77,7 @@ pub fn read(
             return if is_over {
                 Ok(0)
             } else {
-                Err(wait(locked, me, flags, row.read_wait()))
+                Err(wait(locked, me, file, row.read_wait()))
             };
         }
         let count = there.min(bytes).min(STAGE_BYTES);
@@ -132,22 +99,24 @@ pub fn read(
 }
 /// The call cannot go on now. This puts the caller on the list, if it may wait.
 #[inline(always)]
-fn wait(locked: Locked, me: Caller, flags: FileFlags, list: &WaitList) -> Stop {
-    if flags.is_nonblocking() {
+fn wait(locked: Locked, me: Caller, file: FileId, list: &WaitList) -> Stop {
+    if file.row().flags().get().is_nonblocking() {
         return Errno::EAGAIN.into();
     }
-    // Another thread may close the descriptor meanwhile. TypeScript holds the open file for that.
-    if !me.is_alone() {
-        return Refusal::NotHere.into();
-    }
-    Stop::NotYet(wait_on(locked, me.slot, list))
+    wait_in(locked, me, file, list)
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
+    me.reply(write_from_stage(
+        &mut outside,
+        me,
+        fd,
+        bytes.min(STAGE_BYTES),
+        Step(how),
+    ))
 }
 #[inline(always)]
 fn write_from_stage(
@@ -161,9 +130,6 @@ fn write_from_stage(
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
-        if is_called(me) {
-            return Err(Refusal::NotHere.into());
-        }
         let row = pipe.row();
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());
@@ -175,7 +141,7 @@ fn write_from_stage(
         let room = row.bytes().get() - there;
         let least = if step.is_whole() { bytes } else { 1 };
         if room < least {
-            let stop = wait(locked, me, flags, row.write_wait());
+            let stop = wait(locked, me, file, row.write_wait());
             if let Stop::NotYet(_) = stop {
                 ask_for_room(locked, row, bytes.min(PIPE_BUF));
             }
@@ -368,11 +334,6 @@ fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Res
     Ok(fd)
 }
 
-/// Whether nothing outside this module looks after this end.
-#[inline(always)]
-pub fn can_close(pipe: PipeId) -> bool {
-    !is_watched(pipe.row())
-}
 /// Which end of a pipe.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum End {

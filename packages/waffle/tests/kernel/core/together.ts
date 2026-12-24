@@ -7,7 +7,9 @@ import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -49,6 +51,7 @@ import {
   type World,
 } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
+import { epollsOf } from "./watching.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -56,7 +59,7 @@ const CACHE_PAGES = 512
 const PAGE = 65536
 /** More than a pipe holds. */
 const GUEST_PAGES = 4
-const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
+const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -70,6 +73,7 @@ const IMPORTS = {
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
+  sleep: [PROC, "clock_nanosleep", "iiii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
@@ -112,8 +116,6 @@ interface Runner {
   readonly calls: Readonly<Record<Name, (...args: number[]) => Promise<number>>>
   /** A call that is not over. */
   busy: boolean
-  /** Which that was, or the last one. */
-  doing?: Name
   /** How its last call ended. */
   said: string
   /** A call of its threw, and that ends a program. */
@@ -148,6 +150,7 @@ class Side {
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
     const world = newWorker(memory, at, worker, [], undefined, lifecycle)
+    epollsOf(world.kernel)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
     for (const kind of [Job.Thread, Job.Resume]) world.kernel.addModule(0, kind)
@@ -216,7 +219,6 @@ class Side {
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
     runner.busy = true
-    runner.doing = name
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
       type === "I" ? BigInt(args[i]!) : args[i]!,
@@ -396,6 +398,8 @@ interface Step {
   readonly text: string
   readonly run: Act
 }
+/** A step that a kernel makes for the process, and not its program. */
+type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
 const SIGNALS = [
   1,
   2,
@@ -408,14 +412,12 @@ const SIGNALS = [
   20,
   3,
 ] as const
-/**
- * A stop wakes a process that waits. One that waits to write, or for a child, may find something to do then. In TypeScript it
- * does that before it stops, and in Rust when it goes on. Both are right, but the two systems would no longer be the same.
- */
-const STOPS: ReadonlySet<number> = new Set([Signal.STOP, 20])
 const LENGTHS = [
   0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
+const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
+/** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
+const [NO_TIME, LONG_TIME] = [0, 1_000_000] as const
 const PATHS = [
   "/open/a",
   "/open/b",
@@ -449,13 +451,13 @@ interface Habits {
   readonly hasThreads: boolean
   /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
   readonly hasHandlers: boolean
-  /** Somebody makes a pipe non-blocking while another one waits to read it. When that one is stopped, it is as with `STOPS`. */
-  readonly changesFlags: boolean
+  /** Epolls watch the pipes. With them more is for TypeScript, such as the end of a process that has one. */
+  readonly watches: boolean
 }
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
-  changesFlags: seed % 8 < 4,
+  watches: seed % 3 === 0,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
@@ -484,21 +486,36 @@ function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces 
 }
 /** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
 const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
-/** One that stops somebody who waits becomes one that lets it go on, but for a reader whose pipe stays as it is. */
-function signalFor(
-  dice: Dice,
-  others: readonly Runner[],
-  { changesFlags }: Habits,
-): { readonly target: number; readonly isForGroup: boolean; readonly signal: number } {
-  const wanted = dice.of(SIGNALS)
-  const target = dice.of(others).task.pid
-  const isForGroup = dice.rarely(3)
-  const isReached = ({ task: { slot, pid }, worker: { kernel } }: Runner): boolean =>
-    (isForGroup ? kernel.proc(kernel.homeOf(slot), P.Group) : pid) === target
-  const mayNotStop = others.some(
-    (other) => other.busy && (other.doing !== "read" || changesFlags) && isReached(other),
-  )
-  return { target, isForGroup, signal: STOPS.has(wanted) && mayNotStop ? Signal.CONT : wanted }
+/** An epoll in the hands of the TypeScript core. What it tells becomes one number. A thread's descriptors are in its process's row. */
+function watchStep(dice: Dice, fd: number, through: Through): Step {
+  const MOST_EVENTS = 8
+  const epoll = dice.below(9)
+  switch (dice.below(5)) {
+    case 0:
+      return through("epoll", ({ kernel }, { slot }) =>
+        epollsOf(kernel).create(kernel.homeOf(slot), false),
+      )
+    case 1:
+    case 2: {
+      const how = dice.of([Ctl.ADD, Ctl.ADD, Ctl.MOD, Ctl.DEL])
+      const events = dice.of([Ready.In, Ready.Out, Ready.In | Ready.Out]) | dice.of(WATCH_BITS)
+      return through(`watch ${epoll} ${how} ${fd} ${events}`, ({ kernel }, { slot }) =>
+        epollsOf(kernel).control(kernel.homeOf(slot), epoll, how, fd, events, fd, 0),
+      )
+    }
+    default: {
+      // It goes on the list of those who wait, and does something else until it is woken.
+      const isNow = dice.rarely(2)
+      return through(`news ${epoll}${isNow ? " now" : ""}`, ({ kernel }, { slot }) => {
+        let told = 0
+        const tell = (_: number, events: number, fd: number): void => {
+          told = (Math.imul(told, 31) + events * 64 + fd) | 0
+        }
+        const count = epollsOf(kernel).wait(slot, epoll, MOST_EVENTS, isNow, tell)
+        return count > 0 ? told >>> 0 : count
+      })
+    }
+  }
 }
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
@@ -513,7 +530,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
-  const through = (text: string, act: (world: World, task: Task) => Answer): Step => ({
+  const through: Through = (text, act) => ({
     text,
     run: (at) => {
       const { worker, task } = at.runners.get(slot)!
@@ -521,7 +538,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const isThread = side.workers[0]!.kernel.homeOf(slot) !== slot
-  switch (dice.below(26)) {
+  switch (dice.below(side.habits.watches ? 32 : 27)) {
     case 0:
     case 1:
     case 2: {
@@ -616,8 +633,9 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 20:
     case 21: {
       if (others.length === 0) return call("close", fd)
-      const { target, isForGroup, signal } = signalFor(dice, others, side.habits)
-      if (isForGroup)
+      const signal = dice.of(SIGNALS)
+      const target = pidOf(dice.of(others))
+      if (dice.rarely(3))
         return through(`kill group ${target} ${signal}`, ({ calls }, task) =>
           calls.killGroup(task, target, signal),
         )
@@ -658,15 +676,28 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       if (dice.rarely(3))
         return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }
       if (!dice.rarely(3) || slot === 0 || !side.habits.hasThreads)
-        return side.habits.changesFlags
-          ? call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
-          : call("dup", fd, dice.below(12), dice.below(4))
+        return call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
       return { text: "start a thread", run: (at) => at.startThread(slot) }
     }
-    default:
+    case 25:
       return through("unlink /open/new-one", ({ calls }, task) =>
         calls.unlink(task, AT_CWD, "/open/new-one"),
       )
+    case 26: {
+      const seconds = dice.of([NO_TIME, LONG_TIME])
+      return {
+        text: `sleep(${seconds})`,
+        run: (at) => {
+          const view = new DataView(at.runners.get(slot)!.place.memory!.buffer)
+          view.setBigInt64(TIME, BigInt(seconds), true)
+          view.setInt32(TIME + 8, 0, true)
+          // The rest would be another one on each side.
+          return at.call(slot, "sleep", [Clock.MONOTONIC, 0, TIME, 0])
+        },
+      }
+    }
+    default:
+      return watchStep(dice, fd, through)
   }
 }
 
@@ -709,7 +740,11 @@ function compareSteps(
   if (!tables) return wrong
   return wrong.concat(
     differences(one.comparable(), two.comparable()),
-    sides.flatMap((side) => broken(side.workers[0]!).map((text) => `${side.name}: ${text}`)),
+    sides.flatMap(({ name, workers: [first] }) =>
+      broken(first!)
+        .concat(epollsOf(first!.kernel).audit())
+        .map((text) => `${name}: ${text}`),
+    ),
   )
 }
 

@@ -4,7 +4,7 @@ use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
-use abi::{Answer, Numbered, Refusal, Reply};
+use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, InodeId, Slot, WorkerId};
@@ -74,6 +74,18 @@ impl Caller {
     #[inline(always)]
     pub fn is_alone(self) -> bool {
         !self.has_threads() && self.thread.home().is(self.slot)
+    }
+    /// What a call that can wait answers. It ends every such call, because a program runs a signal handler that is due before
+    /// such a call returns.
+    #[inline(always)]
+    pub fn reply(self, result: Result<u32, Stop>) -> Reply {
+        let is_over = !matches!(result, Err(Stop::NotYet(_) | Stop::FromDisk(_)));
+        Reply::of(result, is_over && self.is_called())
+    }
+    /// Whether the program has to do something before its call returns: run a handler, stop or leave.
+    #[inline(always)]
+    fn is_called(self) -> bool {
+        uncovers(self, self.thread.blocked().get()) && is_due(self.thread)
     }
     /// The directory where a relative path starts.
     #[inline(always)]
@@ -283,14 +295,23 @@ fn uncovers(me: Caller, mask: SignalSet) -> bool {
     let waiting = me.thread.pending().load().and(me.process.shared().load());
     has_to_stop(me) || !waiting.without(mask).is_empty()
 }
-/// The same with the mask that it has: a handler comes before the call.
-#[inline(always)]
-pub fn is_called(me: Caller) -> bool {
-    uncovers(me, me.thread.blocked().get())
+/// The same for the mask that it has, looked at closely. A signal can also wait because the program is in the middle of something.
+/// It gets one row and not the whole `Caller`, which would need a stack here.
+#[inline(never)]
+fn is_due(thread: &'static Process) -> bool {
+    let process = thread.home().get().row();
+    let waiting = thread.pending().load().and(process.shared().load());
+    let caught = waiting.within(process.caught().get());
+    let has_handler = !caught.without(thread.blocked().get()).is_empty();
+    must_stop(thread, process) || has_handler && thread.critical().is(0)
 }
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {
-    me.thread.kill().load().is_some() || me.process.stopped().load().is_some()
+    must_stop(me.thread, me.process)
+}
+#[inline(always)]
+fn must_stop(thread: &Process, process: &Process) -> bool {
+    thread.kill().load().is_some() || process.stopped().load().is_some()
 }
 /// Whether somebody may have looked at the mask before it changed, and end or stop the process for it. The lock comes first:
 /// who has given it back has written `kill` or `stopped` before.

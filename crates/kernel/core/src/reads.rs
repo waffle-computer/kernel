@@ -7,9 +7,10 @@
 //!
 //! A page that is only on disk is asked for as TypeScript does it, in the row that each process has for that. The disk Worker
 //! answers and wakes whoever waits.
-use crate::calls::{Caller, begin, is_called};
+use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
-use crate::pipes::{self, wait_on};
+use crate::pipes;
+use crate::waits::wait_on;
 use abi::layout::{FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
 use ground::Cut;
@@ -29,7 +30,7 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
+    me.reply(read_to_stage(&mut outside, me, fd, bytes, Step(how)))
 }
 #[inline(always)]
 fn read_to_stage(
@@ -47,7 +48,7 @@ fn read_to_stage(
     let is_usual = file.row().flags().get().may_read()
         && me.is_alone()
         && head().watched().get() & told::READ == 0;
-    if !is_usual || is_called(me) {
+    if !is_usual {
         return Err(Refusal::NotHere.into());
     }
     read_file(outside, me, file, bytes, step)

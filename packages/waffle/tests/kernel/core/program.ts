@@ -1,7 +1,7 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
-import { Whence } from "../../../kernel/abi/wire.ts"
+import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -15,6 +15,7 @@ const WANTED = [
   [WASI, "fd_seek"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "clock_nanosleep"],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
 ] as const
@@ -23,9 +24,12 @@ const PAGE = 65536
 const LIST = 0
 const OUT = 256
 const SEEK_OUT = 264
+const TIME = 272
+const TIME_LEFT = 288
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
 const PIECE_BYTES = 8
+const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
@@ -114,5 +118,19 @@ export class Program {
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)
+  }
+  /** Until a time of the clock, or with `isLong` for so many milliseconds. */
+  sleep(clock: Clock, milliseconds: number, isLong: boolean): number | undefined {
+    this.view.setBigInt64(TIME, BigInt(Math.floor(milliseconds / MS_PER_SECOND)), true)
+    this.view.setInt32(TIME + 8, (milliseconds % MS_PER_SECOND) * NS_PER_MS, true)
+    this.view.setBigInt64(TIME_LEFT, -1n, true)
+    const flags = isLong ? 0 : TIMER_ABSTIME
+    return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  /** Milliseconds that the last sleep did not get, or `undefined` when it did not say. */
+  get left(): number | undefined {
+    const seconds = this.view.getBigInt64(TIME_LEFT, true)
+    if (seconds === -1n) return undefined
+    return Number(seconds) * MS_PER_SECOND + this.view.getInt32(TIME_LEFT + 8, true) / NS_PER_MS
   }
 }

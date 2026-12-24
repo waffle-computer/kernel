@@ -66,8 +66,8 @@ function fileOf(h: Hand, program: Program, byte: number): number {
   return fd
 }
 /**
- * A write of `LONG` bytes to the pipe 1 moves `ROOM` of them, waits, goes on in TypeScript and throws there. The child reads
- * all that was in the pipe.
+ * A write of `LONG` bytes to the pipe 1 moves `ROOM` of them, waits, goes on and throws then. The child reads all that was in
+ * the pipe.
  */
 function throwAfterWait(f: Findings, h: Hand, writer: Program, reader: Program): void {
   writer.list([BUFFER, PIPE_BYTES - ROOM])
@@ -86,7 +86,8 @@ function throwAfterWait(f: Findings, h: Hand, writer: Program, reader: Program):
   writer.onPark = () => {
     throw new Error("it waits")
   }
-  f.equal("a file that the thread still keeps", kept(h), 0)
+  // In Rust nothing runs after an exception, so there the next call lets go of the file. `writesOn` looks after that one.
+  if (chosen === Core.TYPESCRIPT) f.equal("a file that the thread still keeps", kept(h), 0)
 }
 /** What a write of `LONG` new bytes to `fd` says, and how many of them come out of `from`. */
 function writesOn(
@@ -259,6 +260,7 @@ const cases: Readonly<Record<string, Case>> = {
     throwAfterWait(f, h, writer, reader)
     writer.list([BUFFER, 5])
     f.equal("the write of 5 bytes", `${writer.write(fd)}, ${writer.moved} bytes`, "0, 5 bytes")
+    f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
   },
 }

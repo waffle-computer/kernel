@@ -18,8 +18,10 @@ mod paths;
 mod program;
 mod registers;
 mod signals;
+mod sleeps;
 mod streams;
 mod turns;
+mod waits;
 
 use abi::{Answer, Failure, RefusalOf};
 

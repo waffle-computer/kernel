@@ -73,8 +73,10 @@ const never = (): never => {
 }
 const NO_WAITS: Waits = {
   wait: never,
-  wait_for_rest: never,
-  wait_for_child: never,
+  wait_once: never,
+  called: never,
+  now: never,
+  origin: never,
   wait_for_lock: never,
   let_go: never,
   broken_pipe: never,

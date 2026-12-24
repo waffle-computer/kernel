@@ -1,10 +1,10 @@
 /**
  * What a change of the core's Rust costs: the calls that programs make most, each timed in two builds by turns. The builds are
- * directories as `build-kernel.ts` makes them, for the same tables.
+ * directories as `build-kernel.ts` makes them, for the same tables. `typescript` in the place of one is the core in TypeScript.
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Clock, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
 import { makeWorld, stopClock } from "../world.ts"
@@ -35,8 +35,10 @@ function thingsOf(): Readonly<Record<string, Once>> {
   files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), 0o666)
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), 0o666)
-  const program = new Program(h)
+  const [program, waker] = [new Program(h), new Program(h)]
   mustBeDone("pipe", program.pipe())
+  waker.list([BUFFER, 1])
+  program.onPark = () => mustBeDone("write", waker.write(1))
   const file = h.open("/open/file")
   let at = 0
   const readFile = (size: number): Once => {
@@ -57,8 +59,14 @@ function thingsOf(): Readonly<Record<string, Once>> {
       mustBeDone("read", program.read(0))
     }
   }
-  const core = kernel.core as unknown as RustCore
+  const core = kernel.core as RustCore | undefined
   const { slot } = h.task
+  const forkAndEnd = (): void => {
+    if (!core) return void kernel.end(kernel.fork(slot), 0)
+    const child = core.fork(slot)
+    must("fork", child)
+    if (!core.end(child!, 0)) throw new Error("the end is not made in Rust")
+  }
   return {
     stat: () => must("stat", h.stat("/open/file")),
     "stat, five names": () => must("stat", h.stat(`${DEEP}/file`)),
@@ -69,10 +77,14 @@ function thingsOf(): Readonly<Record<string, Once>> {
     "read 4 KiB of a file": readFile(4 * KIB),
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    // Without what an engine needs to put a program aside.
+    "pipe, a read that waits and is woken": () => {
+      program.list([BUFFER, 1])
+      mustBeDone("read", program.read(0))
+    },
+    "sleep for no time": () => mustBeDone("sleep", program.sleep(Clock.MONOTONIC, 0, true)),
     "fork, exit and wait": () => {
-      const child = core.fork(slot)
-      must("fork", child)
-      if (!core.end(child!, 0)) throw new Error("the end is not made in Rust")
+      forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))
     },
   }
@@ -92,9 +104,9 @@ function timed(once: Once): number {
 const median = (all: readonly number[]): number => all.toSorted((a, b) => a - b)[all.length >> 1]!
 
 /** What one build takes, in nanoseconds, by the name of the thing: its fastest round, because other work of the machine only adds. */
-async function timesOf(bytesOf: BytesOf, rounds: number): Promise<Times> {
+async function timesOf(core: Core, bytesOf: BytesOf, rounds: number): Promise<Times> {
   stopClock()
-  await chooseCore(Core.RUST, bytesOf)
+  await chooseCore(core, bytesOf)
   const things = Object.entries(thingsOf())
   const seen = new Map(things.map(([name]) => [name, [] as number[]]))
   for (let round = 0; round < rounds; round++)
@@ -144,7 +156,8 @@ async function twoBuilds(before: string, after: string, pairs: number): Promise<
 const [first, second, third = "20"] = process.argv.slice(2)
 if (!first || !second) throw new Error("two directories, please: BEFORE AFTER [PAIRS]")
 if (first === ONE) {
-  const times = await timesOf(async (path) => Bun.file(`${second}/${path}`).bytes(), ROUNDS)
+  const core = second === Core.TYPESCRIPT ? second : Core.RUST
+  const times = await timesOf(core, async (path) => Bun.file(`${second}/${path}`).bytes(), ROUNDS)
   console.log(JSON.stringify(times))
 } else console.log(await twoBuilds(first, second, Number(third)))
 process.exit(0)

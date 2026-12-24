@@ -6,6 +6,8 @@ import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -39,6 +41,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { pipe, read, wait, waits, write } from "./programs.ts"
+import { epollsOf, Watching } from "./watching.ts"
 
 class Stopped extends Error {}
 
@@ -162,6 +165,53 @@ const single: Readonly<Record<string, Stop>> = {
       write(h, 1, BLOCK_BYTES)
     },
     call: (h) => waits(() => write(h, 1, 100)),
+  },
+  "write in a thread that has to wait": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      thread(h, true)
+    },
+    call: (h) => waits(() => write(h, 1, 100)),
+  },
+  "read in a thread that has to wait": {
+    prepare: (h) => {
+      pipe(h)
+      thread(h, true)
+    },
+    call: (h) => waits(() => read(h, 0, 100)),
+  },
+  "write that an epoll of an epoll hears of": {
+    prepare: (h) => {
+      pipe(h)
+      const watching = new Watching(h)
+      const [inner, outer] = [watching.create(), watching.create()]
+      watching.control(inner, Ctl.ADD, 0)
+      watching.control(outer, Ctl.ADD, inner)
+      going(h, () => watching.sleepOn(outer), child(h))
+    },
+    call: (h) => {
+      epollsOf(h.world.kernel)
+      write(h, 1, 100)
+    },
+    wakes: true,
+  },
+  "read that an epoll hears of": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      const watching = new Watching(h)
+      // Two that want to write, so that the list has more than one.
+      for (const epoll of [watching.create(), watching.create()]) {
+        watching.control(epoll, Ctl.ADD, 1, Ready.Out)
+        going(h, () => watching.sleepOn(epoll), child(h))
+      }
+    },
+    call: (h) => {
+      epollsOf(h.world.kernel)
+      read(h, 0, 5000)
+    },
+    wakes: true,
   },
   "write into a pipe that grows for somebody who waits": {
     prepare: (h) => {
@@ -547,7 +597,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
   for (const name of Object.keys(single).filter(isMine))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, single[name]!, durable)
+      const tried = tryAll(name, single[name]!, durable, ({ kernel }) => epollsOf(kernel).audit())
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,
       )
