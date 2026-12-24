@@ -25,8 +25,10 @@ const MOST_BYTES = 65_536
 type Request<Op extends LocalSocketRequest["op"]> = LocalSocketRequest & { readonly op: Op }
 type Send = Request<typeof LocalOp.Send>
 type Receive = Request<typeof LocalOp.Receive>
-type Reply = LocalSocketEvent & { readonly op: typeof LocalOp.Reply }
-type Answer = Omit<Reply, "op" | "id" | "errno">
+interface Answer {
+  readonly count?: number
+  readonly data?: Uint8Array<ArrayBuffer>
+}
 
 /** One program that has connected. */
 interface Client {
@@ -110,12 +112,14 @@ export class LocalService {
   }
 
   private reply(id: number, errno: number, answer: Answer = {}): void {
-    this.post({ ...answer, op: LocalOp.Reply, id, errno })
+    // The bytes are the page's own copy already, so they need no other one.
+    this.post(
+      { ...answer, op: LocalOp.Reply, id, errno },
+      answer.data ? [answer.data.buffer] : [],
+    )
   }
-  private post(event: LocalSocketEvent): void {
-    const bytes = event.op === LocalOp.Reply ? event.data : undefined
-    // They are a copy of the page's own, so they can go without another one.
-    this.channel.port1.postMessage(event, bytes ? [bytes.buffer as ArrayBuffer] : [])
+  private post(event: LocalSocketEvent, moved: Transferable[] = []): void {
+    this.channel.port1.postMessage(event, moved)
   }
 }
 
