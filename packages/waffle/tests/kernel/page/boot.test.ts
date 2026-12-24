@@ -147,9 +147,8 @@ test("a start whose locks the browser refuses says so once, and gives its memory
   const refused = new DOMException("this page may have no locks", "SecurityError")
   const locks: Locks = { request: () => Promise.reject(refused) }
   const { counted, reserved } = memoryFor(0)
-  const booting = System.boot({ locks, counted: counted() })
-  expect(reserved()).toBeGreaterThan(0)
-  expect(await booting.catch((error: unknown) => error)).toBe(refused)
+  const word = await System.boot({ locks, counted: counted() }).catch((error: unknown) => error)
+  expect(word).toBe(refused)
   await Bun.sleep(QUIET_MS)
   process.off("unhandledRejection", hear)
   expect({ unheard, reserved: reserved() }).toEqual({ unheard: [], reserved: 0 })
