@@ -14,7 +14,7 @@ const MIB = 1 << 20
 const MAPPED = guestOf(join(import.meta.dir, "../guests/memory/mapped.c"))
 const MANY_FILES = guestOf(join(import.meta.dir, "../guests/memory/many-files.c"))
 /** The same as somebody brings it. What was prepared may not change any more. */
-const LARGE = { ...MAPPED, name: "large", isApart: true, isUnprepared: true }
+const LARGE = { ...MAPPED, name: "mapped-large", isApart: true, isUnprepared: true }
 const LIMIT_MS = 60_000
 /** What the page has when it asks for nothing. */
 const USUAL_PAGES = (512 * MIB) / PAGE
@@ -45,7 +45,7 @@ const countLocks = async (prefix: string): Promise<number> =>
   (await navigator.locks.query()).held!.filter(({ name }) => name!.startsWith(prefix)).length
 /** Puts a program there with so many bytes behind it that nobody reads, in a section of its own. */
 async function putLarge([bytes, mode]: readonly [number, number]): Promise<void> {
-  const program = new Uint8Array(await (await fetch("/large.wasm")).arrayBuffer())
+  const program = new Uint8Array(await (await fetch("/mapped-large.wasm")).arrayBuffer())
   const large = new Uint8Array(program.length + bytes)
   large.set(program)
   // Its size in five groups of seven bits, and a name of one byte.
