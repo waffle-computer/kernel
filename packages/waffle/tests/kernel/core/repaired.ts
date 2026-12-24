@@ -7,9 +7,12 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import { Job, P, type Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
+import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
 import { kill, setpgid, signal, threadKill } from "./programs.ts"
@@ -158,6 +161,22 @@ const cases: Cases = {
     }
     takes("the thread's own", [Signal.TERM, FROM_THREAD, task.pid, 0])
     takes("the one of the process", [Signal.INT, 0, 0, 0])
+    f.isWhole(h)
+  },
+  "a signalfd has a thread's own signal before one of the process, and tells who sent it"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    eventsOf(world)
+    const program = new EventProgram(h)
+    const both = [Signal.INT, Signal.TERM]
+    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    thread(h, task, true)
+    threadKill(h, FIRST_THREAD, Signal.TERM)
+    kill(h, task.pid, Signal.INT)
+    const fd = program.signalfd(-1, setOf(...both))!
+    const own = `${Signal.TERM} ${FROM_THREAD} ${task.pid} 0`
+    f.equal("room for one", program.takeSignals(fd, SIGNAL_RECORD), own)
+    f.equal("the one of the process", program.takeSignals(fd), `${Signal.INT} 0 0 0`)
     f.isWhole(h)
   },
 }
