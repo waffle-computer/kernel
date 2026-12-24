@@ -8,7 +8,7 @@
 pub mod layout;
 pub mod stored;
 pub mod times;
-use layout::{Errno, answer};
+use layout::{Errno, answer, open};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
 pub trait Numbered: Copy + 'static {
@@ -89,6 +89,13 @@ macro_rules! numbered {
 }
 use numbered;
 
+/// `O_CREAT` with `O_DIRECTORY`. No open makes a directory, so it says `EINVAL` before it looks at the path, as on Linux. With
+/// `O_PATH` nothing is made at all.
+#[inline(always)]
+pub const fn makes_directory(flags: i32) -> bool {
+    const BOTH: i32 = open::CREAT | open::DIRECTORY;
+    flags & (BOTH | open::PATH) == BOTH
+}
 /// Why a call ends without its result. With an [`Errno`] this is one register: the last two are numbers that no errno has.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum RefusalOf<E> {

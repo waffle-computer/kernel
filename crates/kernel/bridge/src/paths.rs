@@ -3,7 +3,8 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free};
-use abi::layout::{FileType, access, open, stat_has, wire};
+use abi::layout::{Errno, FileType, access, open, stat_has, wire};
+use abi::makes_directory;
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -161,7 +162,10 @@ impl Wanted {
     fn open(&self) -> Here<()> {
         turns(self.bytes)?;
         let out = Span::of(self.out, size_of::<u32>() as u32)?;
-        let path = Path::of(self.path, self.bytes)?;
+        let Some(path) = Path::of(self.path, self.bytes) else {
+            // Linux looks at the flags before it looks for the path.
+            return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
+        };
         let how = self.how();
         let opened = once_free(|| {
             path.send();

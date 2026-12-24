@@ -37,6 +37,7 @@ import {
   symlink,
   truncate,
   unlink,
+  write,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
@@ -224,6 +225,45 @@ const cases: Cases = {
       ["/open/a", FOLDER, NOTDIR],
     ] as const)
       f.equal(`${path}, ${flags}`, h.open(path, { flags, nofollow: true }), -want)
+    f.isWhole(h)
+  },
+  // It said what it thought of the path.
+  "no open makes a directory, and it says so before it looks for the path"(f) {
+    const h = new Hand(false)
+    const flags = Open.CREAT | Open.DIRECTORY
+    const TOO_LONG = "x".repeat(AREA.LONGEST_PATH + 1)
+    for (const path of ["", "/none/new", TOO_LONG, "/open/d", "/open/a", "/open/new", "new"])
+      f.equal(
+        `"${path.slice(0, 10)}"`,
+        h.open(path, { flags, dir: path === "new" ? NOTHING_OPEN : undefined }),
+        -Errno.INVAL,
+      )
+    f.isTrue("a name is only opened", h.open("/open/d", { flags: flags | Open.PATH }) >= 0)
+    f.isWhole(h)
+  },
+  // It said 0 for any number.
+  "a read or a write of nothing asks what the descriptor is"(f) {
+    const h = new Hand(false)
+    const { BADF, ISDIR } = Errno
+    const [reads, folder, name] = [
+      h.open("/open/a"),
+      h.open("/open/d", { flags: Open.DIRECTORY }),
+      h.open("/open/a", { flags: Open.PATH }),
+    ]
+    pipe(h)
+    const [end, start] = [name + 1, name + 2]
+    for (const [what, fd, ofRead, ofWrite] of [
+      ["nothing open", NOTHING_OPEN, BADF, BADF],
+      ["a file to read", reads, 0, BADF],
+      ["a directory", folder, ISDIR, BADF],
+      ["a name", name, BADF, BADF],
+      ["the end of a pipe", end, 0, BADF],
+      ["its start", start, BADF, 0],
+    ] as const)
+      for (const pieces of [[], [0], [0, 0]]) {
+        f.equal(`read of ${what}, ${pieces.length} pieces`, read(h, fd, ...pieces), ofRead)
+        f.equal(`write to ${what}, ${pieces.length} pieces`, write(h, fd, ...pieces), ofWrite)
+      }
     f.isWhole(h)
   },
   // The times of a file changed, and it was cut and saved, through a name that nobody had opened as a file.
