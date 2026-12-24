@@ -20,6 +20,7 @@ const WANTED = [
   [WASI, "fd_seek"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
+  [FS, "path_open_mode"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
   [WASI, "path_rename"],
@@ -131,6 +132,11 @@ export class Program {
   }
   dup(fd: number, target: number): number | undefined {
     return this.call(PROC, "fd_dup", fd, target, 0)
+  }
+  open(path: string, flags: number, rights: bigint): number | undefined {
+    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))
+    const how = [flags, rights, 0n, 0, 0o666] as const
+    return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, PATH, written, ...how, OUT)
   }
   stat(path: string): number | undefined {
     const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))

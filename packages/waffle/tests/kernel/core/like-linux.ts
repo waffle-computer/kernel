@@ -5,6 +5,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, P } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -18,6 +19,8 @@ import { chooseCore } from "./version.ts"
 const [PORT, OTHER_PORT] = [5000, 5001] as const
 const HERE = inet(PORT)
 const ONE = 0x4f
+const PATH = "/open/name"
+const [READ, READ_WRITE] = [0x2n, 0x42n] as const
 const LIMIT_MS = 20
 /** A call with a time limit looks at the clock each time that it wakes, and here nothing else wakes it. */
 const MANY = 1_000_000
@@ -179,6 +182,21 @@ const cases: Cases = {
     f.equal("shutdown before a connection", talker.net("shutdown", lone, 1), 0)
     f.isWhole(h)
     isInRust(f, h, "listen", "shutdown", "connect")
+  },
+  "nobody opens the file of a socket"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    talker.listener(unix(PATH))
+    for (const [flags, rights] of [
+      [0, READ],
+      [0, READ_WRITE],
+      [Open.CREAT, READ_WRITE],
+      [Open.TRUNC, READ_WRITE],
+    ] as const) {
+      const errno = talker.program.open(PATH, flags, rights)
+      f.equal(`open with ${flags} and ${rights}`, errno, ENXIO)
+    }
+    f.isWhole(h)
   },
 }
 

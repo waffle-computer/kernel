@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 32620732;
+pub const VERSION: i32 = -1849105189;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -552,6 +552,7 @@ crate::numbered! { FileType
     Char = 2,
     Dir = 3,
     File = 4,
+    Socket = 6,
     Link = 7,
 }
 pub mod open_flag {

@@ -229,7 +229,7 @@ const alone: readonly Case[] = [
     name: "the file of a socket can't be opened",
     script: "node not-opened",
     out: lines("to read: ENXIO, to write: ENXIO, to create or write: ENXIO"),
-    fails: { new: "it opens like an empty file" },
+    fails: { typescript: "it opens like an empty file" },
   },
   {
     name: "a folder of 300 files lists its one socket as a socket",
