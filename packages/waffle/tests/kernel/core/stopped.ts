@@ -1,6 +1,7 @@
 /**
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
- * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
+ * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
+ * of a Worker that goes on after such a call, as when a stack is full.
  */
 import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
@@ -9,6 +10,7 @@ import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
+  abandonCall,
   Fate,
   type Stop,
   stopEverywhere,
@@ -461,18 +463,6 @@ const ends: Readonly<Record<string, End>> = {
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
 export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
-/** A process alone in the Worker that is lost, and all others live in the other one. Answers who leaves. */
-function readyToEnd(h: Hand, { prepare, slot = ({ task }) => task.slot }: End): number {
-  const { kernel, seat, tasks } = h.world
-  kernel.beFirst(0)
-  for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
-  const me = child(h, WORKER)
-  tasks.push(me)
-  seat.proc = me
-  prepare?.(h)
-  return slot(h)
-}
-
 /** Neither how often somebody was woken counts, nor what is noted about the lost Worker. Of a wait that has moved away, nobody asks the row. */
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
@@ -488,7 +478,8 @@ function comparable(live: Tables): Tables {
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  end: End,
+  { prepare, slot = (h) => h.task.slot, status = STATUS }: End,
+  fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -498,9 +489,14 @@ async function tryEnd(
     at,
     tasks,
   } = hand.world
-  const leaving = readyToEnd(hand, end)
+  kernel.beFirst(0)
+  for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
+  const me = child(hand, WORKER)
+  tasks.push(me)
+  hand.world.seat.proc = me
+  prepare?.(hand)
+  const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
-  const me = hand.task
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
@@ -518,11 +514,16 @@ async function tryEnd(
     const doomed = newWorker(memory, at, WORKER, tasks, step)
     left = steps
     try {
-      doomed.kernel.end(leaving, end.status ?? STATUS)
+      doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
       const [relic] = relics
       if (!(error instanceof Stopped) || !relic) throw error
+      if (fate === Fate.GOES_ON) {
+        left = Infinity
+        abandonCall(doomed)
+        return true
+      }
       live.kernel.set(relic.kernel)
       live.store.set(relic.store)
       return true
@@ -543,8 +544,9 @@ async function tryEnd(
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
-    const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
+    if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
+    const now = await lost()
     for (const text of broken(judge)) say(text)
     const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
     if (notOld.length === 0) count.old++
@@ -560,55 +562,13 @@ async function tryEnd(
   }
 }
 
-/** The end of a process or thread as a call that is cut off, while its Worker goes on and ends it once more. */
-function cutEnd(end: End): Stop {
-  let leaving: number = NONE
-  return {
-    prepare: (h) => void (leaving = readyToEnd(h, end)),
-    call: (h) => h.world.kernel.end(leaving, end.status ?? STATUS),
-    wakes: true,
-    again: true,
-  }
-}
-const cutEnds: Readonly<Record<string, Stop>> = Object.fromEntries(
-  Object.entries(ends).map(([name, end]) => [name, cutEnd(end)]),
-)
-
-interface Case {
-  readonly name: string
-  readonly durable: boolean
-  readonly tried: { readonly steps: number; readonly old: number; readonly done: number }
-}
-const inWords = ({ name, durable, tried: { steps, old, done } }: Case): string =>
-  `${name}${durable ? " (on disk)" : ""}: ${steps} steps, ${old} old, ${done} done`
-
-/**
- * The same calls in a Worker that goes on afterwards, as with a program whose stack is full. Another Worker gets the lock at once,
- * and whoever was to be woken is. Every `of`-th case, or the one that is named.
- */
-export function cutOff(share: number, of: number, only = ""): PartResult {
-  const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
-  const cases = { ...single, ...cutEnds }
-  const files = stopEverywhere(STOPS.filter(isMine), Fate.GOES_ON)
-  const others = Object.keys(cases)
-    .filter(isMine)
-    .flatMap((name) =>
-      [false, true].map((durable) => ({
-        name,
-        durable,
-        tried: tryAll(name, cases[name]!, durable, Fate.GOES_ON),
-      })),
-    )
-  const steps = others.reduce((sum, { tried }) => sum + tried.steps, files.steps)
-  if (steps === 0) throw new Error(`no case is called "${only}"`)
-  return {
-    text: `cut off ${steps} times\n${others.map(inWords).join("\n")}`,
-    bad: files.bad.concat(others.flatMap(({ tried }) => tried.bad)),
-  }
-}
-
 /** Every `of`-th case, or the one that is named. */
-export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
+export async function stopped(
+  share: number,
+  of: number,
+  only = "",
+  fate: Fate = Fate.ENDS,
+): Promise<PartResult> {
   let total = 0
   const said: string[] = []
   const bad: string[] = []
@@ -616,7 +576,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
   for (const name of Object.keys(single).filter(isMine))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, single[name]!, durable)
+      const tried = tryAll(name, single[name]!, durable, fate)
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,
       )
@@ -624,10 +584,23 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
       bad.push(...tried.bad)
     }
   for (const name of Object.keys(ends).filter(isMine)) {
-    const tried = await tryEnd(name, ends[name]!)
+    const tried = await tryEnd(name, ends[name]!, fate)
     said.push(`${name}: ${tried.each}`)
     total += tried.steps
     bad.push(...tried.bad)
   }
   return { text: `stopped ${total} times\n${said.join("\n")}`, bad }
+}
+
+/**
+ * The same calls and those on files, in a Worker that goes on. Another Worker gets the lock at once, and whoever a finished change
+ * was going to wake is woken.
+ */
+export async function cutOff(share: number, of: number, only = ""): Promise<PartResult> {
+  const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
+  const files = stopEverywhere(STOPS.filter(isMine), Fate.GOES_ON)
+  const text = `cut off ${files.steps} times in calls on files`
+  if (STOPS.includes(only)) return { text, bad: files.bad }
+  const others = await stopped(share, of, only, Fate.GOES_ON)
+  return { text: `${text}\n${others.text}`, bad: files.bad.concat(others.bad) }
 }
