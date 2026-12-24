@@ -9,6 +9,7 @@ import {
   follower,
   grant,
   has,
+  KEYS,
   only,
   PlayedTerminal,
   Reader,
@@ -16,7 +17,6 @@ import {
   twoTabs,
 } from "./played-terminal.ts"
 
-const KEYS = 16 * 1024
 const MIB = 1024 * 1024
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -160,6 +160,25 @@ test("a tab that pastes more than there is room for has to come back with the re
   const sizes = sent.flatMap(({ bytes }) => bytes?.buffer.byteLength ?? [])
   expect(Math.max(...sizes)).toBe(KEYS)
 })
+test("keys that wait for room keep the order in which they came, also those of two tabs", async () => {
+  const all = site()
+  const { a, b, terminal } = await twoTabs(all)
+  const c = await follower(all, "c", a)
+  await has(c, 1)
+  terminal.open(0)
+  for (const [tab, text] of [
+    [b, "1"],
+    [b, "2"],
+    [c, "3"],
+    [b, "4"],
+  ] as const) {
+    only(tab).write(bytesOf(text))
+    await quiet()
+  }
+  terminal.open()
+  await until(() => terminal.typed.length === 4, "the keys")
+  expect(terminal.typed).toBe("1234")
+})
 test("what an app does with its keys after it has typed them changes nothing", async () => {
   const { b, terminal } = await twoTabs(site())
   const keys = bytesOf("mine")
@@ -222,6 +241,33 @@ test("a tab that may only look types nothing and decides no size", async () => {
   expect([terminal.typed, terminal.sizes]).toEqual(["", []])
 })
 
+test("two reads at once get each byte once, also when the tab was busy", async () => {
+  const all = site()
+  const { b, terminal, shared } = await twoTabs(all)
+  const local = new Reader(shared.local.output)
+  const reader = only(b).output.getReader()
+  await reader.read()
+  const first = reader.read()
+  await quiet()
+  all.channels.hold(b)
+  terminal.print("one\n")
+  await local.sees("one\n")
+  const second = reader.read()
+  await quiet()
+  all.channels.release(b)
+  expect((await first).value).toEqual(bytesOf("one\n"))
+  terminal.print("two\n")
+  expect((await second).value).toEqual(bytesOf("two\n"))
+  const both = [reader.read(), reader.read()]
+  await quiet()
+  for (const text of ["three\n", "four\n"]) {
+    terminal.print(text)
+    await local.sees(text)
+    await quiet()
+  }
+  const got = await Promise.all(both)
+  expect(got.map(({ value }) => value)).toEqual([bytesOf("three\n"), bytesOf("four\n")])
+})
 test("the first tab never waits for a slow one, which starts anew once when it has missed too much", async () => {
   const { b, terminal, shared } = await twoTabs(site())
   const [local, remote] = [new Reader(shared.local.output), new Reader(only(b).output)]
@@ -330,6 +376,16 @@ test("a tab that waits for room when the terminal closes hears of it", async () 
   const answers: readonly unknown[] = ["room", Errno.EPIPE]
   expect(answers).toContain(await room)
   await has(b, 0)
+})
+test("a tab that has everything keeps its screen when the terminal ends", async () => {
+  const { b, terminal, shared } = await twoTabs(site())
+  const [local, output] = [new Reader(shared.local.output), new Reader(only(b).output)]
+  terminal.print("last\n")
+  await Promise.all([local.sees("last\n"), output.sees("last\n")])
+  await quiet()
+  terminal.close()
+  await output.isOver()
+  expect(output.text).toBe(`${RESET}last\n`)
 })
 test("a slow tab still gets the rest when the terminal has ended", async () => {
   const { b, terminal, shared } = await twoTabs(site())

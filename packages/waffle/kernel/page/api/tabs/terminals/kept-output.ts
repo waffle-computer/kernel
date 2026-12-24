@@ -1,6 +1,8 @@
 /** The last output of a terminal, for a tab that comes later or falls behind. Every byte has a number, from the first one printed. */
 const LINE_FEED = 0x0a
 const ESCAPE = 0x1b
+/** In UTF-8 each byte of a character but the first one is `10xxxxxx`. */
+const [FOLLOWS, FOLLOWS_MASK] = [0x80, 0xc0]
 /** What a tab has seen that has not seen any byte. */
 export const NOTHING_YET = -1
 
@@ -53,6 +55,12 @@ export class KeptOutput {
     if (feed >= 0) return this.first + feed + 1
     // A program that only moves the cursor never ends a line.
     const escape = kept.indexOf(ESCAPE)
-    return escape < 0 ? this.end : this.first + escape
+    return this.first + (escape < 0 ? lastCharacter(kept) : escape)
   }
+}
+/** Where it starts in UTF-8. What comes next may still belong to it. */
+function lastCharacter(bytes: Uint8Array): number {
+  let at = bytes.length - 1
+  while (at > 0 && (bytes[at]! & FOLLOWS_MASK) === FOLLOWS) at--
+  return at
 }

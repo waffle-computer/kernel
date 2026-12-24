@@ -7,11 +7,14 @@ import type { SharedTerminal } from "../../../../../../kernel/page/types/tabs.ts
 import { Errno } from "../../../../../../vfs/errno.ts"
 import { PlayedSite, type PlayedTab, quiet, until } from "../played-site.ts"
 import {
+  type Bench,
   bytesOf,
   follower,
   grant,
   has,
+  KEYS,
   only,
+  paste,
   PlayedTerminal,
   Reader,
   RESET,
@@ -180,20 +183,89 @@ test("a tab that is hidden for a while goes on where it was, and its size doesn'
   expect(terminal.sizes).toEqual(["100x30", "80x24", "100x30", "80x24"])
   expect([only(b) === remote, output.resets, lists]).toEqual([true, 1, []])
 })
-test("what a hidden tab had typed and the terminal had not taken is dropped", async () => {
-  const { b, terminal } = await twoTabs(site())
+test("what a tab has typed arrives whole when it is hidden at once, and then it lets go of its channel", async () => {
+  const all = site()
+  const { b, terminal } = await twoTabs(all)
   terminal.open(1)
-  const remote = only(b)
-  remote.write(bytesOf("abc"))
+  only(b).write(bytesOf("abc"))
+  b.hide()
+  await until(() => terminal.waiting === 1, "the rest waits")
+  await quiet()
+  expect([terminal.typed, all.channels.openChannels(b)]).toEqual(["a", 2])
+  terminal.open()
+  await until(() => all.channels.openChannels(b) === 1, "b lets go")
+  expect(terminal.typed).toBe("abc")
+})
+test("a paste into a terminal that is full goes on without a gap after its tab was hidden", async () => {
+  const { b, terminal } = await twoTabs(site())
+  terminal.open(KEYS)
+  const text = Array.from({ length: 10_000 }, (_, at) => `line ${at}\n`).join("")
+  const pasted = paste(only(b), bytesOf(text))
+  await until(() => terminal.waiting === 1, "the terminal is full")
+  for (let turn = 0; turn < 3; turn++) {
+    b.hide()
+    await quiet()
+    b.show()
+    await quiet()
+  }
+  // As much waits as before.
+  expect([terminal.typed.length, only(b).write(bytesOf("x")), b.views]).toEqual([KEYS, 0, 1])
+  terminal.open()
+  await pasted
+  await until(() => terminal.typed.length >= text.length, "all of it")
+  expect(terminal.typed === text).toBe(true)
+})
+test("a hidden tab whose keys still wait types no more, asks for no output and gives no size until it is seen", async () => {
+  const all = site()
+  const { a, b, terminal, shared } = await twoTabs(all)
+  const [local, output] = [new Reader(shared.local.output), new Reader(only(b).output)]
+  await output.isShown()
+  terminal.open(1)
+  only(b).resize(80, 24)
+  only(b).write(bytesOf("abc"))
   await until(() => terminal.waiting === 1, "the rest waits")
   b.hide()
-  await quiet()
-  terminal.open()
+  only(b).resize(90, 20)
+  expect(only(b).write(bytesOf("x"))).toBe(0)
+  // One that comes while it is hidden is no different.
+  const second = new PlayedTerminal()
+  grant(a, true, shared, shareTerminal(second))
+  await has(b, 2)
+  const late = b.presence.view!.terminals[1]!
+  const other = new Reader(late.output)
+  for (const text of ["one\n", "two\n"]) {
+    terminal.print(text)
+    await local.sees(text)
+    await quiet()
+  }
+  // It had asked for the first before.
+  expect([output.screen, other.text, late.write(bytesOf("y"))]).toEqual(["one\n", "", 0])
+  expect(terminal.sizes).toEqual(["80x24"])
   b.show()
-  await remote.writable()
-  expect(remote.write(new Uint8Array(20_000).fill(0x2e))).toBe(16 * 1024)
-  await until(() => terminal.typed.length > 1, "the next keys")
-  expect(terminal.typed.slice(0, 3)).toBe("a..")
+  await Promise.all([output.sees("two\n"), other.isShown()])
+  await until(() => terminal.sizes.length === 2, "the new size")
+  expect([terminal.sizes[1], late.write(bytesOf("y")), b.views]).toEqual(["90x20", 1, 1])
+  terminal.open()
+  await until(() => terminal.typed === "abc" && second.typed === "y", "the keys")
+})
+test.each([
+  ["its terminal ends", ({ shared }: Bench) => shared.local.close()],
+  ["its app closes the terminal", ({ b }: Bench) => only(b).close()],
+  ["the leader grants nothing any more", ({ a }: Bench) => a.presence.lease!.serve(() => ({}))],
+])("a hidden tab whose keys still wait lets go of its channel when %s", async (_, end) => {
+  const all = site()
+  const bench = await twoTabs(all)
+  const { b, terminal, shared } = bench
+  new Reader(shared.local.output)
+  terminal.open(0)
+  only(b).write(bytesOf("abc"))
+  await until(() => terminal.waiting === 1, "they wait")
+  b.hide()
+  await quiet()
+  expect(all.channels.openChannels(b)).toBe(2)
+  end(bench)
+  await until(() => all.channels.openChannels(b) === 1, "b lets go")
+  expect(b.presence.view!.terminals).toEqual([])
 })
 test("a tab that is hidden from the start asks for nothing until it is seen", async () => {
   const all = site()

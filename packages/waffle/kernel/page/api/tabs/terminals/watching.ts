@@ -17,6 +17,8 @@ export class Watching {
   /** By the name that the leader has given them. */
   private readonly terminals = new Map<string, Remote>()
   private line: Line | undefined
+  /** Nobody looks at the tab. */
+  private isHidden = false
 
   /** `ask` asks the leader to show its terminals. `onChange` gets all that there are now. */
   constructor(
@@ -27,15 +29,26 @@ export class Watching {
   ) {}
   /** Somebody looks at the tab, and the leader has terminals for it. */
   show(): void {
+    this.isHidden = false
+    for (const terminal of this.terminals.values()) terminal.resume()
     if (!this.line) this.open()
   }
-  /** Until somebody looks again, nothing comes here, and this tab's sizes count for nothing. */
   hide(): void {
-    this.hangUp()
+    this.isHidden = true
     for (const terminal of this.terminals.values()) terminal.pause()
+    this.rest()
+  }
+  /**
+   * A hidden tab needs no channel, and without one its sizes count for nothing. But keys that are on their way must not get lost,
+   * because nobody would hear of it. So the channel stays open until the leader has all of them.
+   */
+  private rest(): void {
+    if (!this.isHidden) return
+    for (const { hasKeys } of this.terminals.values()) if (hasKeys) return
+    this.hangUp()
   }
   end(): void {
-    this.hide()
+    this.hangUp()
     this.endAll()
   }
 
@@ -43,7 +56,10 @@ export class Watching {
     // Each time another name, because the leader may hear the question before it hears that the last one is over.
     const viewer = this.newId()
     const over = new AbortController()
-    const channel = this.links.open<FromViewer>(viewer, (data) => this.hear(data as FromLeader))
+    const channel = this.links.open<FromViewer>(viewer, (data) => {
+      this.hear(data as FromLeader)
+      this.rest()
+    })
     const line: Line = { channel, over, closed: new Set() }
     this.line = line
     this.links.hold(viewer, over.signal).then(
@@ -59,6 +75,7 @@ export class Watching {
     this.line?.channel.close()
     this.line?.over.abort()
     this.line = undefined
+    for (const terminal of this.terminals.values()) terminal.letGo()
   }
   private readonly say = (message: FromViewer): void => this.line?.channel.post(message)
 
@@ -86,7 +103,7 @@ export class Watching {
       const old = before.find((terminal) => isSame(terminal, one))
       const terminal = old ?? this.make(one)
       this.terminals.set(one.id, terminal)
-      if (terminal.copy === undefined) terminal.resume(one.copy)
+      if (terminal.copy === undefined) terminal.begin(one.copy)
     }
     const now = Array.from(this.terminals.values())
     for (const terminal of before) if (!now.includes(terminal)) terminal.end()
@@ -97,7 +114,9 @@ export class Watching {
     const terminal: Remote = new Remote(granted, this.say, (copy) => {
       if (copy !== undefined) this.line?.closed.add(copy)
       this.forget(terminal)
+      this.rest()
     })
+    if (this.isHidden) terminal.pause()
     return terminal
   }
   private forget(terminal: Remote): void {

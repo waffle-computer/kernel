@@ -12,6 +12,8 @@ const [enc, dec] = [new TextEncoder(), new TextDecoder()]
 export const bytesOf = (text: string): Uint8Array => enc.encode(text)
 /** `ESC c` */
 export const RESET = "\x1bc"
+/** So many keys of another tab may be on their way. */
+export const KEYS = 16 * 1024
 const CLOSED = "Terminal is closed"
 
 export class PlayedTerminal implements BootedTerminal {
@@ -179,6 +181,13 @@ export const grant = (tab: PlayedTab, writable: boolean, ...terminals: readonly 
   tab.presence.lease!.serve(() => ({
     terminals: terminals.map((terminal) => ({ terminal, writable })),
   }))
+/** As an app does it: what was not taken comes again once there is room. */
+export async function paste(remote: RemoteTerminal, bytes: Uint8Array): Promise<void> {
+  for (let at = 0; at < bytes.length;) {
+    at += remote.write(bytes.subarray(at))
+    if (at < bytes.length) await remote.writable()
+  }
+}
 /** A tab that follows a leader. */
 export async function follower(site: PlayedSite, name: string, leader: PlayedTab) {
   const tab = site.open(name)

@@ -179,7 +179,7 @@ export interface RemoteTerminal {
   readonly output: ReadableStream<Uint8Array>
   /**
    * Queue input for the leader. Returns the bytes accepted, 0 while 16 KiB are on their way or this
-   * page is hidden.
+   * page is hidden. Bytes accepted before the page hid still reach the terminal.
    */
   write(bytes: Uint8Array): number
   /** Resolves once `write` accepts bytes again; rejects once the view's end is closed. */

@@ -18,12 +18,16 @@ export class Remote implements RemoteTerminal {
   readonly title: string
   readonly readOnly: boolean
   readonly output: ReadableStream<Uint8Array>
-  /** Its number in the messages. None while nobody looks at the tab. */
+  /** Its number in the messages. None without a channel to the leader. */
   copy: number | undefined
+  /** Nobody looks at the tab. */
+  private isPaused = false
   /** How many of the terminal's bytes were seen here. */
   private at = NOTHING_YET
   /** Somebody waits for output. */
   private isWanted = false
+  /** The leader has not answered yet. */
+  private isAsked = false
   /** As long as the output has neither ended nor been cancelled. */
   private controller: ReadableStreamDefaultController<Uint8Array> | undefined
   private size: Size | undefined
@@ -44,7 +48,10 @@ export class Remote implements RemoteTerminal {
     this.output = new ReadableStream<Uint8Array>(
       {
         start: (controller) => void (this.controller = controller),
-        pull: () => this.want(),
+        pull: () => {
+          this.isWanted = true
+          this.ask()
+        },
         cancel: () => {
           this.controller = undefined
           this.close()
@@ -56,13 +63,16 @@ export class Remote implements RemoteTerminal {
 
   // Output
 
-  /** Whoever reads asks for more when it is through with this. */
-  private want(): void {
-    this.isWanted = true
-    if (this.copy !== undefined) this.say({ kind: ViewerSays.Want, copy: this.copy, at: this.at })
+  /** One question at a time, however many read. Two would get the same bytes twice. */
+  private ask(): void {
+    const { copy, at } = this
+    if (!this.isWanted || this.isAsked || this.isPaused || copy === undefined) return
+    this.isAsked = true
+    this.say({ kind: ViewerSays.Want, copy, at })
   }
+  /** Whoever reads asks for more when it is through with this. */
   take({ from, bytes, isFresh }: Output): void {
-    this.isWanted = false
+    this.isWanted = this.isAsked = false
     this.at = from + bytes.length
     this.controller?.enqueue(isFresh ? onEmptyScreen(bytes) : bytes)
   }
@@ -85,15 +95,30 @@ export class Remote implements RemoteTerminal {
 
   // While somebody looks at the tab
 
-  /** Goes on where it was. */
-  resume(copy: number): void {
+  /** Has this number from now on. */
+  begin(copy: number): void {
     this.copy = copy
-    if (this.size) this.say({ kind: ViewerSays.Size, copy, ...this.size })
-    if (this.isWanted) this.want()
-    this.typed(this.keys)
+    this.isAsked = false
+    this.goOn()
   }
-  pause(): void {
+  /** The leader doesn't hear it any more. */
+  letGo(): void {
     this.copy = undefined
+  }
+  /** Takes no keys and asks for nothing. Keys that are on their way go on. */
+  pause(): void {
+    this.isPaused = true
+  }
+  resume(): void {
+    if (!this.isPaused) return
+    this.isPaused = false
+    this.goOn()
+  }
+  /** Where it was. */
+  private goOn(): void {
+    if (this.size) this.tell(this.size)
+    this.ask()
+    this.giveRoom()
   }
 
   // Keys and size
@@ -101,7 +126,7 @@ export class Remote implements RemoteTerminal {
   write(bytes: Uint8Array): number {
     if (!(bytes instanceof Uint8Array)) throw new TypeError("Terminal write expects a Uint8Array")
     const { copy } = this
-    if (copy === undefined || this.readOnly) return 0
+    if (copy === undefined || this.isPaused || this.readOnly) return 0
     // A copy, because all of the app's buffer would be sent with a part of it.
     const taken = bytes.slice(0, MOST_KEYS - this.keys)
     if (taken.length === 0) return 0
@@ -112,20 +137,34 @@ export class Remote implements RemoteTerminal {
   /** So many need no room any more. */
   typed(count: number): void {
     this.keys -= count
+    this.giveRoom()
+  }
+  /** The leader has not said yet what became of all keys. */
+  get hasKeys(): boolean {
+    return this.keys > 0
+  }
+  private get hasRoom(): boolean {
+    return this.copy !== undefined && !this.isPaused && this.keys < MOST_KEYS
+  }
+  private giveRoom(): void {
+    if (!this.hasRoom) return
     this.room?.resolve()
     this.room = undefined
   }
   async writable(): Promise<void> {
     if (this.readOnly) throw new VfsErrnoError(Errno.EPIPE, NO_KEYS)
     if (this.isOver) throw closed()
-    if (this.copy !== undefined && this.keys < MOST_KEYS) return
+    if (this.hasRoom) return
     this.room ??= Promise.withResolvers()
     await this.room.promise
   }
   resize(cols: number, rows: number): void {
-    const size = checked(cols, rows)
-    this.size = size
-    if (this.copy !== undefined) this.say({ kind: ViewerSays.Size, copy: this.copy, ...size })
+    this.size = checked(cols, rows)
+    this.tell(this.size)
+  }
+  private tell(size: Size): void {
+    const { copy } = this
+    if (copy !== undefined && !this.isPaused) this.say({ kind: ViewerSays.Size, copy, ...size })
   }
   close(): void {
     if (this.isOver) return

@@ -101,12 +101,15 @@ A view asks for what comes after the last byte it has seen, each time its reader
 page that shares the terminal answers from what it has kept, and the terminal never waits for a view.
 
 - **Output.** A view that has missed more than is kept starts anew: it gets `ESC c`, then the kept
-  output from just after its first line feed, or from its first escape sequence if no line ends. So a
-  screen never starts inside a character or a sequence. A new view starts the same way. Full-screen
-  programs redraw on their next output.
+  output from just after its first line feed, or from its first escape sequence if no line ends, or
+  only the last character if there is neither. So a screen never starts inside a character or a
+  sequence. A new view starts the same way. Full-screen programs redraw on their next output.
 - **Input.** A view has at most 16 KiB of input on its way to the terminal. `write` returns how many
-  bytes it took, 0 when there is no room, and `writable()` resolves once there is some.
-- **The end.** When the terminal ends, a view that is slow still gets the rest of what is kept.
+  bytes it took, 0 when there is no room, and `writable()` resolves once there is some. What it took
+  still reaches the terminal when the follower's page is hidden, and the rest of a paste waits in
+  `writable()` until the page is shown.
+- **The end.** When the terminal ends, a view that is slow still gets the rest of what is kept. One
+  whose page is hidden doesn't: its output closes where it was once the page is shown.
 
 ## Serve followers
 
@@ -134,8 +137,9 @@ revision, and stays the same object while it follows that leader. `view.state` a
 - **Attaching.** The view asks for terminals while the leader serves some and the follower page is
   visible. It opens its own `BroadcastChannel` and takes a Web Lock first, which tells the leader
   when the follower's page is gone, however it ended.
-- **Hidden pages.** While the follower is hidden nothing is sent to it, `write` accepts nothing, and
-  its size does not count. The terminals stay in the list and go on once the page is shown.
+- **Hidden pages.** A hidden follower asks for no output and `write` accepts nothing. Once the
+  terminal has taken the input that was on its way, the follower's size no longer counts. The
+  terminals stay in the list and go on once the page is shown.
 - **Ending.** The leader's terminals end in every follower when it parks, loses its workspace or
   leaves, and `onTerminalsChange` hears an empty list. Call `serve` again on the new lease.
 

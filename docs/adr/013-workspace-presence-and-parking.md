@@ -354,6 +354,8 @@ filesystem port.
 - A terminal in a view has a number. When its grant changes it gets another one, and what the
   follower still says about the old one is dropped.
 - A view has at most 16 KiB of input on its way. The leader says when the terminal has taken some.
+  A follower that hides closes its channel and gives its lock back only after the terminal has taken
+  all of it. Otherwise a paste would get a gap that nobody hears of.
 - `shareTerminal` alone decides the terminal's size: showing it never resizes it, and the page that
   typed last wins. When that page goes, the one that typed before it wins again.
 

@@ -42,7 +42,9 @@ test("it can keep more from now on, and forgets nothing for that", () => {
 test.each([
   ["after the first line end that is left", "one\ntwo\nthree\n", 8, 8],
   ["at the first sequence, when a program ends no lines", "\x1b[1mone\x1b[2mtwo", 8, 7],
-  ["nowhere, when there is neither", "0123456789", 4, 10],
+  ["with the last character, when there is neither", "0123456789", 4, 9],
+  ["with a whole character, when there is neither", "0123456é", 4, 7],
+  ["with the character that the output is in the middle of", "0123456\u{1f9c7}".slice(0, -1), 4, 7],
 ])("after a cut a new screen begins %s", (_, all, size, start) => {
   expect(printed(size, all).start()).toBe(start)
 })

@@ -143,7 +143,7 @@ export class Shared {
     this.kept.grow(Kept.WATCHED_BYTES)
     this.watchers.add(who)
   }
-  /** What the terminal has not taken from it yet is dropped. */
+  /** It has closed the terminal, may not type any more, or is gone. What the terminal has not taken from it yet is dropped. */
   leave(who: Watcher): void {
     this.watchers.delete(who)
     this.keys = this.keys.filter((keys) => keys.who !== who)
