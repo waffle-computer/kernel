@@ -10,7 +10,7 @@ import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/ke
 import { Errno, F, FD_CLOEXEC, FileKind, Kept, MAX_FDS, MAX_FILES, P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { DEVICE_LINKS } from "../../../packages/waffle/kernel/core-ts/combined/system-image.ts"
 import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
-import { allWritten, AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
+import { allWritten, answering, AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
 
 const PATH_AT = 4096
 const OUT_AT = 512
@@ -617,6 +617,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
   },
   // A path is looked up without the lock, and what it leads to is opened with it.
   "what changes before the lock is there"(h) {
+    if (!answering.isStepped) return
     const { files } = h.world
     const { ino } = h.look("/open/a")
     files.meanwhile = () => h.rename("/open/a", "/open/away")

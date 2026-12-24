@@ -129,6 +129,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                                       |
 | `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                                       |
 | `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                                       |
+| `crates/kernel/`                                      | The kernel's core in Rust ([ADR 014](adr/014-rust-for-the-kernel-core.md)). Only tests load it so far.                          |
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |

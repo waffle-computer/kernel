@@ -1,0 +1,118 @@
+//! The calls of the kernel. There is one instance for each Worker, without state of its own: who is calling comes with every
+//! call, and everything else is in the tables that all Workers share.
+//!
+//! A feature has a folder here with its calls, and its name is in this list. Its calls are the functions with
+//! `#[unsafe(no_mangle)]` in it, and there is no other list of them. The only other unsafe things here are the few functions in
+//! assembly below, which load what a call left for its caller. `ground` has everything else that touches the memory.
+#![no_std]
+#![feature(asm_experimental_arch)]
+
+mod calls;
+mod create;
+mod ends;
+mod files;
+mod held;
+mod path;
+mod pipes;
+mod processes;
+mod reads;
+mod signals;
+mod stat;
+
+/// A panic is a trap. The host then treats this Worker as lost.
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+// Rust has no way to return more than one value, so this small function loads what `stat_into` found: inode, mode, user, group,
+// links and device in three pairs, then the size and the three times in nanoseconds. After an error they mean nothing.
+core::arch::global_asm!(
+    ".functype stat_into (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".globl stat",
+    ".type stat, @function",
+    "stat:",
+    ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
+    ".local i32",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "local.get 3",
+    "local.get 4",
+    "local.get 5",
+    "local.get 6",
+    "local.get 7",
+    "call stat_into",
+    "local.tee 8",
+    "i32.const 0",
+    "local.get 8",
+    "i32.const 0",
+    "i32.lt_s",
+    "i32.select",
+    // Any place with enough bytes behind it will do then.
+    "local.get 8",
+    "i32.const 0",
+    "local.get 8",
+    "i32.const 0",
+    "i32.gt_s",
+    "i32.select",
+    "local.tee 8",
+    "i64.load 0",
+    "local.get 8",
+    "i64.load 8",
+    "local.get 8",
+    "i64.load 16",
+    "local.get 8",
+    "i64.load 24",
+    "local.get 8",
+    "i64.load 32",
+    "local.get 8",
+    "i64.load 40",
+    "local.get 8",
+    "i64.load 48",
+    "end_function",
+    ".export_name stat, stat",
+);
+
+// 64 bytes from the stage, see `Area::staged`.
+core::arch::global_asm!(
+    ".functype staged (i32, i32) -> (i32)",
+    ".globl take",
+    ".type take, @function",
+    "take:",
+    ".functype take (i32, i32) -> (v128, v128, v128, v128)",
+    "local.get 0",
+    "local.get 1",
+    "call staged",
+    "local.tee 0",
+    "v128.load 0:p2align=0",
+    "local.get 0",
+    "v128.load 16:p2align=0",
+    "local.get 0",
+    "v128.load 32:p2align=0",
+    "local.get 0",
+    "v128.load 48:p2align=0",
+    "end_function",
+    ".export_name take, take",
+);
+// `wait` answers three numbers, see `ends.rs`.
+core::arch::global_asm!(
+    ".functype wait_into (i32, i32, i32, i32) -> (i32)",
+    ".globl wait",
+    ".type wait, @function",
+    "wait:",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "local.get 3",
+    "call wait_into",
+    "local.tee 0",
+    "i32.load 0",
+    "local.get 0",
+    "i32.load 4",
+    "local.get 0",
+    "i32.load 8",
+    "end_function",
+    ".export_name wait, wait",
+);
