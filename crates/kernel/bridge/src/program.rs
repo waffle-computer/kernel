@@ -118,7 +118,6 @@ loads! {
     long: u64, u64 = "i64.load";
 }
 // The word at the start, as all threads of the program agree on it by now. It has to be aligned, or the program ends.
-#[cfg(feature = "shared")]
 macro_rules! shared_loads {
     ($($name:ident: $Type:ty = $code:literal;)+) => {
         impl Span {$(
@@ -138,7 +137,6 @@ macro_rules! shared_loads {
         )+}
     };
 }
-#[cfg(feature = "shared")]
 shared_loads! {
     shared_word: u32 = "i32.atomic.load";
     shared_long: u64 = "i64.atomic.load";

@@ -335,26 +335,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return this.files.waited(this.untilThere(open))
   }
   /**
-   * Opens the program at `path` for the call of the thread `slot`, see `Kernel.keepProgram`. As on Linux that takes the
-   * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
+   * The call of the thread `slot` keeps the program that its Worker has open as `opened`, so that another Worker can read that
+   * very file, see `Kernel.keepProgram`. It takes no descriptor. Answers 0, or why it can't be.
    */
-  openProgram(slot: number, dir: number, path: string): number {
+  keepProgram(slot: number, opened: number): number {
     this.letGoOfLeftover(slot)
-    return this.untilThere(() => this.openProgramOnce(slot, dir, path))
-  }
-  private openProgramOnce(slot: number, dir: number, path: string): number {
     const { files, kernel } = this
     files.begin()
     const file = kernel.freeFile(slot)
     if (file < 0) return files.abort(-ENFILE)
-    const found = files.find(dir, path, true)
-    if (found < 0) return files.abort(found)
-    if (!files.mayRun(found)) return files.abort(-EACCES)
-    if (files.sourceAt(found)) {
-      this.wanted = found
-      return files.abort(NOT_THERE)
-    }
-    const handle = files.newHandle(found, OpenFlag.PATH, file + 1)
+    const handle = files.newHandle(files.inoOf(opened), OpenFlag.PATH, file + 1)
     if (handle === 0) return files.abort(-ENFILE)
     kernel.keepProgram(slot, file, handle)
     return files.end()
@@ -806,7 +796,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
     const errno = this.files.waited(result)
     if (errno < 0) return result === OPEN_FILE ? 0 : errno
-    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found.row) ? -EACCES : 0
+    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found) ? -EACCES : 0
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)
@@ -935,6 +925,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   spawn(p: Task, request: SpawnRequest): number {
     return this.lifecycle.spawn(p, request)
+  }
+  /** The row of the child, or why there is none. */
+  spawnChild(p: Task, { beginsSession, group, signalMask, signalDefault }: SpawnRequest): number {
+    const mask = signalMask === undefined ? undefined : toBits(signalMask)
+    // The signal of `pthread_cancel` has no handler that a child could have.
+    const defaults = toBits(signalDefault & ~CANCEL_BIT)
+    return this.kernel.spawnChild(p.slot, { beginsSession, group, mask, defaults })
   }
   forkReserve(p: Task): number {
     return this.lifecycle.forkReserve(p)
@@ -1071,14 +1068,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
         kernel.critical(p.slot, 1)
         return 0
       case SignalMode.CRITICAL_EXIT:
-        kernel.critical(p.slot, -1)
-        if (this.gone(p)) return GONE
-        p.taken = 0
-        return 0
+        // The answer and not a later look, because from here on the signal counts as handled.
+        return kernel.critical(p.slot, -1) || !this.gone(p) ? 0 : GONE
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return fromTables(this.take(p))
+        return fromTables(kernel.claimSignal(p.slot))
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
@@ -1126,13 +1121,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
   }
-  private take(p: Task): number {
-    const signal = this.kernel.claimSignal(p.slot)
-    p.taken = this.kernel.isFromThread ? 0 : signal
-    return signal
-  }
   claim(p: Task, out: SignalInfo): number {
-    const signal = this.take(p)
+    const signal = this.kernel.claimSignal(p.slot)
     this.describeSignal(p, signal, out)
     return fromTables(signal)
   }

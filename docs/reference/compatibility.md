@@ -12,7 +12,7 @@ describes this checkout.
 | Component                     | Published                                                                                                                                                                                           | Kernel source                                                                                               |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Runtime                       | [`@waffle-os/runtime@0.0.212`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.212) at [2003ca2f](https://github.com/waffle-computer/kernel/commit/2003ca2f38c56e6e0f3bc68a986ec91b77ebefa0) | [Workspace package](../../packages/waffle/package.json) with unreleased changes                             |
-| Runtime `waffleHostInterface` | 10                                                                                                                                                                                                  | 10                                                                                                          |
+| Runtime `waffleHostInterface` | 10                                                                                                                                                                                                  | 11                                                                                                          |
 | Program set                   | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10, built for runtime 0.0.209                                                      | Built and released from [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
 | Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime 0.0.212.                                                  | None                                                                                                        |
 | Waffle wasi-libc              | `waffle-v0.4.34`                                                                                                                                                                                    | [`waffle-v0.4.34`](../../packages/waffle/scripts/wasi-libc.json)                                            |
@@ -38,8 +38,9 @@ guest imports.
 The published runtime and program release in the table pass this check.
 `@waffle-os/base@0.0.25` doesn't. The [quickstart](../getting-started.md)
 exercises one command from the release. It doesn't establish compatibility
-for the other commands. For interface 10, choose a runtime and programs
-qualified together or rebuild from the matching sources. Rebuild C and [C++20](../cpp.md) guests with the
+for the other commands. No release has programs for the interface 11 of the
+source yet: prepare them with its own Wafflify. For interface 10, choose a runtime
+and programs qualified together or rebuild from the matching sources. Rebuild C and [C++20](../cpp.md) guests with the
 corresponding sysroot. Check [Wafflify receipts](../contributor/wafflify.md)
 separately for prepared programs.
 

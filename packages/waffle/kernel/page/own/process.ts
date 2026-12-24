@@ -12,8 +12,10 @@ import {
   endEverybody,
   Errno,
   F,
+  FD_CLOEXEC,
   FD_PREOPEN,
-  type Files,
+  FILE_ACCESS,
+  FileKind,
   type Kernel,
   type Lifecycle,
   NONE,
@@ -27,7 +29,10 @@ import {
   WOULD_BLOCK,
 } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
+import type { PageFiles } from "../page-files.ts"
+import { KernelError } from "./kernel-error.ts"
 import type { Notices } from "./notices.ts"
+import type { PageTerminals } from "./terminals.ts"
 
 /** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
@@ -35,16 +40,8 @@ const EMPTY = new Uint8Array(0)
 /** Whoever has the lock for longer never gives it back. */
 const LOCK_LIMIT_MS = 1_000
 
-export class KernelError extends Error {
-  constructor(
-    readonly errno: number,
-    what: string,
-    cause?: unknown,
-  ) {
-    super(`${what}: errno ${errno}`, { cause })
-  }
-}
-
+/** Two descriptors of the page: the one to read from, and the one to write to. */
+export type PipePair = readonly [read: number, write: number]
 export type StartPlan = Omit<StartRequest, "uid" | "gid">
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
@@ -57,6 +54,13 @@ export interface Program {
   signal(signal: number): Promise<void>
   /** For everybody in its tree. */
   endTree(signal: number): Promise<void>
+}
+
+export interface ProcessLife {
+  /** Aborted when nobody waits for the page's process any more before it is there. */
+  readonly signal: AbortSignal
+  /** Aborted when the end of the runtime begins. No program starts from then on. */
+  readonly ending: AbortSignal
 }
 
 /** What the page still has to hear of a program. */
@@ -101,13 +105,15 @@ export class PageProcess {
   /** Something has changed since the last look for programs that are over. */
   private mustCollect = false
   private isStopped = false
+  private loading: Promise<PageTerminals> | undefined
 
   private constructor(
     private readonly kernel: Kernel,
-    private readonly files: Files,
+    private readonly files: PageFiles,
     image: SystemImage,
     private readonly slot: number,
     private readonly notices: Notices,
+    private readonly ending: AbortSignal,
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.words = kernel.words
@@ -117,19 +123,31 @@ export class PageProcess {
 
   static async open(
     kernel: Kernel,
-    files: Files,
+    files: PageFiles,
     image: SystemImage,
     notices: Notices,
+    { signal, ending }: ProcessLife,
   ): Promise<PageProcess> {
-    const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
+    const slot = await kernel.whenTaken(
+      () => kernel.createHost(kernel.worker),
+      undefined,
+      () => signal.aborted,
+    )
+    if (slot === undefined) throw isOver()
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    const process = new PageProcess(kernel, files, image, slot, notices)
-    await process.change(() => {
-      kernel.set(rowOf(slot) + P.Uid, USER)
-      kernel.set(rowOf(slot) + P.Gid, USER)
-    })
-    await process.settleIn()
-    return process
+    const process = new PageProcess(kernel, files, image, slot, notices, ending)
+    const stop = (): void => void process.stop()
+    signal.addEventListener("abort", stop)
+    try {
+      await process.change(() => {
+        kernel.set(rowOf(slot) + P.Uid, USER)
+        kernel.set(rowOf(slot) + P.Gid, USER)
+      })
+      await process.settleIn()
+      return process
+    } finally {
+      signal.removeEventListener("abort", stop)
+    }
   }
   /** Programs find the root directory at the first descriptor after the usual three. */
   private async settleIn(): Promise<void> {
@@ -159,13 +177,19 @@ export class PageProcess {
 
   // Programs
 
-  /** Nothing when `signal` was aborted before. What the program itself lacks is in its status, see `exitOf`. */
-  async start(plan: StartPlan, signal: AbortSignal): Promise<Program | undefined> {
-    const { kernel, slot, programs } = this
+  /** Nothing when `signal` was aborted before, or when the runtime ends. What the program itself lacks is in its status, see `exitOf`. */
+  async start(
+    plan: StartPlan,
+    signal: AbortSignal,
+    /** Throws when what the program would get is gone. Asked in the same step that starts it. */
+    mustGoOn = (): void => {},
+  ): Promise<Program | undefined> {
+    const { kernel, slot, programs, ending } = this
     const request = packStart({ ...plan, uid: USER, gid: USER })
     const child = new Child()
     const pid = await this.change(() => {
-      if (signal.aborted) return 0
+      if (signal.aborted || ending.aborted) return 0
+      mustGoOn()
       const pid = startFor(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid
@@ -193,12 +217,39 @@ export class PageProcess {
 
   // Pipes
 
-  /** Two descriptors of the page: the one to read from, and the one to write to. */
-  async pipe(): Promise<readonly [read: number, write: number]> {
+  /**
+   * So many pipes in one change of the tables, all or none. If a command took them one by one, many at once could each get a
+   * first one, and then nobody would find the rest.
+   */
+  async pipes(count: number): Promise<readonly PipePair[]> {
+    const pairs = await this.change(() => {
+      const made: PipePair[] = []
+      while (made.length < count) {
+        const pair = this.newPair()
+        if (typeof pair === "number") {
+          this.kernel.undoAll()
+          return pair
+        }
+        made.push(pair)
+      }
+      return made
+    })
+    if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
+    return pairs
+  }
+  /** Part of a change. When it answers an errno, that change has to be taken back. */
+  private newPair(): PipePair | number {
+    const pipe = this.kernel.newPipe(this.slot)
+    if (pipe === NONE) return -Errno.NFILE
+    const read = this.openEnd(pipe, FileKind.PipeRead, Access.Read)
+    if (read < 0) return read
+    const write = this.openEnd(pipe, FileKind.PipeWrite, Access.Write)
+    return write < 0 ? write : [read, write]
+  }
+  private openEnd(pipe: number, kind: FileKind, access: Access): number {
     const { kernel, slot } = this
-    const pair = await this.change(() => kernel.pipe(slot, true))
-    if (typeof pair === "number") throw new KernelError(-pair, "no pipe")
-    return pair
+    const file = kernel.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    return file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, FD_CLOEXEC)
   }
   /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
   async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
@@ -220,6 +271,21 @@ export class PageProcess {
       return pipe === NONE ? -Errno.BADF : kernel.writePipe(slot, pipe, false, bytes)
     })
   }
+  /**
+   * Settled once nobody can read from a pipe that the page writes to, or at the next wake when `isEnough`. It may wait while
+   * the pipe is written to and closed. After the close its number can belong to another pipe, so it has to be enough before.
+   */
+  async unread(fd: number, isEnough: () => boolean): Promise<void> {
+    await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
+  }
+  /** The same as a question. */
+  async isUnread(fd: number): Promise<boolean> {
+    return (await this.change(() => this.readersGone(fd, true))) !== 0
+  }
+  /** 0 when there are some. Without `now` it waits instead. */
+  private readersGone(fd: number, now: boolean): number {
+    return this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
+  }
   async close(fd: number): Promise<void> {
     await this.change(() => this.kernel.close(this.slot, fd))
   }
@@ -228,22 +294,46 @@ export class PageProcess {
     return file < 0 ? NONE : this.kernel.fileWord(file, F.Target)
   }
 
+  // Terminals
+
+  /** What makes and holds them. A page that has none never loads it. */
+  terminals(): Promise<PageTerminals> {
+    this.loading ??= this.loadTerminals()
+    // Whoever comes after a failure tries again.
+    this.loading.catch(() => (this.loading = undefined))
+    return this.loading
+  }
+  private async loadTerminals(): Promise<PageTerminals> {
+    const { kernel, slot, notices } = this
+    const { PageTerminals } = await import("./terminals.ts")
+    return new PageTerminals({ kernel, slot, notices, change: (work) => this.change(work) })
+  }
+
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.
 
-  /** `work` makes one change of the kernel's tables. */
-  private change<T>(work: UnderLock<T>): Promise<T> {
-    return this.kernel.whenTaken(() => {
-      if (this.isStopped) throw isOver()
-      return work()
-    })
+  /** `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end goes on then, and gets an error. */
+  private async change<T>(work: UnderLock<T>): Promise<T> {
+    const done = await this.whenTaken(work)
+    if (!done) throw isOver()
+    return done.answer
   }
   /** The same for a change that nobody needs any more when the runtime has ended. */
   private async unlessOver(work: UnderLock<unknown>): Promise<void> {
-    await this.kernel.whenTaken(() => (this.isStopped ? undefined : work()))
+    await this.whenTaken(work)
+  }
+  /** Nothing once the page's process is over. A Worker may keep the lock for good, so whoever waits for it asks that too. */
+  private whenTaken<T>(work: UnderLock<T>): Promise<{ readonly answer: T } | undefined> {
+    const isPointless = (): boolean => this.isStopped
+    return this.kernel.whenTaken(
+      () => (this.isStopped ? undefined : { answer: work() }),
+      undefined,
+      isPointless,
+    )
   }
   /** The same with the files, for the process in `slot`. */
   private act(slot: number, work: () => number): Promise<number> {
     return this.files.patient(() => {
+      if (this.isStopped) throw isOver()
       this.calls.actFor(slot)
       return work()
     })
@@ -254,7 +344,8 @@ export class PageProcess {
       const seen = Atomics.load(this.words, this.wakeAt)
       const result = await this.change(work)
       if (result !== WOULD_BLOCK) return result
-      if (Atomics.load(this.words, this.wakeAt) === seen)
+      // The end wakes those who wait already, and may have come since the look.
+      if (!this.isStopped && Atomics.load(this.words, this.wakeAt) === seen)
         await new Promise<void>((resolve) => this.waiting.push(resolve))
     }
   }

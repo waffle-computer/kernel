@@ -71,6 +71,8 @@ export const CALLS = [
   "signal_pending",
   "thread-spawn",
   "sigtimedwait",
+  "claim_signal",
+  "prlimit",
   "chdir",
   "fchdir",
 ] as const

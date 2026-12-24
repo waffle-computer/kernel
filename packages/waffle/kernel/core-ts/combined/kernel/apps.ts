@@ -64,7 +64,7 @@ function startInRust(kernel: Kernel, page: number, request: Uint8Array): number 
   if (terminal !== NONE) return undefined
   const bytes = request.length - START_BYTES
   const block = core.reserve(page, bytes)
-  if (block === NONE) return -Errno.NOMEM
+  if (block === NONE) return bytes > kernel.at.blocks * BLOCK_BYTES ? -Errno.NOMEM : -Errno.AGAIN
   kernel.data(block, bytes).set(request.subarray(START_BYTES))
   const pid = core.startFor(page, block, bytes, { uid, gid, terminal, descriptors: [input, output, errors] })
   if (pid === undefined || pid < 0) core.releaseBlocks(block, bytes)
@@ -76,12 +76,15 @@ function start(kernel: Kernel, page: number, request: Uint8Array): number {
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
   const given = head.subarray(Start.Descriptors)
   if (given.some((fd) => fd !== NONE && kernel.file(page, fd) === NONE)) return -Errno.BADF
+  const bytes = request.length - START_BYTES
+  const count = Math.ceil(bytes / BLOCK_BYTES)
+  // Not even empty tables have room for it, so it is no use to try again. All that is only full now says `EAGAIN` below.
+  if (count > kernel.at.blocks) return -Errno.NOMEM
   const app = freeApp(kernel)
   const slot = kernel.freeSlot(true)
   if (app === NONE || slot === NONE || kernel.isAtLimit) return -Errno.AGAIN
-  const bytes = request.length - START_BYTES
-  const block = kernel.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1, true)
-  if (block === NONE) return -Errno.NOMEM
+  const block = kernel.allocate(count, slot + 1, true)
+  if (block === NONE) return -Errno.AGAIN
   kernel.data(block, bytes).set(request.subarray(START_BYTES))
   // It leads a session of its own, so it gets no signals that are meant for others, and nobody has to continue it.
   const pid = kernel.claim(slot, page, 0, ProcState.Running)

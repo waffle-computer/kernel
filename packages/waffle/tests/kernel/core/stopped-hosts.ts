@@ -1,5 +1,6 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
+import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -10,7 +11,6 @@ import {
   endEverybody,
   forceStop,
   hasBegun,
-  Job,
   MaskChange,
   NONE,
   P,
@@ -20,23 +20,32 @@ import {
 } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf } from "./relatives.ts"
 
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
-const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
-const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 
 /** The caller handles SIGINT, and one has come. */
 function isSignaled({ task, world: { kernel } }: Hand): void {
   kernel.dispose(task.slot, Signal.INT, Disposition.Handle, false)
   kernel.kill(task.pid, Signal.INT)
 }
-/** Another thread of the caller has started a program, and the caller has still to leave. */
-function goesOn(h: Hand): void {
-  const { kernel } = h.world
-  const slot = thread(h, h.task, true)
-  kernel.replace(slot, START, NEXT)
-  kernel.end(slot, 0)
+function spawn({ task, world: { kernel } }: Hand, start: Partial<ChildStart>): void {
+  const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
+  kernel.spawnChild(task.slot, { ...same, ...start })
+}
+const SPAWNS: Readonly<Record<string, Stop>> = {
+  "spawn a child with a session": {
+    prepare: (h) => void h.open("/etc"),
+    call: (h) => spawn(h, { beginsSession: true }),
+  },
+  "spawn a child with a group, a mask and no handlers": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.CHLD, Disposition.Handle, true, true)
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Ignore, false)
+    },
+    call: (h) => spawn(h, { group: 0, mask: 1 << Signal.INT, defaults: -1 }),
+  },
 }
 const MASKS: Readonly<Record<string, Stop>> = {
   "another mask": {
@@ -59,7 +68,11 @@ const MASKS: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.critical(h.task.slot, 1),
   },
   "end a part that no signal cuts short": {
-    prepare: (h) => h.world.kernel.critical(h.task.slot, 1),
+    prepare: (h) => {
+      isSignaled(h)
+      h.world.kernel.critical(h.task.slot, 1)
+      h.world.kernel.claimSignal(h.task.slot)
+    },
     call: (h) => h.world.kernel.critical(h.task.slot, -1),
   },
   "a signal to handle": {
@@ -73,10 +86,6 @@ const MASKS: Readonly<Record<string, Stop>> = {
       kernel.kill(h.task.pid, Signal.INT)
     },
     call: (h) => takeSignal(h, Signal.INT),
-  },
-  "give a signal back": {
-    prepare: goesOn,
-    call: (h) => h.world.kernel.giveBack(h.task.slot, Signal.INT),
   },
   "say again that a thread was woken": { call: (h) => h.world.kernel.wakeAgain(h.task.slot) },
   "the last thread of a stopped program stands still": {
@@ -170,4 +179,4 @@ const PAGES: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
 }
-export const HOST_STOPS: Readonly<Record<string, Stop>> = { ...MASKS, ...PAGES }
+export const HOST_STOPS: Readonly<Record<string, Stop>> = { ...SPAWNS, ...MASKS, ...PAGES }

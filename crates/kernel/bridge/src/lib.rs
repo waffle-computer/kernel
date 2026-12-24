@@ -16,11 +16,11 @@ mod children;
 mod descriptors;
 mod disk;
 mod folder;
-#[cfg(feature = "shared")]
 mod futexes;
 mod groups;
 mod host;
 mod kill;
+mod limits;
 mod listing;
 mod names;
 mod paths;

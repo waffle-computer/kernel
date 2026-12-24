@@ -15,13 +15,13 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
-import { LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
+import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { FIRST_VOLUME, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, Head, P, Task, WaitResult } from "../core.ts"
+import { Disposition, Errno, Head, P, Signal as KernelSignal, Task, WaitResult } from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -68,6 +68,7 @@ const BUDGETS = [1000, 0] as const
 
 const WAIT = "__waffle_wait32"
 const TAKE = "sigtimedwait"
+const CLAIM = "claim_signal"
 /** As the tables have the status of a program that has ended by itself. */
 const EXITED_WITH_3 = 3 << 8
 
@@ -225,8 +226,11 @@ const HANDLERS = "handlers"
 const CLOCK = "pause"
 /** What a call asks for when it sleeps, by what ends that. */
 const WAITS: ReadonlySet<string> = new Set(["wait", "wait_once", "wait_on"])
-/** The mask has a budget of its own. */
 const MASK = "runtime_proc.signal_mask"
+/** With it a program takes a signal whose handler it calls by itself. */
+const CLAIMS = "runtime_proc.claim_signal"
+/** These two have a budget of their own. */
+const OF_HANDLERS: ReadonlySet<string> = new Set([MASK, CLAIMS])
 /** So many changes of the mask, or calls of others, are one turn of a program. */
 const A_TURN = 256
 /** No descriptor, process, clock or kind of anything has this number. */
@@ -882,6 +886,37 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, TAKE)
   },
+  "a program learns which handler is due, and who sent the signal"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { task, world } = h
+    const { kernel } = world
+    const nothing = [0, -1, -1, -1]
+    const takes = (what: string, told: readonly number[]): void => {
+      f.equal(what, program.claimSignal(), told[0])
+      f.equal(`what ${what} says`, program.taken.join(), told.join())
+    }
+    for (const signal of [Signal.INT, Signal.CHLD, KernelSignal.CANCEL])
+      kernel.dispose(task.slot, signal, Disposition.Handle, false)
+    takes("nothing", nothing)
+    const child = childOf(h, task)
+    thread(h, task, true)
+    kernel.end(child.slot, EXITED_WITH_3)
+    kill(h, task.pid, Signal.INT)
+    for (const signal of [Signal.INT, LIBC_CANCEL]) threadKill(h, 1, signal)
+    const own = [FROM_THREAD, task.pid, 0]
+    takes("the thread's own cancel", [LIBC_CANCEL, ...own])
+    takes("the thread's own signal", [Signal.INT, ...own])
+    f.equal("what it has taken for its process", kernel.proc(task.slot, P.Taken), 0)
+    takes("the one of the process", [Signal.INT, 0, 0, 0])
+    f.equal("what it has taken for its process then", kernel.proc(task.slot, P.Taken), Signal.INT)
+    takes("the end of a child", [Signal.CHLD, ChildCode.EXITED, child.pid, 3])
+    takes("nothing any more", nothing)
+    f.equal("what it has taken at last", kernel.proc(task.slot, P.Taken), 0)
+    f.isWhole(h)
+    isInRust(f, h, CLAIM)
+    f.equal("a bad address", program.claimSignal(program.bytes.length), -Errno.FAULT)
+  },
   "a handler for another signal ends a wait for one"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -963,6 +998,10 @@ const cases: Readonly<Record<string, Case>> = {
     for (const [name, call] of Object.entries(offered)) {
       f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
       send(h)
+      if (name === CLAIMS) {
+        f.equal("a claim with a handler due", call(BUDGETS[0]).join(), "")
+        continue
+      }
       for (const budget of BUDGETS) {
         const said = call(budget)
         f.isTrue(`${name} with a budget of ${budget}: ${said.join()}`, isEnd(said))
@@ -983,20 +1022,21 @@ const cases: Readonly<Record<string, Case>> = {
   async "every call looks at the clock when its turn is over, and goes on"(f) {
     const offered = await besideAlone(new Hand(false))
     for (const [name, call] of Object.entries(offered)) {
-      if (name === MASK) continue
+      if (OF_HANDLERS.has(name)) continue
       // Also when it finds at once that there is nothing to do.
       for (const first of [0, UNKNOWN, OUTSIDE]) {
         const [inTurn, after] = BUDGETS.map((budget) => call(budget, first).join())
         f.equal(`${name} with ${first}`, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
       }
     }
-    const mask = offered[MASK]!
-    const said = Array.from({ length: 2 * A_TURN }, () => mask(BUDGETS[0]).join())
-    f.equal(
-      "what changes of the mask say",
-      said.filter((what) => what !== "").join(),
-      "pause,pause",
-    )
+    for (const name of OF_HANDLERS) {
+      const said = Array.from({ length: 2 * A_TURN }, () => offered[name]!(BUDGETS[0]).join())
+      f.equal(
+        `what two turns of ${name} say`,
+        said.filter((what) => what !== "").join(),
+        "pause,pause",
+      )
+    }
   },
   "a program that calls for more than one turn stays in Rust"(f) {
     const h = new Hand(false)

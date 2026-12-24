@@ -13,15 +13,28 @@ import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
 const LAST_WORKER = MAX_WORKERS
+/** A Worker whose program never waits gives no answer. */
+const ANSWER_MS = 1000
+const noAnswer = (): Promise<string> =>
+  new Promise((resolve) => void setTimeout(resolve, ANSWER_MS, "no answer"))
 let tab: Tab | undefined
 const began: Promise<string>[] = []
 const openedAt = Date.now()
 let holdDisk: (() => void) | undefined
+/** What the tab goes through, and when. The runner shows it only with a case that is wrong, also when this page doesn't answer any more. */
+async function tellSteps(opened: Tab): Promise<void> {
+  for (let told = 0; ; await opened.change()) {
+    const news = opened.story.slice(told)
+    told = opened.story.length
+    console.log([new Date().toISOString(), opened.id, opened.state].concat(news).join(" "))
+  }
+}
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
   async open(volume: string, options: TabOptions = {}) {
     const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options })
     tab = opened
+    void tellSteps(opened)
     // `followPage` does this for a page of a product. Here the script says when somebody looks.
     opened.setHidden(false)
     await Promise.race([opened.until(TabState.LEADING), opened.view.seen()])
@@ -30,6 +43,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Hidden in the middle of its start, before it leads. */
   async openAndHide(volume: string, options: TabOptions = {}) {
     tab = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options })
+    void tellSteps(tab)
     await tab.until(TabState.STARTING)
     tab.setHidden(true)
     return tab.state
@@ -75,7 +89,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
       state: tab!.state,
       ended,
       where: tab!.system?.whereabouts().split("\n"),
-      worker: await tab!.system?.call("describe", []),
+      unsaved: tab!.system && (await ops.unsaved!()),
+      worker: await Promise.race([tab!.system?.call("describe", []), noAnswer()]),
     })
   },
   async hidden(isHidden: boolean) {
