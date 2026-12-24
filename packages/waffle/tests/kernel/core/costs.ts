@@ -75,7 +75,7 @@ async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   return new CombinedCalls(kernel, new Files(memory, at, WORKER + 1), image, idle)
 }
 
-const PROGRAM_PAGES = 4
+const PROGRAM_PAGES = 8
 const [FIRST_PLACE, ALIGNED] = [1024, 64]
 /** A program of a process. What its calls need in its memory gets a place there. */
 class Program {
@@ -146,30 +146,34 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   const waker = new Program(calls, task, () => {})
   const out = program.room(STAT_BYTES)
 
-  const stat = (path: string): Turns => ({
-    calls: [
-      program.call("path_filestat_ext", AT_CWD, FOLLOW, ...program.text(path), out, STAT_BYTES),
-    ],
-  })
-  const open = (path: string, flags = 0, rights = READ): Made => {
-    const [at, bytes] = program.text(path)
-    return program.call(
-      "path_open_mode",
-      ...[AT_CWD, FOLLOW, at, bytes, flags, rights, 0n, 0, MODE, out],
-    )
+  const stat = (path: string, by = program): Turns => {
+    const to = by === program ? out : by.room(STAT_BYTES)
+    return {
+      calls: [by.call("path_filestat_ext", AT_CWD, FOLLOW, ...by.text(path), to, STAT_BYTES)],
+    }
+  }
+  const open = (path: string, flags = 0, rights = READ, by = program, to = out): Made => {
+    const [at, size] = by.text(path)
+    return by.call("path_open_mode", AT_CWD, FOLLOW, at, size, flags, rights, 0n, 0, MODE, to)
   }
   const close = program.call("fd_close", { word: out })
-  const opened = (path: string, flags?: number, rights?: bigint): number => {
-    program.once(open(path, flags, rights))
-    return program.word(out)
+  const opened = (path: string, flags?: number, rights?: bigint, by = program): number => {
+    const to = by === program ? out : by.room(4)
+    by.once(open(path, flags, rights, by, to))
+    return by.word(to)
   }
   const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number, by = program): Made =>
     by.call(name, fd, by.piece(bytes), 1, by === program ? out : by.room(4))
   /** Goes through a file, and begins again at its end. */
-  const through = (name: "fd_read" | "fd_write", fd: number, bytes: number): Turns => ({
-    calls: [moved(name, fd, bytes)],
+  const through = (
+    name: "fd_read" | "fd_write",
+    fd: number,
+    bytes: number,
+    by = program,
+  ): Turns => ({
+    calls: [moved(name, fd, bytes, by)],
     most: Math.floor(FILE_BYTES / bytes),
-    after: [program.call("fd_seek", fd, 0n, Whence.SET, out)],
+    after: [by.call("fd_seek", fd, 0n, Whence.SET, by === program ? out : by.room(8))],
   })
 
   program.once(program.call("pipe2", out, 0))
@@ -180,6 +184,7 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), MODE)
   const file = opened("/open/file")
+  const fileOfThreads = opened("/open/file", 0, READ, threads)
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
   const throughPipe = (bytes: number, by = program): Turns => ({
     calls: [moved("fd_write", into, bytes, by), moved("fd_read", from, bytes, by)],
@@ -216,6 +221,9 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   const [sought, sized] = [opened("/open/file"), opened("/open/sized", Open.CREAT, READ_WRITE)]
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
+    "stat, a relative name": stat("open/file"),
+    // Another thread could go to another directory meanwhile, so the file is looked for under the lock.
+    "stat, a relative name with two threads": stat("open/file", threads),
     fstat: { calls: [program.call("fd_filestat_ext", file, out, STAT_BYTES)] },
     access: { calls: [program.call("path_access", AT_CWD, ...here, 0, FOLLOW)] },
     chmod: { calls: [program.call("path_filestat_set_mode", AT_CWD, ...here, FOLLOW, MODE)] },
@@ -241,6 +249,9 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     "write 64 bytes into a file": through("fd_write", written, 64),
     "write 4 KiB into a file": through("fd_write", written, 4 * KIB),
     "write 5,000 bytes into a file": through("fd_write", written, 5000),
+    "read 64 KiB of a file": through("fd_read", file, 64 * KIB),
+    // The position is taken for all of it at once.
+    "read 64 KiB of a file with two threads": through("fd_read", fileOfThreads, 64 * KIB, threads),
     "make and remove a file": {
       calls: [open("/open/made", Open.CREAT, READ_WRITE), close, unlink(made)],
     },
