@@ -20,9 +20,10 @@ import {
   type ThreadEntry,
 } from "../core.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
-import { Host, mapOf, type ProgramFile, resumeJob } from "./host.ts"
+import { Host, mapOf, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
+import type { ProgramFile } from "./program-file.ts"
 import {
   arenaOf,
   type Image,
@@ -89,6 +90,8 @@ export class SuspendHost extends Host {
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
+  /** A program follows one that has just ended. */
+  private inSameTurn = false
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
@@ -330,6 +333,8 @@ export class SuspendHost extends Host {
     if (this.active > 0) return
     this.kernel.setIdle(true)
     this.listener.lookSoon()
+    // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
+    if (!p && this.kernel.queued > 0) this.takeNext()
     this.idleSince = performance.now()
     this.restLater(this.slots.restMs)
     if (this.tidying) return
@@ -341,6 +346,18 @@ export class SuspendHost extends Host {
   }
   protected askJobs(): void {
     if (this.active === 0 && this.kernel.queued > 0) this.later(() => this.look())
+  }
+  /**
+   * Take one from the queue without a turn of the event loop, which takes longer than a small program does. All that follow each
+   * other like this share one slice, because messages and timers get no turn before it is over, see `enter`.
+   */
+  private takeNext(): void {
+    queueMicrotask(() => {
+      if (this.active > 0) return
+      this.inSameTurn = true
+      this.look()
+      this.inSameTurn = false
+    })
   }
   /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
   private restLater(ms: number): void {
@@ -360,6 +377,7 @@ export class SuspendHost extends Host {
     this.kernel.setActive(this.active)
     if (this.active > 1) return
     this.kernel.setIdle(false)
+    if (this.inSameTurn) return
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
     this.turnStart = performance.now()
     this.timerTurn = this.turnStart
@@ -449,22 +467,28 @@ export class SuspendHost extends Host {
   /** What `p` has become runs here. Undefined while that is still compiled. */
   private launchNext(p: Task, program: Program): Image | undefined {
     if (program.module) return this.launch(p)
-    const bytes = this.image.bytesOf(program.id)
-    return this.compileFor(p, program, { handle: 0, bytes, at: bytes.length })
+    this.resumed()
+    void this.launchLater(p, program, this.image.bytesOf(program.id))
+    return undefined
   }
   protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
     this.resumed()
     void this.startLater(p, program, file)
   }
   private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
-    let missing = this.bring(p, file)
-    while (missing === BLOCK && !this.calls.gone(p)) {
+    let bytes = file.readAll(p.slot)
+    while (bytes === BLOCK && !this.calls.gone(p)) {
       await this.pause(p)
-      missing = this.bring(p, file)
+      bytes = file.readAll(p.slot)
     }
-    const isMissing = (): boolean => !(program.same ?? program).module && !program.failure
-    while (missing === 0 && isMissing() && !this.calls.gone(p)) {
-      this.load(program, file.bytes)
+    this.kernel.closeProgram(p.slot)
+    await this.launchLater(p, program, bytes)
+  }
+  /** Start `p` once `program` is compiled from these bytes, or can't be. An errno says why they are not there. */
+  private async launchLater(p: Task, program: Program, bytes: Uint8Array | number): Promise<void> {
+    const isMissing = (): boolean => !program.toRun.module && !program.failure
+    while (typeof bytes !== "number" && isMissing() && !this.calls.gone(p)) {
+      this.load(program, bytes)
       this.waitFor(p, program)
       await this.pause(p)
     }

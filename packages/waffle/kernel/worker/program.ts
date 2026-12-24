@@ -117,6 +117,13 @@ export class Program {
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
   }
+  /**
+   * What a process of this file runs. Until the program that it is a copy of is compiled that is the file itself, so that its
+   * bytes are compared again before they are compiled as that one.
+   */
+  get toRun(): Program {
+    return this.same?.module ? this.same : this
+  }
   /** `id` is its number in the system image or among those that the page vouches for, or `NONE` for any other file. */
   constructor(
     readonly name: string,
