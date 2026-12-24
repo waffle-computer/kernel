@@ -73,7 +73,7 @@ export class Payload {
   }
   /** Loads nothing any more, and tells a load that goes on to stop. */
   readonly stop = (): void => this.closing.abort(uninstalled())
-  /** The same, and settles when that load has ended. */
+  /** The same, and settles when that load has ended. It ends soon, also when the app never answers. */
   async close(): Promise<void> {
     this.stop()
     await this.loading?.catch(() => {})
