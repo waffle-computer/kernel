@@ -1,18 +1,19 @@
 /// <reference lib="webworker" />
 /**
  * The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. Without a
- * volume it only keeps pages for which the shared memory has no room.
+ * volume it does the same with a file in its own memory, and nothing is saved.
  */
 import "../core-install.ts"
 import { VolumeFile } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
-import { Kernel, DISK_OWNER, MemoryPlaces } from "../core.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import { Kernel, DISK_OWNER } from "../core.ts"
+import { runDisk } from "../../store/disk/disk-loop.ts"
+import { FileInMemory } from "../../store/disk/memory-file.ts"
+import { openInMemory, openVolume } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import type { DiskSetup, FromDisk, MemorySetup } from "./disk-messages.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "./disk-sleep.ts"
-import { MemoryKeeper } from "./memory-keeper.ts"
 
 export type { DiskSetup, FromDisk }
 
@@ -27,7 +28,7 @@ async function serve(data: DiskSetup | MemorySetup): Promise<void> {
     const tables = new Kernel(memory, at, DISK_OWNER, data.bell)
     kernel = tables
     await holdLife(life)
-    if (data.name === undefined) keepPages(data, tables)
+    if (data.name === undefined) await serveMemory(data, tables)
     else await serveVolume(data, tables)
   } catch (error) {
     kernel?.wakeDiskWaiters()
@@ -49,13 +50,20 @@ async function serveVolume(data: DiskSetup, kernel: Kernel): Promise<void> {
   post({ ready: performance.now() - started, lostSince: lostSince(w) })
   await keepSaving({ memory, at, kernel, disk, file, name, giveBack })
 }
-/** Ends this Worker as soon as the page gives everything up. Chromium would need two seconds to end it in its sleep. */
-function keepPages({ memory, at, places }: MemorySetup, kernel: Kernel): void {
+/** The same with a file that is only here. */
+async function serveMemory({ memory, at, places }: MemorySetup, kernel: Kernel): Promise<void> {
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const keeper = new MemoryKeeper(w, at, STORE_OWNER, new MemoryPlaces(places))
-  keeper.onAnswered = () => kernel.wakeDiskWaiters()
-  keeper.lock.onDropped = kernel.mutex.onDropped
+  const file = new FileInMemory()
+  const disk = openInMemory(memory, at, STORE_OWNER, file, places)
+  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.lock.onDropped = kernel.mutex.onDropped
   post({ ready: 0, lostSince: undefined })
-  keeper.run(diskSleep(w, kernel))
-  close()
+  // The page gives everything up, and nobody takes the file back. Chromium would need two seconds to end a Worker in its sleep.
+  const giveLockBack = (): Promise<never> => {
+    close()
+    return new Promise(() => {})
+  }
+  const takeLock = (): Promise<void> => Promise.resolve()
+  const sleep = diskSleep(w, kernel)
+  await runDisk({ w, at, owner: STORE_OWNER, disk, file, sleep, takeLock, giveLockBack })
 }

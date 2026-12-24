@@ -82,7 +82,11 @@ export class Space {
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
 
-  constructor(readonly file: DiskFile) {
+  constructor(
+    readonly file: DiskFile,
+    /** With more blocks in use than this, contents get no more, whatever the length of the file. */
+    private readonly most = Infinity,
+  ) {
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)
@@ -155,6 +159,7 @@ export class Space {
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number, more = 0): number {
+    if (this.contents > this.most) return Errno.NOSPC
     try {
       while (!this.hasRoom(blocks, more)) this.grow()
       return 0
@@ -262,8 +267,12 @@ export class Space {
     if (this.isTreeOnItsWay) this.late[block >> 5]! |= 1 << (block & 31)
     this.contents--
     if (--this.usedIn[segment]! > 0) return
+    this.vacate(segment)
+  }
+  private vacate(segment: number): void {
     this.uses[segment] = SegmentUse.EMPTY
     this.empty++
+    this.file.vacate?.(segment * SEGMENT)
   }
 
   /** From now on, note which blocks are freed. */
@@ -386,8 +395,7 @@ export class Space {
 
   freeSegment(segment: number): void {
     if (this.uses[segment] !== SegmentUse.LOG) throw new Error(`segment ${segment} has no log`)
-    this.uses[segment] = SegmentUse.EMPTY
-    this.empty++
+    this.vacate(segment)
     this.logs--
   }
 

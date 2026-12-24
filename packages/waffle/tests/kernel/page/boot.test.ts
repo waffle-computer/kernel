@@ -92,7 +92,7 @@ test("a page without a volume that is given up while its disk Worker starts make
   while (workers.length === 0) await Bun.sleep(1)
   workers[0]!.onmessage!({ data: { ready: true } })
   const system = await booting
-  system.files.putNow("/large", new Uint8Array((PAGES - PAGES / 8) * PAGE))
+  system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
   while (workers.length === 1) await Bun.sleep(1)
   const stopped = system.stop()
   await Bun.sleep(QUIET_MS)

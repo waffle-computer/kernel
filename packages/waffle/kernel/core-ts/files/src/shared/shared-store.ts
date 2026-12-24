@@ -3,7 +3,7 @@ import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, S
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import type { ComputedFiles } from "./computed.ts"
 import {
-  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
@@ -156,7 +156,7 @@ export class SharedStore implements Store {
     this.lock = new SharedLock(this.w, lockAs)
     // It looks only once whether changes are saved, so this must be known by now.
     if (this.w[Head.INODE_HIGH] === 0) throw new Error("this memory has no file system yet")
-    this.durable = this.w[Head.DURABLE] === 1
+    this.durable = this.w[Head.DURABLE] !== Durable.NO
     this.paths = makeLookup(this.all, at, {
       lock: () => this.enter(),
       unlock: () => this.lock.drop(),
@@ -186,7 +186,7 @@ export class SharedStore implements Store {
     w[Head.HANDLE_HIGH] = 1
     w[Head.PAGES_LEFT] = at.pages - 1
     w[Head.DIRTY_INODES] = w[Head.DIRTY_DENTRIES] = w[Head.DIRTY_PAGES] = END
-    w[Head.DURABLE] = durable ? 1 : 0
+    w[Head.DURABLE] = durable ? Durable.DISK : Durable.NO
     w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = Math.floor(at.pages * MEMORY_SHARE)
     w[Head.DISK_IDLE] = DiskState.AWAKE
     const root = at.inode + ROOT_INO * I.WORDS
@@ -2113,7 +2113,7 @@ export class SharedStore implements Store {
   }
 
   sync(): number {
-    return this.durable && !this.isClean() ? this.onSync() : 0
+    return this.w[Head.DURABLE] === Durable.DISK && !this.isClean() ? this.onSync() : 0
   }
 
   /**

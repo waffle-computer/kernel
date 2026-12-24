@@ -20,6 +20,8 @@ export interface DiskFile {
   getSize(): number
   truncate(size: number): void
   close(): void
+  /** Nothing in the segment at this byte counts any more, until it is written again. */
+  vacate?(at: number): void
 }
 
 /** The browser has ended this open file, but perhaps not the file itself: WebKit does so when its network process restarts. */

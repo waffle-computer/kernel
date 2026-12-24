@@ -17,7 +17,7 @@ export interface DiskSetup extends Setup {
   readonly name: string
   readonly checkpointAt?: number
 }
-/** For a page without a volume. The Worker has only the pages of files in memory then. */
+/** For a page without a volume. The Worker makes one in its own memory then. */
 export interface MemorySetup extends Setup {
   readonly name?: undefined
 }

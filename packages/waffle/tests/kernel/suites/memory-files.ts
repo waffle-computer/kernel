@@ -12,6 +12,7 @@ import type { TestRun } from "../runner/test-run.ts"
 const PAGE = 4096
 const MIB = 1 << 20
 const MAPPED = guestOf(join(import.meta.dir, "../guests/memory/mapped.c"))
+const MANY_FILES = guestOf(join(import.meta.dir, "../guests/memory/many-files.c"))
 /** The same as somebody brings it. What was prepared may not change any more. */
 const LARGE = { ...MAPPED, name: "large", isApart: true, isUnprepared: true }
 const LIMIT_MS = 60_000
@@ -21,16 +22,8 @@ const USUAL_PAGES = (512 * MIB) / PAGE
 const TIGHT: BootOptions = { pages: 512 }
 /** `seq 1 4000000` on Linux, with its `cksum`. */
 const NUMBERS = { bytes: 30_888_896, sum: "2466756779 30888896" }
-/** `head` writes so many pages at a time, and what does not fit whole is not written. */
-const PAGES_AT_ONCE = 2
-/** A file's map has 7 pages in its row, 1024 in a page, and all others behind a page of such pages. */
-const mapsOf = (pages: number): number => 2 + Math.ceil((pages - 7 - 1024) / 1024)
-/** The longest file that `head` can write when there may be `limit` pages, and how many are left then. */
-function longest(limit: number): { readonly bytes: number; readonly left: number } {
-  let pages = limit - (limit % PAGES_AT_ONCE)
-  while (pages + mapsOf(pages) > limit) pages -= PAGES_AT_ONCE
-  return { bytes: pages * PAGE, left: limit - pages - mapsOf(pages) }
-}
+/** So many bytes may be missing or too many: the volume's own lists count, and it looks at the limit only when it saves. */
+const LEEWAY = 32 * MIB
 
 /** The lock that a disk Worker holds as long as it lives. */
 const DISK_LOCK = "disk:"
@@ -104,19 +97,21 @@ interface MemoryCase {
   readonly options?: BootOptions
   work(page: KernelPage, script: SlowScript): Promise<string>
 }
-/** Fills everything twice: what a removed file had is there for the next one, to the last page. */
+/** Fills everything twice: what a removed file had is there for the next one. */
 const fillsUp =
   (limit: number) =>
-  (page: KernelPage): Promise<string> => {
-    const { bytes, left } = longest(limit)
-    const fill = step(
-      `head -c ${bytes + MIB} /dev/zero >a 2>/dev/null || echo full; wc -c <a; for i in 1 2 3; do echo x 2>/dev/null >b$i || rm b$i; done; ls | wc -l; rm *`,
-      `full\n${bytes}\n${1 + left}\n`,
-    )
-    const fits = step(`head -c ${bytes} /dev/zero >a && wc -c <a; rm a`, `${bytes}\n`)
-    return prints(page, fill, fits, fill)
+  async (page: KernelPage): Promise<string> => {
+    const bytes = limit * PAGE
+    const fill = `head -c ${bytes + 2 * LEEWAY} /dev/zero >a 2>/dev/null || echo full; wc -c <a; tail -c 1 a | wc -c; rm a`
+    for (let round = 1; round <= 2; round++) {
+      const { out } = await page.sh(fill)
+      const [full, held, last] = out.split("\n")
+      const isRight = full === "full" && Math.abs(Number(held) - bytes) < LEEWAY && last === "1"
+      if (!isRight) return `round ${round}, ${bytes} bytes: ${out}`
+    }
+    return ""
   }
-const SMALL_LIMIT = 8192
+const SMALL_LIMIT = 20_480
 const REST_LIMIT = 10_240
 
 const STORM_SECONDS = 5
@@ -128,9 +123,11 @@ const STORM = [
   ["f=l$$; seq 1 400000 | cat >$f; cat $f | cksum; rm $f", "2852415605 2688895\n"],
   ["d=c$$; cp -r /tree $d & wait; find $d -type f | wc -l; rm -r $d", "40\n"],
 ] as const
-/** Rows of the table of files, and how many the system may have itself. */
-const FILE_ROWS = 4096
-const OWN_FILES = 256
+/** The shared tables have 4,096 rows for files, and of the larger files each needs a page for the list of its pages. */
+const MANY = [
+  [50_000, 700],
+  [10_000, 32_768],
+] as const
 const SLOW_MS = 400
 const QUIET_MS = 1500
 const STOPS = 12
@@ -150,7 +147,7 @@ const CASES: readonly MemoryCase[] = [
     },
   },
   {
-    name: "files have what the page allows, to the last page",
+    name: "files have what the page allows",
     options: { memoryPlaces: SMALL_LIMIT },
     work: fillsUp(SMALL_LIMIT),
   },
@@ -221,7 +218,7 @@ const CASES: readonly MemoryCase[] = [
     },
   },
   {
-    name: "without the Worker, what it had is lost, and the rest goes on",
+    name: "without the Worker, what it had is lost, and nothing new can be written",
     options: TIGHT,
     async work(page) {
       const before = await prints(page, numbers("a"), step("echo kept >b"))
@@ -229,23 +226,21 @@ const CASES: readonly MemoryCase[] = [
       const after = await prints(
         page,
         step("cksum <a 2>/dev/null || echo lost; cat b", "lost\nkept\n"),
-        step("head -c 20000000 /dev/zero 2>/dev/null >c || echo no room", "no room\n"),
-        step("rm c; seq 1 1000 >d; tail -n 1 d | cat", "1000\n"),
+        step("echo x 2>/dev/null >c || echo no more", "no more\n"),
       )
       return before + after
     },
   },
-  {
-    name: "a full table of files is an error, also while nobody has needed the Worker yet",
-    async work(page) {
-      const { out } = await page.sh(
-        "i=0; while true >f$i; do i=$((i+1)); done 2>/dev/null; echo $i; ls | wc -l; mkdir d 2>/dev/null || echo full; rm f0 f1; mkdir d && echo made",
-      )
-      const [made, listed, ...rest] = out.split("\n")
-      const isMany = Number(made) > FILE_ROWS - OWN_FILES
-      return isMany && listed === made && rest.join() === "full,made," ? "" : out
-    },
-  },
+  ...MANY.map(([count, bytes]): MemoryCase => ({
+    name: `${count} files of ${bytes} bytes`,
+    work: (page) =>
+      prints(
+        page,
+        step(`many-files make ${count} ${bytes}`, `${count} files, 0 wrong\n`),
+        step(`many-files check ${count} ${bytes}`, `${count} files, 0 wrong\n`),
+        step("rm -r d*; ls | wc -l", "0\n"),
+      ),
+  })),
   {
     name: "a page that is given up while the Worker starts makes no other one",
     options: TIGHT,
@@ -304,7 +299,7 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL).concat(MAPPED, LARGE),
+  guests: () => kernelGuests(...USUAL).concat(MAPPED, LARGE, MANY_FILES),
   run: memoryFiles,
 }
 export default suite

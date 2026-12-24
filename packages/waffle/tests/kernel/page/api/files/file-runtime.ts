@@ -8,16 +8,17 @@ import {
 } from "../../../../../kernel/late/system-image.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
-import { MemoryKeeper } from "../../../../../kernel/page/memory-keeper.ts"
+import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   DISK_OWNER,
   Files,
+  Head,
   isDirty,
   Kernel,
   type KernelLayout,
   kernelLayout,
-  MemoryPlaces,
   newMemory,
   PAGE_OWNER,
 } from "../../../core.ts"
@@ -67,12 +68,16 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
 /** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. */
 function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): void {
   formatInMemory(memory, at, pages)
-  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  const keeper = new MemoryKeeper(w, at, DISK_OWNER + 1, new MemoryPlaces(pages))
+  const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
   const kernel = new Kernel(memory, at, DISK_OWNER)
-  keeper.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.onAnswered = () => kernel.wakeDiskWaiters()
+  disk.lock.onDropped = kernel.mutex.onDropped
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const turn = (): void => {
-    while (keeper.turn());
+    disk.serveLoads()
+    const isAsked = Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
+    if (isAsked || w[Head.DIRTY_PAGE_COUNT]! > pages >> 2) disk.commit()
+    while (disk.step());
     setTimeout(turn, 1).unref()
   }
   turn()

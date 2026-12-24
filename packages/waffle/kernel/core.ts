@@ -91,10 +91,10 @@ export { failForGood, isDirty, isSaved, loseDisk } from "./core-ts/files/src/sha
 export {
   DiskHold,
   DiskState,
+  Durable,
   FIRST_VOLUME,
   FileState,
   Head,
-  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
   type Layout,
@@ -103,7 +103,6 @@ export {
   LossState,
   MEMORY_PLACES,
   MountField,
-  MountState,
   NO_CUT,
   PAGE,
   PAGE_WORDS,
@@ -112,7 +111,7 @@ export {
 export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
-export { mountRow, volumeIn, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
+export { mountRow, volumesOf } from "./core-ts/files/src/shared/mounts.ts"
 export { NameCache } from "./core-ts/files/src/shared/names.ts"
 export { PageCache } from "./core-ts/files/src/shared/page-cache.ts"
 export {
