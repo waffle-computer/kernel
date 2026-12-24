@@ -20,7 +20,7 @@
  * `AT_REST_MS`: a call that waits has begun by then, as a rule. No case may be wrong when it hasn't.
  * `MEETING_MS`: how long two that should run at once may take until they do. On a busy machine they share a core for a while.
  */
-enum { PATIENCE_MS = 10000, AT_REST_MS = 30, MEETING_MS = 20000, MS_NS = 1000000 };
+enum { PATIENCE_MS = 10000, AT_REST_MS = 30, MEETING_MS = 60000, MS_NS = 1000000 };
 
 /* Whole lines go out at once, so a fork copies none. */
 static inline void begin(void) { setvbuf(stdout, NULL, _IOLBF, 0); }

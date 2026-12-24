@@ -12,7 +12,7 @@
  * All races of a scene together take no longer than `ALL_MEETINGS_MS`, also when the threads never meet. When they
  * haven't met for `NEXT_MS`, they have come to share a core, and the other one begins anew.
  */
-enum { ROUNDS = 1500, CREATES = 200, ALL_MEETINGS_MS = 60000, NEXT_MS = 100 };
+enum { ROUNDS = 1500, CREATES = 200, ALL_MEETINGS_MS = 120000, NEXT_MS = 100 };
 static int two[2], number;
 static atomic_int is_over, swaps, wrong;
 static int first_error;

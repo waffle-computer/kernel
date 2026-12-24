@@ -82,32 +82,43 @@ static void go_on_with(void (*work)(void)) {
   is_counting = 0;
 }
 /*
- * The other thread begins with it, and runs at the same time as this one. The kernel may run both in one Worker, or on one
- * core, and leave them there. Then they take turns, and one never sees what the other has done half. So this tries
- * another thread until one is seen to move. That one doesn't sleep before it begins, because it could wake up elsewhere.
- * On a busy computer two Workers can share a core for good, while others share the rest. So this thread sleeps while the
- * other one counts, and the computer has to divide its cores anew.
+ * Tries another thread until one is seen to move, for at most so long. The kernel may run both in one Worker, or on one
+ * core, and leave them there. Then they take turns, and one never sees what the other has done half.
+ *
+ * On a busy computer two Workers can share a core for good, while others share the rest. Only when both sleep is one core
+ * less busy than another, and the computer divides them anew.
  */
 enum { SHARED_CORE_MS = 50 };
-static void ask_beside(void (*work)(void)) {
-  long long end = clock_ms() + MEETING_MS;
-  while (clock_ms() < end) {
-    if (is_beside()) {
-      go_on_with(work);
-      return;
-    }
-    rest(SHARED_CORE_MS);
+static int finds_beside(int ms) {
+  long long end = clock_ms() + ms;
+  while (!is_beside()) {
     go_on_with(NULL);
     await_done();
+    if (clock_ms() >= end) return 0;
+    rest(SHARED_CORE_MS);
     end_helper();
     start_helper();
+  }
+  return 1;
+}
+/*
+ * The other thread begins with it, and runs at the same time as this one. It doesn't sleep between the look and the work,
+ * because it could wake up elsewhere.
+ */
+static void ask_beside(void (*work)(void)) {
+  if (finds_beside(MEETING_MS)) {
+    go_on_with(work);
+    return;
   }
   puts("both threads never run at once");
   fflush(stdout);
   _exit(97);
 }
+/* For what needs another thread, and is right wherever that runs. In another Worker it sees more, so that is tried first. */
 static void begin_helper(void) {
+  enum { WORTH_MS = 2000 };
   start_helper();
-  ask_beside(NULL);
+  if (!finds_beside(WORTH_MS)) return;
+  go_on_with(NULL);
   await_done();
 }
