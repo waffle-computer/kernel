@@ -9,7 +9,7 @@ import {
   Protocol,
   SocketOption,
   TCP_NODELAY,
-  TIME_BYTES,
+  TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
@@ -224,7 +224,7 @@ export function socketStep(dice: Rolls, fd: number, most: number, from: number):
       }
     case 14: {
       const [level, option] = dice.of(OPTIONS)
-      const bytes = dice.of([0, 3, 4, 8, 12, TIME_BYTES])
+      const bytes = dice.of([0, 3, 4, 8, 12, TIMEVAL_BYTES])
       return {
         name: "getsockopt",
         args: [fd, level, option, VALUE, LENGTH],

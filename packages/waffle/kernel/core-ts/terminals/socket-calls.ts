@@ -5,7 +5,7 @@ import {
   EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
 } from "../abi/wire.ts"
 import {
-  INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIME_BYTES, TypeFlag,
+  INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIMEVAL_BYTES, TypeFlag,
 } from "../../abi/socket-wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
@@ -95,7 +95,7 @@ function limited(p: Task, result: number): number {
 const wasHandled = (p: Task): boolean => someHaveLimits && ends.get(p) === HANDLED && ends.delete(p)
 /** Reads a `timeval` as milliseconds, or answers -1. */
 function readLimit(view: DataView, at: number, length: number): number {
-  if (length !== TIME_BYTES) return -1
+  if (length !== TIMEVAL_BYTES) return -1
   const seconds = Number(view.getBigInt64(at, true))
   const micros = Number(view.getBigInt64(at + 8, true))
   if (seconds < 0 || micros < 0 || micros >= 1e6) return -1

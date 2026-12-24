@@ -294,7 +294,7 @@ pub extern "C" fn shutdown(fd: i32, how: i32) -> Done {
 // Options
 
 /// The longest value of one: a time limit.
-const LONGEST_VALUE: u32 = socket_wire::TIME_BYTES as u32;
+const LONGEST_VALUE: u32 = socket_wire::TIMEVAL_BYTES as u32;
 
 #[unsafe(export_name = "runtime_net.getsockopt")]
 pub extern "C" fn getsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32) -> Done {

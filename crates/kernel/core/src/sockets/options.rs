@@ -10,7 +10,7 @@ use ground::word::Word;
 
 const WORD: u32 = 4;
 const LINGER_BYTES: u32 = socket_wire::LINGER_BYTES as u32;
-const TIME_BYTES: u32 = socket_wire::TIME_BYTES as u32;
+const TIMEVAL_BYTES: u32 = socket_wire::TIMEVAL_BYTES as u32;
 /// Milliseconds.
 const LONGEST_LIMIT: i64 = i32::MAX as i64;
 
@@ -71,7 +71,7 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
                 let time = limit.get();
                 to.put_long(0, (time / 1000) as u64);
                 to.put_long(8, (time % 1000 * 1000) as u64);
-                return Ok(Length(TIME_BYTES));
+                return Ok(Length(TIMEVAL_BYTES));
             }
             Named::Other(SocketOption::Peercred) => {
                 // The process, the user and the group.
@@ -140,7 +140,7 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
             me.set(row.linger(), told);
             (Marks::RESET, is_on && seconds == 0)
         }
-        Named::Limit(_) if bytes != TIME_BYTES => return Err(Errno::EINVAL),
+        Named::Limit(_) if bytes != TIMEVAL_BYTES => return Err(Errno::EINVAL),
         Named::Limit(limit) => {
             let time = milliseconds(value.long(0) as i64, value.long(8) as i64);
             me.set(limit, time.ok_or(Errno::EINVAL)?);

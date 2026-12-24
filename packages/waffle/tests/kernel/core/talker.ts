@@ -1,6 +1,6 @@
 /** A program that talks through sockets, for the tests of them, and what it does while it waits. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { OptionLevel, type SocketOption, TIME_BYTES } from "../../../kernel/abi/socket-wire.ts"
+import { OptionLevel, type SocketOption, TIMEVAL_BYTES } from "../../../kernel/abi/socket-wire.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Disposition, P, Signal, Task } from "../core.ts"
 import { CheckedCore } from "./checked.ts"
@@ -105,7 +105,7 @@ export class Talker {
     const { view } = this.program
     view.setBigInt64(VALUE, BigInt(Math.floor(milliseconds / 1000)), true)
     view.setBigInt64(VALUE + 8, BigInt(milliseconds % 1000) * 1000n, true)
-    this.must("setsockopt", fd, OptionLevel.SOCKET, option, VALUE, TIME_BYTES)
+    this.must("setsockopt", fd, OptionLevel.SOCKET, option, VALUE, TIMEVAL_BYTES)
   }
   option(fd: number, option: SocketOption): number | undefined {
     putRoom(this.program.place.memory!, 4)

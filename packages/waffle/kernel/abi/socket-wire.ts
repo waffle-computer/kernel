@@ -57,6 +57,6 @@ export const LONGEST_ADDRESS = 1 + PATH_MAX
 /** The two numbers of `struct linger`. */
 export const LINGER_BYTES = 8
 /** A time limit: seconds and microseconds. */
-export const TIME_BYTES = 16
+export const TIMEVAL_BYTES = 16
 /** What `SO_SNDBUF` and `SO_RCVBUF` say. */
 export const RING_BYTES = 65536

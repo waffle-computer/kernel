@@ -8,7 +8,7 @@ import {
   Message,
   OptionLevel,
   SocketOption,
-  TIME_BYTES,
+  TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
@@ -219,7 +219,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { program } = talker
     const [one] = talker.pair()
     talker.limit(one, SocketOption.RCVTIMEO, 7000)
-    const sets = (seconds: bigint, micros: bigint, bytes = TIME_BYTES): number | undefined => {
+    const sets = (seconds: bigint, micros: bigint, bytes = TIMEVAL_BYTES): number | undefined => {
       program.view.setBigInt64(VALUE, seconds, true)
       program.view.setBigInt64(VALUE + 8, micros, true)
       const option = [OptionLevel.SOCKET, SocketOption.RCVTIMEO] as const
@@ -228,7 +228,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a million microseconds", sets(0n, 1_000_000n), Errno.INVAL)
     f.equal("less than none", sets(0n, -1n), Errno.INVAL)
     f.equal("a second less than none", sets(-1n, 0n), Errno.INVAL)
-    f.equal("half of a time", sets(1n, 0n, TIME_BYTES / 2), Errno.INVAL)
+    f.equal("half of a time", sets(1n, 0n, TIMEVAL_BYTES / 2), Errno.INVAL)
     f.equal("the limit", talker.option(one, SocketOption.RCVTIMEO), 7)
     f.equal("the most microseconds", sets(1n, 999_999n), 0)
     f.equal("the new limit", talker.option(one, SocketOption.RCVTIMEO), 2)
