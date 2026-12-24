@@ -103,12 +103,16 @@ export function makeGuestImports(
     }
     return at
   }
+  /** The descriptor of the last write that had to wait. */
+  let waiting = 0
   function write(fd: number, iovs: number, count: number, out: number): number {
+    // All of it is written, and only the disk has not said so.
+    if (seat.proc.ticket !== 0) return endWrite(fd, out, 0)
     if (count >>> 0 > MOST_PIECES) return EINVAL
     // Nothing is written when the program could not learn how much it was.
     if (!guest.holds(out >>> 0, 4)) return EFAULT
     const pieces = guest.pieces(iovs >>> 0, count)
-    if (!pieces) return endWrite(out, EFAULT)
+    if (!pieces) return endWrite(fd, out, EFAULT)
     if (count < 2 || seat.progress > 0) return scattered(fd, pieces, count, out)
     if (!isShort(pieces, count) || !calls.isPipe(seat.proc, fd))
       return scattered(fd, pieces, count, out)
@@ -132,13 +136,14 @@ export function makeGuestImports(
         skip -= length
         continue
       }
-      if (!guest.holds(from, length)) return endWrite(out, EFAULT)
+      if (!guest.holds(from, length)) return endWrite(fd, out, EFAULT)
       const errno = writeAll(fd, from + skip, length - skip, i < count - 1)
       skip = 0
+      if (errno === BLOCK) waiting = fd
       if (errno === BLOCK || errno === GONE) return errno
-      if (errno !== 0) return endWrite(out, errno)
+      if (errno !== 0) return endWrite(fd, out, errno)
     }
-    return endWrite(out, 0)
+    return endWrite(fd, out, 0)
   }
   function writeAll(fd: number, from: number, length: number, goesOn: boolean): number {
     for (let since = 0; ;) {
@@ -160,11 +165,14 @@ export function makeGuestImports(
       if (turn !== 0) return turn
     }
   }
-  /** Say how much was written, or `errno` if nothing was. */
-  function endWrite(out: number, errno: number): number {
+  /** Say how much was written, or `errno` if nothing was. With `O_SYNC` also why it could not be saved, as on Linux. */
+  function endWrite(fd: number, out: number, errno: number): number {
     const total = seat.progress
+    const saved = total === 0 ? 0 : calls.saveWritten(seat.proc, fd)
+    if (saved === BLOCK) return BLOCK
     seat.progress = 0
     seat.proc.writeEnds()
+    if (saved < 0) return code(saved)
     if (errno !== 0 && total === 0) return errno
     guest.view.setUint32(out >>> 0, total, true)
     return 0
@@ -254,10 +262,15 @@ export function makeGuestImports(
     // These use no files.
     ...threadImports(seat, guest, calls, given),
     "wasi_snapshot_preview1.fd_write": () =>
-      placement.blocking(
-        seat,
-        waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => endWrite(out, EINTR)),
-      ),
+      placement.blocking(seat, {
+        arity: 4,
+        call: write,
+        // As on Linux, no signal ends a write that returns only when it is on the disk.
+        get restart() {
+          return calls.isSaving(seat.proc, waiting) ? Restart.NOINTR : Restart.SYS
+        },
+        interrupted: (fd, _iovs, _count, out) => endWrite(fd, out, EINTR),
+      }),
     "wasi_snapshot_preview1.fd_sync": () =>
       placement.blocking(
         seat,

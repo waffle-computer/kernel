@@ -23,8 +23,15 @@ export enum Open {
 }
 export enum FdFlag {
   APPEND = 1,
+  DSYNC = 2,
   NONBLOCK = 4,
+  RSYNC = 8,
+  SYNC = 16,
 }
+/** What `fcntl` can change on an open file. */
+export const CHANGEABLE_FLAGS = FdFlag.APPEND | FdFlag.NONBLOCK
+/** With one of these a write returns when it is on the disk. As on Linux, `O_RSYNC` does the same as `O_SYNC`. */
+export const SAVING_FLAGS = FdFlag.DSYNC | FdFlag.RSYNC | FdFlag.SYNC
 export enum Access {
   READ = 1,
   WRITE = 2,

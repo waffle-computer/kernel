@@ -8,7 +8,7 @@ import {
 import { writeStat } from "../abi/imports.ts"
 import { BYTES_PER_CALL, type Note, type Seat } from "../abi/placement.ts"
 import {
-  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, CHANGEABLE_FLAGS, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, SAVING_FLAGS, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
@@ -585,7 +585,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private setFlagsLocked(file: number, flags: number): void {
     const { kernel, files } = this
     if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Target), (flags & FdFlag.APPEND) !== 0)
-    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
+    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~CHANGEABLE_FLAGS) | flags)
   }
   truncate(p: Task, fd: number, size: number): number {
     const file = this.row(p, fd, Access.WRITE)
@@ -711,6 +711,17 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const file = this.fileOf(p, fd)
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
+  }
+  /** Something was written to `fd`. `BLOCK` until it is on the disk, if the file was opened with `O_SYNC` or the like. */
+  saveWritten(p: Task, fd: number): number {
+    return this.isSaving(p, fd) ? this.sync(p) : 0
+  }
+  /** A write to `fd` returns only when it is on the disk, or the one that waits has got that far. */
+  isSaving(p: Task, fd: number): boolean {
+    if (p.ticket !== 0) return true
+    const file = this.fileOf(p, fd)
+    if (file < 0 || (this.kernel.fileWord(file, F.Flags) & SAVING_FLAGS) === 0) return false
+    return this.kernel.fileWord(file, F.Kind) === FileKind.Regular
   }
 
   // Paths
@@ -893,7 +904,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
-    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & (FdFlag.APPEND | SAVING_FLAGS), mode)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened
