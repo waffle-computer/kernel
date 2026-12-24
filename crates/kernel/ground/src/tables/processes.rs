@@ -109,6 +109,8 @@ row! {
         /// The open file of a call that has several steps, and a second one.
         uses: Word<OrZero<FileId>> = USES;
         uses_too: Word<OrZero<FileId>> = USES_TOO;
+        /// A file that no descriptor of the process has any more, and that is still to be closed.
+        closing: Word<OrZero<FileId>> = CLOSING;
         /// The program that it goes on with.
         program: Word<OrZero<FileId>> = PROGRAM;
         /// The Worker that was told to stop and may still write here.

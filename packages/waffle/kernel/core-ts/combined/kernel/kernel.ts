@@ -665,7 +665,7 @@ export class Kernel {
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.HeldBy] !== worker + 1) continue
-      for (const use of [P.Uses, P.UsesToo]) this.dropKept(row + use)
+      for (const use of [P.Uses, P.UsesToo, P.Closing]) this.dropKept(row + use)
       // Its first thread is gone, and others may still run, or have asked for the next program.
       const goesOn = words[row + P.State] === ProcState.Running
       const high = goesOn ? 0 : words[row + P.FdHigh]!
@@ -703,7 +703,7 @@ export class Kernel {
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.HeldBy] === 0) continue
-      for (const use of [P.Uses, P.UsesToo]) if (words[row + use] === file + 1) others--
+      for (const use of [P.Uses, P.UsesToo, P.Closing]) if (words[row + use] === file + 1) others--
       if (slot !== ending && words[row + P.State] === ProcState.Running) continue
       const end = row + P.Fds + words[row + P.FdHigh]!
       for (let at = row + P.Fds; at < end; at++) if ((words[at]! & FD_FILE) === file + 1) others--
@@ -1327,6 +1327,7 @@ export class Kernel {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
     this.unqueue(row)
+    this.closeNoted(slot)
     const high = words[row + P.FdHigh]!
     for (let fd = 0; fd < high; fd++) {
       const file = (words[row + P.Fds + fd]! & FD_FILE) - 1
@@ -1363,6 +1364,15 @@ export class Kernel {
     leaveApp(this, slot)
     this.tellParentOfEnd(slot)
     afterEnd(this, slot, status)
+  }
+  /** A closing that Rust has begun, in a Worker that ended before it was through. */
+  private closeNoted(slot: number): void {
+    const row = rowOf(slot)
+    const file = this.words[row + P.Closing]! - 1
+    if (file === NONE) return
+    if (this.staysOpen(row, file)) return this.unlockKept(slot, file)
+    if (this.words[G.Locks] !== 0) this.locks!.descriptorClosed(slot, file, this.inodeOf(file))
+    this.dropKept(row + P.Closing)
   }
   private tellParentOfEnd(slot: number): void {
     const { words } = this
@@ -2988,7 +2998,7 @@ export class Kernel {
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
       }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
-      for (const use of [P.Uses, P.UsesToo, P.Program]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
+      for (const use of [P.Uses, P.UsesToo, P.Program, P.Closing]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
     }
     this.auditThreads(wrong)
     auditApps(this, wrong)

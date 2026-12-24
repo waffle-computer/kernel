@@ -218,6 +218,8 @@ export enum P {
   App = 67,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 68,
+  /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
+  Closing = 69,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,

@@ -76,7 +76,7 @@ fn is_anybody_writing() -> bool {
 }
 fn can_close_all(quiet: Quiet, process: &Process) -> bool {
     let fds = 0..process.fd_high().get();
-    can_drop(quiet, process.cwd().get())
+    can_close(quiet, process, process.cwd().get())
         && can_drop(quiet, process.program().get())
         && fds
             .map(|fd| process.fds().at(fd).get())
@@ -142,22 +142,40 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Store | Behind::Elsewhere => ground::trap(),
     }
 }
-/// Puts `next` in the place of a descriptor, and closes what was there. Every descriptor that closes goes through here, with `close`,
-/// `dup2`, `exec` or the end of a process, but for the short way in `files.rs`. So what a process gives up with a descriptor belongs
-/// here. `can_drop` has said that the old file can close here.
+/// Whether `file` can close here, and what somebody has left who was cut short.
+#[inline(always)]
+pub fn can_close(quiet: Quiet, process: &Process, file: Option<FileId>) -> bool {
+    can_drop(quiet, file) && can_drop(quiet, process.closing().get())
+}
+/// Puts `next` in the place of a descriptor of the process, and closes what was there. Every descriptor that closes goes through
+/// here, with `close`, `dup2`, `exec` or the end of a process, but for the short way in `files.rs`. `can_close` has said yes.
 ///
-/// The number leads to the new file, and that has its holder, before the old one closes. So no other thread finds the number empty.
-/// And closing may take several savepoints, where each open file has to have as many holders as it counts. One that has none and
-/// isn't free is closed by whoever clears up after this Worker.
-pub fn put_descriptor(me: Locked, place: &Word<OrZero<Descriptor>>, next: Option<Descriptor>) {
+/// In one step the number leads to the new file, that has its holder, and the row of the process says what is still to be closed.
+/// So no other thread finds the number empty. The rest may take many steps. If this Worker ends between two of them, whoever ends
+/// the process goes on from the row.
+pub fn put_descriptor(
+    me: Locked,
+    process: &Process,
+    place: &Word<OrZero<Descriptor>>,
+    next: Option<Descriptor>,
+) {
+    finish_closing(me, process);
     let old = place.get();
     if let Some(next) = next {
         me.add(next.file().row().refs(), 1);
     }
     me.set(place, next);
     if let Some(old) = old {
-        drop_file(me, old.file());
+        me.set(process.closing(), Some(old.file()));
+        me.savepoint();
+        finish_closing(me, process);
     }
+}
+/// What a process gives up with a descriptor goes here, before the file loses its holder. It has to do no harm when it is done
+/// again. What ends with the file itself goes into `drop_file`: a file without holders that isn't free is closed by whoever clears
+/// up after this Worker.
+fn finish_closing(me: Locked, process: &Process) {
+    drop_from(me, process.closing());
 }
 /// As `close` does it. The words written down before it stay so.
 #[inline(always)]
@@ -304,10 +322,11 @@ fn is_reason(row: &Process, why: Reason) -> bool {
 pub fn end_process(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     unqueue(me, row);
+    finish_closing(me, row);
     for fd in 0..row.fd_high().get() {
         let place = row.fds().at(fd);
         if !place.is(None) {
-            put_descriptor(me, place, None);
+            put_descriptor(me, row, place, None);
             me.savepoint();
         }
     }

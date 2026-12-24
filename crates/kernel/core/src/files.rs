@@ -2,7 +2,7 @@
 //! changed: terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
-use crate::ends::{can_drop, put_descriptor};
+use crate::ends::{can_close, put_descriptor};
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::path::*;
 use crate::stat::Question;
@@ -517,7 +517,7 @@ fn replace(
     let descriptor = |fd: Fd| process.fds().at(fd.index());
     lock::with(outside, worker, |locked| {
         let old = descriptor(place).get().ok_or(Refusal::NotHere)?.file();
-        if !can_drop(locked.quiet(), Some(old)) {
+        if !can_close(locked.quiet(), process, Some(old)) {
             return Err(Refusal::NotHere);
         }
         let next = match Fd::from_program(from) {
@@ -527,7 +527,7 @@ fn replace(
                 Some(Descriptor::new(file, closes_with_exec))
             }
         };
-        put_descriptor(locked, descriptor(place), next);
+        put_descriptor(locked, process, descriptor(place), next);
         Ok(())
     })
 }
