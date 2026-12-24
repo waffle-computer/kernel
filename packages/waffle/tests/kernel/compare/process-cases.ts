@@ -1,6 +1,6 @@
 /** Calls on pipes, signals and processes. */
 import { Signal, SignalMode, WaitOption } from "../../../kernel/abi/wire.ts"
-import { G, Job, MaskChange, P, Task, THREAD_OVER } from "../core.ts"
+import { type ChildStart, Disposition, G, Job, MaskChange, P, Task, THREAD_OVER } from "../core.ts"
 import {
   as,
   type Cases,
@@ -42,6 +42,67 @@ function goesOn(p: Program): void {
 const forked = (p: Program): unknown => {
   const child = p.fork()
   return typeof child === "number" ? child : `${child.slot} with number ${child.pid}`
+}
+
+const spawned =
+  (start: Partial<ChildStart>) =>
+  (p: Program): unknown => {
+    const child = p.spawn(start)
+    return typeof child === "number" ? child : `${child.slot} with number ${child.pid}`
+  }
+/** As the tables have them. */
+const inTables = (...some: readonly number[]): number =>
+  some.reduce((all, signal) => all | (1 << signal), 0)
+/** It handles one signal, ignores another and wants no news of its children, and holds two back. */
+function hasSignals(p: Program): void {
+  isOwn(p, Signal.INT, SignalMode.HANDLE)
+  isOwn(p, Signal.PIPE, SignalMode.IGNORE)
+  p.kernel.dispose(p.task.slot, Signal.CHLD, Disposition.Handle, true, true)
+  mask(p, MaskChange.Block, Signal.INT, Signal.TERM)
+}
+
+const SPAWNS: Cases = {
+  "spawn a child that is as its parent": { prepare: hasSignals, call: spawned({}) },
+  "spawn a child from a part that no signal cuts short": {
+    prepare: (p) => p.kernel.critical(p.task.slot, 1),
+    call: spawned({}),
+  },
+  "spawn a child without some handlers": {
+    prepare: hasSignals,
+    call: spawned({ defaults: inTables(Signal.INT, Signal.PIPE, Signal.KILL) }),
+  },
+  "spawn a child that hears of its own children": {
+    prepare: hasSignals,
+    call: spawned({ defaults: inTables(Signal.CHLD) }),
+  },
+  "spawn a child with another mask": {
+    prepare: hasSignals,
+    call: spawned({ mask: inTables(Signal.PIPE, Signal.KILL, Signal.STOP) }),
+  },
+  "spawn a child that holds nothing back": { prepare: hasSignals, call: spawned({ mask: 0 }) },
+  "spawn a child with a session": { call: spawned({ beginsSession: true }) },
+  "spawn a child with a group": { call: spawned({ group: 0 }) },
+  "spawn a child in the group of another one": {
+    prepare: (p) => {
+      const { pid } = childOf(p)
+      p.call("setpgid", pid, pid)
+    },
+    call: (p) => spawned({ group: p.children[0]!.pid })(p),
+  },
+  "spawn a child of a thread": {
+    prepare: (p) => {
+      const slot = thread(p)
+      p.as(new Task(slot, p.task.pid, p.task.slot))
+      mask(p, MaskChange.Block, Signal.TERM)
+    },
+    call: spawned({ group: 0 }),
+  },
+  "spawn a child when all numbers have rows": {
+    prepare: (p) => {
+      while (typeof p.fork() !== "number");
+    },
+    call: spawned({ beginsSession: true }),
+  },
 }
 
 const PIPES: Cases = {
@@ -782,6 +843,7 @@ const ENDS: Cases = {
 }
 
 export const PROCESS_CASES: Cases = {
+  ...SPAWNS,
   ...PIPES,
   ...SIGNALS,
   ...KILLS,

@@ -4,7 +4,7 @@ import { clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { P, type RustCore, Task } from "../core.ts"
+import { type ChildStart, P, type RustCore, Task } from "../core.ts"
 import { OTHER, type World } from "../world.ts"
 
 /** How a call ended that did not return. */
@@ -161,8 +161,15 @@ export class Program {
   }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
+    return this.born(this.kernel.fork(this.task.slot), worker)
+  }
+  /** A child for `posix_spawn`, which is as after `fork` where `start` says nothing else. */
+  spawn(start: Partial<ChildStart>): Task | number {
+    const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
+    return this.born(this.kernel.spawnChild(this.task.slot, { ...same, ...start }), OTHER)
+  }
+  private born(slot: number, worker: number): Task | number {
     const { kernel } = this
-    const slot = kernel.fork(this.task.slot)
     if (slot < 0) return slot
     const child = new Task(slot, kernel.proc(slot, P.Pid))
     kernel.setProc(slot, P.Worker, worker)

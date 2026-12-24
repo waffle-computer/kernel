@@ -926,6 +926,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
   spawn(p: Task, request: SpawnRequest): number {
     return this.lifecycle.spawn(p, request)
   }
+  /** The row of the child, or why there is none. */
+  spawnChild(p: Task, { beginsSession, group, signalMask, signalDefault }: SpawnRequest): number {
+    const mask = signalMask === undefined ? undefined : toBits(signalMask)
+    // The signal of `pthread_cancel` has no handler that a child could have.
+    const defaults = toBits(signalDefault & ~CANCEL_BIT)
+    return this.kernel.spawnChild(p.slot, { beginsSession, group, mask, defaults })
+  }
   forkReserve(p: Task): number {
     return this.lifecycle.forkReserve(p)
   }

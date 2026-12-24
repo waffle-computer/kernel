@@ -36,6 +36,7 @@ mod pipes;
 mod processes;
 mod reads;
 mod signals;
+mod spawns;
 mod stat;
 mod threads;
 mod timers;

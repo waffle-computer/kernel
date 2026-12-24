@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { InodeField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
@@ -499,6 +499,33 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(last, 0)
     f.equal("how it ends", kernel.proc(process.slot, P.State), ProcState.Zombie)
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
+    f.isWhole(h)
+  },
+  "a spawned child that may not have its group is not there"(f) {
+    const h = new Hand(false)
+    h.open("/etc")
+    const { kernel } = h.world
+    const before = processes(h)
+    const spawn = (start: Partial<ChildStart>): number =>
+      kernel.spawnChild(h.task.slot, {
+        beginsSession: false,
+        group: 0,
+        mask: 0,
+        defaults: 0,
+        ...start,
+      })
+    const NOBODY = 30_000
+    f.equal("in a group that is not there", spawn({ group: NOBODY }), -Errno.PERM)
+    f.equal("in a group below 0", spawn({ group: -1 }), -Errno.INVAL)
+    f.equal("with a session, and in a group", spawn({ beginsSession: true }), -Errno.PERM)
+    f.equal("processes", processes(h), before)
+    f.equal(
+      "a wait for a child",
+      new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED),
+      -Errno.CHILD,
+    )
+    f.isTrue("one that may", spawn({}) > 0)
+    f.equal("processes then", processes(h), before + 1)
     f.isWhole(h)
   },
   "fork of a thread that was told to end"(f) {

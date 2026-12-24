@@ -26,6 +26,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   stat: ["stat"],
   stat_into: ["stat"],
   fork: ["fork", "fork in a thread", "fork with limits"],
+  spawn_child: [
+    "spawn a child with a session",
+    "spawn a child with a group, a mask and no handlers",
+  ],
   pipe: ["pipe"],
   read: [
     "read a part",

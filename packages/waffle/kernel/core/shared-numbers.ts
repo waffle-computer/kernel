@@ -64,5 +64,8 @@ export const WaitHow = {
   EVENTS_SHIFT: 8,
 } as const
 
+/** How the child of a `posix_spawn` begins. Without a bit it is there as after `fork`. */
+export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as const
+
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const

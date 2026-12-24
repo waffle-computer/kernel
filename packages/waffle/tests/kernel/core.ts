@@ -2,7 +2,11 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
-export { type JobRequest, WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export {
+  type ChildStart,
+  type JobRequest,
+  WaitEvent,
+} from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,

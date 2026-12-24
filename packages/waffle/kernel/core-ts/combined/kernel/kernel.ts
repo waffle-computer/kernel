@@ -114,6 +114,8 @@ const bitOf = (signal: number) => 1 << signal
 /** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
 const clock = (): number => sharedNow() | 0
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
+/** Nobody hears of it, because its parent has forgotten that child. */
+const NEVER_BEGAN = 127
 /** Signals without effect unless handled. */
 const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.URG, Signal.WINCH, Signal.CANCEL]
   .reduce((mask, signal) => mask | bitOf(signal), 0)
@@ -220,6 +222,16 @@ export interface JobRequest {
 type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unknown?, unknown?]
 
 /** A bell and the Worker that sleeps on it. */
+/** What the child of a `posix_spawn` doesn't have from its parent. */
+export interface ChildStart {
+  readonly beginsSession: boolean
+  /** 0 for one of its own. */
+  readonly group: number | undefined
+  /** The signals that it holds back, a bit each. */
+  readonly mask: number | undefined
+  /** Those that it neither handles nor ignores. */
+  readonly defaults: number
+}
 export interface BellOf {
   readonly worker: number
   readonly words: Int32Array
@@ -954,6 +966,30 @@ export class Kernel {
     joinApp(this, parent, slot)
     this.commands.born(parent, slot)
     return slot
+  }
+
+  /** The row of a child for `posix_spawn`. Or a negative errno, and then there is no child. */
+  spawnChild(caller: number, start: ChildStart): number {
+    const child = this.core?.spawnChild(caller, start)
+    if (child !== undefined) return child
+    const slot = this.fork(caller)
+    if (slot < 0) return slot
+    const errno = this.change(this, this.beginChildLocked, slot, start)
+    if (errno >= 0) return slot
+    this.forgetChild(slot)
+    this.end(slot, exited(NEVER_BEGAN))
+    return errno
+  }
+  private beginChildLocked(slot: number, { beginsSession, group, mask, defaults }: ChildStart): number {
+    const row = rowOf(slot)
+    this.set(row + P.Critical, 0)
+    for (let signal = 1; signal <= MAX_SIGNAL; signal++)
+      if (defaults & bitOf(signal) & ~UNCATCHABLE) this.disposeLocked(slot, signal, Disposition.Default, false, false)
+    if (mask !== undefined) this.changeMaskLocked(MaskChange.Set, mask, row)
+    // In the order of Linux's C libraries.
+    const session = beginsSession ? this.setsidLocked(slot) : 0
+    if (session < 0 || group === undefined) return session
+    return group < 0 ? -Errno.INVAL : this.setpgidLocked(slot, slot, group)
   }
 
   /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. So does the file of a program that `opener` has opened. */

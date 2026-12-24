@@ -6,7 +6,7 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.t
 import { candidates } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
+import { EACCES, EAGAIN, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import {
   FileType,
@@ -24,14 +24,12 @@ import {
   Errno,
   type JobRequest,
   type Kernel,
-  MaskChange,
   exited,
   F,
   FD_PREOPEN,
   FileKind,
   Job,
   LEAVING,
-  MAX_SIGNAL,
   NONE,
   P,
   Signal,
@@ -1440,29 +1438,13 @@ export abstract class Host implements Lifecycle {
     return child.pid
   }
   private beginSpawn(p: Task, request: SpawnRequest): number {
-    const { kernel, calls } = this
     // Load the program while there is no child to undo.
     const names = candidates(request)
     if (typeof names !== "number" && this.loaded(p, request, names) === BLOCK) return BLOCK
-    const slot = kernel.fork(p.slot)
+    const slot = this.calls.spawnChild(p, request)
     if (slot < 0) return slot
-    const child = this.child(p, slot)
-    kernel.setProc(slot, P.Critical, 0)
-    for (let signal = 1; signal <= MAX_SIGNAL; signal++)
-      if (request.signalDefault & (1n << BigInt(signal - 1)))
-        calls.signal(child, signal, SignalMode.DEFAULT)
-    if (request.signalMask !== undefined)
-      calls.setSignalMask(child, MaskChange.Set, request.signalMask)
-    p.preparing = { request, child, done: 0 }
-    const errno = this.setPlace(child, request)
-    if (errno < 0) this.giveUp(p, p.preparing)
-    return errno
-  }
-  /** Gives a spawned child its session and its group, in the order of Linux's C libraries. 0, or why not. */
-  private setPlace(child: Task, { beginsSession, group }: SpawnRequest): number {
-    const session = beginsSession ? this.calls.setsid(child) : 0
-    if (session < 0) return session
-    return group === undefined ? 0 : this.calls.setpgid(child, 0, group)
+    p.preparing = { request, child: this.child(p, slot), done: 0 }
+    return 0
   }
   /** Do what is left for the child. `GONE` when its program can start, `BLOCK` when `p` has to wait first, or why it cannot. */
   private prepare(p: Task, preparing: Preparing): number {

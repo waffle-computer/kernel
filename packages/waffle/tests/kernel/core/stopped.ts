@@ -1323,7 +1323,12 @@ const FREES_LATER = [
 ]
 /** It sets the soft limit and then the hard one, without the lock. */
 const SETS_BOTH = ["set the limit of descriptors"]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH))
+/** It gives the child what it asks for in a change after the one that makes it. */
+const SPAWNS_FIRST = [
+  "spawn a child with a session",
+  "spawn a child with a group, a mask and no handlers",
+]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST))
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
