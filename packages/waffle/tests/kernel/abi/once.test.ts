@@ -8,7 +8,7 @@ import { readAnyExec, readAnySpawn } from "../../../kernel/abi/today/exec-json.t
 import { Access, EFAULT, PATH_MAX, writeByteString } from "../../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
 import { MORE } from "../../../kernel/calls/more-imports.ts"
-import { SHAPES } from "../../../kernel/lane/shapes.ts"
+import { type Kind, type Shape, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { brokenRules, LockTaken, OpenFlag, PAGE, ROOT_INO, type Task } from "../core.ts"
 import { makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { ChangingGuest } from "./changing.ts"
@@ -716,21 +716,34 @@ test("bytes for a terminal and for the name of a process are taken once", () => 
   const own = scene.open("/proc/self/comm")
   if (own >= 0) expect(scene.call(`${WASI}.fd_write`, own, list(), 1, OUT)).toBe(0)
 })
+/** Arguments for a call. `pointers` says what goes in for one that leads to memory, and for the length behind it. */
+function argumentsFor(
+  { parts, wide }: Shape,
+  first: number,
+  pointers: (kind: Kind, i: number) => readonly number[],
+): (number | bigint)[] {
+  const args: (number | bigint)[] = wide.map((isWide) => (isWide ? 1n : 1))
+  if (!wide[0]) args[0] = first
+  for (const { kind, at } of parts)
+    for (const [i, value] of pointers(kind, at).entries()) args[at + i] = value
+  return args
+}
 test("no other call reads its memory twice, whatever is in it", () => {
   const scene = new Scene()
   const { guest } = scene
-  const ending = new Set(["proc_exit", "__waffle_fatal", "fd_close", "fd_renumber"])
+  // The last one has a case of its own, because its shape doesn't say which arguments are pointers.
+  const others = new Set(["proc_exit", "__waffle_fatal", "fd_close", "fd_renumber", "ppoll"])
   for (const name of NAMES) {
     const [, field] = name.split(".")
-    const parts = SHAPES.get(name)
-    if (!parts || ending.has(field!)) continue
+    const shape = SHAPES.get(name)
+    if (!shape || others.has(field!)) continue
     guest.own.fill(0, 64, OUT)
-    for (let i = 0; i < parts.length; i++) guest.own.fill(0x61, 64 + i * 64, 80 + i * 64)
+    for (let i = 0; i < shape.wide.length; i++) guest.own.fill(0x61, 64 + i * 64, 80 + i * 64)
     // What a call reads twice because two of its arguments are the same is no mistake, so each has a place of its own.
-    const args = parts.flatMap(
-      ({ kind }, i): (number | bigint)[] =>
-        [[1], [1n], [64 + i * 64], [64 + i * 64, 16], [OUT + i * 128, 100]][kind]!,
-    )
+    const args = argumentsFor(shape, 1, (kind, i) => {
+      const [from, to] = [64 + i * 64, OUT + i * 128]
+      return [[], [], [from], [from, 16], [to, 100], [to, 100], [to, from]][kind]!
+    })
     scene.call(name, ...args)
     expect([name, scene.faults()]).toEqual([name, []])
     scene.world.seat.progress = 0
@@ -745,12 +758,13 @@ test("no call throws because of an address, whether it reads or writes there", (
   const file = scene.open("/open/a", Access.READ | Access.WRITE)
   const ending = new Set(["proc_exit", "__waffle_fatal", "fd_close", "fd_renumber"])
   const threw = new Set<string>()
-  for (const [name, parts] of SHAPES) {
+  for (const [name, shape] of SHAPES) {
     if (!NAMES.includes(name) || ending.has(name.split(".")[1]!)) continue
     for (const at of OUTSIDE) {
-      const args = parts.flatMap(
-        ({ kind }, i): (number | bigint)[] =>
-          [[i === 0 ? file : 1], [1n], [at], [at, 16], [at, 100]][kind]!,
+      const args = argumentsFor(
+        shape,
+        file,
+        (kind) => [[], [], [at], [at, 16], [at, 100], [at, 100], [at, at]][kind]!,
       )
       try {
         scene.make(name, ...args)
