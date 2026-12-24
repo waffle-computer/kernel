@@ -523,9 +523,8 @@ const starts: readonly Case[] = [
     name: `a spawn waits for the other side of a named pipe${more && ", also when signals come"}`,
     script: `actions meets${more}`,
     out: lines(
-      "start: ok",
       "0 reads x, and 3 is EBADF",
-      OK,
+      `start: ok, ${OK}`,
       OK,
       `the parent's 3 is still open: ok, handlers ran: ${more ? 1 : 0}`,
     ),

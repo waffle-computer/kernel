@@ -181,8 +181,9 @@ static void meets(char **args) {
   pid_t child;
   int error = start("in-meets", NULL, &child);
   setitimer(ITIMER_REAL, &never, NULL);
-  printf("start: %s\n", error_name(error));
-  if (error == 0) puts(end_of(child));
+  /* The child may speak before the spawn has returned here, so this one speaks when the child has ended. */
+  const char *end = error == 0 ? end_of(child) : "no child";
+  printf("start: %s, %s\n", error_name(error), end);
   puts(end_of(writer));
   printf("the parent's %d is still open: %s, handlers ran: %d\n", before, answer(fcntl(before, F_GETFD)), handled > 0);
 }
