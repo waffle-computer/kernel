@@ -232,8 +232,13 @@ const PROCESSES: Cases = {
     prepare: (p) => p.kernel.kill(childOf(p).pid, Signal.STOP),
     call: (p) => wait(p, WaitOption.STOPPED),
   },
-  "wait for one that still runs after its stop": {
-    prepare: (p) => isStopping(p, childOf(p)),
+  "wait for one that still runs after its second stop": {
+    prepare: (p) => {
+      const child = childOf(p)
+      p.kernel.kill(child.pid, Signal.STOP)
+      p.kernel.kill(child.pid, Signal.CONT)
+      isStopping(p, child)
+    },
     call: (p) => wait(p, WaitOption.STOPPED | WaitOption.CONTINUED | WaitOption.NOHANG),
   },
   "wait for one that goes on": {
