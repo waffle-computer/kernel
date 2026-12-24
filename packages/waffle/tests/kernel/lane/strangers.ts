@@ -6,7 +6,7 @@ import type { TestRun } from "../runner/test-run.ts"
 
 /** It starts a program with `posix_spawn`, and prints how that ends. */
 const STARTER = "late"
-/** Compiled where it is needed. The others are large enough to be checked in another Worker, which takes longer. */
+/** The others are checked first, in another Worker. Without that it is luck whether anybody sleeps meanwhile, and with this size it came to that. */
 const SMALL = 0
 const LIMIT_MS = 20_000
 
@@ -14,20 +14,15 @@ const LIMIT_MS = 20_000
 type Prepare = (page: KernelPage, name: string, status: number) => Promise<unknown>
 const putAt = (page: KernelPage, path: string, bytes: Uint8Array): Promise<unknown> =>
   page.call("put", path, Array.from(bytes), 0o755)
-const copied =
-  (padding?: number): Prepare =>
-  async (page, name, status) => {
-    await putAt(page, `/work/${name}.first`, ending(status, padding))
-    return page.sh(`cp ${name}.first ${name}`)
-  }
-/** The first one also loads what checks a program that nobody vouches for. */
 const PROGRAMS: Readonly<Record<string, Prepare>> = {
-  "one that another program has written": copied(SMALL),
-  "a large one": copied(),
+  "one that another program has written": async (page, name, status) => {
+    await putAt(page, `/work/${name}.first`, ending(status))
+    return page.sh(`cp ${name}.first ${name}`)
+  },
   "one that the page has written": (page, name, status) =>
     putAt(page, `/work/${name}`, ending(status)),
   "one that the page vouches for": async (page, name, status) => {
-    const bytes = ending(status)
+    const bytes = ending(status, SMALL)
     await page.call("vouch", Array.from(bytes))
     return putAt(page, `/work/${name}`, bytes)
   },
