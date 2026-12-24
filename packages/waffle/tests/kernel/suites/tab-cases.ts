@@ -359,7 +359,7 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
   async "network process restarted"(t, volume) {
     if (t.engine !== Engine.WebKit) return
     const [first, second] = [await t.open(volume), await t.open(volume)]
-    await t.record(first)
+    await t.recordSlowly(first)
     for (let i = 0; i < 3; i++) {
       const pids = await t.networkProcesses()
       if (pids.length !== 1) throw new Error(`one network process expected, not ${pids}`)
