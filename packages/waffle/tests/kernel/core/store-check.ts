@@ -40,7 +40,7 @@ export interface Site {
 type Reasons = Readonly<Record<string, string>>
 /** Functions of the source that change something without the lock, each with its file. */
 const WITHOUT_LOCK: Reasons = {
-  "calls::change_mask": "the mask of the calling thread, which only it changes",
+  "masks::change_mask": "the mask of the calling thread, which only it changes",
   "reads::step_alone": "the position in a file that no other process has",
   "positions::move_position": "the same",
   "reads::mark_used": "a hint for the disk Worker",
@@ -70,6 +70,8 @@ const CONFIRMS = "lock::confirm"
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
+  "exec::name_program":
+    "the same about a program, and a sequence word is odd until all of it is there",
   "reads::mark_used": "a hint for the disk Worker",
   "loads::put_question": "the question for the disk Worker, which is the thread's own",
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",

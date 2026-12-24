@@ -10,7 +10,7 @@ import { Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, childOf, ColdFile, runCases } from "./findings.ts"
+import { type Cases, ColdFile, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -39,6 +39,7 @@ import {
   unlink,
   write,
 } from "./programs.ts"
+import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const

@@ -1,5 +1,5 @@
 /** What a case is, and the calls that many of them make. */
-import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
   DupFlag,
   END,
@@ -8,10 +8,12 @@ import {
   freePage,
   Head,
   Job,
+  type MaskChange,
   NONE,
   PageField,
   PageState,
   STAT_BYTES,
+  type Task,
   Volumes,
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
@@ -32,6 +34,14 @@ export interface Case {
    * takes this away. The comparison fails when it is missing, and when it is no longer true.
    */
   readonly notInRust?: true
+  /**
+   * Rust makes several changes where TypeScript makes one, so a stop between them leaves what TypeScript never does. Then only
+   * the rules of the tables hold after a stop. Say why nobody minds. Of a descriptor that closes, the row of the process says
+   * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
+   */
+  readonly isInPieces?: true
+  /** Only a program whose threads share its memory makes this call. */
+  readonly needsThreads?: true
 }
 export type Cases = Readonly<Record<string, Case>>
 
@@ -65,6 +75,20 @@ export const neverWaits = (p: Program, fd: number): Answer =>
   p.call("fd_fdstat_set_flags", fd, FdFlag.NONBLOCK)
 export const wait = (p: Program, options: number = WaitOption.EXITED, id = 0): Answer =>
   p.call("waitid", id === 0 ? WaitId.ALL : WaitId.PID, id, options)
+/** What `sigprocmask` gets: the signals 1 to 64, a bit each. */
+export const signals = (...some: readonly number[]): Uint8Array =>
+  new Uint8Array(
+    BigUint64Array.of(some.reduce((all, signal) => all | (1n << BigInt(signal - 1)), 0n)).buffer,
+  )
+export const mask = (p: Program, how: MaskChange, ...some: readonly number[]): unknown =>
+  p.call("signal_mask", how, signals(...some))
+export const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
+  p.call("signal", signal, mode)
+export function childOf(p: Program): Task {
+  const child = p.fork()
+  if (typeof child === "number") throw new Error(`no child: ${child}`)
+  return child
+}
 /** What `call` does as somebody else. */
 export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () => unknown): void {
   const { task } = p

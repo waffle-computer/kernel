@@ -3,20 +3,21 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Head, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, P, Signal, Task } from "../core.ts"
+import { Disposition, Errno, P, Signal, Task, WaitResult } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { bridgeAlone, coreFile } from "./files.ts"
-import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
-import { Asleep, BUFFER, OUT, Program } from "./program.ts"
+import { bridgesAlone, coreFile } from "./files.ts"
+import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { childOf, thread } from "./relatives.ts"
+import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -34,17 +35,20 @@ const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
- * ends a call that waits for the disk. And it takes any time for a sleep. That core is a copy that goes when the last call is in
- * Rust, so it stays as it is.
+ * ends a call that waits for the disk. It takes any time for a sleep. And a thread whose wait an exception ended waits at the old
+ * place for ever. That core is a copy that goes when the last call is in Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
   "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
+  "an exception ends a wait, and the next one is for another word",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
+
+const WAIT = "__waffle_wait32"
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A second thread of the first process. */
@@ -137,14 +141,61 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.equal(`${name}, calls in TypeScript`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
 }
+/** Where threads wait for each other. */
+const [OUTER, INNER] = [64, 128] as const
+const ALL = 0xffff
+/** A program with two threads. The first one waits, and the second one does everything else. */
+function twoThreads(h: Hand): { first: Program; second: Program } {
+  const memory = threadsMemory()
+  const [first, second] = [new Program(h, 1, memory), new Program(h, 1, memory)]
+  second.by = secondThread(h)
+  return { first, second }
+}
+const waitersOf = ({ task, world: { kernel } }: Hand): number => kernel.proc(task.slot, P.Waiters)
+const setWord = ({ view }: Program, address: number, value: number): void =>
+  view.setInt32(address, value, true)
+/**
+ * The first thread waits, and a signal comes, perhaps after its wake. The handler waits for another word, and only a wake there
+ * lets it go on.
+ */
+function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
+  const h = new Hand(false)
+  const { first, second } = twoThreads(h)
+  let inner: number | undefined
+  const handled = handles(h, first, RAN, () => void (inner = first.waitAt(INNER)))
+  const acts = [
+    (): void => {
+      if (isWokenBefore) f.equal("threads woken before the signal", second.wakeAt(OUTER, ALL), 1)
+      send(h)
+    },
+    (): void => {
+      f.equal("threads that still wait outside", second.wakeAt(OUTER, ALL), 0)
+      f.equal("threads that wait in the handler", second.wakeAt(INNER, ALL), 1)
+    },
+  ]
+  first.onPark = () => {
+    const act = acts.shift()
+    if (!act) throw new Asleep("nobody would wake it")
+    act()
+  }
+  f.equal("the wait outside", first.waitAt(OUTER), WaitResult.Woken)
+  f.equal("the wait in the handler", inner, WaitResult.Woken)
+  f.equal("handlers that ran", handled(), 1)
+  f.equal("times that it slept", 2 - acts.length, 2)
+  f.equal("threads that wait", waitersOf(h), 0)
+  f.isWhole(h)
+  isInRust(f, h, WAIT)
+}
 const HANDLERS = "handlers"
 /** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
 async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
-  const module = await bridgeAlone()
+  // The one for programs with threads has all of them.
+  const { sharedBridge: module } = await bridgesAlone()
+  // The names of imports have a dot. The others are no calls.
   const names = WebAssembly.Module.exports(module)
-    .filter(({ kind }) => kind === "function")
+    .filter(({ kind, name }) => kind === "function" && name.includes("."))
     .map(({ name }) => name)
   let said: string[] = []
   const says = (what: string) => (): number => {
@@ -160,18 +211,17 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     imports[from] = { ...imports[from], [name]: says("TypeScript") }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
-  const memory = new WebAssembly.Memory({ initial: 1 })
+  const memory = threadsMemory()
   const core = h.world.kernel.core as RustCore
   core.beside(memory, imports, budget, waits as unknown as Waits).enter(h.task.slot)
   const bare = (whole: string): Bare => {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
-    // A text becomes a number of whatever type the argument has.
-    const rest = Array.from({ length: Math.max(call.length - 1, 0) }, () => "0")
     return (most, first = 0) => {
       budget.value = most
       said = []
-      call(String(first), ...rest)
+      // A text becomes a number of whatever type the argument has. Some calls have none.
+      call(...Array.from({ length: call.length }, (_, place) => (place === 0 ? `${first}` : "0")))
       return said
     }
   }
@@ -307,6 +357,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its count", reader.moved, undefined)
     f.equal("handlers that ran", handled(), 1)
     f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    let found: number | undefined
+    const handled = handles(h, reader, RAN, () => {
+      const outside = reader.bytes.slice()
+      h.world.calls.setFlags(h.task, 0, FdFlag.NONBLOCK)
+      found = reader.read(0)
+      h.world.calls.setFlags(h.task, 0, 0)
+      reader.bytes.set(outside)
+    })
+    const waits = onFirstWait(reader, () => {
+      writes(f, writer, 1, OLD)
+      send(h)
+    })
+    reads(f, reader, 0, OLD)
+    f.equal("waits", waits(), 1)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("what is left for the handler", found, Errno.AGAIN)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
@@ -552,6 +625,123 @@ const cases: Readonly<Record<string, Case>> = {
       mask(BUDGETS[0], NO_DISPATCH).includes(HANDLERS),
       false,
     )
+    f.isWhole(h)
+  },
+  "a thread waits for a word until another one wakes it"(f) {
+    const h = new Hand(false)
+    const { first, second } = twoThreads(h)
+    let waits = 0
+    first.onPark = () => {
+      // The first time it goes on for nothing, and waits on.
+      if (++waits === 1) return
+      setWord(second, OUTER, 1)
+      f.equal("threads woken elsewhere", second.wakeAt(INNER, ALL), 0)
+      f.equal("threads woken", second.wakeAt(OUTER, 1), 1)
+      f.equal("threads woken once more", second.wakeAt(OUTER, 1), 0)
+    }
+    f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
+    f.equal("waits", waits, 2)
+    f.equal("a wait after that", first.waitAt(OUTER), WaitResult.Changed)
+    f.equal("threads that wait", waitersOf(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+    isInRust(f, h, "wake")
+  },
+  "a thread waits for a word until its time is over"(f) {
+    const h = new Hand(false)
+    const { first } = twoThreads(h)
+    let waits = 0
+    first.onPark = () => void waits++
+    f.equal("no time at all", first.waitAt(OUTER, 0, 0n), WaitResult.Late)
+    f.equal("waits for that", waits, 0)
+    const begin = performance.now()
+    const time = BigInt(SHORT_SLEEP_MS * 1e6)
+    f.equal("a short time", first.waitAt(OUTER, 0, time), WaitResult.Late)
+    f.isTrue("it was over too soon", performance.now() - begin >= SHORT_SLEEP_MS)
+    f.isTrue("it did not wait", waits > 0)
+    f.equal("threads that wait", waitersOf(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
+  "a thread waits for all 64 bits of a word"(f) {
+    const h = new Hand(false)
+    const { first, second } = twoThreads(h)
+    const value = (1n << 40n) | 7n
+    first.view.setBigInt64(OUTER, value, true)
+    f.equal("another upper half", first.waitAtLong(OUTER, 7n), WaitResult.Changed)
+    f.equal("another lower half", first.waitAtLong(OUTER, 1n << 40n), WaitResult.Changed)
+    onFirstWait(first, () => f.equal("threads woken", second.wakeAt(OUTER, ALL), 1))
+    f.equal("the wait", first.waitAtLong(OUTER, value), WaitResult.Woken)
+    f.isWhole(h)
+    isInRust(f, h, "__waffle_wait64")
+  },
+  "a thread cannot wait where no word is"(f) {
+    const TRAP = -1
+    const h = new Hand(false)
+    const { first } = twoThreads(h)
+    const { length } = first.bytes
+    f.equal("in the middle of a word", first.waitAt(OUTER + 2), TRAP)
+    f.equal("in the middle of a long one", first.waitAtLong(OUTER + 4, 0n), TRAP)
+    f.equal("behind the memory", first.waitAt(length), TRAP)
+    f.equal("the last word", first.waitAt(length - 4, 1), WaitResult.Changed)
+    f.isWhole(h)
+  },
+  "a thread is woken where its handler waits, and nowhere else": (f) => waitsInHandler(f, false),
+  "a handler sleeps until its own wake, also when the thread was woken before": (f) =>
+    waitsInHandler(f, true),
+  "a wait ends for a signal that the C library has put off"(f) {
+    const h = new Hand(false)
+    const { first } = twoThreads(h)
+    const handled = handles(h, first, RAN)
+    onFirstWait(first, () => {
+      h.world.kernel.critical(h.task.slot, 1)
+      send(h)
+    })
+    f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
+    f.equal("handlers that ran", handled(), 0)
+    f.equal("threads that wait", waitersOf(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
+  "a thread keeps a wake that came before a signal whose handler doesn't run"(f) {
+    const h = new Hand(false)
+    const { first, second } = twoThreads(h)
+    const { kernel } = h.world
+    handles(h, first, RAN)
+    // Another thread takes the signal first.
+    first.place.seat.dispatch = () => {
+      f.equal("the signal", kernel.claimSignal(h.task.slot), Signal.INT)
+      return 0
+    }
+    onFirstWait(first, () => {
+      f.equal("threads woken", second.wakeAt(OUTER, ALL), 1)
+      send(h)
+    })
+    // Nobody wakes it a second time.
+    f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
+    f.equal("threads that wait", waitersOf(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
+  "an exception ends a wait, and the next one is for another word"(f) {
+    const h = new Hand(false)
+    const { first, second } = twoThreads(h)
+    first.onPark = () => {
+      throw new RangeError("Maximum call stack size exceeded.")
+    }
+    let error: unknown
+    try {
+      first.waitAt(OUTER)
+    } catch (thrown) {
+      error = thrown
+    }
+    f.isTrue("it threw", error instanceof RangeError)
+    onFirstWait(first, () => {
+      f.equal("threads that wait for the old word", second.wakeAt(OUTER, ALL), 0)
+      f.equal("threads that wait for the new one", second.wakeAt(INNER, ALL), 1)
+    })
+    f.equal("the wait", first.waitAt(INNER), WaitResult.Woken)
+    f.equal("threads that wait", waitersOf(h), 0)
     f.isWhole(h)
   },
   "a sleep is over with its time"(f) {

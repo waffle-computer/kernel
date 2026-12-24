@@ -305,6 +305,7 @@ export function makeGuestImports(
         ...waits(3, five.mask, Restart.NOINTR, never),
         quick: five.quickMask,
         isQuiet: isQuietMask,
+        holdsBack: (how) => !isQuietMask(how) && calls.wouldHoldBack(seat.proc),
       }),
   }
   let more: ReturnType<typeof moreImports> | undefined

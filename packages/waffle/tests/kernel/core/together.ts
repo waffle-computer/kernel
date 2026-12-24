@@ -7,7 +7,15 @@ import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import {
+  Clock,
+  FdFlag,
+  Open,
+  Signal,
+  SignalMode,
+  WaitId,
+  WaitOption,
+} from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -15,10 +23,10 @@ import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
-  Disposition,
   F,
   FileKind,
   FOLLOW,
+  Futex,
   G,
   Head,
   Job,
@@ -82,6 +90,18 @@ const IMPORTS = {
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
+  kill: [PROC, "kill", "ii"],
+  killGroup: [PROC, "kill_group", "ii"],
+  pid: [PROC, "getpid", ""],
+  parent: [PROC, "parent_process_id", ""],
+  group: [PROC, "getpgid", "i"],
+  session: [PROC, "getsid", "i"],
+  setpgid: [PROC, "setpgid", "ii"],
+  setsid: [PROC, "setsid", ""],
+  signal: [PROC, "signal", "ii"],
+  thread: [PROC, "thread_id_of", "i"],
+  threadKill: [PROC, "thread_kill", "ii"],
+  waitAt: [PROC, "__waffle_wait32", "iiIi"],
   stat: [FS, "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
@@ -109,7 +129,19 @@ const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
+  "close",
+  "open",
+  "pipe",
+  "dup",
+  "pid",
+  "parent",
+  "group",
+  "session",
+  "setpgid",
+  "setsid",
+  "thread",
+])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -132,9 +164,17 @@ export class Dice {
 
 /** Chromium has room for about a hundred memories at once, so those of programs that have ended are used again. */
 const memories: WebAssembly.Memory[] = []
-function cleanMemory(): WebAssembly.Memory {
-  const memory = memories.pop()
-  if (!memory) return new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
+const sharedMemories: WebAssembly.Memory[] = []
+const memoriesFor = ({ hasThreads }: Habits): WebAssembly.Memory[] =>
+  hasThreads ? sharedMemories : memories
+function cleanMemory(habits: Habits): WebAssembly.Memory {
+  const memory = memoriesFor(habits).pop()
+  if (!memory)
+    return new WebAssembly.Memory({
+      initial: GUEST_PAGES,
+      maximum: GUEST_PAGES,
+      shared: habits.hasThreads,
+    })
   new Uint8Array(memory.buffer).fill(0)
   return memory
 }
@@ -181,8 +221,11 @@ export class Side {
     furnish(first.files)
     if (habits.volume) new Volumes(first.files).mount(habits.volume.at, habits.volume)
     this.tables = tablesOf(first)
-    for (const user of USERS) this.add(newTask(first.calls, user), first)
-    first.kernel.beFirst(0)
+    const { kernel } = first
+    const slots = USERS.map((user) => newTask(first.calls, user).slot)
+    // The first one gets another number by that.
+    kernel.beFirst(0)
+    for (const slot of slots) this.add(new Task(slot, kernel.proc(slot, P.Pid)), first)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
@@ -211,7 +254,7 @@ export class Side {
       calls,
       placement,
       kernel.core as RustCore | undefined,
-      cleanMemory(),
+      cleanMemory(this.habits),
     )
     place.guest.bind(place.memory!)
     place.seat.proc = task
@@ -259,7 +302,28 @@ export class Side {
     if (kernel.proc(slot, P.Wake) !== kernel.parkedAt)
       this.wrong.push(`${slot} waits for a word that has moved`)
     this.woken.delete(slot)
+    this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
+  }
+  begin(slot: number): void {
+    this.runners.get(slot)!.worker.kernel.setRunning(slot, true)
+  }
+  /** Its thread runs no more. Its parent may be waiting to hear that all of the program has stopped. */
+  standStill(slot: number): void {
+    const { kernel } = this.runners.get(slot)!.worker
+    kernel.setRunning(slot, false)
+    kernel.stoodStill(kernel.homeOf(slot))
+  }
+  /** Those that were told to stop and haven't looked yet. */
+  stopping(): number[] {
+    const all = Array.from(this.runners.values())
+    return all
+      .filter(({ busy, task: { slot }, worker: { kernel } }) => {
+        const isTold = !busy && kernel.isStopped(slot)
+        return isTold && kernel.proc(slot, P.Active) !== 0
+      })
+      .map(({ task }) => task.slot)
+      .toSorted((a, b) => a - b)
   }
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
@@ -306,6 +370,7 @@ export class Side {
       const resume = this.waiting.get(slot)!
       this.waiting.delete(slot)
       this.woken.delete(slot)
+      this.begin(slot)
       resume()
       await this.settle(this.runners.get(slot)!)
     }
@@ -340,7 +405,7 @@ export class Side {
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
-    if (!busy) memories.push(place.memory!)
+    if (!busy) memoriesFor(this.habits).push(place.memory!)
   }
   fork(slot: number, moves: boolean): number {
     const { worker } = this.runners.get(slot)!
@@ -414,6 +479,11 @@ export class Side {
     this.countThreads(kernel)
     return number
   }
+  /** A program wakes threads with an instruction, which is no call. */
+  wakeAt(slot: number, address: number, count: number): number {
+    const { beside, wake } = this.runners.get(slot)!.place
+    return (beside?.wake ?? wake)(address, count, 0)
+  }
   /** What a call must know is also on the tasks. */
   private countThreads(kernel: World["kernel"]): void {
     for (const { task } of this.runners.values()) task.threaded = kernel.hasThreads(task.slot)
@@ -451,7 +521,13 @@ export class Side {
   comparable(): Tables {
     const tables = copyOf(this.tables)
     const { kernel: words } = tables
-    for (let slot = 0; slot < PROCESSES; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+    // Nor how many turns there were at the words that threads wait for. Rust takes none when the word has changed already. Who has
+    // waited longest shows in who is woken.
+    for (let slot = 0; slot < PROCESSES; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      for (const field of [P.Wake, P.Turns, P.FutexTurn]) words[row + field] = 0
+      if (words[row + P.Futex] !== Futex.Waiting) words[row + P.FutexAt] = 0
+    }
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
@@ -478,6 +554,8 @@ export interface Step {
 }
 /** A step that a kernel makes for the process, and not its program. */
 type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
+/** No process ever has this number. */
+const NOBODY = 31_999
 const SIGNALS = [
   1,
   2,
@@ -496,6 +574,9 @@ const LENGTHS = [
 const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
 /** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
 const [NO_TIME, LONG_TIME] = [0, 1_000_000] as const
+const FOR_EVER = -1
+/** Where threads wait for each other. The last one is not where a word can be. */
+const WORDS = [2048, 2048, 2052, 2050] as const
 const PATHS = [
   "/open/a",
   "/open/b",
@@ -616,6 +697,50 @@ function watchStep(dice: Dice, fd: number, through: Through): Step {
     }
   }
 }
+type Call = (name: Name, ...args: number[]) => Step
+/** A program chooses what a signal does or which ones wait, or sends itself one. */
+function signalStep(dice: Dice, side: Side, call: Call, through: Through): Step {
+  const signal = dice.of(SIGNALS)
+  const change = dice.of([MaskChange.Block, MaskChange.Unblock])
+  if (dice.rarely(3))
+    return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
+      kernel.changeMask(slot, change, 1 << signal),
+    )
+  if (dice.rarely(5)) return call("threadKill", dice.below(5), dice.of([0, signal]))
+  if (dice.rarely(5)) return call("signal", signal, dice.of([SignalMode.RAISE, SignalMode.QUERY]))
+  const how = dice.of(
+    [SignalMode.DEFAULT, SignalMode.IGNORE].concat(
+      side.habits.hasHandlers ? [SignalMode.HANDLE, SignalMode.HANDLE] : [],
+    ),
+  )
+  const [noWait, noStop] = [dice.rarely(6) ? 0x200 : 0, dice.rarely(6) ? 0x100 : 0]
+  return call("signal", signal, how | noWait | noStop)
+}
+/** Who a program and the others are, and which groups and sessions they make. */
+function groupStep(dice: Dice, side: Side, { slot }: Task, call: Call): Step {
+  const pids = Array.from(side.runners.values(), ({ task }) => task.pid)
+  const one = dice.of([0, NOBODY].concat(pids))
+  if (dice.rarely(3)) return call(dice.of(["group", "session"]), one)
+  if (dice.rarely(4)) return call(dice.of(["pid", "parent"]))
+  if (dice.rarely(6)) return call("thread", dice.below(5))
+  if (dice.rarely(4) && slot !== 0) return call("setsid")
+  return call("setpgid", one, dice.of([0, 0, -1, dice.of(pids)]))
+}
+/** A thread waits for a word of its memory, or wakes others that do. All words there are 0, and the memories are apart. */
+function futexStep(dice: Dice, slot: number, call: Call): Step {
+  const address = dice.of(WORDS)
+  if (dice.rarely(2)) {
+    const [expected, timeout] = dice.of([
+      [0, FOR_EVER],
+      [0, FOR_EVER],
+      [0, NO_TIME],
+      [1, FOR_EVER],
+    ] as const)
+    return call("waitAt", address, expected, timeout, 0)
+  }
+  const count = dice.of([0, 1, 1, 2, 100])
+  return { text: `wakeAt(${address}, ${count})`, run: (at) => at.wakeAt(slot, address, count) }
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -625,7 +750,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   )
   const pidOf = ({ task }: Runner): number => task.pid
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9)
-  const call = (name: Name, ...args: number[]): Step => ({
+  const call: Call = (name, ...args) => ({
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
@@ -637,6 +762,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const isThread = side.workers[0]!.kernel.homeOf(slot) !== slot
+  if (side.habits.hasThreads && dice.rarely(8)) return futexStep(dice, slot, call)
   switch (dice.below(side.habits.watches ? 32 : 27)) {
     case 0:
     case 1:
@@ -737,43 +863,12 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       if (others.length === 0) return call("close", fd)
       const signal = dice.of(SIGNALS)
       const target = pidOf(dice.of(others))
-      if (dice.rarely(3))
-        return through(`kill group ${target} ${signal}`, ({ calls }, task) =>
-          calls.killGroup(task, target, signal),
-        )
-      return through(`kill ${target} ${signal}`, ({ calls }, task) =>
-        calls.kill(task, target, signal),
-      )
+      return call(dice.rarely(3) ? "killGroup" : "kill", target, signal)
     }
-    case 22: {
-      const [signal, how, noWait, noStop] = [
-        dice.of(SIGNALS),
-        dice.of(
-          [Disposition.Default, Disposition.Ignore].concat(
-            side.habits.hasHandlers ? [Disposition.Handle, Disposition.Handle] : [],
-          ),
-        ),
-        dice.rarely(6),
-        dice.rarely(6),
-      ] as const
-      const change = dice.of([MaskChange.Block, MaskChange.Unblock])
-      if (dice.rarely(3))
-        return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
-          kernel.changeMask(slot, change, 1 << signal),
-        )
-      return through(`dispose ${signal} ${how} ${noWait} ${noStop}`, ({ kernel }, { slot }) =>
-        kernel.dispose(slot, signal, how, noWait, noStop),
-      )
-    }
-    case 23: {
-      const target = dice.of(Array.from(side.runners.keys()))
-      const group = dice.of([0, task.pid, pidOf(dice.of(Array.from(side.runners.values())))])
-      if (dice.rarely(4) && slot !== 0)
-        return through("setsid", ({ kernel }, { slot }) => kernel.setsid(slot))
-      return through(`setpgid ${target} ${group}`, ({ kernel }, { slot }) =>
-        kernel.setpgid(slot, target, group),
-      )
-    }
+    case 22:
+      return signalStep(dice, side, call, through)
+    case 23:
+      return groupStep(dice, side, task, call)
     case 24: {
       if (dice.rarely(3))
         return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }
@@ -802,6 +897,19 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       return watchStep(dice, fd, through)
   }
 }
+
+const running = (slot: number, { text, run }: Step): Step => ({
+  text,
+  run: (at) => {
+    at.begin(slot)
+    return run(at)
+  },
+})
+/** The next check of a program that was told to stop. */
+const stopAt = (slot: number): Step => ({
+  text: "stand still",
+  run: (at) => at.standStill(slot),
+})
 
 function isSame(one: Place, two: Place): boolean {
   const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [
@@ -901,13 +1009,15 @@ async function run(
     if (free.join() !== freeToo.join())
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
     const before = sides.map((side) => side.wakeWords())
-    if (free.length === 0) {
+    const stopping = typescript.stopping()
+    if (free.length === 0 && stopping.length === 0) {
       // Everybody waits or is stopped. Something from outside happens.
       for (const side of sides) side.killSome(i % 2)
       said.push(`${i}: everybody waits, so some are killed`)
     } else {
-      const slot = dice.of(free)
-      const step = stepOf(dice, typescript, slot, i)
+      const stops = stopping.length > 0 && (free.length === 0 || dice.rarely(4))
+      const slot = dice.of(stops ? stopping : free)
+      const step = stops ? stopAt(slot) : running(slot, stepOf(dice, typescript, slot, i))
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(

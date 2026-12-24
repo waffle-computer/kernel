@@ -2,7 +2,7 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
-export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export { type JobRequest, WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
@@ -10,12 +10,18 @@ export {
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
 export {
+  BLOCK_BASE,
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  Futex,
   KEPT_BLOCKS,
+  M,
   MAX_FILES,
+  MAX_MEMORIES,
+  MAX_THREADS,
+  MEMORY_BASE,
   MODULE_BASE,
   MOST_PROCS,
   QUEUE_BASE,
@@ -42,6 +48,7 @@ export {
   MAX_WORKERS as MOST_STORE_OWNERS,
   ModeFlag,
   ONE_TURN,
+  PAGE_WAITS,
   PLACES_LOST_LEAST,
   PageField,
   PageState,
@@ -61,8 +68,9 @@ export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
-export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
+export { LockKind, LockMode, Locks, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export { Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export { Ioctl } from "../../kernel/core-ts/terminals/kernel/termios.ts"

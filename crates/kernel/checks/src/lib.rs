@@ -50,7 +50,7 @@ pub extern "C" fn stop_half_way(worker: u32, value: i32) -> Answer {
 }
 /// How [`two_steps`] ends its second step. The test has the same numbers.
 mod ending {
-    pub const DONE: u32 = 0;
+    pub const WHOLE: u32 = 0;
     pub const REFUSED: u32 = 1;
 }
 /// Gives the uppermost directory the rights `first`, and in a second step of the same change `second`. That step is done, refused,
@@ -63,7 +63,7 @@ pub extern "C" fn two_steps(worker: u32, first: u32, second: u32, how: u32) -> A
         edit.savepoint();
         change_root(edit, second);
         match how {
-            ending::DONE => Ok(()),
+            ending::WHOLE => Ok(()),
             ending::REFUSED => Err(Refusal::Errno(Errno::EXDEV)),
             _ => ground::trap(),
         }

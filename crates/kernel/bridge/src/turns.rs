@@ -173,6 +173,31 @@ pub enum Call {
     Save = 35,
     SaveData = 36,
     SaveAll = 37,
+    Kill = 38,
+    KillGroup = 39,
+    Probe = 40,
+    Pid = 41,
+    Parent = 42,
+    Group = 43,
+    Session = 44,
+    SetGroup = 45,
+    NewSession = 46,
+    Signal = 47,
+    ThreadId = 48,
+    ThreadIdOf = 49,
+    ThreadKill = 50,
+    ThreadExit = 51,
+    #[cfg(feature = "shared")]
+    WaitForWord = 52,
+    #[cfg(feature = "shared")]
+    WaitForLong = 53,
+    #[cfg(feature = "shared")]
+    Wake = 54,
+    CloseWithExec = 55,
+    FdStat = 56,
+    SetFlags = 57,
+    Renumber = 58,
+    Umask = 59,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

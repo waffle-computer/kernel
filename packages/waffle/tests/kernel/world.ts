@@ -50,6 +50,7 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
+import { Locks } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
 export const AT_CWD = -2
@@ -183,6 +184,8 @@ export function newWorker(
   bell?: BellOf,
 ): World {
   const kernel = new Kernel(memory, at, worker, bell)
+  // Who closes a file asks it while anybody has a lock.
+  kernel.locks = new Locks(kernel)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step

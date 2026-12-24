@@ -1,8 +1,9 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { SetTime, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { SetTime, type SignalMode, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -19,6 +20,8 @@ const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 const FS = "runtime_fs"
+const WAIT = "__waffle_wait32"
+const FOR_EVER = -1n
 const WANTED = [
   [FS, "fd_filestat_ext"],
   [FS, "fd_filestat_set_mode"],
@@ -36,6 +39,10 @@ const WANTED = [
   [WASI, "fd_seek"],
   [WASI, "fd_sync"],
   [WASI, "fd_write"],
+  [WASI, "fd_fdstat_set_flags"],
+  [WASI, "fd_renumber"],
+  ["runtime_fs", "umask"],
+  [PROC, "fd_cloexec"],
   [WASI, "path_create_directory"],
   [WASI, "path_filestat_set_times"],
   [WASI, "path_link"],
@@ -46,6 +53,13 @@ const WANTED = [
   [WASI, "path_unlink_file"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  [PROC, "kill"],
+  [PROC, "kill_group"],
+  [PROC, "setpgid"],
+  [PROC, "setsid"],
+  [PROC, "signal"],
+  [PROC, "thread_kill"],
+  [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
 ] as const
@@ -64,32 +78,67 @@ export function joinApp(
 /** What comes out of a call that would wait. */
 class Waits extends Error {}
 
+const placementOf = ({ calls }: World): Placement<Task> =>
+  parkPlacement(calls as Calls<Task>, () => {
+    throw new Waits("nothing has to wait here")
+  })
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
-  const placement = parkPlacement(world.calls as Calls<Task>, () => {
-    throw new Waits("nothing has to wait here")
-  })
   const place = makePlace(
     {
       wanted: WANTED.map(([module, name]) => ({ module, name })),
       outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
     },
     world.calls,
-    placement,
+    placementOf(world),
     world.kernel.core as RustCore | undefined,
   )
   place.guest.bind(place.memory!)
   places.set(world, place)
   return place
 }
+/** The memory of a program with threads is of another kind. All words of this one stay 0. */
+const threadsMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })
+const threadsPlaces = new WeakMap<World, Place>()
+function threadsPlaceOf(world: World): Place {
+  const known = threadsPlaces.get(world)
+  if (known) return known
+  const place = makePlace(
+    { wanted: [{ module: PROC, name: WAIT }] },
+    world.calls,
+    placementOf(world),
+    world.kernel.core as RustCore | undefined,
+    threadsMemory,
+  )
+  place.guest.bind(threadsMemory)
+  threadsPlaces.set(world, place)
+  return place
+}
 type Arg = number | bigint
-export function made(h: Hand, module: string, name: string, ...args: readonly Arg[]): number {
-  const place = placeOf(h.world)
+export const made = (h: Hand, module: string, name: string, ...args: readonly Arg[]): number =>
+  madeIn(placeOf(h.world), h, module, name, ...args)
+function madeIn(
+  place: Place,
+  h: Hand,
+  module: string,
+  name: string,
+  ...args: readonly Arg[]
+): number {
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
-  return (place.imports[module]![name] as unknown as (...args: readonly Arg[]) => number)(...args)
+  const call = place.imports[module]![name] as unknown as (...args: readonly Arg[]) => number
+  return call(...args)
+}
+/** Waits while the word at `address` is 0, for so many nanoseconds or for ever. */
+export const waitAt = (h: Hand, address: number, timeout = FOR_EVER): number =>
+  madeIn(threadsPlaceOf(h.world), h, PROC, WAIT, address, 0, timeout, 0)
+export function wakeAt(h: Hand, address: number, count: number): number {
+  const { seat, beside, wake } = threadsPlaceOf(h.world)
+  seat.proc = h.task
+  beside?.enter(h.task.slot)
+  return (beside?.wake ?? wake)(address, count, 0)
 }
 function put(h: Hand, lengths: readonly number[]): void {
   const {
@@ -168,6 +217,25 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+export const kill = (h: Hand, pid: number, signal: number): number =>
+  made(h, PROC, "kill", pid, signal)
+export const killGroup = (h: Hand, group: number, signal: number): number =>
+  made(h, PROC, "kill_group", group, signal)
+export const setpgid = (h: Hand, pid: number, group: number): number =>
+  made(h, PROC, "setpgid", pid, group)
+export const setsid = (h: Hand): number => made(h, PROC, "setsid")
+export const signal = (h: Hand, number: number, mode: SignalMode): number =>
+  made(h, PROC, "signal", number, mode)
+export const threadKill = (h: Hand, thread: number, number: number): number =>
+  made(h, PROC, "thread_kill", thread, number)
+export const closeAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 1)
+export const closesAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 2)
+export const setFlags = (h: Hand, fd: number, flags: number): number =>
+  made(h, WASI, "fd_fdstat_set_flags", fd, flags)
+export const renumber = (h: Hand, from: number, to: number): number =>
+  made(h, WASI, "fd_renumber", from, to)
+export const umask = (h: Hand, mask: number): number => made(h, "runtime_fs", "umask", mask, OUT)
+export const threadExit = (h: Hand): number => made(h, PROC, "thread_exit")
 // ---- Names ----
 
 /** Puts a text into the memory of the program, and answers what a call says of it. */
@@ -245,6 +313,16 @@ export const saveAll = (h: Hand): number => made(h, FS, "sync")
 export const list = (h: Hand, fd: number, cookie = 0): number =>
   made(h, WASI, "fd_readdir", fd, BUFFER, BUFFER_BYTES, BigInt(cookie), OUT)
 
+/** Makes a call that ends the program. */
+export function leaves(call: () => number): void {
+  try {
+    call()
+  } catch (error) {
+    if (error === LEAVE) return
+    throw error
+  }
+  throw new Error("the program goes on")
+}
 /** Makes a call that has to wait, and leaves it there. */
 export function waits(call: () => number): void {
   try {

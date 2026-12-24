@@ -32,7 +32,7 @@ interface Checks {
 }
 /** The numbers of `ending` in the module. */
 enum Ending {
-  DONE = 0,
+  WHOLE = 0,
   REFUSED = 1,
   /** The Worker ends with the lock. */
   GONE = 2,
@@ -238,7 +238,7 @@ for (const times of met) equal("they were in time", times, 2)
 {
   const [FIRST, SECOND] = [0o755, 0o711]
   const ends = [
-    [Ending.DONE, SECOND],
+    [Ending.WHOLE, SECOND],
     [Ending.REFUSED, FIRST],
     [Ending.GONE, FIRST],
   ] as const
@@ -252,7 +252,7 @@ for (const times of met) equal("they were in time", times, 2)
     let hasTrapped = false
     try {
       const answer = checksOf(h.world).two_steps(WORKER, FIRST, SECOND, how)
-      equal(say("the answer"), answer, how === Ending.DONE ? Answer.DONE : -Errno.XDEV)
+      equal(say("the answer"), answer, how === Ending.WHOLE ? Answer.DONE : -Errno.XDEV)
     } catch (error) {
       hasTrapped = error instanceof WebAssembly.RuntimeError
     }
@@ -263,7 +263,7 @@ for (const times of met) equal("they were in time", times, 2)
     // Two for the first step, and two more for the second, however it ended.
     equal(say("the names"), head(Head.NAMES), names + 4)
     equal(say("the names that moved"), head(Head.MOVED), moved + 4)
-    equal(say("changes for the disk"), head(Head.CHANGES) - changes, how === Ending.DONE ? 2 : 1)
+    equal(say("changes for the disk"), head(Head.CHANGES) - changes, how === Ending.WHOLE ? 2 : 1)
     equal(say("the disk Worker"), head(Head.DISK_IDLE), DiskState.AWAKE)
     equal(say("the rights"), h.look("/").mode, mode)
     equal(say("the tables"), broken(h.world).join(), "")
@@ -280,7 +280,7 @@ for (const times of met) equal("they were in time", times, 2)
     const isCount = address >> 2 === at.base + Head.UNDO
     if (isCount && forgetsReaders(words, at, list, sites[index]!)) found++
   })
-  two_steps(WORKER, 0o755, 0o711, Ending.DONE)
+  two_steps(WORKER, 0o755, 0o711, Ending.WHOLE)
   equal("steps that let the readers in", found, 0)
   step_while_open(WORKER, 0o755)
   equal("a step that forgets its readers", found, 1)

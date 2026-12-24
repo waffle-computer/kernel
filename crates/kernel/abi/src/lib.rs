@@ -4,6 +4,7 @@
 //! Inside a module a call gives a `Result`. [`Answer`] and [`Reply`] are what becomes of it between two modules.
 #![no_std]
 
+pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
 pub mod stored;
@@ -242,6 +243,25 @@ impl Small for () {
     #[inline(always)]
     fn small(self) -> u32 {
         answer::DONE as u32
+    }
+}
+impl Small for layout::Disposition {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+impl Small for layout::WaitResult {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+/// 0 for nothing, and one more than the value otherwise.
+impl<T: Small> Small for Option<T> {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.map_or(0, |value| value.small().wrapping_add(1))
     }
 }
 impl Small for bool {

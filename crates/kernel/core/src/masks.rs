@@ -1,0 +1,215 @@
+//! What a thread lets through: its signal mask, the depth of parts that no signal may cut short, and the signal that it handles next.
+use crate::calls::{Caller, begin, uncovers};
+use crate::signals::{UNCATCHABLE, drop, pass_on, settle};
+use abi::layout::{Job, MaskChange, claimed};
+use abi::{Answer, Numbered, Refusal, Reply, Small};
+use ground::lock::{self, Locked};
+use ground::tables::processes::{Signal, SignalSet};
+use ground::word::Named;
+
+// The mask
+
+#[inline(always)]
+fn mask_after(change: MaskChange, old: SignalSet, signals: SignalSet) -> SignalSet {
+    match change {
+        MaskChange::Block => old.and(signals),
+        MaskChange::Unblock => old.without(signals),
+        MaskChange::Set => signals,
+    }
+    .without(UNCATCHABLE)
+}
+/// The mask as it was comes with the answer. `NotHere` when something waits that has to be handled around this, and then
+/// [`set_mask`] does it. Without a change this only tells the mask.
+#[unsafe(no_mangle)]
+pub extern "C" fn mask(caller: u32, change: i32, bits: u32) -> Reply {
+    let change = MaskChange::from_number(change);
+    change_mask(Caller::of(caller), change, SignalSet::from_bits(bits))
+        .map(SignalSet::bits)
+        .into()
+}
+#[inline(always)]
+fn change_mask(
+    me: Caller,
+    change: Option<MaskChange>,
+    signals: SignalSet,
+) -> Result<SignalSet, Refusal> {
+    let mask = me.thread.blocked();
+    let old = mask.get();
+    let next = change.map_or(old, |change| mask_after(change, old, signals));
+    // A signal that this thread let through before is not held back now: its handler runs first.
+    let held = old.within(next);
+    if uncovers(me, held) {
+        return Err(Refusal::NotHere);
+    }
+    if next == old {
+        return Ok(old);
+    }
+    // Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its look at
+    // the mask until it has written down what follows: in `pending` or `kill`, or in `shared` or `stopped` of the process. This
+    // stores the mask first and looks then, so one of the two sees the other. The lock comes first: who has given it back has
+    // written everything else before.
+    mask.without_lock().store(next);
+    let holds_more = !next.without(old).is_empty();
+    if holds_more && lock::is_taken() || uncovers(me, held) {
+        mask.without_lock().store(old);
+        return Err(Refusal::NotHere);
+    }
+    Ok(old)
+}
+/// The same with the lock, whatever waits. What this lets in is handled when the call is over, or does here what it does without a
+/// handler.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_mask(caller: u32, change: i32, bits: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let change = MaskChange::from_number(change).ok_or(Refusal::NotHere)?;
+        let old = me.thread.blocked().get();
+        let signals = SignalSet::from_bits(bits);
+        put_mask(locked, me, mask_after(change, old, signals));
+        Ok(())
+    })
+    .into()
+}
+#[inline(always)]
+fn put_mask(me: Locked, caller: Caller, next: SignalSet) {
+    let row = caller.thread;
+    let old = row.blocked().get();
+    me.set(row.blocked(), next);
+    settle(me, row);
+    pass_on(me, row.home().get(), next.without(old));
+}
+
+// Another mask for as long as a call waits
+
+/// Puts this mask in place of the thread's own one until [`end_suspend`], or leaves that one when `has_mask` is 0. It does nothing
+/// when the call is made again.
+#[unsafe(no_mangle)]
+pub extern "C" fn suspend(caller: u32, has_mask: i32, bits: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let row = me.thread;
+        if row.suspended().get() {
+            return Ok::<_, Refusal>(());
+        }
+        let own = row.blocked().get();
+        locked.set(row.suspended(), true);
+        locked.set(row.saved_mask(), own);
+        let next = if has_mask == 0 {
+            own
+        } else {
+            SignalSet::from_bits(bits).without(UNCATCHABLE)
+        };
+        put_mask(locked, me, next);
+        Ok(())
+    })
+    .into()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn end_suspend(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let row = me.thread;
+        if row.suspended().get() {
+            locked.set(row.suspended(), false);
+            put_mask(locked, me, row.saved_mask().get());
+        }
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+/// A handler runs while the thread waits, and may wait with a mask itself. So this puts the wait aside, and back after that.
+/// `saved` is the mask that the wait has put aside.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_suspended(caller: u32, is_suspended: i32, saved: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        locked.set(me.thread.suspended(), is_suspended != 0);
+        locked.set(me.thread.saved_mask(), SignalSet::from_bits(saved));
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+
+// Handlers
+
+/// From now on no signal cuts the thread short, or it may again. One such part can be within another.
+#[unsafe(no_mangle)]
+pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let depth = me.thread.critical();
+        if begins != 0 {
+            locked.add(depth, 1);
+            return Ok::<_, Refusal>(());
+        }
+        locked.set(depth, (depth.get() - 1).max(0));
+        settle(locked, me.thread);
+        Ok(())
+    })
+    .into()
+}
+/// A signal whose handler begins now.
+struct Claimed {
+    signal: Signal,
+    /// Another thread of the process has sent it.
+    is_from_thread: bool,
+}
+impl Small for Claimed {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        let from = if self.is_from_thread {
+            claimed::FROM_THREAD
+        } else {
+            0
+        };
+        self.signal.word() as u32 | from
+    }
+}
+/// Takes the next signal whose handler is due, first of those that were sent to the thread itself. Answers 0 for none, else one
+/// more than the signal with `claimed::FROM_THREAD`.
+#[unsafe(no_mangle)]
+pub extern "C" fn claim_signal(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let (row, process) = (me.thread, me.process);
+        // They wait for the next program.
+        if !process.after().is(Job::None) {
+            return Ok(None);
+        }
+        let open = process.caught().get().without(row.blocked().get());
+        let next_of = |waiting: SignalSet| waiting.within(open).lowest();
+        if let Some(signal) = next_of(row.pending().get()) {
+            drop(locked, row.pending(), SignalSet::of(signal));
+            let is_from_thread = me.has_threads();
+            return Ok(Some(Claimed {
+                signal,
+                is_from_thread,
+            }));
+        }
+        let shared = next_of(process.shared().get());
+        if let Some(signal) = shared {
+            drop(locked, process.shared(), SignalSet::of(signal));
+        }
+        Ok::<_, Refusal>(shared.map(|signal| Claimed {
+            signal,
+            is_from_thread: false,
+        }))
+    })
+    .into()
+}
+/// The thread has taken this signal for its process and leaves before the handler has begun. The next program gets it, if there is
+/// one.
+#[unsafe(no_mangle)]
+pub extern "C" fn give_back(caller: u32, signal: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let process = me.process;
+        let signal = Signal::from_word(signal).filter(|_| !process.after().is(Job::None));
+        if let Some(signal) = signal {
+            let waiting = process.shared().get().and(SignalSet::of(signal));
+            locked.set(process.shared(), waiting);
+        }
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
