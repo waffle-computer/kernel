@@ -3,7 +3,7 @@
  * `/etc/hosts`, then whoever `egress.resolve` asks, in the order of musl.
  */
 import { afterEach, expect, test } from "bun:test"
-import { LookupHint } from "../../../../../browser/net/lookup/name-lookup.ts"
+import { LookupHint } from "../../../../../kernel/page/own/network/name-lookup.ts"
 import type { NetworkEgress } from "../../../../../browser/net/outbound.ts"
 import {
   LookupErrorCode,

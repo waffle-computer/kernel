@@ -9,17 +9,28 @@ import {
   RuntimeNetworkLookupError,
   type RuntimeNetworkLookupErrorCode,
   type RuntimeNetworkLookupResult,
-} from "../../../kernel/page/types/network.js"
+} from "../../types/network.ts"
 import {
   MAX_ADDRESSES,
   orderAddresses,
   type ConnectSource,
   type LookupAddress,
-} from "./address-order.js"
-import { DnsRcode, DnsType, nameQuery, parsedAnswers, responseRcode } from "../dns-message.js"
-import { sendQueries, type DnsExchange } from "./dns-send.js"
-import { inetAton, inetNtop, inetPton6, mappedIpv6 } from "./inet-text.js"
-import { IPV4_BYTES, IPV6_BYTES, LookupFamily } from "../net-constants.js"
+} from "../../../../browser/net/lookup/address-order.ts"
+import {
+  DnsRcode,
+  DnsType,
+  nameQuery,
+  parsedAnswers,
+  responseRcode,
+} from "../../../../browser/net/dns-message.ts"
+import { sendQueries, type DnsExchange } from "../../../../browser/net/lookup/dns-send.ts"
+import {
+  inetAton,
+  inetNtop,
+  inetPton6,
+  mappedIpv6,
+} from "../../../../browser/net/lookup/inet-text.ts"
+import { IPV4_BYTES, IPV6_BYTES, LookupFamily } from "../../../../browser/net/net-constants.ts"
 
 /** The getaddrinfo(3) `ai_flags` bits, with musl's values. */
 export const LookupHint = {
