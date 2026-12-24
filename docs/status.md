@@ -27,18 +27,18 @@ kernel that replaces it. [Kernel architecture](architecture.md) describes the ne
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.mount is not built yet`.
 
-| Works now                                                                                                                                    | Not built yet                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
-| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
-| `run()` and commands with input, output and error streams                                                                                    | A command's `terminal` option and `openTerminal()`                                          |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
-| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
-|                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
-| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start | Refusing a program whose shared memory is over the limit: it runs, and `onError` hears of it |
+| Works now                                                                                                                                    | Not built yet                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                          |
+| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                                |
+| `run()` and commands with input, output and error streams                                                                                    | A command's `terminal` option and `openTerminal()`                                           |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                          |
+| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder              |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`  |
+| Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                             |
+|                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                             |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                       |
+| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` hears of it |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
