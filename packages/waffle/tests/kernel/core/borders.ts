@@ -4,7 +4,7 @@
  */
 import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -52,7 +52,7 @@ import { coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
-import { joinApp } from "./programs.ts"
+import { fill, joinApp, truncate } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -889,6 +889,34 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the size of the first file", h.look("/open/own").size, 1)
     f.equal("the size of the other one", h.look("/open/foreign").size, size)
     f.isWhole(h)
+  },
+  "another file gets the name of the one that is cut in several steps"(f) {
+    const own = "/open/own"
+    const other = "/open/other"
+    for (let when = 1; when <= 4; when++) {
+      const h = new Hand(false)
+      const { calls, files } = h.world
+      const kept = h.open(own, { flags: Open.CREAT, write: true })
+      for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
+        calls.seek(h.task, kept, at * PAGE, Whence.SET)
+        f.equal("write", fill(h, kept, 1), 0)
+      }
+      const long = h.look(own).size
+      fill(h, h.open(other, { flags: Open.CREAT, write: true }), LONG)
+      let locks = 0
+      const come = (): void => {
+        files.meanwhile = come
+        if (++locks === when) h.rename(other, own)
+      }
+      files.meanwhile = come
+      f.equal(`truncate, renamed at lock ${when}`, truncate(h, own, 1), 0)
+      files.meanwhile = undefined
+      if (locks < when) h.rename(other, own)
+      const sizes = `${calls.seek(h.task, kept, 0, Whence.END)} and ${h.look(own).size}`
+      const isOneCut = sizes === `${long} and 1` || sizes === `1 and ${LONG}`
+      f.isTrue(`one of the two is cut, not ${sizes}`, isOneCut)
+      f.isWhole(h)
+    }
   },
   "stat sees what somebody else has changed in a file"(f) {
     const h = new Hand(false)

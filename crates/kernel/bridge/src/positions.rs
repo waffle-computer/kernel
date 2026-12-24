@@ -79,23 +79,12 @@ fn resize_open(fd: i32, size: i64) -> Here<()> {
 #[unsafe(export_name = "runtime_fs.path_truncate")]
 pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64) -> Done {
     const CALL: Call = Call::SetSize;
-    match resize(directory, path, bytes, size) {
+    match with_path(path, bytes, |path| {
+        registers::truncate_at(directory, size, path)
+    }) {
         Some(resized) => finish(CALL, bytes, errno_of(resized)),
         None => elsewhere(CALL, path, bytes, || {
             slow::path_truncate(directory, path, bytes, size)
         }),
-    }
-}
-#[inline(always)]
-fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
-    loop {
-        let resized = with_path(path, bytes, |path| {
-            registers::truncate_at(directory, size, path)
-        })?;
-        match resized {
-            Ok(MORE) => {}
-            Ok(_) => return Some(Ok(())),
-            Err(failure) => return Some(Err(failure)),
-        }
     }
 }

@@ -337,7 +337,7 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
         Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }
-/// `truncate`. The answer is as that of `ftruncate`.
+/// `truncate`, when one change is enough for it.
 #[unsafe(no_mangle)]
 pub extern "C" fn truncate_at(
     caller: u32,
@@ -368,7 +368,13 @@ pub extern "C" fn truncate_at(
             if !question.who.may(row, mode, may::WRITE) {
                 return Err(Errno::EACCES.into());
             }
-            resize(edit, inode, size_of_file(size)?, ms).map_err(|halt| match halt {
+            let size = size_of_file(size)?;
+            // By the next step the path could lead to another file. TypeScript keeps this one for all steps.
+            if is_long(row.size().get() - size) {
+                return Err(Refusal::NotHere);
+            }
+            let resized = resize(edit, inode, size, ms);
+            resized.map(|_| ()).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,
                 Halt::Cold(_) | Halt::Torn => Refusal::NotHere,
             })
