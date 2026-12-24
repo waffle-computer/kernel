@@ -158,7 +158,16 @@ export class EventProgram extends Program {
     this.view.setBigUint64(SET, mask ?? 0n, true)
     const time = ms < 0 ? -1n : BigInt(Math.round(ms * 1000)) * 1000n
     this.bytes.fill(UNTOUCHED, ANSWERS, ANSWERS + 64 * EVENT_BYTES)
-    return this.call(PROC, "epoll_pwait", epoll, ANSWERS, most, time, mask === undefined ? 0 : SET, OUT)
+    return this.call(
+      PROC,
+      "epoll_pwait",
+      epoll,
+      ANSWERS,
+      most,
+      time,
+      mask === undefined ? 0 : SET,
+      OUT,
+    )
   }
   /** The events of the last wait, each with its number. */
   get told(): string {
