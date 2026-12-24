@@ -1602,9 +1602,8 @@ jobs:
         run: |
           bun packages/waffle/tests/kernel/core/borders.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
-      # Each test leaves in a folder which lines of the core it came to. The last one names every line that changes the tables
-      # and that none of them came to.
-      - name: Test the same on the build with checks, stop it at each store, and name the stores without a test
+      # Each test leaves in a folder which lines of the core it came to.
+      - name: Test the same on the build with checks, and stop it at each store
         env:
           LAB_CORE: rust-checked
           LAB_REACHED: ${{ runner.temp }}/reached
@@ -1616,11 +1615,17 @@ jobs:
           bun packages/waffle/tests/kernel/core/readers.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
-          bun packages/waffle/tests/kernel/core/listed.ts
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
       - name: Try both versions of the core, also stopped at each step
         working-directory: packages/waffle
+        env:
+          LAB_REACHED: ${{ runner.temp }}/reached
         run: bun tests/kernel/run.ts contract,compare bun
+      - name: Name every line of the core that changes the tables and that no test came to
+        env:
+          LAB_CORE: rust-checked
+          LAB_REACHED: ${{ runner.temp }}/reached
+        run: bun packages/waffle/tests/kernel/core/listed.ts
       - name: Get the programs that the kernel's tests start
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # The package's tests in the Core job are the same with the core in TypeScript.
