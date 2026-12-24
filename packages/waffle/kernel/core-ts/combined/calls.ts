@@ -213,13 +213,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.deadline = Infinity
     }
     return {
-      putAside() {
+      putAside: () => {
         const { proc } = seat
-        const { ticket, saves } = proc
+        const { ticket, saves, slot } = proc
+        const wasWoken = this.kernel.endWaitAt(slot)
         clear(seat)
         return () => {
           proc.ticket = ticket
           proc.saves = saves
+          if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },
       forget: () => {

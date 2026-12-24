@@ -17,6 +17,13 @@ import {
 } from "./store-page.ts"
 import { Deed, PLACES, type Told, Trouble } from "./trouble.ts"
 
+/** Where a start stops after it has compared the root, so that it does not notice a clear any more. */
+const COMPARED: ReadonlySet<Trouble> = new Set([
+  Trouble.PAUSE_COMPARE,
+  Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_FILE,
+  Trouble.PAUSE_OPEN,
+])
 /** A start that waits for nobody is over by then. */
 const START_MS = 3000
 /** The page is busy so long, in tasks of this length. */
@@ -94,7 +101,7 @@ const broken: readonly PageCase[] = [
   },
   {
     name: "a start in a site whose storage broke in a clear says STORAGE_RESTART_REQUIRED",
-    known: "errors of the start have no codes yet: page-life",
+    known: "errors of the start have no codes yet",
     engines: [Engine.Chromium],
     async work(t, volume) {
       const [failed, isBroken] = await startInBrokenSite(t, volume)
@@ -154,13 +161,18 @@ async function clearedDuring(
   const unsaved = await old.call("stop")
   t.check("the old one ends well too", unsaved === null, { failed, unsaved, isFirst })
   await old.close()
-  if (lost) return expectCured(t, next, volume, lost)
+  if (lost) {
+    t.check("a start that can notice the clear costs no files", COMPARED.has(place), lost)
+    return expectCured(t, next, volume, lost)
+  }
   if (isFirst) return expectNew(t, volume)
   await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
 }
 /** The tab couldn't save. Once it is closed and the site is cleared again, the volume works. */
 async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told): Promise<void> {
   t.check("only Chromium loses the files of the new tab", t.engine === Engine.Chromium, lost)
+  const names = (await tab.call("order", Deed.NAMES, volume)) as readonly string[]
+  t.check("the browser has deleted them", names.length === 0, names)
   await tab.close()
   await clear(t)
   const page = await openPage(t)
