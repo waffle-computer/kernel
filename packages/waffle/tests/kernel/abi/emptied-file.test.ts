@@ -41,11 +41,23 @@ const [MAPS, STEPS] = [40, 3]
 const MAP_BYTES = PAGE_WORDS * PAGE
 const LONG = (MAPS - 1) * MAP_BYTES + 1
 
+/** A byte for every page of the file's map. */
+function fillMaps(files: Files, handle: number): void {
+  for (let map = 0; map < MAPS; map++)
+    expect(files.write(handle, new Uint8Array(1), map * MAP_BYTES)).toBe(1)
+}
+
 /** What another program does, one after the other. */
 type Moves = readonly ((files: Files) => number)[]
 const rename = (from: string, to: string) => (files: Files) =>
   files.rename(ROOT_INO, from, ROOT_INO, to)
 const remove = (files: Files): number => files.unlink(ROOT_INO, LOG)
+/** Puts something everywhere into the file that has the name now, so it takes all steps once more to empty it. */
+const write = (files: Files): number => {
+  const handle = files.open(ROOT_INO, LOG, OpenFlag.WRITE, 0)
+  fillMaps(files, handle)
+  return files.close(handle)
+}
 const MOVES: Readonly<Record<string, Moves>> = {
   "gets another name": [rename(LOG, MOVED)],
   "gets another name, and another file gets its name": [rename(LOG, MOVED), rename(NEXT, LOG)],
@@ -53,6 +65,8 @@ const MOVES: Readonly<Record<string, Moves>> = {
   "is removed": [remove],
   "is removed, and another file gets its name": [remove, rename(NEXT, LOG)],
   "gets another name and its old one again": [rename(LOG, MOVED), rename(MOVED, LOG)],
+  "is written to": [write],
+  "is written to, and another file gets its name": [write, rename(NEXT, LOG)],
 }
 
 /** A descriptor, or -errno. */
@@ -86,10 +100,9 @@ function prepare(files: Files): readonly Known[] {
   files.actFor(0, 0)
   for (const path of [LOG, NEXT, MOVED]) files.unlink(ROOT_INO, path)
   files.putNow(NEXT, new Uint8Array(NEXT_BYTES), MODE)
-  files.putNow(LOG, new Uint8Array(1), MODE)
+  files.putNow(LOG, new Uint8Array(0), MODE)
   const known = [LOG, NEXT].map((path) => files.open(ROOT_INO, path, OpenFlag.WRITE, 0))
-  for (let map = 1; map < MAPS; map++)
-    expect(files.write(known[0]!, new Uint8Array(1), map * MAP_BYTES)).toBe(1)
+  fillMaps(files, known[0]!)
   return known.map((handle) => ({
     handle,
     ino: files.inodeOf(handle),
@@ -260,13 +273,21 @@ test("a page that finds the lock taken while it opens a file has not begun to em
 const sourceOf = (seed: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(seed)
 /** More pages than one step takes away. */
 const BROUGHT = new Uint8Array((2 * STEP_PAGES + 10) * PAGE)
-const [OLD, NEW] = [sourceOf(3), sourceOf(4)]
-const NEW_SIZE = 7000
-test("a program of the system that moves while a new version replaces it is one of the two as a whole", () => {
+const [OLD, NEW, THIRD] = [sourceOf(3), sourceOf(4), sourceOf(5)]
+const [NEW_SIZE, THIRD_SIZE, WRITTEN_SIZE] = [7000, 9000, 20]
+interface Installed {
+  readonly source: Int32Array | undefined
+  readonly size: number
+}
+/**
+ * A new version replaces a program of the system that has its contents, and somebody does `act` before one of the steps. All
+ * that the file is then. `act` gets the row of the file.
+ */
+function installedMeanwhile(act: (others: Files, ino: number) => void): Installed[] {
   const world = makeWorld(false, 4 * STEP_PAGES)
   const { kernel, at, tasks, files } = world
   const { files: others } = newWorker(kernel.memory, at, OTHER, tasks)
-  const met = new Set<string>()
+  const met: Installed[] = []
   let isOver = false
   for (let turn = 1; !isOver; turn++) {
     files.actFor(0, 0)
@@ -276,15 +297,47 @@ test("a program of the system that moves while a new version replaces it is one 
     const ino = files.inodeOf(kept)
     expect(files.fillContents(ino, OLD, BROUGHT)).toBe(0)
     others.actFor(0, 0)
-    const done = atTurns(files, [turn], [() => expect(rename(LOG, MOVED)(others)).toBe(0)])
+    const done = atTurns(files, [turn], [() => act(others, ino)])
     expect(files.imageFile(LOG, NEW, NEW_SIZE)).toBe(0)
     isOver = done() < turn
-    const source = files.sourceOf(ino)
-    if (source) expect(source).toEqual(NEW)
-    expect(files.size(kept)).toBe(source ? NEW_SIZE : BROUGHT.length)
-    met.add(source ? "new" : "old")
+    met.push({ source: files.sourceOf(ino), size: files.size(kept) })
     files.close(kept)
   }
-  expect(met).toEqual(new Set(["old", "new"]))
   expect(broken(world)).toEqual([])
+  return met
+}
+const [IS_OLD, IS_NEW, IS_THIRD, IS_WRITTEN]: Installed[] = [
+  { source: undefined, size: BROUGHT.length },
+  { source: NEW, size: NEW_SIZE },
+  { source: THIRD, size: THIRD_SIZE },
+  { source: undefined, size: WRITTEN_SIZE },
+]
+/** The new version comes in this many steps. Before the first one it is still the old one, and after the last one nobody comes. */
+const INSTALL_STEPS = 3
+const always = (after: Installed): Installed[] =>
+  Array.from({ length: INSTALL_STEPS - 1 }, () => after).concat(IS_NEW)
+test("a program of the system that moves while a new version replaces it is one of the two as a whole", () => {
+  const met = installedMeanwhile((others) => expect(rename(LOG, MOVED)(others)).toBe(0))
+  expect(met).toEqual([IS_OLD].concat(always(IS_NEW)))
+})
+test("a third version that comes while a new one replaces a program of the system stays", () => {
+  const met = installedMeanwhile((others) =>
+    expect(others.imageFile(LOG, THIRD, THIRD_SIZE)).toBe(0),
+  )
+  expect(met).toEqual([IS_NEW].concat(always(IS_THIRD)))
+})
+test("what a program writes stays when a new version of the file is on its way", () => {
+  const met = installedMeanwhile((others) => {
+    const handle = others.open(ROOT_INO, LOG, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
+    expect(others.write(handle, new Uint8Array(WRITTEN_SIZE), 0)).toBe(WRITTEN_SIZE)
+    others.close(handle)
+  })
+  expect(met).toEqual([IS_WRITTEN].concat(always(IS_WRITTEN)))
+})
+test("a new version gets no contents before the old ones are gone", () => {
+  const met = installedMeanwhile((others, ino) => {
+    const result = others.fillContents(ino, NEW, new Uint8Array(NEW_SIZE))
+    expect([0, -StoreErrno.IO]).toContain(result)
+  })
+  expect(met).toEqual([IS_NEW].concat(always(IS_NEW)))
 })
