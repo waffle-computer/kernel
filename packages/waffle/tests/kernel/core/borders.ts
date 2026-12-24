@@ -23,7 +23,7 @@ import {
   MAX_WATCHES,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/core.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   alarmOf,
