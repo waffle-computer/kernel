@@ -4,7 +4,7 @@ import { LANES } from "../../../kernel/lane/runners.ts"
 import { appCount, Errno, exited, Job, P, startErrnoOf } from "../core.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, openLanes, type Plan } from "./lane-page.ts"
-import { execs } from "./lane-programs.ts"
+import { execs } from "./one-file/programs.ts"
 
 const HANG_MS = 20_000
 const CANNOT_START = 126
