@@ -122,11 +122,13 @@ test("once a file has grown after it could not, the browser is asked again how m
   const disk = openVolume(memory, at, DISK, file)
   const w = new Int32Array(memory)
   const store = new SharedStore(memory, at, 1)
-  function* save(path: string): Generator<void, boolean> {
-    if (write(store, path, FILE_PAGES) < FILE_PAGES) return false
+  function* sync(): Generator<void, boolean> {
     const ticket = store.askSync()
     while (w[Head.SYNC_DONE] !== ticket) yield
     return w[Head.SYNC_ERRNO] === 0
+  }
+  function* save(path: string): Generator<void, boolean> {
+    return write(store, path, FILE_PAGES) === FILE_PAGES && (yield* sync())
   }
   function* program(): Generator<void> {
     expect(yield* save("/first")).toBe(true)
@@ -137,14 +139,17 @@ test("once a file has grown after it could not, the browser is asked again how m
     expect(file.asked).toBe(1)
     file.limit = 1000 * MIB
     for (let i = 0; i < 40; i++) store.unlink(ROOT_INO, `/${i}`)
-    const size = file.getSize()
+    expect(yield* sync()).toBe(true)
     // It grows more than once, and that is one question.
-    for (let i = 0; file.getSize() < size + 3 * SEGMENT; i++) yield* save(`/later ${i}`)
+    const size = file.getSize()
+    for (let i = 0; file.getSize() < size + 3 * SEGMENT; i++)
+      expect(yield* save(`/later ${i}`)).toBe(true)
     // In whole segments, and the file has grown while the question was on its way.
     expect(roomOf(store).blocks * PAGE).toBeGreaterThan(900 * MIB)
     expect(file.asked).toBe(2)
   }
   const steps = program()
+  let left = 10_000
   const loop = runDisk({
     w,
     at,
@@ -152,6 +157,7 @@ test("once a file has grown after it could not, the browser is asked again how m
     disk,
     file,
     sleep: () => {
+      if (left-- === 0) throw new Error("the disk never answered")
       if (steps.next().done) throw new Error(FINISHED)
     },
     takeLock: async () => {},
