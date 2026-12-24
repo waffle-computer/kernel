@@ -300,6 +300,35 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
 
+  "an update is through, and the stack is too full to give the lock back"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot, pid } = h.task
+    const { mutex } = kernel
+    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    let heard = 0
+    kernel.onWake = () => void heard++
+    // Once at the end of the update, and once more when that is cleaned up.
+    let cuts = 2
+    const drop = mutex.drop.bind(mutex)
+    mutex.drop = () => {
+      if (cuts === 0) return drop()
+      cuts--
+      throw new RangeError("the stack is full")
+    }
+    let threw = false
+    try {
+      kernel.kill(pid, Signal.INT)
+    } catch {
+      threw = true
+    }
+    f.isTrue("the update did not throw", threw)
+    f.isTrue("the lock was given back", mutex.held())
+    f.isTrue("the signal does not wait", kernel.deliverable(slot))
+    kernel.update(() => {})
+    f.equal("wakes after the next update", heard, 1)
+    f.isWhole(h)
+  },
   "a child ends while its parent turns into another program"(f) {
     for (const signal of [Signal.STOP, Signal.TSTP]) {
       const h = new Hand(false)

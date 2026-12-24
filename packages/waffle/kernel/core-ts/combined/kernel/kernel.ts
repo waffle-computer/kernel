@@ -296,8 +296,8 @@ export class Kernel {
   private take(): void {
     if (!this.mutex.take()) return
     // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
+    // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
     this.words[G.WordsUndone]! += Math.abs(this.mend())
-    this.wakes.length = 0
   }
   /** Undoes or finishes what the holder of the lock left half done, and says how many words that were. The lock is ours. */
   private mend(): number {
