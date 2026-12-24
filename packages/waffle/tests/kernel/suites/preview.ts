@@ -103,8 +103,15 @@ const CASES: readonly Case[] = [
         await ask(tab, "refusal", PORT, new URL(tab.url).origin),
         await ask(tab, "refusal", PORT, host.origin),
       ]
+      const inOurs = await tab.evaluate(refusalsInFrames, { ours: tab.url, port: PORT })
       const why = "TypeError: A preview cannot have the origin of the page that owns the runtime"
-      return unlike(refusals, [why, undefined])
+      return unlike(
+        [refusals, inOurs],
+        [
+          [why, undefined],
+          [why, why],
+        ],
+      )
     },
   },
   {
@@ -120,6 +127,41 @@ const CASES: readonly Case[] = [
     },
   },
 ]
+
+/**
+ * This runs in our page. It starts the product again in documents that have our origin but no address: one from a text, and
+ * an empty one. Answers why each of them refuses our origin.
+ */
+async function refusalsInFrames({
+  ours,
+  port,
+}: {
+  ours: string
+  port: number
+}): Promise<(string | undefined)[]> {
+  const refusals: (string | undefined)[] = []
+  for (const text of ["<p>text</p>", undefined]) {
+    const frame = document.createElement("iframe")
+    if (text !== undefined) frame.srcdoc = text
+    const shown = new Promise((resolve) => (frame.onload = resolve))
+    document.body.append(frame)
+    await shown
+    const inside = frame.contentDocument!
+    const script = inside.createElement("script")
+    script.type = "module"
+    script.src = `${ours}page.js`
+    const started = new Promise((resolve, reject) => {
+      script.onload = resolve
+      script.onerror = reject
+    })
+    inside.body.append(script)
+    await started
+    const { product } = frame.contentWindow as unknown as { product: ProductPage }
+    refusals.push(await product.refusal(port, new URL(ours).origin))
+    frame.remove()
+  }
+  return refusals
+}
 
 /** Everything that ours has, tried from the page inside. */
 async function strange({ tab, host, name, frame }: Shown): Promise<string | undefined> {
