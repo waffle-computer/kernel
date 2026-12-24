@@ -5,16 +5,16 @@
 import type { FunctionRun } from "../core/wasi/prepared-receipt.js"
 export type { FunctionRun }
 
-/** Function runs of a module rewritten at load time: its definitions, moved past the imports the
- * rewriter appends. */
+/** Function runs of a module rewritten at load time: its definitions, moved past the functions the
+ * rewriter puts before them. */
 export function shiftedFunctions(
   importedFunctions: number,
   definitions: number,
-  addedImports: number,
+  addedFunctions: number,
 ): readonly FunctionRun[] {
   if (definitions === 0) return Object.freeze([])
   return Object.freeze([
-    Object.freeze([importedFunctions + addedImports, importedFunctions, definitions] as const),
+    Object.freeze([importedFunctions + addedFunctions, importedFunctions, definitions] as const),
   ])
 }
 

@@ -388,7 +388,8 @@ export function forget({ bytes }: Snapshot): void {
 export const heldBy = ({ ranges }: Snapshot): number =>
   Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
 
-function direct<T>(call: () => T): T {
+/** Calls functions of a program that aren't part of what it does. */
+export function direct<T>(call: () => T): T {
   host.calling = true
   try {
     return call()
@@ -419,9 +420,12 @@ export function rewind(
     ? entrance.thread(run, arena, number, argument)
     : () => run(arena, number, argument)
 }
-/** Give `image`, on a memory of its own, all that a program with threads has in `from`. */
+/** Give `image` a copy of the memory of `from`, which has `pages`. */
 export const copyMemory = (from: Image, image: Image, pages: number): void =>
-  image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+  direct(() => {
+    resize(image, pages)
+    image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+  })
 
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only

@@ -111,7 +111,8 @@ const keepsFile = ({ id, shared }: Program): boolean => id === NONE && shared
 export const resumeJob = ({ companions }: Program): Job =>
   companions.length > 1 ? Job.ResumeWhole : Job.Resume
 const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
-const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
+export const mapOf = (program: Program): ForkMap =>
+  (program.forkMap ??= new ForkMap(program.module!))
 
 /** What a file turned out to be, and that compiled unless it was already. */
 interface Made {
@@ -879,9 +880,13 @@ export abstract class Host implements Lifecycle {
   }
   /**
    * The same for a program whose other threads go on, and are held until this is done. The child gets a memory of its
-   * own at once. Answers its instance, or undefined when there is no room.
+   * own at once, and `goOn` lets it go on there. Answers its instance, or undefined when there is no room.
    */
-  protected copyApart(image: Image, parent: Task): Image | undefined {
+  protected copyApart(
+    image: Image,
+    parent: Task,
+    goOn: (copy: Image, child: Task) => void,
+  ): Image | undefined {
     this.counters.forks++
     const slot = this.kernel.fork(parent.slot)
     parent.forkResult = -EAGAIN
@@ -897,7 +902,7 @@ export abstract class Host implements Lifecycle {
     }
     copyMemory(image, copy, pages)
     this.occupy(copy, child)
-    rewind(copy, arenaOf(image), child.entry, this.entrance)
+    goOn(copy, child)
     parent.forkResult = child.pid
     return copy
   }
