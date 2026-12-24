@@ -1114,6 +1114,8 @@ export abstract class Host implements Lifecycle {
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
   private mayQueue(p: Task, program: Program, kind: Job): boolean {
     if (this.spread === Spread.NONE || !this.isCrowded(p)) return false
+    // Only a Worker that has compiled a program takes it from the queue, and perhaps none ever does.
+    if (!program.module) return false
     // Of a process that was just forked nobody knows yet whether it is in the background.
     if (kind === Job.Exec && this.comesFirst(p)) return false
     return this.kernel.isWorthLeaving(program.id, kind)
@@ -1355,11 +1357,18 @@ export abstract class Host implements Lifecycle {
   /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
   protected startCompiled(p: Task, program: Program): Image | undefined {
     if (!program.module) this.failureOf(program)
-    if (!this.calls.gone(p)) return this.launch(p)
+    if (!this.calls.gone(p)) return this.leaves(p, program) ? undefined : this.launch(p)
     p.next = undefined
     this.conclude(p, LEAVE)
     this.finish(p)
     return undefined
+  }
+  /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
+  private leaves(p: Task, program: Program): boolean {
+    if (!program.module || program.id === NONE || !this.goesAway(p)) return false
+    if (!this.send(p, program)) return false
+    this.forgetTask(p)
+    return true
   }
 
   /**
