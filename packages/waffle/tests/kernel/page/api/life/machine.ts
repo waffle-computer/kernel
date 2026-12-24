@@ -3,7 +3,14 @@ import { addedTo } from "../../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { Kernel, kernelLayout, newMemory, PAGE_OWNER, SharedStore } from "../../../core.ts"
+import {
+  Kernel,
+  kernelLayout,
+  newMemory,
+  PAGE_OWNER,
+  SharedStore,
+  StoreErrno,
+} from "../../../core.ts"
 import { NO_END } from "../start-later.ts"
 
 const SIZES = { pages: 512, processes: 64 }
@@ -26,6 +33,7 @@ export function machineOf(
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
+    bring: () => Promise.resolve(-StoreErrno.IO),
     stop,
   }
 }

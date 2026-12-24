@@ -17,6 +17,7 @@ import {
   newMemory,
   PAGE_OWNER,
   SharedStore,
+  StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -86,6 +87,7 @@ export async function fileRuntime({
     files,
     image,
     watches: () => addedTo(kernel).watches,
+    bring: () => Promise.resolve(-StoreErrno.IO),
     stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
   })
   return {

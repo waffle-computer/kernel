@@ -11,6 +11,7 @@ import { CountedMemory } from "../../counted-memory.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
+import { Supplies } from "../../own/supplies.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
@@ -57,13 +58,14 @@ export function live(
     ending: ending.signal,
     signal: waited.signal,
   }
-  const started = begin(options, around, life, ending, parking).finally(waited.leave)
+  const supplies = new Supplies()
+  const started = begin(options, around, { life, ending, parking, supplies }).finally(waited.leave)
   // Each call tells of a failed start. Without one, nobody has to hear of it.
   started.catch(() => {
     parking?.stop()
     life.memory.endUnused()
   })
-  const page: Page = { options, ending, started, life }
+  const page: Page = { options, ending, started, life, supplies, installed: started }
   return { page, api: apiOf(page, leavePage, parking) }
 }
 
@@ -74,12 +76,14 @@ function openLedger({ sharedMemory }: RuntimeOptions): RuntimeReservations {
   return pageSharedMemoryLedger(platform).openRuntime(platform)
 }
 
+/** What a start needs of its runtime. */
+interface Beginning extends Pick<Page, "life" | "ending" | "supplies"> {
+  readonly parking: Parking | undefined
+}
 async function begin(
   options: RuntimeOptions,
   { start, onError, load = loadFurnished }: Surroundings,
-  life: Life,
-  ending: Ending,
-  parking: Parking | undefined,
+  { life, ending, parking, supplies }: Beginning,
 ): Promise<Started> {
   try {
     life.signal.throwIfAborted()
@@ -87,7 +91,7 @@ async function begin(
     const loading = load()
     // It counts once it is waited for.
     loading.catch(() => {})
-    const machine = await start(options, onError, life)
+    const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, ending, async () => {
       const { furnished } = await unlessAborted(loading, life.signal)

@@ -245,13 +245,13 @@ export class System {
       loadImage(programs.concat(added), (id) =>
         fetchBytes(guests.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`, signal),
       ),
-      options.core && unlessAborted(loadCore(options.core, at), signal),
+      options.core && loadCore(options.core, at),
     ])
     const memory = core ? wordsOf(core) : (counted?.makeTables(at) ?? newMemory(at))
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `page-${Math.random()}`)
     let system: System | undefined
     try {
-      counted?.add(image.bytes.byteLength)
+      counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
       if (core) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
       const bell = options.host?.lanes?.length

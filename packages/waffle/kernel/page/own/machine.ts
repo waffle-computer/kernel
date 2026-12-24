@@ -9,15 +9,18 @@ import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { AsRoot } from "./as-root.ts"
 import { nameMachine } from "./machine-id.ts"
+import type { Supplies } from "./supplies.ts"
 import { Zones } from "./zones.ts"
 
 export async function startMachine(
   { workers }: RuntimeOptions,
   onError: (error: unknown) => void,
   life: Life,
+  supplies: Supplies,
 ): Promise<Machine> {
-  const zones = new Zones(life.plan.timezone)
-  const system = await boot({ supplier: zones, sources: workers }, onError, life)
+  const zones = new Zones(life.plan.timezone, supplies)
+  const supplier = { name: zones.name, contents: supplies.contents }
+  const system = await boot({ supplier, sources: workers }, onError, life)
   const { kernel, files } = system
   await furnish(system, zones, onError, life)
   return {
@@ -25,6 +28,7 @@ export async function startMachine(
     files,
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
+    bring: (...file) => system.pending.bringContents(...file),
     // Whoever has lost the volume was told of it, and has nothing left to save.
     stop: async () => (await system.stop()) || system.loss !== undefined,
   }

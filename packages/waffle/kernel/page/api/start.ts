@@ -36,15 +36,13 @@ const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => !READ_OPTIONS.has(name))
 /** What starts the Workers is loaded only when a runtime starts. A server that doesn't answer holds no end up. */
 export const startWith =
   (load: () => Promise<{ readonly startMachine: StartMachine }>): StartMachine =>
-  async (options, onError, life) => {
+  async (options, onError, life, supplies) => {
     const { startMachine } = await unlessAborted(load(), life.signal)
-    return startMachine(options, onError, life)
+    return startMachine(options, onError, life, supplies)
   }
 const startInPage = startWith(() => import("../own/machine.ts"))
-const startLater: StartMachine = (options, onError, life) =>
-  "document" in globalThis
-    ? startInPage(options, onError, life)
-    : startOnHost(options, onError, life)
+const startLater: StartMachine = (...given) =>
+  "document" in globalThis ? startInPage(...given) : startOnHost(...given)
 
 /**
  * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time, and a wrong

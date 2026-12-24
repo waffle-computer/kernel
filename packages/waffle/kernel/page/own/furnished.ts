@@ -1,4 +1,5 @@
 /** The page's side of a system that has started. A page loads it, with all that it needs, only when a runtime starts. */
+import { vouchForAll } from "../api/catalog/receipts.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
 import { unlessAborted } from "./aborts.ts"
@@ -11,6 +12,7 @@ export async function furnished(machine: Machine, life: Life): Promise<Started> 
   const { kernel, files, image, watches } = machine
   const notices = new Notices(kernel.words)
   try {
+    vouchForAll(image, life.plan.receipts)
     const opening = PageProcess.open(kernel, files, image, notices, life)
     const process = await unlessAborted(opening, life.signal)
     const openWatches = (): PageWatches => new PageWatches(kernel, files, watches()!)

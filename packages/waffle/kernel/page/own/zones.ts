@@ -17,9 +17,8 @@ import {
   Time,
   Volumes,
 } from "../../core.ts"
-import { CannotBring, type Supplier } from "../../late/pending.ts"
-import { isSameSource } from "../../late/source.ts"
 import type { AsRoot } from "./as-root.ts"
+import type { Supplies } from "./supplies.ts"
 
 export const ZONES = "/usr/share/zoneinfo"
 const FOLDER = "/etc"
@@ -34,21 +33,15 @@ const OURS = 0n
 const isOurs = ({ type, times }: Stat): boolean =>
   type === FileType.LINK && times[Time.MODIFIED] === 0 && times[Time.MODIFIED + 1] === 0
 
-function sourceOfZone({ blobIndex }: ZoneEntry): Int32Array {
-  const source = new Int32Array(SOURCE_WORDS)
-  source[0] = TZIF
-  source[1] = blobIndex
-  return source
-}
-
-export class Zones implements Supplier {
+export class Zones {
   private root!: AsRoot
-  /** Those that have a file, by their contents. */
-  private readonly given = new Map<number, ZoneEntry>()
+  /** The contents that `supplies` knows. Some zones have the same. */
+  private readonly given = new Set<number>()
 
   constructor(
     /** The page's own. */
     private readonly zone: string,
+    private readonly supplies: Supplies,
     private readonly read: (entry: ZoneEntry) => Promise<Uint8Array> = readZoneEntryTzif,
   ) {}
 
@@ -117,6 +110,7 @@ export class Zones implements Supplier {
     return target
   }
 
+  /** Puts the file of a zone there, when a program asks for one that has none. */
   readonly name = async (path: string): Promise<void> => {
     if (!path.startsWith(`${ZONES}/`)) return
     const { root } = this
@@ -129,12 +123,17 @@ export class Zones implements Supplier {
     }
     const entry = lookupZoneEntry(id)
     if (!entry) return
-    this.given.set(entry.blobIndex, entry)
-    await root.act(path, () => files.pend(path, sourceOfZone(entry), entry.byteLength, FILE_MODE))
+    const source = this.sourceOf(entry)
+    await root.act(path, () => files.pend(path, source, entry.byteLength, FILE_MODE))
   }
-  readonly contents = async (source: Int32Array): Promise<Uint8Array> => {
-    const entry = this.given.get(source[1]!)
-    if (!entry || !isSameSource(source, sourceOfZone(entry))) throw new CannotBring(Errno.IO)
-    return this.read(entry)
+  private sourceOf(entry: ZoneEntry): Int32Array {
+    const { given, supplies } = this
+    const { blobIndex } = entry
+    const source = new Int32Array(SOURCE_WORDS)
+    source[0] = TZIF
+    source[1] = blobIndex
+    if (!given.has(blobIndex)) supplies.add(source, () => this.read(entry))
+    given.add(blobIndex)
+    return source
   }
 }
