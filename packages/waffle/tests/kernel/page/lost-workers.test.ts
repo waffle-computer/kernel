@@ -177,9 +177,10 @@ class Losses {
     await until(() => this.kills.mock.calls.length > length)
     await this.kills.mock.results.at(-1)!.value
   }
-  async failStart(message: string): Promise<void> {
+  /** The last one says something else than that it is ready. */
+  async failStart(say: (worker: PlayedWorker) => void): Promise<void> {
     this.before = workers.length
-    workers.at(-1)!.onerror!({ message })
+    say(workers.at(-1)!)
     await until(() => !system.remotes.has(this.number))
     await Bun.sleep(0)
   }
@@ -237,7 +238,7 @@ test.each(KINDS)(
     try {
       await losses.lose()
       const pauses = [await losses.pause()]
-      await losses.failStart("RangeError: Out of memory")
+      await losses.failStart((worker) => worker.onerror!({ message: "RangeError: Out of memory" }))
       pauses.push(await losses.pause())
       await losses.ready()
       expect(pauses).toEqual([SHORT_MS, 500])
@@ -247,15 +248,22 @@ test.each(KINDS)(
     }
   },
 )
-test("a call to a Worker that can't be started fails", async () => {
+test.each([
+  ["breaks down", (worker: PlayedWorker) => worker.onerror!({ message: "boom" }), "Worker 0: boom"],
+  [
+    "has other locks than the page",
+    (worker: PlayedWorker) => worker.onmessage!({ data: { otherLocks: true } }),
+    "Worker 0 could not be started",
+  ],
+])("a call to a Worker that %s while it starts fails", async (_what, say, reason) => {
   await boot(FEWEST)
   const losses = new Losses(HOME)
   try {
     await losses.lose()
     await losses.pause()
     const call = answered()
-    await losses.failStart("no script")
-    expect(await call).toBe("Worker 0: no script")
+    await losses.failStart(say)
+    expect(await call).toBe(reason)
   } finally {
     losses.end()
   }
