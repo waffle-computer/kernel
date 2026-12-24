@@ -32,6 +32,16 @@ const LIMIT_MS = 60_000
 /** Every program that the build has not prepared needs it for its first fork. */
 const TOOL = "/wafflify.wasm"
 const FORKER = "forker"
+/** Runs JavaScript in its Worker. */
+const LANE_GUEST = "jsguest"
+const NAMES = [
+  "cat /etc/hosts /etc/resolv.conf",
+  "grep -cE '^(ssh.22/tcp|domain.53/(tcp|udp)|https.443/tcp)$' /etc/services",
+  "echo mine > /etc/hosts || echo not for everybody",
+].join("; ")
+const NAMES_FOUND =
+  "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n" +
+  "nameserver 127.0.0.1\noptions timeout:5 attempts:2\n4\nnot for everybody\n"
 const NOT_FOUND = 404
 
 type Op = keyof PackageOps
@@ -103,6 +113,15 @@ async function lacksTool(page: TestPage, lost: Set<string>): Promise<string | un
   const wanted = ["no child: I/O error\n", [reason], "child\nparent of 3\n"]
   return unlike(JSON.stringify(got), JSON.stringify(wanted))
 }
+/** With the files of the package, and then with a Worker that the app has made. */
+async function runsLane(page: TestPage): Promise<string | undefined> {
+  const got = [await ask(page, "lane", "one", false), await ask(page, "lane", "two", true)]
+  const wanted = [
+    { out: "adapter: one\n", err: "", status: 0, named: 0 },
+    { out: "adapter: two\n", err: "", status: 0, named: 2 },
+  ]
+  return unlike(JSON.stringify(got), JSON.stringify(wanted))
+}
 interface Case {
   readonly name: string
   readonly options: RuntimeOptions
@@ -120,6 +139,12 @@ const CASES: readonly Case[] = [
     options: {},
     work: (page) => prints(page, `${name}: right\n`, `/usr/bin/${name}`),
   })),
+  {
+    name: "the files for names and services are there",
+    options: {},
+    work: (page) => prints(page, NAMES_FOUND, SHELL, "-c", NAMES),
+  },
+  { name: "a program with JavaScript of its own", options: {}, work: runsLane },
   { name: "the tool for a fork isn't there", options: {}, work: lacksTool },
   { name: "a disk that is too slow", options: {}, work: tellsLoss },
   { name: "files are kept", options: SAVED, work: keeps },
@@ -144,7 +169,7 @@ const suite: Suite = {
   limitMs: 4 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Package,
-  guests: () => kernelGuests(...Object.keys(GUESTS), FORKER),
+  guests: () => kernelGuests(...Object.keys(GUESTS), FORKER, LANE_GUEST),
   run: shipped,
 }
 export default suite

@@ -15,6 +15,8 @@ export interface LanesOptions {
   readonly kernel: Kernel
   readonly bell: BellOf
   readonly adapted: Adapted
+  /** Makes the Worker for one program. */
+  readonly make: () => Worker
   readonly counted: CountedMemory | undefined
   /** How many Workers wait for a program. */
   readonly spare?: number | undefined
@@ -31,7 +33,7 @@ export class Lanes {
   private worker: Worker | undefined
 
   constructor(private readonly options: LanesOptions) {
-    this.runners = new Runners(options.bell, options.counted)
+    this.runners = new Runners(options.bell, options.make, options.counted)
   }
 
   /** There may be programs that can't go on without the Worker that answers. */

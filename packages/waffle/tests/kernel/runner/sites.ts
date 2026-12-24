@@ -60,6 +60,10 @@ const SHIPPED: Entries = {
   "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
   "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
   "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+  "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
+  "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
+  // What a program brings along that runs JavaScript.
+  "adapter.js": join(HOSTS, "adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
@@ -78,8 +82,6 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   [Site.Calls]: () => ({
     ...SHIPPED,
     ...ADAPTER_FILES,
-    "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
-    "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
     "page.js": join(HOSTS, "../page/api/browser.ts"),
     "start/worker.js": join(PACKAGE, "kernel/worker/start-worker.ts"),
     "start/disk.js": join(PACKAGE, "kernel/page/start-disk.ts"),

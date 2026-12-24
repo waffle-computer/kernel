@@ -304,18 +304,16 @@
           "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           // The kernel's Workers are started by path.
           "kernel/worker/{worker,admission-worker}.ts",
-          "kernel/lane/worker.ts",
+          "kernel/lane/{runner,worker}.ts",
           "kernel/page/disk-worker.ts",
-          "kernel/lane/runner.ts",
-          // Parts of the kernel that nothing starts yet: several tabs on one workspace. Each goes when its
-          // caller comes.
+          // A part of the kernel that nothing starts yet: several tabs on one workspace. It goes when its caller comes.
           "kernel/tabs/{disk-worker,follow-page,news,record,tab,view}.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
-          "tests/kernel/hosts/{core,new}-page.ts",
+          "tests/kernel/hosts/{adapter,core-page,new-page}.ts",
           "tests/kernel/adapters/{nothing,scripts}.ts",
           // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
           // two builds.

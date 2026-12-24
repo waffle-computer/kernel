@@ -17,6 +17,8 @@ export class Runners {
   private readonly running = new Map<number, Running>()
   constructor(
     private readonly bell: BellOf,
+    /** Makes the Worker for one program. */
+    private readonly make: () => Worker,
     private readonly counted: CountedMemory | undefined,
   ) {}
 
@@ -28,14 +30,16 @@ export class Runners {
     }
     const { control, window } = init.lane
     let uncount: (() => void) | undefined
+    let worker: Worker | undefined
     try {
       uncount = this.counted?.add(control.byteLength + window.byteLength)
-      const worker = new Worker("/runner.js", { type: "module" })
+      worker = this.make()
       tellClock(worker)
       worker.onerror = (event) => lose(event.message)
       worker.postMessage(init, [init.port])
       this.running.set(number, { worker, words: new Int32Array(control), uncount })
     } catch (error) {
+      worker?.terminate()
       uncount?.()
       lose(String(error))
     }

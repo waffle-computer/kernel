@@ -1,15 +1,16 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { Head, kernelLayout, newMemory, SharedStore } from "../core.ts"
+import { Head, HOME, Kernel, kernelLayout, newMemory, ROOT_INO, SharedStore } from "../core.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
-import { System } from "../../../kernel/page/system.ts"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
+import type { Locks } from "../../../store/disk/web-locks.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 /** Those that the page has started for programs. */
@@ -142,15 +143,75 @@ test("a start that ends before the browser gave the page its lock leaves none", 
   await Bun.sleep(4 * slowMs)
   expect(Array.from(locks.held)).toEqual([])
 })
+test("a start whose locks the browser refuses says so once, and gives its memory back", async () => {
+  const unheard: unknown[] = []
+  const hear = (reason: unknown): void => void unheard.push(reason)
+  process.on("unhandledRejection", hear)
+  const refused = new DOMException("this page may have no locks", "SecurityError")
+  const locks: Locks = { request: () => Promise.reject(refused) }
+  const { counted, reserved } = memoryFor(0)
+  const word = await System.boot({ locks, counted: counted() }).catch((error: unknown) => error)
+  expect(word).toBe(refused)
+  await Bun.sleep(QUIET_MS)
+  process.off("unhandledRejection", hear)
+  expect({ unheard, reserved: reserved() }).toEqual({ unheard: [], reserved: 0 })
+})
+
+/** One whose first Worker is there. */
+async function startedSystem(options: SystemOptions = {}): Promise<System> {
+  const booting = System.boot({ locks: new PlayedLocks(), ...options })
+  await until(() => workers.length > 0)
+  workers[0]!.onmessage!({ data: { ready: true } })
+  return booting
+}
+test("a Worker that asks for a file while the system ends starts no download", async () => {
+  const wanted: string[] = []
+  const name = async (path: string): Promise<void> => void wanted.push(path)
+  const system = await startedSystem({ supplier: { name } })
+  const { memory, at, files } = system
+  const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  const asked = { slot: 1, ino: ROOT_INO, what: files.identityOf(ROOT_INO), name: "late" }
+  // Somebody is in the middle of a change, so the Workers are still there for a moment.
+  Atomics.store(words, Head.LOCK, STUCK)
+  const stopping = system.stop()
+  workers[0]!.onmessage!({ data: { asked } })
+  await Bun.sleep(QUIET_MS)
+  Atomics.store(words, Head.LOCK, 0)
+  await stopping
+  expect(wanted).toEqual([])
+})
+test("a system ends its Workers also when it can't end its programs in the tables", async () => {
+  const system = await startedSystem()
+  const broken = new Error("the tables are broken")
+  spyOn(system.kernel, "dismissAll").mockImplementation(() => {
+    throw broken
+  })
+  expect(await system.stop().catch((error: unknown) => error)).toBe(broken)
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([true])
+})
+test("a Worker that can't be told what to do is ended, and its number is free again", async () => {
+  const failures: unknown[] = []
+  const system = await startedSystem({ workers: 2, onError: (error) => failures.push(error) })
+  const noMemory = new RangeError("out of memory")
+  const telling = spyOn(PlayedWorker.prototype, "postMessage").mockImplementation(() => {
+    throw noMemory
+  })
+  const asking = new Kernel(system.memory, system.at, HOME)
+  asking.needsSpare = true
+  asking.demandWorker()
+  await until(() => failures.length > 0)
+  telling.mockRestore()
+  asking.needsSpare = false
+  expect(failures).toEqual([noMemory])
+  expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true])
+  expect(Array.from(system.remotes.keys())).toEqual([HOME])
+  await system.stop()
+})
 
 test("a Worker that asks for the tool for `fork` while it is being ended starts no download", async () => {
   const told: unknown[] = []
-  const locks = new PlayedLocks()
-  const booting = System.boot({ locks, onError: (error) => told.push(error) })
-  while (workers.length === 0) await Bun.sleep(1)
+  const system = await startedSystem({ onError: (error) => told.push(error) })
   const [first] = workers
-  first!.onmessage!({ data: { ready: true } })
-  const system = await booting
   const burial = system.kill(0)
   expect(first!.isEnded).toBe(false)
   first!.onmessage!({ data: { forkTool: 1 } })

@@ -9,6 +9,8 @@ export interface Printed {
   readonly status: number | null | undefined
 }
 const LIMIT_BYTES = 1 << 20
+const RUNNER = "/runner.js"
+const PRINTER = "/usr/bin/printer"
 const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 /** What the runtime has told the app outside of any call. */
@@ -51,6 +53,24 @@ const ops = {
       err: decoder.decode(stderr.bytes),
       status: exit?.status,
     }
+  },
+  /**
+   * A program with JavaScript of its own, in a new runtime. Ends with how often the page was asked for the program's Worker, when
+   * it is one that the page names.
+   */
+  async lane(script: string, isNamed: boolean): Promise<Printed & { readonly named: number }> {
+    let named = 0
+    const runner = (): Worker => {
+      named++
+      return new Worker(RUNNER, { type: "module" })
+    }
+    const why = await ops.start(isNamed ? { workers: { runner } } : {})
+    if (why !== undefined) throw new Error(why)
+    const source = async (): Promise<Uint8Array> =>
+      new Uint8Array(await (await fetch("/jsguest.wasm")).arrayBuffer())
+    current().registerAdapter("printing", "/adapter.js")
+    current().registerProgram(PRINTER, { adapter: "printing", source })
+    return { ...(await ops.run(PRINTER, "-e", script)), named }
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),

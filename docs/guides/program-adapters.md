@@ -54,9 +54,19 @@ Each process has a Worker of its own, which loads the module when the process st
 loaded, or has no such export, the start fails as for a file that isn't a program (`ENOEXEC`, and 126 in a
 shell), and the option `onError` of `createRuntime()` hears why.
 
-The adapter runs in the same realm as the scripts of its program. Treat everything that it keeps as
-something that those scripts can reach. The Worker has none of the kernel's memory, and before the
-program starts the kernel takes the browser's locks, storage and the means to start Workers away from it.
+## What the program's scripts can reach
+
+A program with an adapter always has a Worker of its own, without the kernel's memory. Its calls go to the
+kernel through two small buffers. The scripts of the program run in the same realm as the adapter, so treat
+everything that the adapter keeps as something that they can reach.
+
+Once the adapter is loaded, that Worker keeps only the globals on a list. The browser's storage, Workers
+and network, such as `fetch`, `XMLHttpRequest` and `WebSocket`, are closed for the program's scripts. The
+adapter's module runs before that and may keep a function for itself. What it hands to scripts is then its
+own responsibility: a `fetch` that they can call has the page's origin, and the kernel's network knows
+nothing of it.
+
+A page can't limit the JavaScript memory of a Worker. A script that fills it can end the whole tab.
 
 ## Which files have the adapter
 
