@@ -9,6 +9,7 @@ import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { FD_FILE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
@@ -153,6 +154,20 @@ interface Runner {
   hasFailed: boolean
   /** Handlers that ran. */
   readonly handled: number[]
+}
+
+/** What is told of a call in which a program has left, because it had to stop. */
+const LEFT = "left"
+/**
+ * While the `open` of a FIFO waits, its descriptor is there in TypeScript already. In Rust, as on Linux, only the call has the open
+ * file until then. This makes `words` say so too, for a program without threads.
+ */
+function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Runner): void {
+  const fd = place.seat.progress - 1
+  if (!(busy || said === LEFT) || doing !== "open" || fd < 0) return
+  const row = PROC_BASE + task.slot * P.WORDS
+  words[row + P.Uses] = words[row + P.Fds + fd]! & FD_FILE
+  words[row + P.Fds + fd] = 0
 }
 
 /** One system. */
@@ -300,7 +315,7 @@ export class Side {
     whole.then(
       (result) => over(String(result)),
       (error) => {
-        over(error === LEAVE ? "left" : (error as Error).name)
+        over(error === LEAVE ? LEFT : (error as Error).name)
         runner.hasFailed = error !== LEAVE && slot !== 0
       },
     )
@@ -352,11 +367,14 @@ export class Side {
     return false
   }
   end(slot: number, status: number): void {
+    const runner = this.runners.get(slot)!
     const {
       worker: { kernel },
       place,
       busy,
-    } = this.runners.get(slot)!
+    } = runner
+    // The first file that closes is also the last one that somebody gets again.
+    takeHalfOpen(this.tables.kernel, runner)
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
@@ -472,6 +490,7 @@ export class Side {
     const { kernel: words } = tables
     for (let slot = 0; slot < PROCESSES; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
+    for (const runner of this.runners.values()) takeHalfOpen(words, runner)
     // It also drops the note of an open file that waits for a process, whose number is below 0. TypeScript has no such notes.
     dropOldNotes(words, PROCESSES)
     // The time of day.

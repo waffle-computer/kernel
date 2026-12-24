@@ -4,15 +4,17 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, EFAULT, ENXIO, EPIPE, FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { Disposition, Errno, G, P, Signal, Task, THREAD_OVER } from "../core.ts"
+import { Disposition, Errno, G, Job, NONE, P, Signal, Task, THREAD_OVER } from "../core.ts"
 import { OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -46,9 +48,12 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
-  // In TypeScript the thread keeps the file for the time of the call, and sleeps on.
-  "another thread closes the descriptor of an open that waits",
   // What Linux does, and the TypeScript core never did.
+  "an exception ends a read that waits, and an open of a FIFO follows",
+  "a FIFO that a handler finds isn't open",
+  "other threads don't see a FIFO that is being opened",
+  "another thread takes the last descriptor while an open of a FIFO waits",
+  "another thread starts a program while an open of a FIFO waits",
   "a thread leaves while its lock on bytes waits, and its process goes on",
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
@@ -66,6 +71,16 @@ function secondThread(h: Hand): Task {
   h.task.threaded = true
   return new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
 }
+/** A program that takes the place of the one that runs. */
+const NEXT_PROGRAM = {
+  kind: Job.Exec,
+  module: 0,
+  block: 0,
+  value: 0,
+  bytes: 0,
+  arena: 0,
+  from: NONE,
+} as const
 /** The handler of `SIGINT` runs `act`. Answers how often it ran. */
 function handles(h: Hand, program: Program, answer: number, act = (): void => {}): () => number {
   const { kernel } = h.world
@@ -833,7 +848,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, other] = [new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     let handled = handles(h, program, RAN_AND_RESTARTS, () => {
-      f.equal("the other open", other.open(FIFO, Rights.WRITE), 0)
+      f.equal("the other open", other.open(FIFO, Rights.BOTH), 0)
     })
     onFirstWait(program, () => send(h))
     f.equal("open with SA_RESTART", program.open(FIFO, Rights.READ), 0)
@@ -872,19 +887,124 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("close of the last, which has no name", program.close(0), 0)
     f.isWhole(h)
   },
-  "another thread closes the descriptor of an open that waits"(f) {
+  "a FIFO that a handler finds isn't open"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    other.by = childOf(h, h.task, WORKER)
+    let act = (): void => {
+      // The handler has paths of its own.
+      const memory = program.bytes.slice()
+      f.equal("a file that the thread keeps in the handler", kept(h), 0)
+      const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+      f.equal("to write while the handler runs", written, ENXIO)
+      f.equal("another file", program.open(LOCKED, Rights.READ), 0)
+      f.equal("the other end", other.open(FIFO, Rights.BOTH), 0)
+      program.bytes.set(memory)
+    }
+    const handled = handles(h, program, RAN_AND_RESTARTS, () => act())
+    onFirstWait(program, () => send(h))
+    f.equal("open", program.open(FIFO, Rights.READ), 0)
+    f.equal("its descriptor, after that of the handler", program.opened, 1)
+    for (const each of [program, other]) f.equal("close", each.close(each === program ? 1 : 0), 0)
+    act = () => h.unlink(FIFO)
+    onFirstWait(program, () => send(h))
+    f.equal("open, and it has no name after that", program.open(FIFO, Rights.READ), Errno.NOENT)
+    f.equal("handlers that ran", handled(), 2)
+    f.isWhole(h)
+    isInRust(f, h, "path_open_mode")
+  },
+  "other threads don't see a FIFO that is being opened"(f) {
+    const h = new Hand(false)
+    const { kernel, calls } = h.world
+    makeFifo(h.world)
+    const [program, second, other] = [new Program(h), new Program(h), new Program(h)]
+    other.by = childOf(h, h.task, WORKER)
+    second.by = secondThread(h)
+    let child = -1
+    onFirstWait(program, () => {
+      f.equal("a descriptor to close", calls.close(second.by!, 0), -Errno.BADF)
+      f.equal("another file", second.open(LOCKED, Rights.READ), 0)
+      f.equal("gets the first descriptor", second.opened, 0)
+      child = kernel.fork(second.by!.slot)
+      f.equal("the other end", other.open(FIFO, Rights.WRITE), 0)
+    })
+    f.equal("open", program.open(FIFO, Rights.READ), 0)
+    f.equal("its descriptor", program.opened, 1)
+    f.isTrue("the child has the other file", kernel.file(child, 0) >= 0)
+    f.equal("and not the FIFO", kernel.file(child, 1), NONE)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.equal("close", program.close(1), 0)
+    const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.equal("to write when its only reader is gone", written, ENXIO)
+    f.isWhole(h)
+    isInRust(f, h, "path_open_mode")
+  },
+  "another thread takes the last descriptor while an open of a FIFO waits"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    const [program, second, other] = [new Program(h), new Program(h), new Program(h)]
+    other.by = childOf(h, h.task, WORKER)
+    second.by = secondThread(h)
+    h.world.kernel.setProc(h.task.slot, P.FileLimit, 1)
+    onFirstWait(program, () => {
+      f.equal("another file", second.open(LOCKED, Rights.READ), 0)
+      f.equal("the other end", other.open(FIFO, Rights.WRITE), 0)
+    })
+    f.equal("open", program.open(FIFO, Rights.READ), Errno.MFILE)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.equal("nobody reads", written, ENXIO)
+    f.isWhole(h)
+  },
+  "another thread starts a program while an open of a FIFO waits"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    makeFifo(h.world)
+    const [second, other] = [new Program(h), new Program(h)]
+    other.by = childOf(h, h.task, WORKER)
+    second.by = secondThread(h)
+    onFirstWait(second, () => kernel.replace(h.task.slot, NEXT_PROGRAM, WORKER))
+    let left: unknown
+    try {
+      second.open(FIFO, Rights.READ)
+    } catch (error) {
+      left = error
+    }
+    f.isTrue("the thread that waits leaves", left === LEAVE)
+    for (const { slot } of [second.by, h.task]) kernel.end(slot, kernel.exitOf(slot))
+    f.equal("the process goes on", kernel.proc(h.task.slot, P.Job), Job.Exec)
+    f.equal("a descriptor of the new program", kernel.file(h.task.slot, 0), NONE)
+    const written = other.open(FIFO, Rights.WRITE, FdFlag.NONBLOCK)
+    f.equal("nobody reads", written, ENXIO)
+    f.isWhole(h)
+  },
+  "a FIFO closes with exec when that was asked"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    makeFifo(h.world)
+    const program = new Program(h)
+    for (const [fd, flags] of [0, Open.CLOEXEC].entries()) {
+      f.equal("open", program.open(FIFO, Rights.BOTH, 0, flags), 0)
+      const word = kernel.proc(h.task.slot, P.Fds + fd)
+      f.equal(`whether ${fd} does`, (word & FD_CLOEXEC) !== 0, flags !== 0)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "path_open_mode")
+  },
+  "an exception ends a read that waits, and an open of a FIFO follows"(f) {
     const h = new Hand(false)
     makeFifo(h.world)
     const program = new Program(h)
-    const other = secondThread(h)
-    let waits = 0
-    program.onPark = () => {
-      if (++waits > 1) throw new Asleep("it waits again")
-      f.equal("close", h.world.calls.close(other, 0), 0)
-      h.world.kernel.wakeProcess(h.task.slot)
-    }
-    f.equal("open", program.open(FIFO, Rights.READ), Errno.BADF)
-    f.equal("a file that the thread still keeps", kept(h), 0)
+    program.pipe()
+    secondThread(h)
+    program.list([BUFFER, LITTLE])
+    f.equal("read", program.read(0), undefined)
+    f.isTrue("the thread keeps the file of that", kept(h) !== 0)
+    f.equal("open", program.open(FIFO, Rights.BOTH), 0)
+    f.equal("its descriptor", program.opened, 2)
+    f.equal("close", program.close(2), 0)
+    f.equal("another read", program.read(0), undefined)
     f.isWhole(h)
   },
   "there are only so many FIFOs"(f) {

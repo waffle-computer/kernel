@@ -155,11 +155,13 @@ impl Wanted {
         let out = Span::of(self.out, size_of::<u32>() as u32)?;
         let path = Path::of(self.path, self.bytes)?;
         let how = self.how();
-        let opened = once_free(|| {
-            path.send();
-            registers::open(self.directory, self.flags, how, self.mode, path)
+        let opened = fifos::whole(|| {
+            once_free(|| {
+                path.send();
+                registers::open(self.directory, self.flags, how, self.mode, path)
+            })
         })?;
-        Some(fifos::whole(opened).map(|fd| out.put_word::<0>(fd)))
+        Some(opened.map(|fd| out.put_word::<0>(fd)))
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

@@ -254,7 +254,7 @@ fn clear_up(what: u32) {
 }
 /// The thread keeps no open file any more.
 #[inline(never)]
-pub fn let_go() {
+fn let_go() {
     if once_free(|| kernel::let_go(caller())).is_none() {
         host::let_go();
     }

@@ -319,7 +319,7 @@ fn new_file(
 }
 /// The first free descriptor gets this open file.
 #[inline(always)]
-fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
+pub fn bind(me: Locked, caller: Caller, file: FileId, closes_with_exec: bool) -> Result<Fd, Errno> {
     let fd = free_descriptor(me.quiet(), caller, 0).ok_or(Errno::EMFILE)?;
     let high = caller.process.fd_high();
     if fd.index() >= high.get() {

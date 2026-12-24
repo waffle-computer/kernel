@@ -1,18 +1,18 @@
 //! FIFOs. The name is a file of the store, and the bytes are in a pipe, which is there as long as somebody has the FIFO open.
 //!
-//! Opening one may have to wait, so it takes two steps. [`attach`] is part of the change that opens the file: the descriptor, the
+//! Opening one may have to wait, so it takes two steps. [`attach`] is part of the change that opens the file: the open file, the
 //! handle and the count of readers or writers come to be together. [`meet`] lets those go on who waited for this end, and waits
 //! until somebody has opened the other one. Whoever opens a file for a program needs both.
-use crate::calls::{Caller, begin};
-use crate::pipes::{self, End, close_end, free_pipe};
+use crate::calls::begin;
+use crate::pipes::{self, End, bind, close_end, free_pipe};
 use crate::waits::{wait_on, wake_waiters};
 use abi::layout::{Errno, FileKind};
-use abi::{Answer, Refusal, Reply, Stop};
+use abi::{Refusal, Reply, Stop};
 use ground::free::Fresh;
-use ground::ids::{Fd, FifoId, FileId, InodeId, PipeId, Slot};
+use ground::ids::{FifoId, FileId, InodeId, PipeId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::fifos::Fifo;
-use ground::tables::files::{Descriptor, File};
+use ground::tables::files::File;
 use ground::tables::processes::Process;
 
 // Opening
@@ -127,42 +127,22 @@ fn has_met(row: &File) -> bool {
     opens.get() != row.others().get()
 }
 
-/// The descriptor that `open` has given to a FIFO, if that is still what it stands for. Another thread can close it meanwhile.
-#[inline(always)]
-fn half_open(me: Caller, fd: i32) -> Option<FileId> {
-    let file = me.descriptor(fd).map(Descriptor::file)?;
-    if file.row().kind().is(FileKind::Fifo) {
-        Some(file)
-    } else {
-        None
-    }
-}
-/// The second step of an `open` that has said [`abi::HALF_OPEN`]. The program hears of the descriptor only after this.
+/// The second step of an `open` that has said [`abi::HALF_OPEN`]. The answer is the descriptor.
+///
+/// Until now the thread has kept the open file, as a call that waits does, and the process has no descriptor for it. So nobody can
+/// close it, a child doesn't get it, and it closes when the thread leaves for another program. On Linux it is the same.
+///
+/// The thread lets go of the file when the call is over, whatever came out. A handler that ran meanwhile has done so already. The
+/// whole `open` begins anew then, and this says `NotHere`.
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_open(caller: u32, fd: i32) -> Reply {
+pub extern "C" fn finish_open(caller: u32, closes_with_exec: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = half_open(me, fd).ok_or(Errno::EBADF)?;
-        meet(locked, me.slot, file).map(|()| 0)
-    })
-    .into()
-}
-/// The call ends without its result, so nobody hears of the descriptor. The thread has the open file then, as if it had kept it for
-/// the time of the call, and `let_go` closes it.
-#[unsafe(no_mangle)]
-pub extern "C" fn give_up_open(caller: u32, fd: i32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
-        let (Some(file), Some(fd)) = (half_open(me, fd), Fd::from_program(fd)) else {
-            return Ok(());
-        };
-        let kept = me.thread.uses();
-        if !kept.is(None) {
-            return Err(Refusal::NotHere);
-        }
-        locked.set(me.place(fd), None);
-        locked.set(kept, Some(file));
-        Ok(())
+        let file = me.thread.uses().get().ok_or(Refusal::NotHere)?;
+        meet(locked, me.slot, file)?;
+        // Another thread may have taken the last one meanwhile. Then nobody is woken either.
+        let fd = bind(locked, me, file, closes_with_exec != 0)?;
+        Ok::<u32, Stop>(fd.index())
     })
     .into()
 }

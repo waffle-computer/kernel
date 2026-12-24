@@ -94,16 +94,21 @@ impl Wanted {
 
 // Opening
 
-/// The new descriptor.
-pub struct Opened {
-    fd: Fd,
-    /// It is on a FIFO. The program may hear of it once `finish_open` has said so.
-    is_half: bool,
+/// What an `open` has made.
+pub enum Opened {
+    At(Fd),
+    /// It is on a FIFO, and the thread keeps it. `finish_open` gives it a descriptor, which closes with `exec` or not.
+    Half {
+        closes_with_exec: bool,
+    },
 }
 impl Small for Opened {
     #[inline(always)]
     fn small(self) -> u32 {
-        self.fd.index() | if self.is_half { HALF_OPEN } else { 0 }
+        match self {
+            Opened::At(fd) => fd.index(),
+            Opened::Half { closes_with_exec } => HALF_OPEN + closes_with_exec as u32,
+        }
     }
 }
 #[inline(always)]
@@ -257,11 +262,21 @@ impl Opening {
         }
         let is_half = kind == Some(FileType::Fifo) && !wanted.has(flag::PATH);
         if is_half {
+            // An exception may have ended an earlier call of the thread, and then it still keeps the file of that.
+            if !me.thread.uses().is(None) {
+                return Err(Refusal::NotHere);
+            }
             fifos::attach(*edit, me.process, to)?;
+            edit.set(me.place(fd), None);
+            edit.set(me.thread.uses(), Some(to));
         }
         // Last, because nothing takes it back when a FIFO can't be opened.
         edit.fill(global::file_hint(), to.next());
-        Ok(Opened { fd, is_half })
+        if is_half {
+            let closes_with_exec = wanted.has(open::CLOEXEC);
+            return Ok(Opened::Half { closes_with_exec });
+        }
+        Ok(Opened::At(fd))
     }
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.

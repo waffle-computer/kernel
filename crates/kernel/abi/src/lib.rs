@@ -207,7 +207,8 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
         result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
     }
 }
-/// `open` adds this to the descriptor of a FIFO, which nobody may hear of before `finish_open` has said so. No descriptor is as large.
+/// `open` answers this for a FIFO, and one more when the descriptor is to close with `exec`. There is none before `finish_open` has
+/// made it. No descriptor is as large.
 pub const HALF_OPEN: u32 = 1 << 16;
 const _: () = assert!(HALF_OPEN >= layout::kernel::MAX_FDS as u32);
 /// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.

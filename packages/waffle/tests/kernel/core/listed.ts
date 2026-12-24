@@ -60,11 +60,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "wait for bytes of another process",
   ],
   finish_open: ["open a FIFO that nobody has, and wait", "open the other end of a FIFO"],
-  give_up_open: ["a handler ends an open of a FIFO that waits"],
   let_go: [
     "read of several steps in a thread",
     "write of several steps in a thread",
     "a handler ends a wait for bytes",
+    "a handler ends an open of a FIFO that waits",
   ],
   mknod: ["mkdir", "mkdir with a long name, where others were", "mkfifo"],
   symlink: ["symlink", "symlink with a long text"],
@@ -94,6 +94,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "exit",
     "exit of the last that has a pipe",
     "end of a thread",
+    "exit while an open of a FIFO waits",
     "end of a thread that was waiting for bytes",
   ],
 }

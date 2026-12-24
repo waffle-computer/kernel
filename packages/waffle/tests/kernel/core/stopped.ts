@@ -2,7 +2,7 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { EINTR, Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { EINTR, FdFlag, Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -130,6 +130,15 @@ function opened(h: Hand): Task {
   open(h, LOCKED, Rights.BOTH)
   going(h, () => open(h, LOCKED, Rights.BOTH), other)
   return other
+}
+/** The caller writes into a FIFO and another process reads from it, each with its first descriptor. */
+function openEnds(h: Hand): Task {
+  const reader = child(h)
+  // No program here goes on after a wait, so this `open` must not wait.
+  going(h, () => open(h, FIFO, Rights.READ, FdFlag.NONBLOCK), reader)
+  open(h, FIFO, Rights.WRITE)
+  h.world.calls.setFlags(reader, 0, 0)
+  return reader
 }
 /** Another process waits for all bytes of that file. */
 function waitsForAll(h: Hand, other: Task): void {
@@ -344,6 +353,8 @@ const single: Readonly<Record<string, Stop>> = {
   "open both ends of a FIFO": {
     prepare: (h) => makeFifo(h.world),
     call: (h) => open(h, FIFO, Rights.BOTH),
+    // In Rust the descriptor comes in a second change.
+    several: true,
   },
   "a handler ends an open of a FIFO that waits": {
     prepare: (h) => {
@@ -378,9 +389,7 @@ const single: Readonly<Record<string, Stop>> = {
   "close the end of a FIFO that somebody reads": {
     prepare: (h) => {
       makeFifo(h.world)
-      const reader = child(h)
-      going(h, () => waits(() => open(h, FIFO, Rights.READ)), reader)
-      open(h, FIFO, Rights.WRITE)
+      const reader = openEnds(h)
       going(h, () => waits(() => read(h, 0, 100)), reader)
     },
     call: (h) => h.world.five.close(0),
@@ -824,9 +833,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       makeFifo(h.world)
       makeFifo(h.world, "/open/other")
-      const reader = child(h)
-      going(h, () => waits(() => open(h, FIFO, Rights.READ)), reader)
-      open(h, FIFO, Rights.WRITE)
+      const reader = openEnds(h)
       going(h, () => waits(() => read(h, 0, 100)), reader)
       open(h, "/open/other", Rights.BOTH)
       write(h, 1, 5000)

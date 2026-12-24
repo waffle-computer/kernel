@@ -82,8 +82,10 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     case 1:
     case 2: {
       const rights = dice.of([Rights.READ, Rights.READ, Rights.WRITE, Rights.WRITE, Rights.BOTH, 0])
-      // An open that waits keeps the file for a thread in TypeScript, and in Rust only the descriptor has it.
-      const waits = !side.habits.hasThreads && !dice.rarely(3)
+      // While an open waits, the descriptor is there in TypeScript already, for other threads and for handlers. In Rust, as on
+      // Linux, it isn't.
+      const { hasThreads, hasHandlers } = side.habits
+      const waits = !hasThreads && !hasHandlers && !dice.rarely(3)
       return open(dice.of(FIFOS), rights, waits ? 0 : FdFlag.NONBLOCK)
     }
     case 3:
