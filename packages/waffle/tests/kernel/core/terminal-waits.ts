@@ -408,6 +408,45 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "the line is shown again at once, and not a part of it before there is room for all"(f) {
+    const h = new Hand(false)
+    const [shell, looker] = [new Program(h), new Program(h)]
+    const [master, slave] = shell.terminal(PtyFlag.NOCTTY)
+    byChild(h, looker)
+    f.equal("type", shell.writeText(master, "some words"), 0)
+    const text = "x".repeat(OUT_RING - "some words^R\r\nsome".length)
+    f.equal("print", shell.writeText(slave, text), 0)
+    f.equal("type the key", shell.writeText(master, "\x12"), 0)
+    let seen = ""
+    for (let more = ""; more !== "waits"; more = looker.readText(master, 20_000)) seen += more
+    f.isTrue("what can be read", seen === `some words${text}^R\r\nsome words`)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a poll for room sleeps while somebody else prints"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [one, other] = [new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    const { slot } = byChild(h, other)
+    const text = "a".repeat(OUT_RING + 100)
+    let wouldSleep = false
+    onWaits(one, () => {
+      f.equal("a little room", other.readText(master, 10).length, 10)
+      other.onPark = () => {
+        wouldSleep = kernel.proc(slot, P.Wake) === kernel.parkedAt
+        throw new Asleep("it waits")
+      }
+      f.equal("poll", other.poll(toWrite(slave)), undefined)
+      cutOff(other)
+      f.equal("more room", other.readText(master, 20_000).length, 20_000)
+    })
+    f.equal("write", one.writeText(slave, text), 0)
+    f.isTrue("the poll was woken for room that it can't use", wouldSleep)
+    f.equal("poll after that", other.poll(toWrite(slave)), 0)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
   "nobody prints in the middle of what somebody else prints"(f) {
     const h = new Hand(false)
     const [one, two, looker] = [new Program(h), new Program(h), new Program(h)]

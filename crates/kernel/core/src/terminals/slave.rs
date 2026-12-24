@@ -311,8 +311,9 @@ pub fn wait_to_print(locked: Locked, terminal: TerminalId) -> &'static WaitList 
     const LEAST: u32 = 2;
     let row = terminal.row();
     want(locked, row, LEAST);
-    // The page may have made room before it could see that. Then the note wakes whoever waits, once the lock is free.
-    if can_write(row) {
+    // The page may have made room before it could see that. Then the note wakes whoever waits, once the lock is free. While
+    // somebody else prints, the end of that does it, and room alone doesn't help.
+    if can_print(row) {
         terminal.note(locked);
     }
     row.room_wait()
