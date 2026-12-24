@@ -102,7 +102,6 @@ const cases: readonly Case[] = [
     name: "an orphan can't take the foreground",
     script: "background orphan-takes; echo status $?",
     out: lines("exited with 0", "ENOTTY", "status 0"),
-    fails: { new: "tcsetpgrp of an orphan in the background says EIO" },
   },
   {
     name: "nothing but SIGSTOP stops an orphan",
@@ -229,7 +228,6 @@ const cases: readonly Case[] = [
     name: "a group that isn't there can't be the foreground",
     script: "controlling no-group; echo status $?",
     out: lines("tcsetpgrp ESRCH, it is still 1", "status 0"),
-    fails: { new: "tcsetpgrp says EPERM for a group that isn't there" },
   },
   {
     name: "the master knows the foreground",
@@ -240,7 +238,6 @@ const cases: readonly Case[] = [
     name: "the master knows the session",
     script: "controlling session-of-master; echo status $?",
     out: lines("session 1", "status 0"),
-    fails: { new: "the master can't be asked for the session" },
   },
   {
     name: "a member that gives the terminal up does it for itself",

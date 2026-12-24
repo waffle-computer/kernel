@@ -3,7 +3,7 @@
  * without ever waiting for the lock: it leaves a note, and whoever has the lock next carries it out, which is
  * nearly always the page itself.
  */
-import { signalGroup, isGroupIn, isOrphaned } from "../../combined/kernel/jobs.ts"
+import { signalGroup, isOrphaned, sessionOfGroup } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
   Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, Kept, LIST_WORDS, MAX_FILES, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
@@ -539,6 +539,10 @@ export class Terminals implements FileType {
       case Ioctl.TIOCGPGRP:
         view.setInt32(arg, this.get(terminal, T.Foreground), true)
         return 0
+      case Ioctl.TIOCGSID:
+        if (this.get(terminal, Y.Session) === 0) return -Errno.NOTTY
+        view.setInt32(arg, this.get(terminal, Y.Session), true)
+        return 0
       case Ioctl.FIONREAD:
         view.setInt32(arg, this.line(terminal).visible, true)
         return 0
@@ -561,7 +565,7 @@ export class Terminals implements FileType {
         view.setInt32(arg, this.get(terminal, Y.Session), true)
         return 0
       case Ioctl.TIOCSPGRP:
-        return isOwn ? this.setForeground(slot, terminal, view.getInt32(arg, true)) : -Errno.NOTTY
+        return isOwn ? this.setForeground(slot, terminal, view, arg) : -Errno.NOTTY
       case Ioctl.TIOCSCTTY:
         return this.takeControl(home, terminal, isOwn)
       case Ioctl.TIOCNOTTY:
@@ -572,12 +576,15 @@ export class Terminals implements FileType {
     }
     return this.settings(slot, terminal, request, arg, view)
   }
-  private setForeground(slot: number, terminal: number, group: number): number {
-    if (group <= 0) return -Errno.INVAL
+  private setForeground(slot: number, terminal: number, view: DataView, arg: number): number {
     const held = this.mayChange(slot, terminal)
-    if (held !== 0) return held
-    const session = this.kernel.proc(this.kernel.homeOf(slot), P.Session)
-    if (this.get(terminal, Y.Session) !== session || !isGroupIn(this.kernel, group, session)) return -Errno.PERM
+    // Nobody looks after the caller's group, and for that Linux has another error here than for all other requests.
+    if (held !== 0) return held === -Errno.IO ? -Errno.NOTTY : held
+    const group = view.getInt32(arg, true)
+    if (group < 0) return -Errno.INVAL
+    const session = sessionOfGroup(this.kernel, group)
+    if (session === 0) return -Errno.SRCH
+    if (session !== this.kernel.proc(this.kernel.homeOf(slot), P.Session)) return -Errno.PERM
     this.put(terminal, T.Foreground, group)
     // Somebody may have been waiting for a line that is theirs only now, or no longer.
     this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)

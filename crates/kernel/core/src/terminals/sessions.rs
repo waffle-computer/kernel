@@ -191,30 +191,45 @@ pub fn resize(locked: Locked, terminal: TerminalId, size: Size) {
         signal_group(locked, group, Signal::WINCH, None);
     }
 }
-/// Puts another group into the foreground.
+/// Whether the caller may choose the foreground. When nobody looks after its group, Linux has another error here than for all other
+/// requests.
 #[inline(always)]
-pub fn set_foreground(locked: Locked, me: Caller, file: FileId, group: Pid) -> Result<(), Stop> {
-    if group.0 <= 0 {
-        return Err(Errno::EINVAL.into());
+pub fn may_set_foreground(locked: Locked, me: Caller, file: FileId) -> Result<(), Stop> {
+    let may = in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn);
+    if may == Err(Errno::EIO.into()) {
+        return Err(Errno::ENOTTY.into());
     }
-    in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;
-    let row = file.row().terminal().get().row();
-    let session = me.process.session().get();
-    if !row.session().is(session) || !is_group_in(locked.quiet(), group, session) {
-        return Err(Errno::EPERM.into());
+    may
+}
+/// Puts another group into the foreground of the terminal that `process` has.
+#[inline(always)]
+pub fn set_foreground(
+    locked: Locked,
+    process: &Process,
+    row: &Terminal,
+    group: Pid,
+) -> Result<(), Errno> {
+    if group.0 < 0 {
+        return Err(Errno::EINVAL);
+    }
+    let session = session_of(locked.quiet(), group).ok_or(Errno::ESRCH)?;
+    if !process.session().is(session) {
+        return Err(Errno::EPERM);
     }
     locked.set(row.foreground(), group);
     // Somebody may have waited for a line that is theirs only now, or no longer.
     wake_waiters(locked, row.read_wait());
     Ok(())
 }
+/// The session of a group. As on Linux, a process that leads none may stand for one.
 #[inline(always)]
-fn is_group_in(quiet: Quiet, group: Pid, session: Pid) -> bool {
-    rows_in_use(quiet).any(|slot| {
+fn session_of(quiet: Quiet, group: Pid) -> Option<Pid> {
+    let found = rows_in_use(quiet).find(|slot| {
         let row = slot.row();
-        let is_process = row.home().is(slot) && !row.state().is(ProcessState::Free);
-        is_process && row.group().is(group) && row.session().is(session)
-    })
+        let is_process = row.home().is(*slot) && !row.state().is(ProcessState::Free);
+        is_process && (row.group().is(group) || row.pid().is(group))
+    });
+    found.map(|slot| slot.row().session().get())
 }
 /// `TIOCSCTTY`.
 #[inline(always)]

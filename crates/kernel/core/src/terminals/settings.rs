@@ -4,7 +4,9 @@ use super::line;
 use super::notes::go_on;
 use super::open::open_other_side;
 use super::screen::visible;
-use super::sessions::{self, Size, WhenDeaf, in_foreground, own, resize, set_foreground};
+use super::sessions::{
+    self, NOBODY, Size, WhenDeaf, in_foreground, may_set_foreground, own, resize, set_foreground,
+};
 use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use abi::layout::{Errno, FileKind, Flush, Master, ioctl as request, termios};
@@ -93,6 +95,8 @@ impl Control<'_> {
                 Ok(fd.small())
             }
             request::TIOCGPGRP => self.tells(self.row.foreground().get().0 as u32),
+            request::TIOCGSID if self.row.session().is(NOBODY) => Err(Errno::ENOTTY.into()),
+            request::TIOCGSID => self.tells(self.row.session().get().0 as u32),
             request::FIONREAD => self.tells(visible(self.row)),
             _ => self.either(),
         }
@@ -121,8 +125,10 @@ impl Control<'_> {
             request::TIOCGPGRP => self.tells(self.row.foreground().get().0 as u32),
             request::TIOCGSID => self.tells(self.row.session().get().0 as u32),
             request::TIOCSPGRP => {
+                may_set_foreground(locked, self.me, self.file)?;
                 let group = Pid(self.told()?.word(0) as i32);
-                set_foreground(locked, self.me, self.file, group).map(|()| 0)
+                set_foreground(locked, process, self.row, group)?;
+                Ok(0)
             }
             request::TIOCSCTTY => {
                 sessions::take(locked, process, self.terminal)?;
