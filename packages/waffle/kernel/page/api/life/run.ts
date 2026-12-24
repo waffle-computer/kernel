@@ -12,6 +12,7 @@ import { unlessAborted } from "../../own/aborts.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
 import { Supplies } from "../../own/supplies.ts"
+import { vouchForAll } from "../catalog/receipts.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
@@ -94,6 +95,7 @@ async function begin(
     const machine = await start(options, onError, life, supplies)
     parking?.opened(machine.files.w)
     const started = await orStopped(machine, ending, async () => {
+      vouchForAll(machine.image, life.plan.receipts)
       const { furnished } = await unlessAborted(loading, life.signal)
       return furnished(machine, life)
     })
