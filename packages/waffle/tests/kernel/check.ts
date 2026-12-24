@@ -12,6 +12,8 @@ import {
   type KernelLayout,
   kernelLayout,
   newMemory,
+  newStat,
+  ROOT_INO,
   wordsOf,
 } from "./core.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
@@ -40,6 +42,7 @@ import { PROC_CASES } from "./cases/proc-cases.ts"
 import { STARTER_CASES } from "./cases/starter-cases.ts"
 import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import {
+  type ImageData,
   installImage,
   loadImage,
   type ProgramRow,
@@ -57,6 +60,10 @@ type Options = Partial<
       readonly pages: number
       /** How many files there may be, because none can leave the memory without a disk. */
       readonly fileRows: number
+      /** These programs have an adapter, so this Worker gives them to the one of `bell`. */
+      readonly lanes: readonly string[]
+      /** What another Worker has too. */
+      readonly image: ImageData
       /** With the disk of `LAB_DISK`, whatever that says. */
       readonly disk: boolean
       /** A Worker that differs from the real one, or its files. */
@@ -96,6 +103,10 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
+function adapt(files: Files, { adapted }: SystemImage, path: string): void {
+  const stat = newStat()
+  if (files.stat(ROOT_INO, path, true, stat) < 0 || !adapted.add(stat, 1)) throw new Error(path)
+}
 /** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
@@ -106,6 +117,8 @@ export async function bootWith(
     bell,
     pages,
     fileRows,
+    lanes = [],
+    image: given,
     disk = Boolean(process.env.LAB_DISK),
     Host = SuspendHost,
     Files: OwnFiles = Files,
@@ -114,7 +127,7 @@ export async function bootWith(
 ): Promise<SuspendHost> {
   const openStore = disk ? openNear : openInMemory
   const image = new SystemImage(
-    await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
+    given ?? (await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id))))),
   )
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
@@ -127,6 +140,8 @@ export async function bootWith(
   await openStore(memory, at)
   const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
+  for (const { name, paths } of image.entries)
+    if (lanes.includes(name)) for (const path of paths) adapt(files, image, path)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   addFeatures()

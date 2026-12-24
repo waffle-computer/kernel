@@ -2,6 +2,7 @@
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
+import { guestsApart } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
@@ -18,7 +19,7 @@ const BROUGHT: readonly Guest[] = [
   guestOf(join(API, "catalog/forks.c")),
   guestOf(join(API, "catalog/counting-threads.c")),
 ].map((guest) => ({ ...guest, isApart: true }))
-const GUESTS = BROUGHT.concat(guestOf(join(API, "commands/tree.c")))
+const GUESTS = BROUGHT.concat(guestsApart("jsguest"), guestOf(join(API, "commands/tree.c")))
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",

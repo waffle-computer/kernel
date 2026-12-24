@@ -4,6 +4,7 @@ import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
+import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
@@ -248,6 +249,26 @@ export interface Made {
   readonly image: SystemImage
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  readonly lanes: FakeLanes
+}
+/** Where the page says which files have an adapter. No program starts with one here. */
+export class FakeLanes {
+  /** The adapters, by number from 1. */
+  readonly adapters: PageAdapter[] = []
+  /** Why the Worker that answers can't start. */
+  failure: Error | undefined
+  /** So often the page has asked for that Worker. */
+  asked = 0
+  constructor(private readonly image: SystemImage) {}
+  readonly open: Machine["openLanes"] = async () => {
+    this.asked++
+    if (this.failure) throw this.failure
+    return { adapt: (file, adapter) => this.image.adapted.add(file, this.numberOf(adapter)) }
+  }
+  private numberOf(adapter: PageAdapter): number {
+    if (!this.adapters.includes(adapter)) this.adapters.push(adapter)
+    return this.adapters.indexOf(adapter) + 1
+  }
 }
 /** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
@@ -277,17 +298,19 @@ export function makeRuntime(
   )
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
+  const lanes = new FakeLanes(image)
   const machine: Machine = {
     kernel,
     files,
     image,
     watches: () => addedTo(kernel).watches,
     bring,
+    openLanes: lanes.open,
     stop: () => {
       worker.stop()
       return Promise.resolve(true)
     },
   }
   Promise.resolve(beside?.(memory, at)).then(() => resolve(machine), reject)
-  return { runtime, files, image, started: worker.started }
+  return { runtime, files, image, started: worker.started, lanes }
 }

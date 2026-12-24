@@ -2,6 +2,7 @@
 import { cp } from "node:fs/promises"
 import { join } from "node:path"
 import type { BunPlugin } from "bun"
+import { ADAPTERS } from "../adapters/folder.ts"
 import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { FOLDER_FOR_PAGES } from "../core/builds.ts"
@@ -35,6 +36,12 @@ export const siteOf = (kernel: Kernel): Site => (kernel === Kernel.New ? Site.Ne
 /** File names in the site, with their sources. */
 type Entries = Readonly<Record<string, string>>
 const TERMINALS = join(LAB, "terminals")
+const ADAPTER_FILES: Entries = Object.fromEntries(
+  ["nothing", "scripts"].map((name) => [
+    `${ADAPTERS}/${name}.js`,
+    join(HOSTS, `../adapters/${name}.ts`),
+  ]),
+)
 const newEntries = (more: Entries): Entries => ({
   "page.js": join(HOSTS, "new-page.ts"),
   "worker.js": join(TERMINALS, "worker.ts"),
@@ -42,6 +49,7 @@ const newEntries = (more: Entries): Entries => ({
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
   "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
   "runner.js": join(LAB, "threads/lane/runner.ts"),
+  ...ADAPTER_FILES,
   ...more,
 })
 /** A part of the kernel's tests that has its own page and some Workers. */
@@ -69,6 +77,9 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   }),
   [Site.Calls]: () => ({
     ...SHIPPED,
+    ...ADAPTER_FILES,
+    "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
+    "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
     "page.js": join(HOSTS, "../page/api/browser.ts"),
     "start/worker.js": join(PACKAGE, "kernel/worker/start-worker.ts"),
     "start/disk.js": join(PACKAGE, "kernel/page/start-disk.ts"),

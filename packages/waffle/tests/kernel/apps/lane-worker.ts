@@ -1,10 +1,13 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
+import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
+import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
-import type { ToLaneWorker } from "../../../kernel/lane/messages.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import type { FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
+import { LANES } from "../../../kernel/lane/number.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
+import { compile } from "../../../kernel/worker/compile.ts"
 import { type BellOf, Files, Kernel, type KernelLayout } from "../core.ts"
 
 export interface LaneStart {
@@ -12,18 +15,21 @@ export interface LaneStart {
   readonly at: KernelLayout
   readonly bell: BellOf
   readonly image: ImageData
+  /** What the page had told of before this Worker started. */
+  readonly adapters: readonly NumberedAdapter[]
+  /** Programs are compiled only once the page has lost a Worker. */
+  readonly isSlow?: boolean | undefined
 }
-export type ToLane = LaneStart | Extract<ToLaneWorker, { compiled: unknown } | { lost: number }>
-/** It asks the page for the Worker with this number. */
-export interface Wanted {
-  readonly wanted: number
-}
+export type ToLane = LaneStart | Extract<ToLaneWorker, { lost: number } | { adapter: unknown }>
 export interface Failed {
   readonly failed: string
 }
+export type FromLane = Failed | Extract<FromLaneWorker, { wanted: number } | { refused: unknown }>
 
+const post = (message: FromLane, moved: Transferable[] = []): void => postMessage(message, moved)
+const lost = Promise.withResolvers<void>()
 let host: LaneHost | undefined
-function start({ memory, at, bell, image }: LaneStart): void {
+function start({ memory, at, bell, image, adapters, isSlow = false }: LaneStart): void {
   addFeatures()
   host = new LaneHost(
     new Kernel(memory, at, LANES, bell),
@@ -31,17 +37,24 @@ function start({ memory, at, bell, image }: LaneStart): void {
     new SystemImage(image),
     {
       spare: 1,
-      compile: () => Promise.reject(new Error("the page sends what is compiled")),
+      async compile(id, source, checked, signal) {
+        if (isSlow) await lost.promise
+        const admission = { admitter: async () => rewriteInterruptsOwned }
+        return compile(id, source, admission, checked, signal)
+      },
       companion: () => Promise.reject(new Error("no program forks here")),
-      onWanted: (wanted) => postMessage({ wanted } satisfies Wanted),
+      onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
       onSpent: () => {},
+      onRefused: (refused) => post({ refused }),
     },
   )
+  for (const adapter of adapters) host.hearOf(adapter)
   // Bun tells nobody of a rejection here, and the test would wait for ever.
-  host.open().catch((error: unknown) => postMessage({ failed: String(error) } satisfies Failed))
+  host.open().catch((error: unknown) => post({ failed: String(error) }))
 }
 onmessage = ({ data }: MessageEvent<ToLane>) => {
-  if ("lost" in data) host!.lose(data.lost)
-  else if ("compiled" in data) host!.learn(data.compiled)
-  else start(data)
+  if ("adapter" in data) return host!.hearOf(data.adapter)
+  if (!("lost" in data)) return start(data)
+  host!.lose(data.lost)
+  lost.resolve()
 }

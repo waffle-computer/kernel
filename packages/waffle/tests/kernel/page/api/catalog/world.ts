@@ -8,7 +8,7 @@ import {
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { type Behaviour, makeRuntime } from "../fake-worker.ts"
+import { type Behaviour, type FakeLanes, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -37,12 +37,14 @@ export class World {
   readonly files: Files
   readonly image: SystemImage
   readonly started: readonly string[]
+  readonly lanes: FakeLanes
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
-    const { runtime, files, image, started } = makeRuntime({}, options, undefined, later)
+    const { runtime, files, image, started, lanes } = makeRuntime({}, options, undefined, later)
     this.runtime = runtime
     this.files = files
     this.image = image
     this.started = started
+    this.lanes = lanes
     worlds.push(this)
   }
   exit = async (path: string, args: readonly string[] = []) =>

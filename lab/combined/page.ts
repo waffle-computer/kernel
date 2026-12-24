@@ -2,28 +2,32 @@
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
-import { LANES } from "../../packages/waffle/kernel/lane/runners.ts"
+import { LANES } from "../../packages/waffle/kernel/lane/number.ts"
 import { P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
+import { putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
+/** These programs of the system run behind lanes. */
+type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions["host"] & { readonly lanes?: readonly string[] } }
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
 /** The system that runs now. */
 export const current = (): System => system!
 export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
-  async boot(options: SystemOptions = {}) {
+  async boot({ host: { lanes = [], ...host } = {}, ...options }: BootOptions = {}) {
     await system?.stop()
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options })
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options, host })
+    await putBehindLanes(system, lanes)
     return performance.now() - started
   },
   async disk() {

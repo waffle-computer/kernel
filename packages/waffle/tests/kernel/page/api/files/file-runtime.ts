@@ -88,6 +88,7 @@ export async function fileRuntime({
     image,
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
   })
   return {

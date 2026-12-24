@@ -352,10 +352,6 @@ test("a registered program that finds another file tells its listener", async ()
   expect(await heard.promise).toBeInstanceOf(ProgramConflictError)
   expect(await world.runtime.filesystem.readText("/bin/tool")).toBe("mine")
 })
-test("an adapter is refused by name", () => {
-  const world = new World()
-  expect(() => register(world, "/bin/tool", { source: WASM, adapter: "bun" })).toThrow("adapter")
-})
 
 // Receipts
 
