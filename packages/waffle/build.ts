@@ -16,6 +16,12 @@ const MIN_REGEX_KEYWORD_LENGTH = 2
 const MAX_REGEX_KEYWORD_LENGTH = 10
 const FRAMEWORK_ENTRY_REL = join("testing", "page-runner", "framework.ts")
 const FRAMEWORK_PAGE_REL = join("testing", "page-runner", "framework-page.ts")
+/** Node gets what these import, and no more. The kernel's Workers are not among it. */
+const CLOSURE_ENTRIES = [
+  FRAMEWORK_ENTRY_REL,
+  FRAMEWORK_PAGE_REL,
+  join("testing", "filesystem.ts"),
+] as const
 
 const Char = {
   lineFeed: 10,
@@ -510,13 +516,13 @@ function collectDirectoryModules(
   }
 }
 
-async function collectFrameworkClosure(
+async function collectClosures(
   root: string,
   transpiler: Bun.Transpiler,
   seen: Set<string>,
   collected: CollectedModules,
 ): Promise<void> {
-  const pending = [FRAMEWORK_ENTRY_REL, FRAMEWORK_PAGE_REL]
+  const pending: string[] = CLOSURE_ENTRIES.filter((path) => existsSync(join(root, path)))
   const visited = new Set<string>()
   while (pending.length) {
     const path = pending.pop()
@@ -556,7 +562,7 @@ async function collectNodeModules(
     collected.files.push(file)
   }
   if (collected.hasProgramTools) collectDirectoryModules(root, "tooling/program", seen, collected)
-  if (collected.hasFramework) await collectFrameworkClosure(root, transpiler, seen, collected)
+  await collectClosures(root, transpiler, seen, collected)
   return collected
 }
 
@@ -625,7 +631,12 @@ export async function buildNodeModules(
   await prepareProgramTools(root)
   const outdir = join(root, "dist")
   rmSync(outdir, { recursive: true, force: true })
-  const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" })
+  // Node, unlike Bun, fails on an import of a type that isn't marked as one. So such imports go.
+  const transpiler = new Bun.Transpiler({
+    loader: "ts",
+    target: "browser",
+    trimUnusedImports: true,
+  })
   const collected = await collectNodeModules(root, transpiler)
   ensureOutputDirectories(outdir, collected.files)
   const tasks: Promise<void>[] = []

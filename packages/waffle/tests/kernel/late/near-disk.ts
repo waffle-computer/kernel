@@ -78,15 +78,10 @@ export class NearDisk {
     memory: SharedArrayBuffer,
     private readonly at: KernelLayout,
     private readonly forgets = true,
+    file: DiskFile = new RealFile(process.env.LAB_VOLUME),
   ) {
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(
-      memory,
-      at,
-      DISK_OWNER + 1,
-      new RealFile(process.env.LAB_VOLUME),
-      MEMORY_PLACES,
-    )
+    this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PLACES)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped
