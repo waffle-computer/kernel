@@ -7,12 +7,12 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Job, P, type Task } from "../core.ts"
+import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
-import { kill, setpgid, signal, threadKill } from "./programs.ts"
+import { kill, setpgid, signal, threadExit, threadKill } from "./programs.ts"
 import { Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import "./timers.ts"
@@ -140,6 +140,18 @@ const cases: Cases = {
     signal(h, Signal.CHLD, SignalMode.DEFAULT)
     signal(h, Signal.TERM, SignalMode.DEFAULT)
     f.equal("what waits without SIGCHLD", waitsFor(h, task), maskOf(Signal.TERM))
+    f.isWhole(h)
+  },
+  "a thread that has made its last call leaves its place to another one"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    let last = NONE
+    for (let i = 0; i < MAX_THREADS; i++) last = thread(h, task, true)
+    const start = (): number => world.kernel.spawnThread(task.slot, 0, 0)
+    f.equal("one more", start(), -Errno.AGAIN)
+    as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
+    f.isTrue("another one starts", start() > 0)
+    f.equal("one more than that", start(), -Errno.AGAIN)
     f.isWhole(h)
   },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
