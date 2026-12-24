@@ -114,6 +114,8 @@ export enum TimerClock {
   REALTIME = 0,
   MONOTONIC = 1,
 }
+/** A timer that goes on has at least 1 ns left, also when its next moment is rounded to this one. None is left when it is off. */
+const LEAST_LEFT = 1e-6
 export class Timers implements FileType {
   private readonly doubles: Float64Array
   constructor(readonly kernel: Kernel) {
@@ -162,15 +164,17 @@ export class Timers implements FileType {
     this.kernel.update(() => this.gettimeIn(this.row(file), now))
   }
   private gettimeIn(row: number, out: TimerSetting): void {
-    this.catchUp(row)
+    // One look at the clock for both. With a second one, a moment that comes between them would leave nothing.
+    const now = sharedNow()
+    this.catchUp(row, now)
     const due = this.double(row + M.Due)
-    out.left = due === 0 ? 0 : due - sharedNow()
+    out.left = due === 0 ? 0 : Math.max(LEAST_LEFT, due - now)
     out.period = this.double(row + M.Period)
   }
   /** Counts the moments that have passed. The first who comes by does it, and tells the others. */
-  private catchUp(row: number): void {
+  private catchUp(row: number, now = sharedNow()): void {
     const due = this.double(row + M.Due)
-    const late = sharedNow() - due
+    const late = now - due
     if (due === 0 || late < 0) return
     const period = this.double(row + M.Period)
     const ticks = period > 0 ? Math.floor(late / period) + 1 : 1

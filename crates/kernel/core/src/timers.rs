@@ -50,12 +50,10 @@ pub fn clock_of(name: i32) -> Result<Clock, Errno> {
 #[unsafe(no_mangle)]
 pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period: f64) -> Answer {
     const KNOWN: i32 = timer_flag::ABSTIME | timer_flag::CANCEL_ON_SET;
-    let (me, mut outside) = begin(caller);
-    let now = host::moment(&outside);
-    lock::with(&mut outside, me.worker, |locked| {
-        let timer = timer_of(me, fd)?;
+    let (me, outside) = begin(caller);
+    with_moment(outside, me, fd, |locked, timer, now| {
         if flags & !KNOWN != 0 || first < 0.0 || period < 0.0 {
-            return Err(Errno::EINVAL.into());
+            return Err(Errno::EINVAL);
         }
         tell(locked, me, timer, now);
         let due = if flags & timer_flag::ABSTIME != 0 {
@@ -68,20 +66,45 @@ pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period
         locked.set(timer.ticks(), 0);
         // Whoever sleeps until the old moment has to look at the new one.
         wake_waiters(locked, timer.wait());
-        Ok::<_, Refusal>(())
+        Ok(())
     })
     .into()
 }
 /// Puts on the stage what it is set to.
 #[unsafe(no_mangle)]
 pub extern "C" fn look_at_timer(caller: u32, fd: i32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let now = host::moment(&outside);
-    lock::with(&mut outside, me.worker, |locked| {
-        tell(locked, me, timer_of(me, fd)?, now);
-        Ok::<_, Refusal>(())
+    let (me, outside) = begin(caller);
+    with_moment(outside, me, fd, |locked, timer, now| {
+        tell(locked, me, timer, now);
+        Ok(())
     })
     .into()
+}
+/// Nobody can read the clock while they have the lock. So another Worker may count a time after this one has read it, and more
+/// than a whole period would be left then. If the timer is set to another moment now than before the look at the clock, this
+/// looks once more.
+#[inline(always)]
+fn with_moment(
+    mut outside: Outside,
+    me: Caller,
+    fd: i32,
+    work: impl Fn(Locked, &Timer, Moment) -> Result<(), Errno>,
+) -> Result<(), Refusal> {
+    loop {
+        let due = timer_of(me, fd)?.due().get();
+        let now = host::moment(&outside);
+        let is_done = lock::with(&mut outside, me.worker, |locked| {
+            let timer = timer_of(me, fd)?;
+            if timer.due().get() != due {
+                return Ok(false);
+            }
+            work(locked, timer, now)?;
+            Ok::<_, Refusal>(true)
+        })?;
+        if is_done {
+            return Ok(());
+        }
+    }
 }
 #[inline(always)]
 fn timer_of(me: Caller, fd: i32) -> Result<&'static Timer, Errno> {

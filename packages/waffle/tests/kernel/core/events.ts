@@ -92,6 +92,20 @@ function handles(h: Hand, program: EventProgram, signal: Signal): () => number {
   return () => ran
 }
 
+/** Time goes on by this much after the next look at the clock, and then `meanwhile` runs. */
+function whenClockIsRead(ms: number, meanwhile: () => void): void {
+  const read = performance.now.bind(performance)
+  performance.now = () => {
+    const now = read()
+    performance.now = () => read() + ms
+    meanwhile()
+    return now
+  }
+}
+/** TypeScript has the lock when it reads the clock, so nobody comes in between. */
+const COUNTED_MEANWHILE = "another Worker counts a time of the timer while this one reads the clock"
+const isTypeScript = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
+
 const cases: Readonly<Record<string, Case>> = {
   "a number that programs add to and take"(f) {
     const [h, program] = programOf()
@@ -159,7 +173,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 3], [BUFFER + 3, 9])
     f.isWhole(h)
     // TypeScript looks at each piece of a read alone too, and Linux doesn't.
-    if (coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT) return
+    if (isTypeScript) return
     f.equal("a read", program.read(event), 0)
     f.equal("its count", program.moved, 8)
     f.equal("the number", program.view.getBigUint64(BUFFER, true), 7n)
@@ -342,6 +356,38 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },
+  [COUNTED_MEANWHILE](f) {
+    const [h, program] = programOf()
+    const fd = program.timerfd(Clock.MONOTONIC)!
+    const other = new EventProgram(h)
+    other.by = childOf(h, h.task)
+    const [period, sooner] = [3 * LONG_MS, LONG_MS]
+    program.setTime(fd, inMs(sooner, period))
+    // The other one gets to the timer first, after this one has read the clock.
+    whenClockIsRead(sooner + SHORT_MS, () => other.look(fd))
+    f.equal("look", program.look(fd), 0)
+    const left = Number(program.times.first) / NS_PER_MS
+    f.isTrue(`${left} ms are left, and the period has ${period}`, left > 0 && left <= period)
+    program.setTime(fd, inMs(sooner, period))
+    whenClockIsRead(sooner + SHORT_MS, () => other.look(fd))
+    f.equal("set it anew", program.setTime(fd, inMs(sooner)), 0)
+    const old = Number(program.times.first) / NS_PER_MS
+    f.isTrue(`${old} ms were left, and the period has ${period}`, old > 0 && old <= period)
+    f.isWhole(h)
+    isInRust(f, h, ...CALLS)
+  },
+  "a timer that goes on always has some time left"(f) {
+    const [h, program] = programOf()
+    const fd = program.timerfd(Clock.MONOTONIC)!
+    // So short that the moment of the next one is rounded to that of the last one.
+    program.setTime(fd, { first: 1n, period: 100n }, TimerFlag.ABSTIME)
+    for (let look = 0; look < 100; look++) {
+      program.look(fd)
+      f.isTrue("no time is left", program.times.first > 0n)
+    }
+    f.isWhole(h)
+    isInRust(f, h, ...CALLS)
+  },
   "signals that a program reads"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
@@ -352,6 +398,8 @@ const cases: Readonly<Record<string, Case>> = {
     for (const signal of [Signal.INT, Signal.TSTP, Signal.HUP]) send(h, signal)
     f.equal("room for one", program.takeSignals(fd, 2 * SIGNAL_RECORD - 1), "1 0 0 0")
     f.equal("the others", program.takeSignals(fd), "2 0 0 0")
+    for (const signal of [Signal.INT, Signal.HUP]) send(h, signal)
+    f.equal("two at once", program.takeSignals(fd), "1 0 0 0, 2 0 0 0")
     f.equal("no more", program.takeSignals(fd), Errno.AGAIN)
     f.equal("what waits", kernel.proc(h.task.slot, P.Pending), 1 << Signal.TSTP)
     f.equal("ask for others", program.signalfd(fd, setOf(Signal.TSTP)), fd)
@@ -361,6 +409,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("not open", program.signalfd(NO_SUCH_FD, 1n), -Errno.BADF)
     program.pipe()
     f.equal("no signals", program.signalfd(1, 1n), -Errno.INVAL)
+    const wanted = Array.from({ length: rows.MAX_SIGNAL_FILES }, (_, file) => file)
+      .map((file) => rows.SIGNAL_BASE + file * rows.SignalFile.WORDS + rows.SignalFile.Mask)
+      .map((at) => kernel.words[at]! & ((1 << Signal.KILL) | (1 << Signal.STOP)))
+    f.isTrue("nobody can read these two", !wanted.some(Boolean))
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },
@@ -398,6 +450,28 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits", waits(), 2)
     onWaits(program, () => send(h, Signal.INT))
     f.equal("a signal ends it", program.takeSignals(fd), "2 0 0 0")
+    f.isWhole(h)
+    isInRust(f, h, ...CALLS)
+  },
+  "a new time and new signals wake whoever waits"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const other = new EventProgram(h)
+    const [timer, signals] = [
+      program.timerfd(Clock.MONOTONIC)!,
+      program.signalfd(-1, setOf(Signal.INT))!,
+    ]
+    other.by = childOf(h, h.task)
+    const { slot } = other.by
+    const isWokenBy = (what: string, act: () => number | undefined, want: number): void => {
+      const wake = kernel.proc(slot, P.Wake)
+      f.equal(what, act(), want)
+      f.isTrue(`${what}: nobody was woken`, kernel.proc(slot, P.Wake) !== wake)
+    }
+    f.equal("a read of the timer", other.take(timer), undefined)
+    isWokenBy("a new time", () => program.setTime(timer, inMs(LONG_MS)), 0)
+    f.equal("a read of signals", other.takeSignals(signals), undefined)
+    isWokenBy("new signals", () => program.signalfd(signals, setOf(Signal.HUP)), signals)
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },
@@ -486,4 +560,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(cases, () => false)
+await runCases(cases, (name) => isTypeScript && name === COUNTED_MEANWHILE)
