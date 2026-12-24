@@ -110,7 +110,7 @@ fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
     }
 }
 /// The thread keeps the file for all steps. Meanwhile the path may lead to another one.
-#[inline(never)]
+#[inline(always)]
 fn resize_long(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
     const HOW: i32 = access::WRITE | open_how::FOLLOW | open_how::FOR_CALL;
     const NONE: i32 = -1;
