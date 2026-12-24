@@ -20,6 +20,24 @@ export const isVolumeTaken = (volume: string): Promise<boolean> =>
   isTaken(navigator.locks, volumeLock(volume))
 
 /**
+ * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser can't end. Nobody can tell the
+ * browser whom to take a lock from. So whoever gets it just between the look and the request loses it too, but still has the
+ * only open file.
+ */
+export async function freeVolume(
+  volume: string,
+  life: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): Promise<void> {
+  const { held = [] } = await locks.query()
+  const holderOf = (name: string): string | undefined =>
+    held.find((lock) => lock.name === name)?.clientId
+  const holder = holderOf(volumeLock(volume))
+  if (holder === undefined || holder !== holderOf(lifeLock(life))) return
+  await locks.request(volumeLock(volume), { steal: true }, () => undefined)
+}
+
+/**
  * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
  * ready, and end it with the signal before stopping the Worker on purpose.
  */

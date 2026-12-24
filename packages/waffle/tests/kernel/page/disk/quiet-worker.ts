@@ -34,12 +34,17 @@ export function startQuiet(
       throw error
     },
     signal: undefined,
+    stuck: { isThere: async () => true, free: async () => {} },
     ...hooks,
   })
 }
 /** One that has mounted its volume. */
-export async function mountedDisk(worker = new QuietWorker()): Promise<OwnDisk> {
-  const starting = startQuiet(worker)
+export async function startMounted(
+  hooks: Partial<DiskHooks>,
+  worker = new QuietWorker(),
+): Promise<OwnDisk> {
+  const starting = startQuiet(worker, hooks)
   worker.say({ ready: 1, lostSince: undefined })
   return starting
 }
+export const mountedDisk = (worker?: QuietWorker): Promise<OwnDisk> => startMounted({}, worker)

@@ -7,6 +7,7 @@ import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "./sources.ts"
 import type { DiskTrouble, FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
@@ -18,6 +19,8 @@ export interface DiskHooks {
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
+  /** A test plays the browser. */
+  readonly stuck?: StuckVolume
 }
 /** Says that this page can't tell whether the Worker lives. */
 export const OTHER_LOCKS = Symbol("other locks")
@@ -32,6 +35,7 @@ export class OwnDisk {
   private constructor(
     readonly worker: Worker,
     private readonly hooks: DiskHooks,
+    private readonly stuck: StuckVolume,
   ) {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
     worker.onerror = (event) =>
@@ -41,7 +45,11 @@ export class OwnDisk {
   static async start(setup: OwnDiskSetup, hooks: DiskHooks): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
-    const disk = new OwnDisk(createModuleWorker(hooks.source), hooks)
+    const disk = new OwnDisk(
+      createModuleWorker(hooks.source),
+      hooks,
+      hooks.stuck ?? stuckVolume(setup),
+    )
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {
@@ -90,7 +98,16 @@ export class OwnDisk {
     if (wasClosed && !isOpen(w)) return wasSaved
     letGo(w)
     await this.whileIn(w, isOpen, limitMs)
-    return isAllSaved(w)
+    const isSavedNow = isAllSaved(w)
+    if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
+    return this.giveUpClosing(isSavedNow)
+  }
+  /** Then the file may be gone, with all that was saved. The Worker writes nothing any more, so others can have the volume. */
+  private async giveUpClosing(isSavedNow: boolean): Promise<boolean> {
+    const isKept = isSavedNow && (await answerOr(this.stuck.isThere(), false))
+    this.end()
+    await answerOr(this.stuck.free(), undefined)
+    return isKept
   }
   private async whileIn(
     w: Int32Array,

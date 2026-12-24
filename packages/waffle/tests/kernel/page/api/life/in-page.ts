@@ -90,6 +90,27 @@ const inPage = {
     close()
   },
   isOtherGone: (): boolean => left !== undefined && left.deref() === undefined,
+  /**
+   * Everything that the site has is deleted, and another page saves something after that. Then this one makes a file in a
+   * folder from before. Tells how that page started and ended, how the next one did, and what that one finds.
+   */
+  async lateFileBesideOther(path: string, options: RuntimeOptions) {
+    const root = await navigator.storage.getDirectory()
+    const old = await root.getDirectoryHandle("old", { create: true })
+    await fetch(path)
+    const other = await openBeside()
+    const started = await other.life.begin(options)
+    await other.life.sh("echo new >/work/file; sync")
+    await codeOf(old.getFileHandle("late", { create: true }))
+    const ended = await other.life.end()
+    const next = await openBeside()
+    const again = await next.life.begin(options)
+    const found = again === undefined ? await next.life.sh("cat /work/file") : undefined
+    const last = await next.life.end()
+    other.close()
+    next.close()
+    return { started, ended, again, found, last }
+  },
   /** Deletes everything that the site has, and then makes a file in a folder from before, as the Worker of a page that is closing can. */
   async clearWithLateFile(path: string): Promise<void> {
     const root = await navigator.storage.getDirectory()

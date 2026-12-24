@@ -14,6 +14,8 @@ const PROGRAMS = "/worker.js"
 const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
+/** The disk gets less time at the end. */
+const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
 const RESTART = "STORAGE_RESTART_REQUIRED"
 type Answer = () => Response | Promise<Response>
 interface InPage {
@@ -72,6 +74,11 @@ const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.l
 const isOtherGone = (): boolean => (globalThis as unknown as InPage).life.isOtherGone()
 const clearWithLateFile = (path: string): Promise<void> =>
   (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const lateFileBesideOther = ([path, options]: readonly [
+  string,
+  Parameters<LifeOfPage["begin"]>[0],
+]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
+  (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -195,6 +202,17 @@ async function clearWhileOpen(tab: TestPage): Promise<void> {
   await tab.evaluate(say, "echo old >/work/file; sync")
   await tab.evaluate(clear, `/${CLEAR}`)
 }
+/** Chromium before 161 deletes what the other page has saved, and that one hears of it. Nobody has to wait for its volume then. */
+async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(lateFileBesideOther, [`/${CLEAR}`, IMPATIENT] as const)
+  const isLost = seen.ended !== undefined
+  if (isLost) run.note(`${run.version} deleted the files of a page that opened after a clear`)
+  if (isLost) await tab.evaluate(clear, `/${CLEAR}`)
+  const { started, ended, again, found } = seen
+  if (isLost && run.plan.engine === Engine.Chromium)
+    return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
+  return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
+}
 
 interface LifeCase {
   readonly name: string
@@ -220,6 +238,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: storageMayBreak(clearWhileOpen),
+    },
+    {
+      name: "a page from before a clear uses its old folder beside a new one",
+      work: lateFileOfOldPage,
     },
   )
 

@@ -20,7 +20,7 @@ import {
   SharedStore,
   StoreErrno as Errno,
 } from "../../core.ts"
-import { mountedDisk, QuietWorker, startQuiet } from "./quiet-worker.ts"
+import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
 
 const NEVER = 60_000
 /** Longer than the page needs to begin its wait. */
@@ -114,6 +114,29 @@ test.each([0, Errno.NOSPC])(
     expect(await disk.close(w, 20)).toBe(errno === 0)
   },
 )
+test.each([
+  { what: "is gone", isThere: async () => false },
+  { what: "can't be looked for", isThere: () => Promise.reject(new Error("no storage")) },
+  { what: "is looked for in vain", isThere: () => new Promise<boolean>(() => {}) },
+])("nothing is saved when the file $what by then", async ({ isThere }) => {
+  const w = words()
+  const disk = await startMounted({ stuck: { isThere, free: async () => {} } })
+  setFileState(w, FileState.CLOSING)
+  expect(await disk.close(w, 20)).toBe(false)
+})
+test("others can have such a volume, but only once its Worker was told to end", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const seen: boolean[] = []
+  const free = async (): Promise<void> => void seen.push(worker.isEnded)
+  const disk = await startMounted({ stuck: { isThere: async () => true, free } }, worker)
+  setFileState(w, FileState.CLOSING)
+  await disk.close(w, 20)
+  expect(seen).toEqual([true])
+  setFileState(w, FileState.CLOSED)
+  await disk.close(w, 20)
+  expect(seen).toHaveLength(1)
+})
 test("a slow disk has longer than that, as long as it takes something", async () => {
   const w = words()
   const worker = new QuietWorker()
