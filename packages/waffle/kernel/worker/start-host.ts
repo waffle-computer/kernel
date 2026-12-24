@@ -86,10 +86,6 @@ export class StartHost extends SuspendHost {
     this.modules = modules
   }
 
-  /** The page is compiling this program, so nobody here fetches it. Answers where to put it. */
-  expect(id: number): (module: WebAssembly.Module) => void {
-    return this.modules.expect(id)
-  }
   /** They come over the network, so never while this Worker waits, however few bytes stand for them here. */
   protected override await(p: Task, program: Program, bytes: () => Uint8Array): number {
     if (program.id === NONE) return super.await(p, program, bytes)
@@ -137,14 +133,6 @@ class Modules {
     this.coming.set(id, coming)
     coming.catch(() => this.coming.delete(id))
     return coming
-  }
-  expect(id: number): (module: WebAssembly.Module) => void {
-    const { promise, resolve } = Promise.withResolvers<WebAssembly.Module>()
-    this.coming.set(
-      id,
-      promise.then((module) => unpacked(id, module)),
-    )
-    return resolve
   }
   private async fetch(id: number): Promise<Compiled> {
     return unpacked(
