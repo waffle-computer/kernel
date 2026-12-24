@@ -2,7 +2,7 @@
 use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
 use crate::processes::{begin_row, free_slot, is_at_limit};
-use crate::signals::{send_to_thread, threads_of, wake_threads};
+use crate::signals::{pass_on, send_to_thread, threads_of, wake_threads};
 use abi::layout::{Errno, Job, kernel};
 use abi::stored::Stored;
 use abi::times::Moment;
@@ -55,6 +55,8 @@ pub extern "C" fn retire(caller: u32) -> Answer {
         if row.home().is(me.slot) || has_to_end(me.process, row) {
             return Err(Refusal::from(Errno::ESRCH));
         }
+        let taken = SignalSet::ALL.without(row.blocked().get());
+        pass_on(locked, row.home().get(), taken);
         locked.set(row.thread(), NO_THREAD);
         locked.set(row.blocked(), SignalSet::ALL);
         locked.set(row.pending(), SignalSet::NONE);

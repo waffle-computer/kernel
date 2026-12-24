@@ -26,7 +26,7 @@ export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
 const PROGRAM = 3
 const SOME_PAGES = 10
 /** The kernel has no names for these. */
-export const [USR1, USR2, TERM] = [10, 12, 15] as const
+export const [USR1, USR2, TERM, CONT, STOP] = [10, 12, 15, 18, 19] as const
 
 export const bits = (...signals: readonly number[]): number =>
   signals.reduce<number>((mask, signal) => mask | (1 << signal), 0)

@@ -7,7 +7,8 @@ use crate::groups::leave_groups;
 use crate::memories::free_memory;
 use crate::pipes::close_end;
 use crate::signals::{
-    comes_first, release, rows_in_use, send, stands_still, status_of, threads_of, wake_threads,
+    comes_first, pass_on, release, rows_in_use, send, stands_still, status_of, threads_of,
+    wake_threads,
 };
 use crate::waits::wait_alone;
 use abi::layout::{ChildNews, Errno, FileKind, Job, Over, ProcessState, WaitFor, wait_event};
@@ -164,6 +165,7 @@ fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     }
     stop_waiting(me, row);
     me.set(row.active(), false);
+    pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
     if slot == home {
         leave_first(me, row, status);
     } else {

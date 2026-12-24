@@ -595,6 +595,8 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
    * Only this Worker changes the mask of this thread, so it needs no lock. Whoever sends a signal has the lock from its
    * look at the mask until it has written down what follows: in `Pending` or `Kill`, or in `Shared` or `Stopped` of the
    * process. This stores the mask first and looks then, so that one of them sees the other.
+   *
+   * A signal that this thread let through before is not held back now: its handler runs first.
    */
   function quickMask(slot: number, home: number, view: DataView, limit: number, how: number, set: number, old: number): number {
     const row = PROCS + slot * P.WORDS
@@ -615,12 +617,12 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       else return SLOW
       next &= ~NEVER_BLOCKED
     }
-    if (((w[row + P.Pending]! | w[process + P.Shared]!) & ~next) !== 0) return SLOW
+    const heldBack = next & blocked
+    if (((w[row + P.Pending]! | w[process + P.Shared]!) & ~heldBack) !== 0) return SLOW
     if (next !== blocked) {
       publish(row + P.Blocked, next)
-      const letsIn = (blocked & ~next) !== 0
-      const holdsBack = (next & ~blocked) !== 0
-      if ((letsIn && ((Atomics.load(words, row + P.Pending) | Atomics.load(words, process + P.Shared)) & ~next) !== 0) || (holdsBack && isSending(row, process))) {
+      const holdsMore = (next & ~blocked) !== 0
+      if ((holdsMore && isSending(row, process)) || ((Atomics.load(words, row + P.Pending) | Atomics.load(words, process + P.Shared)) & ~heldBack) !== 0) {
         publish(row + P.Blocked, blocked)
         return SLOW
       }

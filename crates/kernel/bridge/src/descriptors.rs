@@ -94,10 +94,11 @@ pub extern "C" fn fd_fdstat_get(fd: i32, out: u32) -> Done {
 }
 #[inline(always)]
 fn fdstat(fd: i32, out: u32) -> Here<()> {
-    const BYTES: u32 = 24;
+    /// The type and the flags, and then two sets of rights.
+    const RECORD_BYTES: u32 = 24;
     const FLAGS: u32 = 16;
     turns(0)?;
-    let out = Span::of(out, BYTES)?;
+    let out = Span::of(out, RECORD_BYTES)?;
     let told = once_free(|| kernel::fdstat(caller(), fd))?;
     Some(told.map(|found| {
         let found = FdStat::from_small(found);
