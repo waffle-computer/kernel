@@ -1,0 +1,38 @@
+/** The servers in here that have a port, for a page that shows them. It never takes the lock, because a page may ask at any time. */
+import { IpFamily } from "../../browser/net/net-constants.ts"
+import { Domain, MAX_SOCKETS, Option, Socket, type Sockets, SocketState } from "../core.ts"
+
+export interface Listening {
+  readonly port: number
+  /** No other listener ever has the same, also when it has the port later. */
+  readonly number: number
+  readonly family: IpFamily
+  readonly address: string
+}
+const OWN: Readonly<Record<IpFamily, string>> = { [IpFamily.V4]: "127.0.0.1", [IpFamily.V6]: "::1" }
+const ANY: Readonly<Record<IpFamily, string>> = { [IpFamily.V4]: "0.0.0.0", [IpFamily.V6]: "::" }
+
+/** In the order in which they began to listen. What changes during the look can be missing. */
+export function listeningIn(sockets: Sockets): Listening[] {
+  const all: Listening[] = []
+  for (let socket = 0; socket < MAX_SOCKETS; socket++) {
+    const one = listeningAt(sockets, socket)
+    if (one) all.push(one)
+  }
+  return all.sort((one, other) => one.number - other.number)
+}
+function listeningAt(sockets: Sockets, socket: number): Listening | undefined {
+  const isListening = (): boolean =>
+    (sockets.get(socket, Socket.State) as SocketState) === SocketState.LISTENING
+  if (!isListening()) return undefined
+  const domain: Domain = sockets.get(socket, Socket.Domain)
+  const port = sockets.get(socket, Socket.Port)
+  // One of the family Unix has a file and no port, and neither has one for connections to other computers.
+  if (domain === Domain.UNIX || port === 0) return undefined
+  const number = sockets.get(socket, Socket.Inode)
+  const family = domain === Domain.INET6 ? IpFamily.V6 : IpFamily.V4
+  const isAny = (sockets.get(socket, Socket.Options) & Option.ANY) !== 0
+  // Its row can have gone to another socket meanwhile.
+  if (!isListening() || sockets.get(socket, Socket.Inode) !== number) return undefined
+  return { port, number, family, address: (isAny ? ANY : OWN)[family] }
+}
