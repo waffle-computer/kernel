@@ -223,7 +223,7 @@ presenter, and lazy-loaded GPU replay (service, scheduler, replay, object table,
 owner, descriptor lowering and native presenters) run only in the dedicated responsive display
 service Worker. Guest bundle-graph tests reject paths to those implementations, including dynamic paths.
 The visible canvas and bitmaprenderer context stay strongly owned by the display service after guest
-exit. Device-backed frame textures and private presentation canvases do not.
+exit, but the guest's picture is cleared. Device-backed frame textures and private presentation canvases do not.
 
 The fixed GPU payload directory is guest-reachable checked code. Its full-width slot atomics,
 DataView reads and payload copies use captured intrinsics. The command publication remains

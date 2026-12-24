@@ -193,6 +193,10 @@ Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
 
+When a connection ends, its pictures leave the screen and their memory is freed: on guest close, exit,
+exec, a kill or revocation. A surface that shows something newer keeps it. Disposing a binding alone
+leaves the picture until the next one, so that a resized window doesn't flicker.
+
 ## Host filesystem writes
 
 `SharedFilesystem.writeFile` accepts options `{ mode?, exclusive?, durable?, ifContent? }`.
