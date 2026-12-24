@@ -89,6 +89,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
       state: tab!.state,
       ended,
       where: tab!.system?.whereabouts().split("\n"),
+      unsaved: tab!.system && (await ops.unsaved!()),
       worker: await Promise.race([tab!.system?.call("describe", []), noAnswer()]),
     })
   },
