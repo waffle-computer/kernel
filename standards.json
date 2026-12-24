@@ -233,7 +233,7 @@
         "exports",
         "types"
       ],
-      "packages/waffle/testing/{interrupt,interrupt-browser-runner-control}.ts": [
+      "packages/waffle/testing/{filesystem,interrupt,interrupt-browser-runner-control}.ts": [
         "exports",
         "types"
       ],

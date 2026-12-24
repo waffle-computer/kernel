@@ -27,21 +27,22 @@ kernel that replaces it. [Kernel architecture](architecture.md) describes the ne
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.mount is not built yet`.
 
-| Works now                                                                      | Not built yet                                                                                                  |
-| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                     | A runtime in Node or Bun, see below                                                                            |
-| `run()` and commands with input, output and error streams                      | A command's `terminal` option and `openTerminal()`                                                             |
-| `filesystem.readFile`, `readText`, `writeFile`, `mkdirp`, `remove` and `watch` | The other `filesystem` calls, such as `stat`, `listFiles`, `move`, `chmod` and `sync`, and every `mounts` call |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program        | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                    |
-| Files in memory or OPFS                                                        | Sharing a workspace between tabs                                                                               |
-|                                                                                | `runtime.network()`, windows, graphics and sound                                                               |
-|                                                                                | Program catalogs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()` and loading on demand     |
+| Works now                                                               | Not built yet                                                                                              |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`              | A runtime in Node or Bun, see below                                                                        |
+| `run()` and commands with input, output and error streams               | A command's `terminal` option and `openTerminal()`                                                         |
+| Whole files by path: every `filesystem` call except those on the right  | `filesystem.root()`, `filesystem.reconcile()` and every `mounts` call                                      |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                |
+| Files in memory or OPFS                                                 | Sharing a workspace between tabs                                                                           |
+|                                                                         | `runtime.network()`, windows, graphics and sound                                                           |
+|                                                                         | Program catalogs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()` and loading on demand |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
 These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/preview1`,
-`./workers/notification`, `./workers/process-owner`, `./testing/storage-runner` and
-`./testing/filesystem`. `./workers/display`, `./workers/media` and `./workers/audio-worklet` stay.
+`./workers/notification`, `./workers/process-owner` and `./testing/storage-runner`. `./workers/display`, `./workers/media` and `./workers/audio-worklet` stay.
+
+`./testing/filesystem` works in Bun and Node. Its `root()` and `reconcile()` aren't built yet either.
 
 In Bun, `createRuntime()` returns a runtime, but its calls reject with
 `a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails

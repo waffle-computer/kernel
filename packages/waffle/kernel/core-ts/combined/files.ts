@@ -111,7 +111,7 @@ export class Files extends SharedStore implements Handles {
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
-    if (this.isAsked(state)) return BLOCK
+    if (this.isAsked(state) || this.waiter === Waiter.OWN) return BLOCK
     Atomics.store(w, state, LoadState.NONE)
     return w[at + LoadField.ERRNO]!
   }
@@ -159,7 +159,7 @@ export class Files extends SharedStore implements Handles {
       asking.ticket[who] = this.askSync()
     }
     this.noteWait()
-    return this.reached(asking.ticket[who]!) ? this.syncResult() : BLOCK
+    return this.waiter !== Waiter.OWN && this.reached(asking.ticket[who]!) ? this.syncResult() : BLOCK
   }
   /** Another process has this slot now. */
   greet(slot: number): void {
@@ -181,7 +181,8 @@ export class Files extends SharedStore implements Handles {
   /**
    * Work of the Worker itself, or of the page. `work` is done again until it need not wait, neither for the disk nor, on
    * the page, for the lock. In between others run, so it says for whom it acts each time, and what it finds out is only
-   * right within one go. It looks by the clock: WebKit loses some wake-ups.
+   * right within one go. That is why it begins anew also when the disk answers at once. It looks by the clock: WebKit
+   * loses some wake-ups.
    */
   async patient(work: () => number): Promise<number> {
     // One at a time: all of them have the same row.
@@ -564,14 +565,22 @@ export class Files extends SharedStore implements Handles {
     this.abort(0)
     return isOne
   }
-  /** All names in a directory, or -errno. */
+  /** The directory that `namesIn` has open. */
+  private listed = 0
+  /**
+   * All names in a directory, or -errno. For `patient`, which makes the same call again when the lock was taken or the disk
+   * has to bring something. So the directory stays open until it is closed, and is not opened again.
+   */
   namesIn(path: string): string[] | number {
     this.actForSystem()
-    const handle = this.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
+    const handle = this.listed || this.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
     if (handle < 0) return handle
+    this.listed = handle
     const names: string[] = []
     const errno = this.readdir(handle, 0, (name) => names.push(name) > 0)
+    if (errno === BLOCK) return BLOCK
     this.close(handle)
+    this.listed = 0
     return errno < 0 ? errno : names
   }
   /** Inside a change. Not one that a program has written to since. */

@@ -1,13 +1,13 @@
 /** A command whose first program runs behind a lane, and the browser gives no Worker for it. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
-import { makeBell } from "../../../kernel/lane/layout.ts"
+import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/lane/runners.ts"
 import { loadImage } from "../../../kernel/late/system-image.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { appCount, Errno, exited, startErrnoOf } from "../core.ts"
+import { appCount, Errno, exited, Job, NONE, P, startErrnoOf } from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
 import type { Failed, ToLane, Wanted } from "./lane-worker.ts"
@@ -52,7 +52,8 @@ const LOST_WITH_PROGRAM: Plan = {
 /** Nobody has compiled the program yet, and each Worker is lost at once. */
 const LOST_BEFORE_PROGRAM: Plan = { wanted: ({ send }, lost) => send({ lost }) }
 
-async function open(plan: Plan) {
+/** `early` is a program that this Worker is given before it exists. */
+async function open(plan: Plan, early?: string) {
   const bell = { worker: LANES, words: new Int32Array(makeBell()) }
   const lane = new Worker(new URL("./lane-worker.ts", import.meta.url))
   worker = lane
@@ -78,11 +79,14 @@ async function open(plan: Plan) {
     plan.wanted(told, data.wanted)
   }
   const { memory, at } = host.kernel
-  told.send({ memory, at, bell, image: await loadImage(ROWS, async () => NOTHING) })
-  // As the page does. Nothing starts before this Worker can be told of it.
-  await Promise.race([up.promise, broken.promise])
+  const image = await loadImage(ROWS, async () => NOTHING)
   const page = pageOn(host)
-  return { ...page, ended: () => Promise.race([page.ended(), broken.promise]) }
+  const pid = early === undefined ? NONE : page.start(early)
+  // Worker 0 gives it away, and that rings.
+  while (early !== undefined && Atomics.load(bell.words, Bell.Rings) === 0) await Bun.sleep(1)
+  lane.postMessage({ memory, at, bell, image } satisfies ToLane)
+  await Promise.race([up.promise, broken.promise])
+  return { ...page, pid, ended: () => Promise.race([page.ended(), broken.promise]) }
 }
 
 test.each([
@@ -110,6 +114,17 @@ test.each([
     const pid = start("/goes-on")
     expect(await ended()).toEqual([pid, exited(CANNOT_START)])
     expect(kernel.audit()).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that this Worker was given before it was there is found without another wake",
+  async () => {
+    const { pid, kernel } = await open({ wanted: () => {} }, LANE)
+    const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
+    const slot = slots.find((each) => kernel.proc(each, P.Pid) === pid)!
+    expect(kernel.proc(slot, P.Worker)).toBe(LANES)
+    while (kernel.proc(slot, P.Job) !== Job.None) await Bun.sleep(1)
   },
   HANG_MS,
 )
