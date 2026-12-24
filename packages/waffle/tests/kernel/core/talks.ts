@@ -157,13 +157,17 @@ const cases: Readonly<Record<string, Case>> = {
   "a path that can't be the name of a socket, or isn't one"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    h.world.files.putNow("/open/file", new Uint8Array(1), 0o666)
+    const { files } = h.world
+    files.putNow("/open/file", new Uint8Array(1), 0o666)
+    // The number of its device is where a socket's file has the number of the socket.
+    files.waited(files.node(ROOT_INO, "/open/device", FileType.CHAR, 0o666, () => 1 << 20))
     const listener = talker.listener(unix("/open/name"))
     const fresh = talker.socket(Domain.UNIX)
     const bind = (path: string): number | undefined =>
       talker.net("bind", fresh, ...putAddress(talker.program.place.memory!, unix(path)))
     for (const [path, named, reached] of [
       ["/open/file", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
+      ["/open/device", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
       ["/open", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
       ["/none/name", Errno.NOENT, Errno.NOENT],
       ["/open/name/below", Errno.NOTDIR, Errno.NOTDIR],
