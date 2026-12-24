@@ -109,8 +109,11 @@ test("links that lead in a circle or nowhere say so", async () => {
 test("another volume in the folder is not reached, and its place stays", async () => {
   const all = await start()
   const top = await all.filesystem.root("/")
-  await top.mkdir("proj/tree/deep", { recursive: true })
-  await write(top, "proj/tree/first", "x")
+  await top.mkdir("proj/tree", { recursive: true })
+  const files = Array.from({ length: 20 }, (_, number) => `file ${number}`)
+  for (const name of files) await write(top, `proj/tree/${name}`, "x")
+  // The files come first, so they are the first to go when nobody has looked further.
+  await top.mkdir("proj/tree/deep")
   await mountAt(all.files, "/proj/tree/deep/disk")
   await asRoot(all.files, () => all.files.symlink("tree/deep/disk", ROOT_INO, "/proj/way"))
   const proj = await all.filesystem.root("/proj")
@@ -118,7 +121,7 @@ test("another volume in the folder is not reached, and its place stays", async (
   for (const path of [disk, `${disk}/x`, "way", "way/x"])
     expect([path, await errnoOf(proj.stat(path))]).toEqual([path, Errno.EXDEV])
   expect(await errnoOf(proj.mkdir(`${disk}/x`))).toBe(Errno.EXDEV)
-  expect(await errnoOf(proj.rename("tree/first", `${disk}/x`))).toBe(Errno.EXDEV)
+  expect(await errnoOf(proj.rename("tree/file 0", `${disk}/x`))).toBe(Errno.EXDEV)
   const busy = [
     proj.rename(disk, "moved"),
     proj.rmdir(disk),
@@ -128,7 +131,8 @@ test("another volume in the folder is not reached, and its place stays", async (
     proj.replaceFile(disk, bytesOf("x"), visible("1")),
   ]
   expect(await Promise.all(busy.map(errnoOf))).toEqual(busy.map(() => Errno.EBUSY))
-  expect(await names(proj, "tree")).toEqual(["deep", "first"])
+  // Not even a part of the tree is gone.
+  expect(await names(proj, "tree")).toEqual(["deep", ...files].toSorted())
   // A folder in the other volume works like any other.
   const inside = await all.filesystem.root("/proj/tree/deep/disk")
   await inside.replaceFile("x", bytesOf("there"), visible("1"))

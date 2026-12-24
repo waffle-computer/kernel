@@ -8,6 +8,7 @@ import {
 } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
+import { StoreErrno } from "../../../core.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import {
   bytesOf,
@@ -127,13 +128,15 @@ test("a condition need not hold any more when the request comes again", async ()
     expect(await read(root, path)).toBe("last")
   }
 })
-test("two requests at once with one operation are one", async () => {
+test("requests at once with one operation are one, also while the first waits for the disk", async () => {
   const { all, root } = await begin()
-  const ask = (text: string) => root.replaceFile("a", bytesOf(text), visible(operation))
-  const [one, two, other] = await Promise.all([ask(BODY), ask(BODY), errnoOf(ask("other"))])
-  expect(two).toEqual(one)
-  expect(other).toBe(Errno.EINVAL)
-  expect(waiting(all)).toEqual([])
+  for (const [i, how] of [visible, durable].entries()) {
+    const ask = (text: string) => root.replaceFile("a", bytesOf(text), how(`at once ${i}`))
+    const [one, two, other] = await Promise.all([ask(BODY), ask(BODY), errnoOf(ask("other"))])
+    expect(two.version).toEqual(one.version)
+    expect(other).toBe(Errno.EINVAL)
+    expect(waiting(all)).toEqual([])
+  }
 })
 
 test("on a full disk nothing changes, and there is nothing that a repeat could answer with", async () => {
@@ -148,6 +151,25 @@ test("on a full disk nothing changes, and there is nothing that a repeat could a
   // Another request, as nothing is known of the first one.
   await ask("other bytes")
   expect(await read(root, "a")).toBe("other bytes")
+})
+test("a record that cannot be taken back does not say that all went well", async () => {
+  const file = new MemoryFile()
+  const { all, root } = await begin(file)
+  const { files } = all
+  file.isDiskFull = true
+  const unlink = files.unlink.bind(files)
+  files.unlink = (directory, name) =>
+    name.startsWith("r") ? -StoreErrno.IO : unlink(directory, name)
+  const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
+  expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
+  files.unlink = unlink
+  file.isDiskFull = false
+  await root.sync()
+  const next = await start({ disk: Disk.CALM, file: file.crashed(() => false) })
+  const again = await next.filesystem.root("/")
+  expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
+  expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
+  expect(waiting(next)).toEqual([])
 })
 test("a durable repeat that finds no room can be tried again with its stage", async () => {
   const file = new MemoryFile()
@@ -167,11 +189,11 @@ test("a stage can be tried again when its request was refused", async () => {
   const { all, root } = await begin()
   const stage = await stageOf(root, BODY)
   const old: EntryVersion = { ...(await root.stat("b")).version, content: "0" }
-  const replace = (options: { readonly ifVersion?: EntryVersion }): Promise<unknown> =>
-    root.replaceFile("b", stage, { ...visible(operation), ...options })
-  expect(await errnoOf(replace({ ifVersion: old }))).toBe(Errno.ESTALE)
+  const options = visible(operation)
+  const early = root.replaceFile("b", stage, { ...options, ifVersion: old })
+  expect(await errnoOf(early)).toBe(Errno.ESTALE)
   expect(await root.reconcile(operation)).toEqual({ status: "not-committed" })
-  await replace({})
+  await root.replaceFile("b", stage, options)
   expect((await root.reconcile(operation)).status).toBe("committed")
   expect(waiting(all)).toEqual([])
 })

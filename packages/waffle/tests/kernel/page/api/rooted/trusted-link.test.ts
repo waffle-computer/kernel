@@ -4,7 +4,7 @@ import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.t
 import { Errno } from "../../../../../vfs/errno.ts"
 import { type Files, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
 import { errnoOf } from "../files/file-runtime.ts"
-import { asRoot, bytesOf, endAll, names, read, start, visible } from "./product.ts"
+import { asRoot, bytesOf, endAll, names, read, start, visible, write } from "./product.ts"
 
 afterEach(endAll)
 
@@ -76,6 +76,26 @@ test("one of root's own links means nothing in a directory that programs can cha
   await asRoot(files, () => files.mkdir(ROOT_INO, "/work/ours", 0o755))
   await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/work/ours/link"))
   await expectHarmless(root, "/work/ours/link")
+  // The same in a directory of root's where everybody can give names, as in `/tmp`.
+  await asRoot(files, () => files.mkdir(ROOT_INO, "/usr/open", 0o755))
+  await asRoot(files, () => files.symlink("/usr/bin", ROOT_INO, "/usr/open/link"))
+  for (const mode of [0o777, 0o1777]) {
+    await asRoot(files, () => files.chmod(ROOT_INO, "/usr/open", mode))
+    await expectHarmless(root, "/usr/open/link")
+  }
+})
+test("what the page makes behind a program's link is the program's", async () => {
+  const { root, others } = await system()
+  expect(others.mkdir(ROOT_INO, "/work/real", 0o755)).toBe(0)
+  expect(others.symlink("/work/real", ROOT_INO, "/work/link")).toBe(0)
+  await root.replaceFile("/work/link/replaced", bytesOf("x"), visible("behind"))
+  await root.mkdir("/work/link/dir")
+  await write(root, "/work/link/opened", "x")
+  await root.replaceFile("/work/real/ours", bytesOf("x"), visible("beside"))
+  const owners = ["replaced", "dir", "opened", "ours"].map(
+    async (name) => (await root.stat(`/work/real/${name}`)).uid,
+  )
+  expect(await Promise.all(owners)).toEqual([USER, USER, USER, 0])
 })
 test("a program's link in one of the system's directories is still the program's", async () => {
   const { root, files, others } = await system()

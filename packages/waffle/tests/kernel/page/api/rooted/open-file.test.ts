@@ -116,10 +116,16 @@ test("many writes at once come one after another, and none is lost", async () =>
   const root = await filesystem.root("/")
   const one = await root.open("a", { access: "readwrite", create: true })
   const other = await one.duplicate()
-  const parts = Array.from({ length: 20 }, (_, i) => String.fromCharCode(97 + i).repeat(30_000))
+  // Some take more than one step, and others could come in between.
+  const parts = [30_000, 600_000, 300_000, 1, 500_000, 20_000].map((length, i) =>
+    String.fromCharCode(97 + i).repeat(length),
+  )
   await Promise.all(parts.map((part, i) => (i % 2 === 0 ? one : other).write(bytesOf(part))))
+  expect(await read(root, "a", 2 ** 21)).toBe(parts.join(""))
   await one.seek(0n, "start")
-  const taken = await Promise.all(parts.map((_, i) => take(i % 2 === 0 ? other : one, 30_000)))
+  const taken = await Promise.all(
+    parts.map(({ length }, i) => take(i % 2 === 0 ? other : one, length)),
+  )
   expect(taken).toEqual(parts)
   // The bytes that count are those of the call.
   const bytes = bytesOf("mine")

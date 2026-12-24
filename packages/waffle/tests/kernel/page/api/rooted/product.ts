@@ -1,7 +1,16 @@
 /** What the tests of folders have in common: a runtime, and short words for what a product does with it. */
 import { expect } from "bun:test"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
-import { type Files, OpenFlag, ROOT_INO, Volumes } from "../../../core.ts"
+import {
+  type Files,
+  Kernel,
+  OpenFlag,
+  P,
+  PAGE_OWNER,
+  ProcState,
+  ROOT_INO,
+  Volumes,
+} from "../../../core.ts"
 import { fileRuntime, type FileRuntime, type Wanted } from "../files/file-runtime.ts"
 
 export const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)
@@ -43,8 +52,18 @@ export async function closing<T>(what: { close(): Promise<void> }, work: Promise
     await what.close()
   }
 }
-export async function read(root: RootedFilesystem, path: string): Promise<string> {
-  return textOf((await root.readFile(path)).bytes)
+export async function read(
+  root: RootedFilesystem,
+  path: string,
+  maxBytes?: number,
+): Promise<string> {
+  return textOf((await root.readFile(path, maxBytes === undefined ? {} : { maxBytes })).bytes)
+}
+/** How many processes there are, with those of the page. */
+export function processes({ memory, at }: FileRuntime): number {
+  const kernel = new Kernel(memory, at, PAGE_OWNER + 5)
+  const states = Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State))
+  return states.filter((state) => state === ProcState.Running).length
 }
 export async function write(root: RootedFilesystem, path: string, text: string): Promise<void> {
   const file = await root.open(path, { access: "write", create: true, truncate: true })
@@ -76,4 +95,8 @@ export function waiting({ files }: FileRuntime): string[] {
   expect(files.readdir(handle, 0, (name) => all.push(name) > 0)).toBeGreaterThanOrEqual(0)
   files.close(handle)
   return all.filter((name) => name.startsWith("s"))
+}
+export function abortable(): { signal: AbortSignal; abort: () => void } {
+  const controller = new AbortController()
+  return { signal: controller.signal, abort: () => controller.abort() }
 }

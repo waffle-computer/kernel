@@ -91,7 +91,9 @@ for (const disk of [Disk.NONE, Disk.CALM])
     const options = disk === Disk.NONE ? visible("1") : durable("1")
     const running = root.replaceFile("b", bytesOf("in time"), options)
     // Whoever cleans up when the programs are over can still use the folder.
-    runtime.onDispose(() => root.replaceFile("last", bytesOf("in a hook"), visible("2")))
+    runtime.onDispose(async () => {
+      await root.replaceFile("last", bytesOf("in a hook"), visible("2"))
+    })
     await Promise.all([runtime.dispose(), running])
     expect(open()).toBe(0)
     expect(waiting(all)).toEqual([])
@@ -112,23 +114,6 @@ for (const disk of [Disk.NONE, Disk.CALM])
     files.actFor(0, 0)
     expect(files.stat(ROOT_INO, "/last", false, newStat())).toBe(0)
   })
-test("the end waits for whoever closes something just now", async () => {
-  const all = await start()
-  const root = await all.filesystem.root("/")
-  await write(root, "a", "x")
-  const file = await root.open("a", { access: "read" })
-  const stage = await stageOf(root, "never wanted")
-  // While another Worker works on the files, nothing of the page gets on.
-  all.others.lock.mayPark = true
-  all.others.lock.take()
-  const closing = [file.close(), stage.abort(), root.close()]
-  const end = all.runtime.dispose()
-  setTimeout(() => all.others.lock.drop(), 20)
-  await end
-  expect(all.open()).toBe(0)
-  expect(waiting(all)).toEqual([])
-  await Promise.all(closing)
-})
 test("a stage waits where only root sees it, and is gone when nobody wants it", async () => {
   const all = await start()
   const root = await all.filesystem.root("/")

@@ -85,12 +85,12 @@ class Holder {
   private constructor(
     private readonly kernel: Kernel,
     private readonly slot: number,
-    notices: Notices,
+    notices: Watching,
   ) {
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.goOn())
   }
-  static async start(kernel: Kernel, notices: Notices): Promise<Holder> {
+  static async start(kernel: Kernel, notices: Watching): Promise<Holder> {
     const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
     if (slot < 0) throw bad(Errno.ENOLCK, "The system has no room for one more process")
     return new Holder(kernel, slot, notices)
@@ -154,6 +154,9 @@ function failure(errno: number): VfsErrnoError {
   return bad(code, why)
 }
 
+/** The part of `Notices` that this needs. */
+type Watching = Pick<Notices, "watch">
+
 export class FileLocks {
   private holder: Promise<Holder> | undefined
   /** The files that the holder has. */
@@ -164,7 +167,7 @@ export class FileLocks {
   constructor(
     private readonly kernel: Kernel,
     private readonly files: Files,
-    private readonly notices: Notices,
+    private readonly notices: Watching,
   ) {}
   /** Nobody waits any longer, and no later call does. Locks stay until their files are closed. */
   interrupt(): void {

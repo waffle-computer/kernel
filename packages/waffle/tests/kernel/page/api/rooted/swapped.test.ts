@@ -3,19 +3,29 @@
  * page was asked for, the system stays as it is, and nothing of it that is secret comes out.
  */
 import { afterEach, expect, test } from "bun:test"
-import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
+import type { EntryVersion, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
-import { type Files, FileType, newStat, OpenFlag, ROOT_INO, Time, USER } from "../../../core.ts"
+import {
+  type Files,
+  FileType,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+  StoreErrno,
+  Time,
+  USER,
+} from "../../../core.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import {
   asRoot,
   bytesOf,
+  closing,
   endAll,
+  names,
   start as startAny,
   textOf,
   visible,
   waiting,
-  closing,
 } from "./product.ts"
 import { betweenHolds, plansFor, Swapped } from "./rival.ts"
 
@@ -208,3 +218,71 @@ for (const [where, [folder, area, path, target]] of Object.entries(PLACES))
       const answers = await attack(all, work, [path, target])
       expect(answers.length).toBeGreaterThan(3)
     })
+
+/** One directory gets the name of another one, at every gap. Each call gets its own two. */
+async function atEveryGap(
+  all: FileRuntime,
+  call: (at: string) => Promise<unknown>,
+  check: (at: string, answer: unknown) => Promise<void>,
+): Promise<void> {
+  const { files, others, filesystem } = all
+  const make = async (at: string): Promise<void> => {
+    for (const name of ["one/a", "one/b", "two/c", "two/d"])
+      await filesystem.writeFile(`/work/${at}/${name}`, name)
+  }
+  let gaps = 0
+  await make("count")
+  const stop = betweenHolds(files, () => gaps++)
+  await call("work/count")
+  stop()
+  expect(gaps).toBeGreaterThan(3)
+  for (let when = 0; when < gaps; when++) {
+    await make(`${when}`)
+    const move = (from: string, to: string): void => {
+      others.actFor(USER, USER)
+      const [old, next] = [from, to].map((name) => `/work/${when}/${name}`) as [string, string]
+      expect([0, -StoreErrno.NOENT]).toContain(others.rename(ROOT_INO, old, ROOT_INO, next))
+    }
+    const swap = (): void => {
+      move("one", "moved")
+      move("two", "one")
+    }
+    const end = betweenHolds(files, (gap) => gap === when && swap())
+    const answer = await answerOf(call(`work/${when}`)).finally(end)
+    await check(`work/${when}`, answer)
+  }
+}
+test("only one tree goes, when another one gets its name meanwhile", async () => {
+  const all = await start()
+  const root = await all.filesystem.root("/")
+  const isWhole = async (directory: string, count: number): Promise<boolean> =>
+    (await names(root, directory).catch(() => [])).length === count
+  await atEveryGap(
+    all,
+    (at) => root.unlink(`${at}/one`, { recursive: true }),
+    async (at) => {
+      const whole = [await isWhole(`${at}/moved`, 2), await isWhole(`${at}/one`, 2)]
+      expect([at, whole.includes(true)]).toEqual([at, true])
+    },
+  )
+})
+test("an answer is about the file that is there, whatever was moved meanwhile", async () => {
+  const all = await start()
+  const root = await all.filesystem.root("/")
+  const versionAt = (path: string): Promise<EntryVersion | undefined> =>
+    root.stat(path).then(
+      ({ version }) => version,
+      () => undefined,
+    )
+  await atEveryGap(
+    all,
+    async (at) => (await root.replaceFile(`${at}/one/new`, bytesOf("new"), once())).version,
+    async (at, version) => {
+      const found: readonly unknown[] = [
+        await versionAt(`${at}/one/new`),
+        await versionAt(`${at}/moved/new`),
+      ]
+      expect([at, found.filter(Boolean)]).toEqual([at, [version]])
+    },
+  )
+})

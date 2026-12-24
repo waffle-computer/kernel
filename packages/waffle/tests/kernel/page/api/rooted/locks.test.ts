@@ -15,7 +15,7 @@ import {
   WOULD_BLOCK,
 } from "../../../core.ts"
 import { errnoOf, type FileRuntime } from "../files/file-runtime.ts"
-import { endAll, start, write } from "./product.ts"
+import { abortable, endAll, processes, start, write } from "./product.ts"
 
 afterEach(endAll)
 
@@ -219,6 +219,7 @@ for (const when of ["before the end", "from a hook at the end"])
     await all.runtime.dispose()
     expect(await answer).toBe(Errno.EINTR)
     expect(await errnoOf(third.lock(WHOLE))).toBe(Errno.EBADF)
+    expect(processes(all)).toBe(0)
     const program = new Program(all, "/data")
     expect(program.lock(LockKind.FLOCK, LockMode.WRITE)).toBe(0)
     expect(program.lock(LockKind.PROCESS, LockMode.WRITE)).toBe(0)
@@ -264,8 +265,3 @@ test("a request that makes no sense is refused at once", async () => {
   for (const request of wrong)
     expect(await errnoOf(file.lock(request as LockRequest))).toBe(Errno.EINVAL)
 })
-
-function abortable(): { signal: AbortSignal; abort: () => void } {
-  const controller = new AbortController()
-  return { signal: controller.signal, abort: () => controller.abort() }
-}

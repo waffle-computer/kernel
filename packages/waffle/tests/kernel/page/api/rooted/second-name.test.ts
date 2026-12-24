@@ -9,6 +9,7 @@ import { bytesOf, endAll, read, start, visible } from "./product.ts"
 afterEach(endAll)
 
 const GIT = "/usr/bin/git"
+const REFUSED: readonly unknown[] = [Errno.EACCES, Errno.EPERM]
 const CASES: Readonly<Record<string, (root: RootedFilesystem) => Promise<unknown>>> = {
   "its mode": (root) => root.chmod("second", 0o777),
   "its times": (root) => root.setTimes("second", { mtimeNs: 5n }),
@@ -27,7 +28,7 @@ for (const [what, call] of Object.entries(CASES))
     const top = await filesystem.root("/")
     const before = await top.stat(GIT)
     const root = await filesystem.root("/work/dir")
-    expect([Errno.EACCES, Errno.EPERM]).toContain((await errnoOf(call(root))) as number)
+    expect(REFUSED).toContain(await errnoOf(call(root)))
     expect(await top.stat(GIT)).toEqual(before)
     // With another name in its own place, the file is the system's, and the page is root there.
     await top.link(GIT, "/usr/bin/other")
