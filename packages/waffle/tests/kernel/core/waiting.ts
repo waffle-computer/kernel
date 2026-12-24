@@ -13,7 +13,7 @@ import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { coreFile } from "./files.ts"
+import { bridgeAlone, coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -139,7 +139,7 @@ const HANDLERS = "handlers"
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
 async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
-  const module = await WebAssembly.compile(await coreFile("plain/bridge.wasm"))
+  const module = await bridgeAlone()
   const names = WebAssembly.Module.exports(module)
     .filter(({ kind }) => kind === "function")
     .map(({ name }) => name)
