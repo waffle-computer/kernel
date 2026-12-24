@@ -278,14 +278,12 @@ export class Line {
       return KeySignal.NONE
     }
     if (iflag & Iflag.IXON && this.flowKey(input)) return KeySignal.NONE
-    const byte = this.mapped(input)
-    if (byte < 0) {
-      if (iflag & Iflag.IXANY) this.restart()
-      return KeySignal.NONE
-    }
-    const signal = this.lflag & Lflag.ISIG ? this.signalOf(byte) : KeySignal.NONE
-    if (signal !== KeySignal.NONE) return this.signalKey(byte) ? signal : undefined
+    // Asked for the byte that was typed, not for what the settings make of a return.
+    const signal = this.lflag & Lflag.ISIG ? this.signalOf(input) : KeySignal.NONE
+    if (signal !== KeySignal.NONE) return this.signalKey(input) ? signal : undefined
     if (iflag & Iflag.IXANY) this.restart()
+    const byte = this.mapped(input)
+    if (byte < 0) return KeySignal.NONE
     const taken = this.isLineMode ? this.lineKey(byte) : this.rawKey(byte, input)
     return taken ? KeySignal.NONE : undefined
   }
@@ -719,10 +717,7 @@ export class Line {
   }
   flush(what: Flush): void {
     const { s, row, store: { words } } = this
-    if (what !== Flush.OUTPUT) {
-      s[L.RawTail] = Atomics.load(words, row + L.RawHead)
-      this.dropInput()
-    }
+    if (what !== Flush.OUTPUT) this.dropInput()
     if (what === Flush.INPUT) return this.save()
     const end = this.shownEnd
     if (s[L.OutHead] === end) {

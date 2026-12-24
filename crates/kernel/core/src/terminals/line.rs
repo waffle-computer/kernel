@@ -184,20 +184,17 @@ fn take(editing: &mut Editing, raw: u8) -> Taken {
     if has(input, input_flag::IXON) && has_changed_flow(line, byte) {
         return Taken::Yes;
     }
-    let restarts = has(input, input_flag::IXANY);
-    let Some(mapped) = mapped(input, byte) else {
-        if restarts {
-            restart(line);
-        }
-        return Taken::Yes;
-    };
-    let signal = signal_of(settings, mapped).filter(|_| has(local, local_flag::ISIG));
+    // Asked for the byte that was typed, not for what the settings make of a return.
+    let signal = signal_of(settings, byte).filter(|_| has(local, local_flag::ISIG));
     if let Some(signal) = signal {
-        return take_signal_key(editing, mapped, signal);
+        return take_signal_key(editing, byte, signal);
     }
-    if restarts {
+    if has(input, input_flag::IXANY) {
         restart(line);
     }
+    let Some(mapped) = mapped(input, byte) else {
+        return Taken::Yes;
+    };
     Taken::is(if is_line_mode(settings) {
         is_edited(line, mapped)
     } else {
@@ -595,14 +592,17 @@ pub fn set(locked: Locked, terminal: &'static Terminal, from: &Bytes) {
     }
     editing.end(shown_end(terminal));
 }
-/// Throws away what nobody has read, or what nobody has seen.
+/// Throws away what nobody has read, or what nobody has seen. Keys that were typed before have their effect first, because one of
+/// them may be a Ctrl-C. Those that no rule has seen by then stay.
 #[inline(always)]
 pub fn flush(locked: Locked, terminal: &'static Terminal, what: Flush) {
+    if what != Flush::Output {
+        is_through(locked, terminal);
+    }
     let editing = Editing::begin(locked, terminal);
     let edit = editing.line();
     let (line, ends) = (terminal.line(), terminal.ends());
     if what != Flush::Output {
-        edit.put(Line::raw_tail, ends.raw_head().load());
         drop_input(edit);
     }
     let end = shown_end(terminal);

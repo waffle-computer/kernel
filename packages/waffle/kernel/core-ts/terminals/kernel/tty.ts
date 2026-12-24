@@ -627,7 +627,7 @@ export class Terminals implements FileType {
         return this.setTermios(terminal, request, Int32Array.from({ length: TermiosWord.WORDS }, (_, i) => view.getInt32(arg + i * 4, true)))
       case Ioctl.TCFLSH:
         if (arg < Flush.INPUT || arg > Flush.BOTH) return -Errno.INVAL
-        this.line(terminal).flush(arg)
+        this.flush(terminal, arg)
         this.goOn(terminal)
         return 0
       case Ioctl.TCSBRK:
@@ -639,11 +639,15 @@ export class Terminals implements FileType {
     return -Errno.NOTTY
   }
   private setTermios(terminal: number, request: number, next: Int32Array): number {
-    const line = this.line(terminal)
-    if (request === Ioctl.TCSETSF) line.flush(Flush.INPUT)
-    line.setTermios(next)
+    if (request === Ioctl.TCSETSF) this.flush(terminal, Flush.INPUT)
+    this.line(terminal).setTermios(next)
     this.goOn(terminal)
     return 0
+  }
+  /** Keys that were typed before have their effect first, because one of them may be a Ctrl-C. Those that no rule has seen by then stay. */
+  private flush(terminal: number, what: Flush): void {
+    if (what !== Flush.OUTPUT) this.line(terminal).drain(DRAIN_BUDGET)
+    this.line(terminal).flush(what)
   }
 
   /** What is wrong with the rows, for tests. The lock is held or nothing runs. */
