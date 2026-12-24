@@ -47,6 +47,11 @@ test("the database is open until the page ends, and its end in between is a doub
   expect(database.isOpen).toBe(false)
 })
 
+test("where a page has no databases there is no such sign, and whoever starts it hears that like any other failure", async () => {
+  const watching = watchSite(tables(), new AbortController().signal)
+  expect(await watching.catch((error: unknown) => String(error))).toContain("indexedDB")
+})
+
 const VOLUME = "volume:one"
 const LIFE = "disk:mine"
 /** What the browser says of its locks, and whose it was asked to take away. */

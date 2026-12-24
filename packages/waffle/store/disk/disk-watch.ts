@@ -63,7 +63,7 @@ const SIGN = "volume-sign"
  * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
  * next commit, and Firefox does not finish the clear before that. Ends with the signal.
  */
-export function watchSite(
+export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
   databases: Pick<IDBFactory, "open"> = indexedDB,
