@@ -7,6 +7,7 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
 const WAYS: Readonly<Record<string, BootOptions>> = {
@@ -55,8 +56,6 @@ const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] 
   })
 /** Too much for an instance to be kept: 100 MiB. */
 const LARGE = ends(1600)
-const print = (bytes: Uint8Array): string =>
-  `printf '${Array.from(bytes, (byte) => `\\${byte.toString(8).padStart(3, "0")}`).join("")}'`
 /** The image has no `chmod`, but a copy may run like what it was copied from. */
 const NEW = "cp /usr/bin/clear x"
 const TEN = Array(10).fill("p").join(" ")

@@ -6,7 +6,6 @@
 import "../../../kernel/core-install.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
-import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type Kernel, P, ProcState, ROOT_UID, brokenRulesLocked } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
@@ -30,7 +29,7 @@ export class Neighbourhood {
     private readonly patterns: readonly Uint8Array[],
   ) {}
 
-  static async open(more: Partial<HostOptions> = {}): Promise<Neighbourhood> {
+  static async open(more: Parameters<typeof bootReleased>[0] = {}): Promise<Neighbourhood> {
     const host = await bootReleased({ diagnostic: () => {}, ...more })
     const patterns = Array.from({ length: FILES }, (_, i) =>
       new Uint8Array(FILE_BYTES + i).fill(i + 1),

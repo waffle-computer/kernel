@@ -84,9 +84,9 @@ testSplit(
     const reserve = host.forkReserve.bind(host)
     host.forkReserve = (p) => {
       const answer = reserve(p)
-      const { id, module, first, again, shared, long, fork } = p.image!.program
-      if (answer === 0)
-        host.learn({ id, module: module!, first, again, shared, long, fork, companions: all })
+      const { id, module, first, again, shared, long, tables, fork } = p.image!.program
+      const known = { id, module: module!, first, again, shared, long, tables, fork }
+      if (answer === 0) host.learn({ ...known, companions: all })
       return answer
     }
     expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")

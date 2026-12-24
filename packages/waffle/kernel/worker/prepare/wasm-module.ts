@@ -289,13 +289,14 @@ export function smallTables(module: Module, growing: ReadonlySet<number>): Table
     table.most = Math.min(table.most, table.initial + each)
     entries += table.most - table.initial
   }
-  const section = tables.flatMap(({ type, initial, most, first }) => [
+  const section = tables.flatMap(({ type, initial, most, first }): Uint8Array[] => [
     type,
     new Uint8Array([HAS_MAXIMUM].concat(u32(initial), u32(Math.min(most, MOST_ENTRIES)))),
     first,
   ])
+  const count: Uint8Array = new Uint8Array(u32(tables.length + 1))
   return {
-    section: [new Uint8Array(u32(tables.length + 1))].concat(section),
+    section: [count].concat(section),
     pages: Math.ceil((entries * ENTRY_BYTES) / PAGE_BYTES),
   }
 }

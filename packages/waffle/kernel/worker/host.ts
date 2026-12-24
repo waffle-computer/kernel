@@ -251,7 +251,7 @@ export abstract class Host implements Lifecycle {
     return program === NONE ? this.settled(keyOf(stat)) : this.programOf(program)
   }
   /** A program in a file that a user made, when it is compiled or can never be. */
-  private settled(key: string): Program | undefined {
+  protected settled(key: string): Program | undefined {
     const program = this.others.has(key) ? this.programIn(key) : undefined
     return program?.module || program?.failure ? program : undefined
   }
@@ -810,7 +810,8 @@ export abstract class Host implements Lifecycle {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
     this.canFork(program, program.companions.concat(companion))
-    const { id, module, first, again, shared, long, fork, outside, companions, source } = program
+    const { id, module, first, again, shared, long, tables, fork, outside, companions, source } =
+      program
     if (id === NONE) return
     this.options.share?.({
       id,
@@ -819,6 +820,7 @@ export abstract class Host implements Lifecycle {
       again,
       shared,
       long,
+      tables,
       fork,
       outside,
       companions,

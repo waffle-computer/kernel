@@ -5,17 +5,25 @@ import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootReleased } from "../check.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { Ask } from "../../../kernel/worker/first-memory.ts"
+import { admitted } from "../../../kernel/worker/admission.ts"
+import { Ask, SizeCall } from "../../../kernel/worker/first-memory.ts"
 import { MANY_LOCALS, MOST_LOCALS } from "../../../kernel/worker/long-code.ts"
-import { MOST_ENTRIES, MOST_UNCOUNTED, STEP } from "../../../kernel/worker/long-work.ts"
+import {
+  EMPTY_TABLE,
+  MOST_ENTRIES,
+  MOST_UNCOUNTED,
+  STEP,
+} from "../../../kernel/worker/long-work.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import { sharesMemory } from "../../../kernel/worker/prepare/shared.ts"
+import type { Exports } from "../../../kernel/worker/program.ts"
 import { type SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
 import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
+import { threaded } from "./threaded.ts"
 
 const PAGE = 65536
 const MIB = 1 << 20
@@ -139,10 +147,17 @@ test("the kernel is asked after each step, and also after many small ones", () =
 const NULL_FUNCTION = [0xd0, 0x70]
 interface Tables {
   fill(entries: number): void
-  grow(entries: number): number
+  grow0(entries: number): number
+  grow1(entries: number): number
   readonly __waffle_ask: WebAssembly.Table
 }
-const withTable = (entries: number): Uint8Array<ArrayBuffer> =>
+const growing = (table: number): Func => ({
+  params: [I32],
+  results: [I32],
+  code: NULL_FUNCTION.concat(get(0), Op.MISC, Misc.TABLE_GROW, table),
+  export: `grow${table}`,
+})
+const withTable = (entries: number, moreTables?: readonly number[]): Uint8Array<ArrayBuffer> =>
   build({
     functions: [
       {
@@ -150,20 +165,20 @@ const withTable = (entries: number): Uint8Array<ArrayBuffer> =>
         code: constant(0).concat(NULL_FUNCTION, get(0), Op.MISC, Misc.TABLE_FILL, 0),
         export: "fill",
       },
-      {
-        params: [I32],
-        results: [I32],
-        code: NULL_FUNCTION.concat(get(0), Op.MISC, Misc.TABLE_GROW, 0),
-        export: "grow",
-      },
+      growing(0),
       { code: [], export: "_start" },
+      ...(moreTables ? [growing(1)] : []),
     ],
     table: entries,
+    moreTables,
   })
 test("the entries of a table count, and there is a limit to them", () => {
-  const { fill, grow, __waffle_ask } = new WebAssembly.Instance(
-    new WebAssembly.Module(prepare(withTable(1000)).bytes),
-  ).exports as unknown as Tables
+  const {
+    fill,
+    grow0: grow,
+    __waffle_ask,
+  } = new WebAssembly.Instance(new WebAssembly.Module(prepare(withTable(1000)).bytes))
+    .exports as unknown as Tables
   let pauses = 0
   __waffle_ask.set(
     Ask.PAUSE,
@@ -174,8 +189,28 @@ test("the entries of a table count, and there is a limit to them", () => {
   expect(trapOf(() => fill(1001))).toBe("trap")
   expect(trapOf(() => fill(1 << 26))).toBe("trap")
   expect(grow(MOST_ENTRIES)).toBe(-1)
-  expect(grow(MOST_ENTRIES - 1000)).toBe(1000)
+  const left = MOST_ENTRIES - 1000 - EMPTY_TABLE
+  expect(grow(left + 1)).toBe(-1)
+  expect(grow(left)).toBe(1000)
   expect(() => prepare(withTable(MOST_ENTRIES + 1))).toThrow("too large")
+})
+test("tables that a program makes larger share what is left, and no other one gets a part", () => {
+  const { grow0, grow1, __waffle_ask } = new WebAssembly.Instance(
+    new WebAssembly.Module(prepare(withTable(1000, [500, 0])).bytes),
+  ).exports as unknown as Tables
+  __waffle_ask.set(
+    Ask.PAUSE,
+    asked(() => 0),
+  )
+  const each = (MOST_ENTRIES - 1500 - 3 * EMPTY_TABLE) >> 1
+  for (const [grow, had] of [
+    [grow0, 1000],
+    [grow1, 500],
+  ] as const) {
+    expect(grow(each + 1)).toBe(-1)
+    expect(grow(each)).toBe(had)
+    expect(grow(1)).toBe(-1)
+  }
 })
 
 // Counted here and not in the kernel by turns: an engine may leave out a call that does nothing, and the time with it.
@@ -299,6 +334,37 @@ const withLocals = (count: number): Func => ({
   locals: Array.from({ length: count }, () => I64),
   code: [],
 })
+const THREAD_PAGES = 96
+const LAST = 5
+/** What the first thread does, with a function at `LAST` that it may call. */
+const WITH_THREADS: Readonly<Record<string, readonly number[]>> = {
+  "moves much at once": constant(0).concat(constant(1), constant(4 * STEP), FILL),
+  "calls a function with many locals": times(1000, call(LAST)),
+}
+for (const [what, main] of Object.entries(WITH_THREADS))
+  test(`the kernel is asked when a program with threads ${what}`, () => {
+    const source = threaded({ main, thread: [], more: [withLocals(MOST_LOCALS)] })
+    const { bytes } = admitted(source, rewriteInterruptsOwned, false)
+    const module = new WebAssembly.Module(bytes)
+    const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+    for (const { module: from, name } of WebAssembly.Module.imports(module))
+      (imports[from] ??= {})[name] = () => 0
+    imports.env!.memory = new WebAssembly.Memory({
+      initial: THREAD_PAGES,
+      maximum: THREAD_PAGES,
+      shared: true,
+    })
+    const { _start, __waffle_size_calls } = new WebAssembly.Instance(module, imports)
+      .exports as unknown as Exports
+    let pauses = 0
+    __waffle_size_calls!.set(
+      SizeCall.PAUSE,
+      asked(() => pauses++),
+    )
+    _start()
+    expect(pauses).toBeGreaterThanOrEqual(4)
+  })
+
 /** `turns` turns of a loop. The second local is not 0. */
 const loops = (turns: number, code: readonly number[]): Shape => ({
   functions: [

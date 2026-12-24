@@ -10,11 +10,14 @@ import {
   joins,
   leaves,
   NO_THREAD,
+  meeting,
   printsOnce,
+  readsFar,
   spawnsLater,
   startsForever,
   takesName,
   threadStartsForever,
+  writesFar,
 } from "./threaded.ts"
 
 /** Not a shell, which would read the file as a script. */
@@ -46,6 +49,7 @@ async function beside(
 async function besideEndless(a: Uint8Array): Promise<void> {
   expect(await beside({ a }, undefined, SHORT_MS)).toBeUndefined()
 }
+const threadedWith = (more: number): Uint8Array => meeting(0, { pages: 1 + more })
 /** A few of them, one after the other. */
 const test = (name: string, work: () => Promise<void>): void =>
   testReleased(name, work, 3 * HANG_MS)
@@ -91,6 +95,11 @@ test("a program begins with its own bytes in its memory, whoever had that before
     "/work/a; /work/a; /work/b; echo $?; /work/a",
   )
   expect(out).toBe(`a\na\n${JOINED}\na\n`)
+})
+test("a program with more memory finds nothing of one that wrote behind its own end", async () => {
+  // The first makes the memory large, which stays so.
+  const programs = { a: threadedWith(9), b: writesFar, c: readsFar }
+  expect(await beside(programs, "/work/a; /work/b; /work/c; echo $?")).toBe("0\n")
 })
 test("a program whose file is written again gets no more threads", async () => {
   const programs = { a: spawnsLater, other: joins }

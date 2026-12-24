@@ -4,14 +4,16 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
+import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import { MemoryBudget, type MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
-import { type Image, PAGE } from "../../../kernel/worker/program.ts"
+import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { Kernel, kernelLayout, newMemory, OpenFlag, ROOT_INO } from "../core.ts"
+import { Kernel, kernelLayout, newMemory, NONE, OpenFlag, ROOT_INO } from "../core.ts"
 import { testReleased } from "../program-tests.ts"
 import { build, call, constant, DROP, global, memoryAt, padded, type Shape } from "./module.ts"
+import { meeting, threaded } from "./threaded.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
 const MIB = 1 << 20
@@ -91,10 +93,62 @@ test("a program may have as much data in pieces as an engine lets it", () => {
   expect(first.bytes.subarray(0, MANY)).toEqual(Uint8Array.from({ length: MANY }, (_, at) => at))
 })
 
+const HALF = MOST_ENTRIES / 2
+const FULL_PAGES = (MOST_ENTRIES * ENTRY_BYTES) / PAGE
+const KINDS: Readonly<Record<string, (more: Partial<Shape>) => Bytes>> = {
+  "a memory of its own": (more) =>
+    build({ functions: [{ code: [], export: "_start" }], pages: 1, ...more }),
+  threads: (more) => threaded({ main: [], thread: [], ...more }),
+}
+for (const [name, make] of Object.entries(KINDS))
+  test(`all tables of a program with ${name} have one limit together`, () => {
+    const pagesFor = (table: number, ...moreTables: readonly number[]): number =>
+      admitted(make({ table, moreTables }), rewriteInterruptsOwned, false).tables
+    expect(pagesFor(1000)).toBe(1)
+    expect(pagesFor(HALF, HALF - 2 * EMPTY_TABLE)).toBe(FULL_PAGES)
+    expect(() => pagesFor(HALF, HALF)).toThrow("too large")
+    const empty = Array<number>(MOST_ENTRIES / EMPTY_TABLE).fill(0)
+    expect(() => pagesFor(0, ...empty)).toThrow("too large")
+  })
+test("a program with more sections than any compiler writes is refused", () => {
+  const admit = (count: number): unknown =>
+    admitted(
+      ends({ customs: Array.from({ length: count }, () => ["", new Uint8Array(0)] as const) }),
+      rewriteInterruptsOwned,
+      false,
+    )
+  expect(admit(900)).toBeDefined()
+  expect(() => admit(1000)).toThrow("too many sections")
+})
+test("what is no module is refused, wherever its numbers end", () => {
+  const header = Array.from(ends({}).subarray(0, HEADER_BYTES))
+  const ON = 0x80
+  for (const rest of [
+    [1],
+    [1, ON],
+    [0, ON, ON, ON, ON, ON, ON, ON],
+    [0, 0xff, 0xff, 0xff, 0xff, 0xf],
+  ])
+    expect(() =>
+      admitted(new Uint8Array(header.concat(rest)), rewriteInterruptsOwned, false),
+    ).toThrow("not a valid module")
+})
+test("a program that calls a function it does not have is refused, although the kernel adds some", () => {
+  const code = constant(1).concat(call(2), DROP)
+  expect(() =>
+    admitted(build({ functions: [{ code, export: "_start" }] }), rewriteInterruptsOwned, false),
+  ).toThrow("not a valid module")
+})
+
 const budget = (checked: boolean): { readonly kernel: Kernel; readonly budget: MemoryBudget } => {
   const at = kernelLayout({})
   const kernel = new Kernel(newMemory(at), at, 0)
   return { kernel, budget: new MemoryBudget(kernel, () => 0, LIMITS, checked) }
+}
+const ofPages = (pages: number): Program => {
+  const program = new Program("pages", NONE)
+  program.first = { ...program.first, pages }
+  return program
 }
 /** An instance of which only the size counts. */
 const withPages = (pages: number): Image =>
@@ -122,6 +176,7 @@ test("what is held for a file counts until it is given back once", () => {
   expect(kernel.memoryHeld()).toBe(0)
 })
 
+const KILLED = 137
 const EXIT = {
   module: "wasi_snapshot_preview1",
   name: "proc_exit",
@@ -163,6 +218,36 @@ testReleased(
   },
   60_000,
 )
+testReleased(
+  "the tables of a program count in every instance, also in those of its threads",
+  async () => {
+    const table = MOST_ENTRIES - EMPTY_TABLE
+    const host = await withFiles(LIMITS, {
+      own: ends({ table }),
+      few: meeting(3, { table }),
+      // The engine puts these into the memory with each instance, so the first thread needs two of them.
+      filled: meeting(3, { table, data: [{ at: 64, bytes: Uint8Array.of(1) }] }),
+      many: meeting(LIMITS.pages / FULL_PAGES, { table }),
+    })
+    const { kernel, slots } = host
+    expect(await started(host, "own")).toBe("0\n")
+    isRight(host)
+    expect(slots.held).toBeGreaterThan(FULL_PAGES)
+    expect(await started(host, "few")).toBe("0\n")
+    // Those of its threads are kept for the next time.
+    expect(kernel.memoryHeld()).toBeGreaterThan(slots.held + FULL_PAGES)
+    for (const [name, status] of [
+      ["filled", 0],
+      ["many", KILLED],
+      ["few", 0],
+    ] as const) {
+      expect(await started(host, name)).toEndWith(`${status}\n`)
+      slots.makeRoom()
+      expect(kernel.memoryHeld()).toBe(0)
+    }
+  },
+  60_000,
+)
 /** Make the file of a program as long as this, without anything in it. */
 function lengthen({ files }: SuspendHost, name: string, bytes: number): void {
   const handle = files.open(ROOT_INO, `/work/${name}`, OpenFlag.WRITE, 0)
@@ -175,7 +260,10 @@ testReleased(
   async () => {
     const empty = ends({}).slice(0, HEADER_BYTES)
     // There is room for this one.
-    const large = await withFiles({ pages: 1 << 17, spare: 256, small: 256, shared: 1024 }, { huge: empty })
+    const large = await withFiles(
+      { pages: 1 << 17, spare: 256, small: 256, shared: 1024 },
+      { huge: empty },
+    )
     lengthen(large, "huge", 1024 * MIB + 1)
     expect(await started(large, "huge")).toContain(NO_ROOM)
     isRight(large)

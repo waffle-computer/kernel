@@ -1,6 +1,16 @@
 /** Handmade programs with threads, as a user could bring them. Each one's threads begin in `wasi_thread_start`. */
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
-import { build, call, constant, DROP, type Func, type Import, type Shape, wide } from "./module.ts"
+import {
+  build,
+  call,
+  constant,
+  DROP,
+  type Func,
+  I64,
+  type Import,
+  type Shape,
+  wide,
+} from "./module.ts"
 
 const WASI = "wasi_snapshot_preview1"
 const EXIT: Import = { module: WASI, name: "proc_exit", params: [I32], results: [] }
@@ -93,6 +103,15 @@ export const joinedBy = (threads: number): number =>
   (threads * (threads + 1)) / 2 + 10 * (1 + threads)
 export const joins = joining(THREADS)
 export const JOINED = joinedBy(THREADS)
+/** Each thread waits until all have begun, so all of them are there at the same time. */
+export const meeting = (threads: number, more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
+  threaded({
+    main: Array.from({ length: threads }, () => spawnOrExit(1))
+      .flat()
+      .concat(waitUntil(BEGUN, threads, 0), exit(constant(0))),
+    thread: add(BEGUN, constant(1)).concat(wake(BEGUN), waitUntil(BEGUN, threads, 0)),
+    ...more,
+  })
 /** Ends while its second thread computes. */
 export const leaves = (
   status: number,
@@ -180,6 +199,76 @@ export const printsOnce = threaded({
     { at: LIST, bytes: words(LETTER, 2) },
     { at: LETTER, bytes: Uint8Array.of(97, NEWLINE) },
   ],
+})
+const [STORE, EXTEND] = [0x36, 0xad]
+const FAR = 5 << 16
+/** What `reads` finds if somebody has left it there. */
+export const LEFT = 77
+/** Has one page, and writes far behind its end. */
+export const writesFar = threaded({
+  main: constant(FAR).concat(constant(LEFT), STORE, WORD, exit(constant(0))),
+  thread: [],
+})
+/** Has more pages. Its status is what it finds there. */
+export const readsFar = threaded({ main: exit(read(FAR)), thread: [], pages: 10 })
+/** Goes on as the program at `path`. */
+export const goesOnAs = (path: string): Uint8Array<ArrayBuffer> =>
+  threaded({
+    imports: [
+      EXIT,
+      SPAWN,
+      { module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] },
+    ],
+    main: constant(64).concat(constant(12), call(2), DROP, exit(constant(NO_THREAD))),
+    thread: [],
+    data: [
+      { at: 64, bytes: words(128, 96, 104) },
+      { at: 96, bytes: words(128, 0, 0) },
+      { at: 128, bytes: new TextEncoder().encode(`${path}\0`) },
+    ],
+  })
+const SET_SIZE: Import = {
+  module: WASI,
+  name: "fd_filestat_set_size",
+  params: [I32, I64],
+  results: [I32],
+}
+const REWRITES = [EXIT, SPAWN, moves("fd_read"), moves("fd_write"), SET_SIZE]
+const [NEW, OWN] = [4, 5]
+/** What the thread of `rewrites` adds to its status, and the one in a program that takes its place. */
+export const [ITS, NOT_ITS] = [5, 77]
+/**
+ * Starts a thread, and before that has begun it writes what it can read from descriptor 4 into its own file, which is 5. With
+ * `size` it only makes that so long. Its status is what the thread adds.
+ */
+export const rewrites = (size?: bigint): Uint8Array<ArrayBuffer> => {
+  const length = constant(MOVED).concat(0x28, WORD)
+  const copy = [NEW, LIST, 1, MOVED]
+    .flatMap(constant)
+    .concat(call(2), DROP, constant(LIST + 4), length, STORE, WORD)
+    .concat([OWN, LIST, 1, MOVED].flatMap(constant), call(3), DROP)
+  return threaded({
+    imports: REWRITES,
+    pages: 4,
+    main: spawnOrExit(ITS).concat(
+      size === undefined ? copy : [],
+      constant(OWN),
+      size === undefined ? length.concat(EXTEND) : wide(size),
+      call(4),
+      DROP,
+      waitUntil(DONE, 1, 0),
+      exit(read(SUM)),
+    ),
+    thread: add(SUM, given).concat(isDone),
+    data: [{ at: LIST, bytes: words(1 << 16, 3 << 16) }],
+  })
+}
+/** Its thread would do something else in the memory of `rewrites`. */
+export const takesPlace = threaded({
+  imports: REWRITES,
+  pages: 4,
+  main: exit(constant(NO_THREAD)),
+  thread: add(SUM, constant(NOT_ITS)).concat(isDone),
 })
 /** Grows by `pages` until it gets no more. Its status is how many times it did. */
 export const growsShared = (pages: number): Uint8Array<ArrayBuffer> =>

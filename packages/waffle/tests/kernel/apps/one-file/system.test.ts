@@ -16,8 +16,8 @@ test(
     host.files.putNow("/work/copy", ending(SYSTEM), RUNNABLE)
     const { image } = host
     let compared = 0
-    const indexOf = image.indexOf.bind(image)
-    image.indexOf = (bytes) => (compared++, indexOf(bytes))
+    const copiedIn = image.copiedIn.bind(image)
+    image.copiedIn = (bytes) => (compared++, copiedIn(bytes))
 
     const pid = start("/work/copy")
     await isAsked

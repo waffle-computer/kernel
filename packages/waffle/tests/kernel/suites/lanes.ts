@@ -23,7 +23,15 @@ import { planned } from "../runner/plan.ts"
 import { buildSite, Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { type Groups, named, runInPage, type Script, withNewLibrary } from "./script-cases.ts"
+import { joins, JOINED, printsOnce } from "../worker/threaded.ts"
+import {
+  type Groups,
+  named,
+  print,
+  runInPage,
+  type Script,
+  withNewLibrary,
+} from "./script-cases.ts"
 
 /** Programs that never fork, so all of them can run behind a lane. */
 const PLAIN =
@@ -41,6 +49,13 @@ const ENDS = "ends"
 const FIRST = "first"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
+/** The image has no `chmod`, but a copy may run like what it was copied from. */
+const brought = (bytes: Uint8Array): string => `cp /usr/bin/clear x; ${print(bytes)} >x`
+/** `env` goes on as another program, and `rg` starts one. That one has threads and comes from outside, so it has no lane. */
+const WITH_THREADS: readonly Script[] = [
+  [`${brought(joins)}; env ./x; echo $?; rm x`, `${JOINED}\n`],
+  [`${brought(printsOnce)}; echo b >y; rg --pre ./x a y; echo $?; rm x y`, "a\n0\n"],
+]
 interface Part {
   /** The programs that run behind a lane. */
   readonly lanes: readonly string[]
@@ -55,6 +70,7 @@ const PARTS: Readonly<Record<string, Part>> = {
       shell: CASES,
       files: FILE_CASES,
       proc: PROC_CASES,
+      "with threads": WITH_THREADS,
     },
     needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES },
   },
