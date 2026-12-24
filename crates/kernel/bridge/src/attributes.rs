@@ -126,10 +126,10 @@ pub extern "C" fn fd_filestat_get(fd: i32, out: u32) -> Done {
 pub extern "C" fn fd_filestat_ext(fd: i32, out: u32, size: u32) -> Done {
     const CALL: Call = Call::StatOpen;
     const BYTES: u32 = wire::STAT_BYTES as u32;
+    turns(0);
     if size != BYTES {
         return finish(CALL, 0, Errno::EINVAL as i32);
     }
-    turns(0);
     let answer = told::<BYTES>(out, || registers::fstat(fd));
     match answer {
         Some(answer) => finish(CALL, 0, errno_of(answer)),

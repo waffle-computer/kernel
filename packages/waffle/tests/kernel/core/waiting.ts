@@ -218,6 +218,8 @@ const MASK = "runtime_proc.signal_mask"
 const A_TURN = 256
 /** No descriptor, process, clock or kind of anything has this number. */
 const UNKNOWN = 9999
+/** As a place, it is behind the end of every memory. */
+const OUTSIDE = -1
 const FIRST_THREAD = 1
 /** SIGTSTP, which a program can hold back. The list for programs doesn't have it. */
 const STOP_FROM_KEYS = 20
@@ -929,7 +931,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const [name, call] of Object.entries(offered)) {
       if (name === MASK) continue
       // Also when it finds at once that there is nothing to do.
-      for (const first of [0, UNKNOWN]) {
+      for (const first of [0, UNKNOWN, OUTSIDE]) {
         const [inTurn, after] = BUDGETS.map((budget) => call(budget, first).join())
         f.equal(`${name} with ${first}`, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
       }
