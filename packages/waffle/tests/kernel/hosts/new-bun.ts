@@ -29,6 +29,8 @@ import { Talk } from "./talk.ts"
 
 /** 32 MiB, because nothing can go to a disk. Python's modules take 15 of them, and a case has to have room beside them. */
 const PAGES = 8192
+/** The programs and Python take about 1,100, and a case makes 3,000 of its own. */
+const FILE_ROWS = 8192
 
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 
@@ -43,7 +45,10 @@ export class NewInBun implements Machine {
 
   async boot(): Promise<void> {
     const rows: readonly ProgramRow[] = await this.programs.rows()
-    this.host = await bootWith(rows, this.fileOf, undefined, { pages: PAGES })
+    this.host = await bootWith(rows, this.fileOf, undefined, {
+      pages: PAGES,
+      fileRows: FILE_ROWS,
+    })
     await addDevices(this.host.files)
     await addNameFiles(this.host.files)
     const { memory, at } = this.host.kernel
