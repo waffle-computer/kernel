@@ -30,12 +30,18 @@ class Side {
   private readonly terminals
   private readonly worker: Made["worker"]
   constructor(
-    { worker }: Made,
+    private readonly made: Made,
     private readonly program: FakeProgram,
+    fd = 0,
   ) {
+    const { worker } = made
     this.worker = worker
     this.terminals = addedTo(worker).terminals
-    this.file = worker.file(program.slot, 0)
+    this.file = worker.file(program.slot, fd)
+  }
+  /** Where the program's errors go. */
+  errors(): Side {
+    return new Side(this.made, this.program, 2)
   }
   async write(bytes: Uint8Array): Promise<void> {
     for (let at = 0; at < bytes.length;)
@@ -246,6 +252,52 @@ test("a terminal waits for keys again after one whose input was over had its row
     await Bun.sleep(20)
     type(terminal, "later\n")
     expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
+  })
+})
+test("after a callback has failed, that of the other output is not called either", async () => {
+  const both: Play = async (side, { sleep }) => {
+    await Promise.all([side.write(encoder.encode("a")), side.errors().write(encoder.encode("b"))])
+    return sleep()
+  }
+  await withPrograms({ both }, async ({ runtime }) => {
+    const heard: string[] = []
+    const fails = (what: string) => (): undefined => {
+      heard.push(what)
+      throw new Error("enough")
+    }
+    const { result } = runtime.spawn("/bin/both", [], {
+      terminal: true,
+      stdout: { onChunk: fails("output") },
+      stderr: { onChunk: fails("errors") },
+    })
+    expect(await messageOf(result)).toBe("enough")
+    expect(heard).toHaveLength(1)
+  })
+})
+test("after the source of the input has failed, no callback hears of more output", async () => {
+  const { promise: failed, resolve } = Promise.withResolvers<void>()
+  const goesOn: Play = async (side, { sleep }) => {
+    await side.errors().write(encoder.encode("first"))
+    await failed
+    await side.errors().write(encoder.encode("more"))
+    return sleep()
+  }
+  await withPrograms({ goesOn }, async ({ runtime }) => {
+    const heard: string[] = []
+    let source!: ReadableStreamDefaultController<Uint8Array>
+    const stdin = new ReadableStream<Uint8Array>({ start: (given) => void (source = given) })
+    const onChunk = (bytes: Uint8Array): undefined => {
+      heard.push(decoder.decode(bytes))
+      source.error(new Error("no more input"))
+      resolve()
+    }
+    const { result } = runtime.spawn("/bin/goesOn", [], {
+      terminal: true,
+      stdin,
+      stderr: { onChunk },
+    })
+    expect(await messageOf(result)).toBe("no more input")
+    expect(heard).toEqual(["first"])
   })
 })
 test.each([

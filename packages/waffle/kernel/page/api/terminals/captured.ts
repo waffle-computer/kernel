@@ -5,13 +5,8 @@
 import type { Screen } from "../../../terminals/screen.ts"
 import type { PageProcess } from "../../own/process.ts"
 import type { PageTerminals } from "../../own/terminals.ts"
-import {
-  Capture,
-  type OpenStreams,
-  type Outputs,
-  type StreamOptions,
-  type Streams,
-} from "../streams.ts"
+import type { OpenStreams, Outputs, StreamOptions, Streams } from "../streams.ts"
+import { Capture } from "../streams/capture.ts"
 
 const CLOSED = "closed"
 /** No descriptor of the page. */
@@ -73,7 +68,16 @@ class CapturedStreams implements Streams {
   }
   private async drain(screen: Screen, capture: Capture): Promise<void> {
     for (let chunk = await screen.read(); chunk && !this.isOver; chunk = await screen.read())
+      this.show(chunk, capture)
+  }
+  /** After a failure nobody is called any more. The other output may have a chunk on its way already. */
+  private show(chunk: Uint8Array, capture: Capture): void {
+    try {
       capture.add(chunk)
+    } catch (error) {
+      this.isOver = true
+      throw error
+    }
   }
   async handedOver(): Promise<void> {
     for (const side of this.sides.splice(0)) await this.process.close(side)
@@ -81,7 +85,13 @@ class CapturedStreams implements Streams {
   }
   async carry(over: Promise<unknown>): Promise<void> {
     const outputs = this.drains.map((drain) => drain())
-    await this.pipes.carry(Promise.all([over].concat(outputs)))
+    try {
+      await this.pipes.carry(Promise.all([over].concat(outputs)))
+    } catch (error) {
+      // The input's source may have failed. The program is still there, and may print.
+      this.isOver = true
+      throw error
+    }
   }
   async close(): Promise<void> {
     this.isOver = true
