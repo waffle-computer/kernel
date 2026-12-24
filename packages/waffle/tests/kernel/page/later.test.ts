@@ -13,6 +13,10 @@ const LATE: Readonly<Record<string, string>> = {
   "the page's process": "class PageProcess",
   "its files": "class PageStore",
   "its watches": "class PageWatches",
+  "its folders": "class Folder ",
+  "their open files": "class OpenedFile ",
+  "their locks": "class FileLocks ",
+  "how they replace files": "class Replacing ",
 }
 const AT_ONCE = "import-statement"
 

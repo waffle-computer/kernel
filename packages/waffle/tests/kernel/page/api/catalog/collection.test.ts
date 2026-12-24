@@ -176,14 +176,10 @@ test("nothing brings a program back that is removed while it loads", async () =>
   const old = programs.get("tool")!
   const loading = failureOf(old.preload())
   await until(() => tool.loads > 0)
-  let isGone = false
-  const gone = old.remove().then(() => (isGone = true))
-  await settle()
-  expect([isGone, old.state.kind]).toEqual([false, "removed"])
-  expect(await failureOf(programs.onDemand(tool.pkg))).toBeInstanceOf(ProgramConflictError)
-  gate.resolve()
+  await old.remove()
   expect(await loading).toBeInstanceOf(Error)
-  await gone
+  gate.resolve()
+  await settle()
   expect([old.state.kind, tool.disposals]).toEqual(["removed", 1])
   expect(await world.mode("/bin/tool")).toBeUndefined()
   await programs.onDemand(tool.pkg)

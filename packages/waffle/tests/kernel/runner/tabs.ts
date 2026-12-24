@@ -6,6 +6,7 @@ import { processesOf } from "./folder.ts"
 import { TestPage } from "./page.ts"
 import { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
+import { describeThreads } from "./threads.ts"
 
 const GLOBAL = "tabs"
 /** Longer than a tab gives its disk Worker to start and then its programs' Workers, 20 seconds each. */
@@ -111,7 +112,7 @@ export class Tabs {
   }
   async inTime<T>(what: string, work: Promise<T>): Promise<T> {
     const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
-    if (!done) throw new Error(`it hangs: ${what}. ${await this.states()}`)
+    if (!done) throw new Error(`it hangs: ${what}. ${await this.states()}\n${await this.threads()}`)
     return done.value
   }
   /** For a hang: what every tab says of itself. */
@@ -125,6 +126,11 @@ export class Tabs {
         ]),
       )
     return JSON.stringify(await Promise.all(said))
+  }
+  /** One that gives no answer either runs without end, or waits for something. */
+  private async threads(): Promise<string> {
+    const pids = (await this.pageProcesses()).concat(await this.networkProcesses())
+    return describeThreads(pids)
   }
   sh = (tab: Tab, script: string): Promise<Shell> =>
     this.inTime(script, tab.call<Shell>("sh", script))

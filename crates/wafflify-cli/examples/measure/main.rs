@@ -4,6 +4,7 @@ mod loops;
 use serde_json::json;
 use std::fs;
 use std::time::Instant;
+use wafflify::interrupt::InterruptStats;
 use wafflify::{
     OPTIMIZING_TIER_MAX_BODY_BYTES, ProcessOptions, TransformStats, fork_transform, instrument,
     process,
@@ -38,6 +39,13 @@ fn bodies(bytes: &[u8]) -> Result<Bodies> {
     Ok(result)
 }
 
+/// The bodies of an instrumented module, without those that instrumentation put before them.
+fn own_bodies(module: &[u8], stats: &InterruptStats) -> Result<Bodies> {
+    let mut result = bodies(module)?;
+    result.sizes.drain(..stats.helpers as usize);
+    Ok(result)
+}
+
 // Instrumentation changes import counts and byte lengths but preserves defined body order.
 // Count every oversized rewind body. The process gate also considers normal bodies
 // and has exemptions for wide functions.
@@ -66,22 +74,24 @@ fn main() -> Result<()> {
     let fork = fork_transform(&bytes, &options).map_err(|error| error.to_string())?;
     let transform_ms = started.elapsed().as_secs_f64() * 1000.;
     let output = process(&bytes, &options).map_err(|error| error.to_string())?;
-    let plain_bytes = instrument(&bytes, &options.interrupt, &[])
-        .map_err(|error| error.to_string())?
-        .bytes;
+    let plain_output =
+        instrument(&bytes, &options.interrupt, &[]).map_err(|error| error.to_string())?;
     let before = bodies(&fork.bytes)?;
-    let after = bodies(&output.bytes)?;
+    let after = own_bodies(&output.bytes, &output.interrupt)?;
+    let plain_functions = own_bodies(&plain_output.bytes, &plain_output.stats)?
+        .sizes
+        .len();
     let stats = &fork.stats;
     let (largest, breaches) = rewind_sizes(&after, before.imports, stats);
-    let hot = loops::hot_functions(&bytes, &fork, &output.bytes, before.imports)?;
-    fs::write(plain, &plain_bytes)?;
+    let hot = loops::hot_functions(&bytes, &fork, &output, before.imports)?;
+    fs::write(plain, &plain_output.bytes)?;
     fs::write(candidate, &output.bytes)?;
     fs::write(raw, &fork.bytes)?;
     println!(
         "{}",
         json!({
             "revision": wafflify::REVISION, "transformMs": transform_ms,
-            "plainFunctions": bodies(&plain_bytes)?.sizes.len(), "transformedFunctions": after.sizes.len(),
+            "plainFunctions": plain_functions, "transformedFunctions": after.sizes.len(),
             "cutoffBytes": OPTIMIZING_TIER_MAX_BODY_BYTES,
             "largestRewindBytes": largest, "breaches": breaches,
             "beforeInterrupts": { "largestRewindBytes": stats.largest_rewind_body_bytes, "breaches": stats.rewind_bodies_over_cutoff },
