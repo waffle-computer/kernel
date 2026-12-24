@@ -41,7 +41,10 @@ const LOCK_LIMIT_MS = 1_000
 
 /** Two descriptors of the page: the one to read from, and the one to write to. */
 export type PipePair = readonly [read: number, write: number]
-export type StartPlan = Omit<StartRequest, "uid" | "gid">
+export interface StartPlan extends Omit<StartRequest, "uid" | "gid"> {
+  /** Where its connections to other computers leave, see `Outside.gateway`. Without a number there are none. */
+  readonly gateway?: number
+}
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
   readonly pid: number
@@ -182,6 +185,8 @@ export class PageProcess {
     const child = new Child()
     const pid = await this.change(() => {
       if (signal.aborted || ending.aborted) return 0
+      // A program gets the gateway of the process that starts it. The page makes no connections itself.
+      kernel.set(rowOf(slot) + P.Gateway, plan.gateway ?? 0)
       const pid = startFor(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid

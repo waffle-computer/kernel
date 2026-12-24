@@ -45,7 +45,12 @@ const MOST_NEWS = 64
 const FIRST_PAUSE_MS = 5
 const LAST_PAUSE_MS = 1_000
 /** A table is full, until somebody closes something. */
-const FULL: ReadonlySet<number> = new Set([Errno.MFILE, Errno.NFILE, Errno.NOMEM, Errno.NOSPC])
+export const FULL: ReadonlySet<number> = new Set([
+  Errno.MFILE,
+  Errno.NFILE,
+  Errno.NOMEM,
+  Errno.NOSPC,
+])
 /** The user that Linux names when it doesn't know one. */
 const NOBODY = 65_534
 const ignore = (): void => {}
@@ -147,6 +152,12 @@ export interface KnownNames {
 export type NamesLoader = () => Promise<Pick<typeof import("./names.ts"), "serveNames">>
 const loadNames: NamesLoader = () => import("./names.ts")
 
+interface Gateway {
+  readonly way: NetworkEgress
+  /** It gets the connections that programs make to other computers. */
+  readonly listener: Connection
+}
+
 /** Of one wait for the lock that begins now: whether it has lasted too long. A Worker may keep the lock for good. */
 export type Patience = () => () => boolean
 const endless: Patience = () => () => false
@@ -157,7 +168,7 @@ export class Outside {
   /** Who waits for anything that wakes the process, as for room in a pipe. */
   private woken: (() => void)[] = []
   /** Who can reach other computers, by the numbers that programs have. */
-  private readonly ways = new Map<number, NetworkEgress>()
+  private readonly ways = new Map<number, Gateway>()
   private names: KnownNames | undefined
   /** After a failure the next gateway begins again. */
   private readonly startNames: () => Promise<KnownNames>
@@ -439,11 +450,17 @@ export class Outside {
     if (way.resolve) this.names = await this.startNames()
     const listener = await this.socket()
     const number = await this.on(listener, (file) => this.sockets.openGateway(file))
-    this.ways.set(number, way)
+    this.ways.set(number, { way, listener })
     void this.acceptAll(listener, (inner) => void this.carry(inner, way).catch(ignore)).catch(
       ignore,
     )
     return number
+  }
+  /** Nobody makes new connections through it any more. Those that are there go on. */
+  async closeGateway(number: number): Promise<void> {
+    const gateway = this.ways.get(number)
+    this.ways.delete(number)
+    if (gateway) await this.close(gateway.listener)
   }
   /** The way of the program at the other end. */
   async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
@@ -465,7 +482,7 @@ export class Outside {
   /** The way of a process, if it has one and is still there. */
   private wayOf(pid: number): NetworkEgress | undefined {
     const slot = this.kernel.find(pid)
-    return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))
+    return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))?.way
   }
   /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
   private async carry(inner: Connection, way: NetworkEgress): Promise<void> {

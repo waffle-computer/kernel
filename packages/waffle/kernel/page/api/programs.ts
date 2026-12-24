@@ -19,6 +19,7 @@ import type {
   RunningCommand,
 } from "../types/commands.ts"
 import { snapshotCommand } from "./command-options.ts"
+import { type OpenGateway, WayOut } from "./network/way-out.ts"
 import { NotBuiltYet, refuse } from "./not-built.ts"
 import type { Page, Started } from "./page.ts"
 import type { OpenStreams, Outputs, Streams } from "./streams.ts"
@@ -28,13 +29,14 @@ export type ProgramsApi = Pick<Runtime, "run" | "spawn">
 const StopRequest = { KILL: "kill", DEADLINE: "deadline" } as const
 type StopRequest = (typeof StopRequest)[keyof typeof StopRequest]
 
-export function programsOf(page: Page, open: OpenStreams): ProgramsApi {
+export function programsOf(page: Page, open: OpenStreams, openGateway: OpenGateway): ProgramsApi {
   const spawn: ProgramsApi["spawn"] = (executable, args = [], options = {}) => {
     page.ending.mustGoOn()
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
     refuse(input, ["graphics", "audio", "media"])
     if (input.terminal) throw new NotBuiltYet("option terminal")
-    return new Command(page, open, executable, input)
+    const wayOut = new WayOut(openGateway, input.networkEgress)
+    return new Command(page, open, wayOut, executable, input)
   }
   return { spawn, run: async (...given) => spawn(...given).result }
 }
@@ -53,6 +55,7 @@ class Command implements RunningCommand {
   constructor(
     private readonly page: Page,
     private readonly open: OpenStreams,
+    private readonly wayOut: WayOut,
     private readonly executable: string,
     private readonly input: CommandOptions,
   ) {
@@ -121,6 +124,7 @@ class Command implements RunningCommand {
       const exit = await this.live(started.process, streams)
       return this.answer(exit, streams.results())
     } finally {
+      this.wayOut.close()
       await streams.close()
     }
   }
@@ -138,9 +142,12 @@ class Command implements RunningCommand {
   private async start(process: PageProcess, streams: Streams): Promise<Program | undefined> {
     const { args = [], cwd = "/", env = {} } = this.input
     const path = this.executable
-    const plan = { path, argv: [path].concat(args), env, cwd, descriptors: streams.given }
+    const { signal } = this.stopping
     try {
-      const program = await process.start(plan, this.stopping.signal)
+      const gateway = await this.wayOut.open(signal)
+      const { given: descriptors } = streams
+      const plan = { path, argv: [path].concat(args), env, cwd, descriptors, gateway }
+      const program = await process.start(plan, signal)
       this.begun.resolve(program)
       return program
     } finally {
