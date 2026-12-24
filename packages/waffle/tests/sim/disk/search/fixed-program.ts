@@ -6,7 +6,7 @@ import {
   type StoreSizes,
 } from "../../../kernel/core.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
-import { APART } from "../../../../store/disk/root.ts"
+import { APART } from "../../../../store/disk/flushes.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, isLog, Recorder, type Write } from "../../../store/recorder.ts"
 import { Known } from "../known.ts"

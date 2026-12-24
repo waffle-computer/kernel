@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { prepareSubject } from "../engine.ts"
 import { refusedAndTorn, tornTwice, type RefusedAndTorn, type TornVisit } from "./cases.ts"
 import { chosenDefects } from "./defects.ts"

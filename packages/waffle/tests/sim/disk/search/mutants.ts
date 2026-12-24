@@ -26,8 +26,8 @@ const LAST_WORD_LOST: SuiteMutant = {
 const ONE_FLUSH_LESS: SuiteMutant = {
   name: "freed-block-waits-for-one-flush-less",
   file: HELD,
-  find: "from: this.flushes + 1 + APART })",
-  replace: "from: this.flushes + APART })",
+  find: "from: isThereFrom(this.flushes + 1) })",
+  replace: "from: isThereFrom(this.flushes) })",
   caughtBy: LateCheck.STATE,
 }
 /** Faults that the volume really had. Each of these but the last takes a repair away again. */
@@ -43,26 +43,20 @@ export const lateMutants: readonly SearchMutant[] = [
     caughtBy: LateCheck.OPENS,
   },
   {
-    // The root record tells of a gap, but the tree that leads away from it did not arrive. The number of the last saved
-    // commit, which it has too, would say the same.
+    // The root record tells of a gap, but the tree that leads away from it did not arrive. Only the number of the last saved
+    // commit says so too.
     name: "gap-is-forgotten-after-a-second-power-cut",
-    file: VOLUME,
-    find: "  found.hasGap ||= told.seen > 0 && found.here.group <= told.seen\n",
-    replace: "",
-    also: {
-      name: "saved-number-goes-down",
-      file: DISK,
-      find: "    this.savedGroup = Math.max(this.savedGroup, this.log.group)\n",
-      replace: "    this.savedGroup = this.log.group\n",
-    },
+    file: DISK,
+    find: "    this.savedGroup = Math.max(this.savedGroup, this.log.group)\n",
+    replace: "    this.savedGroup = this.log.group\n",
     caughtBy: LateCheck.STAYS,
   },
   {
     // What a mount goes by after a power cut can be only a few flushes old. The next one can take it back.
     name: "goes-on-at-once-after-a-power-cut",
     file: DISK,
-    find: "    while (this.volume.isYoung && ",
-    replace: "    while (this.flushes < 0 && this.volume.isYoung && ",
+    find: "    if (!this.flushUntil(() => (mustStay ? root.isNewestSafe : root.isReady))) return false\n",
+    replace: "",
     caughtBy: LateCheck.OPENS,
   },
   {
@@ -131,17 +125,18 @@ const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
   file: DISK,
-  find: "    if (!this.replaceNewest()) return false\n",
+  find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
   replace: "",
   caughtBy: LeftOutCheck.KEEPS,
 }
 export const fixedMutants: readonly FixedMutant[] = [
   {
-    // The next owner does not know then that a power cut may have been here.
-    name: "wiped-commit-leaves-no-mark",
-    file: LOG,
-    find: "    if (this.hadLeftOver) block.set(",
-    replace: "    if (this.here.group < 0) block.set(",
+    // As if a power cut had been here only where the mount itself finds a gap. A wiped commit leaves nothing to find.
+    name: "wiped-commit-comes-back",
+    file: DISK,
+    find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+    replace:
+      "    if (this.volume.hasGap && !this.flushUntil(() => this.root.isNewestSafe)) return false\n",
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.WIPED_COMMIT,
   },
@@ -168,8 +163,9 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The note says that everything is lost. A commit that is cut off after that is still no gap.
     name: "emptied-volume-has-a-gap",
     file: VOLUME,
-    find: "found.hasGap ||= told.seen > 0 &&",
-    replace: "found.hasGap ||= (known !== undefined || told.seen > 0) &&",
+    find: "  const highest = Math.max(",
+    replace: `  found.hasGap ||= known !== undefined && found.here.group <= told.seen
+  const highest = Math.max(`,
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.LOST_BEGINNING,
   },

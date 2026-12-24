@@ -1,5 +1,5 @@
 import { Engine, FaultKind, IoCall, type CallPoint, type Fault } from "./device.ts"
-import { APART } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { AfterFailure, Survival, type Survivors } from "./medium.ts"
 import { KEPT, OpKind, type Op } from "./model.ts"
 import { NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"

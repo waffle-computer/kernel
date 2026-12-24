@@ -8,7 +8,7 @@ import {
 } from "../../../kernel/core.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
-import { APART } from "../../../../store/disk/root.ts"
+import { APART } from "../../../../store/disk/flushes.ts"
 import { LateCheck, LateWitness } from "./checks.ts"
 import { FIRST_FILLING, FIRST_VERSION, LateFiles } from "./late-files.ts"
 import { ActKind, type FileChange, type LateAct, type LateInput } from "./late-input.ts"

@@ -5,7 +5,8 @@ import {
   type SharedStore,
   type StoreSizes,
 } from "../../../kernel/core.ts"
-import { APART, R, readRoot } from "../../../../store/disk/root.ts"
+import { APART } from "../../../../store/disk/flushes.ts"
+import { R, readRoot } from "../../../../store/disk/root.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, Recorder, type Write } from "../../../store/recorder.ts"
