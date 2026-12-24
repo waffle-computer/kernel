@@ -18,7 +18,7 @@ const LATE: Readonly<Record<string, string>> = {
   "their locks": "class FileLocks ",
   "how they replace files": "class Replacing ",
   "names that come later": "class LateNames",
-  "where those may be": "class Places",
+  "where those may be": "directoriesIn(",
   "directories it keeps open": "class DirectoryHandles",
 }
 const AT_ONCE = "import-statement"

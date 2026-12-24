@@ -1,13 +1,17 @@
 /** Late files in a real browser: real programs wait for them, and the page brings them. */
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import type { PendingFile, PendingOptions } from "../../../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
+import { PAGE_OWNER } from "../../../core.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { inOwn, saved, settled } from "../files/cases.ts"
 import { count } from "../files/leftovers.ts"
 
 const LOOK_MS = 5
+const LOOKS = 100
 /** A program that does nothing and ends well. No program of the system has these bytes. */
 const TOOL = Uint8Array.fromHex(
   "0061736d01000000" +
@@ -55,6 +59,21 @@ async function storeIn({ filesystem }: Runtime, path = "/work"): Promise<Store> 
   const store = new Store(await filesystem.root(path))
   filesystem.servePending(store.bring)
   return store
+}
+
+/** A runtime, and how many files its page has open for itself: `most`, or what is still too many after a while. */
+function counted(): { runtime: Runtime; open(most: number): Promise<number> } {
+  let count = (): number => 0
+  const runtime = createRuntime({}, async (...given) => {
+    const machine = await startMachine(...given)
+    count = () => machine.files.orphansOf(PAGE_OWNER).length
+    return machine
+  })
+  const open = async (most: number): Promise<number> => {
+    for (let look = 0; look < LOOKS && count() > most; look++) await sleep(LOOK_MS)
+    return count()
+  }
+  return { runtime, open }
 }
 
 export const lateFileCases: readonly PageCase[] = [
@@ -227,23 +246,27 @@ export const lateFileCases: readonly PageCase[] = [
     },
   },
   {
-    name: "nothing is left of what has come, and of what somebody gave up",
-    right: {},
+    name: "the page has nothing open of what has come",
+    right: [0, 0],
     async got(place) {
-      const { runtime } = place
-      const store = await storeIn(runtime)
-      const root = await runtime.filesystem.root("/work")
-      const turn = async (): Promise<void> => {
-        await store.add("text", bytesOf(TEXT))
-        await place.sh("cat /work/text")
-        await root.unlink("text")
-        const lease = await runtime.filesystem.directoryHandle("/work")
-        lease.release()
+      await place.runtime.dispose()
+      const { runtime, open } = counted()
+      try {
+        const store = await storeIn(runtime)
+        const root = await runtime.filesystem.root("/work")
+        const before = await open(0)
+        for (let turns = 0; turns < 5; turns++) {
+          await store.add("text", bytesOf(TEXT))
+          await runtime.run(DASH, ["-c", "cat /work/text"], { env: ENV })
+          await root.unlink("text")
+          const lease = await runtime.filesystem.directoryHandle("/work")
+          lease.release()
+        }
+        const after = await open(before)
+        return [store.asked.length - 5, after - before]
+      } finally {
+        await runtime.dispose()
       }
-      await turn()
-      return place.left(async () => {
-        for (let turns = 0; turns < 5; turns++) await turn()
-      })
     },
   },
   {
