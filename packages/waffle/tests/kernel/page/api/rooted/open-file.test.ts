@@ -40,6 +40,21 @@ test("duplicates share their position, and each is closed for itself", async () 
   await other.close()
   expect(await read(root, "a")).toBe("XY234567\0\0!")
 })
+test("to write nothing changes nothing, and moves nobody", async () => {
+  const { filesystem } = await start()
+  const root = await filesystem.root("/")
+  for (const append of [false, true]) {
+    await write(root, "a", "seed")
+    const file = await root.open("a", { access: "readwrite", append, sync: append })
+    await file.seek(1n, "start")
+    const before = await file.stat()
+    expect(await file.write(new Uint8Array())).toBe(0)
+    expect(await file.write(new Uint8Array(), { offset: 10n })).toBe(0)
+    expect(await file.stat()).toEqual(before)
+    expect(await take(file, 1)).toBe("e")
+    await file.close()
+  }
+})
 test("an open file stays the same one when its name goes to another", async () => {
   const { filesystem } = await start()
   const root = await filesystem.root("/")
