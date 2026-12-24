@@ -15,6 +15,17 @@ export const youngVolumeRefused = {
   replace:
     "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
 }
+/**
+ * A new volume whose first tab ended before its first flush does not open then, after a power cut takes the last four. The
+ * first flush of the next mount can be the first one that has the only record. About one of 1,900 seeds shows that.
+ */
+export const onlyRecordTooYoung: SuiteMutant = {
+  name: "only-record-counts-as-old-one-flush-early",
+  file: ROOT,
+  find: "    const isThere = older ? APART : APART + 1\n",
+  replace: "    const isThere = APART\n",
+  caughtBy: OrderCheck.OPENS,
+}
 /** What an owner writes again before its first commit. */
 const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
 

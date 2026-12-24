@@ -2,7 +2,7 @@ import { parseArgs } from "node:util"
 import { prepareSubject, runSeed } from "../engine.ts"
 import { tally } from "./order.ts"
 import { diskSuite } from "./suite.ts"
-import { diskSuites, namedSuites } from "./suites.ts"
+import { beyondSuites, diskSuites } from "./suites.ts"
 
 /**
  * How often ordinary seeds show something, without making any of it smaller:
@@ -16,7 +16,7 @@ const { values, positionals } = parseArgs({
     suite: { type: "string", default: diskSuite.name },
   },
 })
-const suite = diskSuites.concat(namedSuites).find(({ name }) => name === values.suite)
+const suite = diskSuites.concat(beyondSuites).find(({ name }) => name === values.suite)
 if (!suite) throw new Error(`No suite ${values.suite}`)
 const [seconds = "10", ...chosen] = positionals
 const first = BigInt(values.first)

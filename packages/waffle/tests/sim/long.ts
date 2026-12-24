@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { diskNote, diskParts } from "./disk/long.ts"
+import { diskParts } from "./disk/long.ts"
 import { endOnSignals, parseJobs, parseSeed, type Seed } from "./engine.ts"
 import { type Part, runParts } from "./long-run.ts"
 
@@ -63,7 +63,6 @@ async function main(): Promise<boolean> {
   if (values.help || values.list) return true
   const [jobs, seconds] = [parseJobs(values.jobs), parseSeconds(values.seconds)]
   const seed = values.seed === undefined ? await seedOfCommit() : parseSeed(values.seed)
-  console.log(diskNote)
   return runParts(chosen, { seed, jobs, seconds, out: values.out })
 }
 

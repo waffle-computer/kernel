@@ -4,9 +4,8 @@ import { firstRecordCut, newVolume, newVolumeTorn, recordWithoutFlush } from "./
 import { OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
-import { youngVolumeRefused } from "./mutants.ts"
+import { onlyRecordTooYoung, youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
-import { repair } from "./repair.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "./seed-tests.ts"
 import { diskSuite, orderSuite } from "./suite.ts"
@@ -72,15 +71,13 @@ test(
   HANG_MS,
 )
 
-// This one is not in `known.ts`: no run goes on past it. When it fails, the volume is repaired, and `repair.ts` says what to do.
 test(
-  "a new volume whose first root record had no flush when its tab ended opens only with the repair",
+  "a new volume whose first root record had no flush when its tab ended opens after a power cut",
   async () => {
-    const { violation } = await withoutTree(await prepareSubject(orderSuite))
+    expect((await withoutTree(await prepareSubject(orderSuite))).violation).toBeUndefined()
+    const suite = { ...orderSuite, mutants: [onlyRecordTooYoung] }
+    const { violation } = await withoutTree(await prepareSubject(suite, onlyRecordTooYoung.name))
     expect(violation?.property).toBe(OrderCheck.OPENS)
-    const suite = { ...orderSuite, mutants: [{ ...repair, caughtBy: OrderCheck.OPENS }] }
-    const repaired = await prepareSubject(suite, repair.name)
-    expect((await withoutTree(repaired)).violation).toBeUndefined()
   },
   HANG_MS,
 )
