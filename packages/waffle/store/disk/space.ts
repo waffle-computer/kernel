@@ -11,6 +11,10 @@ export const BIT_WORDS = SEGMENT_BLOCKS / 32
 const WORTH_FILLING = 64
 /** Runs shorter than this are only taken when the file cannot grow, or when no more is wanted. */
 const SHORT_RUN = 8
+/** The next save finds this many empty segments beside those for its contents: what it begins, and one for the log. */
+const SPARE = 2
+/** The file grows by this many more than it has to, so that few saves have to wait for that. */
+const AHEAD = 4
 /** Empty segments to keep for a new tree of so many blocks with its map, and for more log. */
 export const reserveFor = (blocks: number): number => 2 + Math.ceil((blocks + 1) / SEGMENT_BLOCKS)
 
@@ -67,6 +71,7 @@ export class Space {
   reserve = 2
   /** Segments that hold logs. */
   logs = 0
+  private isLastSave = false
   /** Where the last run ended. */
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
@@ -81,6 +86,15 @@ export class Space {
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)
+  }
+
+  /** Each save says whether it is the last one before the file is closed. */
+  beginSave(isLast: boolean): void {
+    this.isLastSave = isLast
+  }
+  /** False while nobody can wait until the file has grown. Then it grows only for what has no other place. */
+  get mayGrow(): boolean {
+    return !this.isLastSave
   }
 
   private resize(segments: number): void {
@@ -140,14 +154,26 @@ export class Space {
     this.reserve = segments
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
-  ensure(blocks: number): number {
+  ensure(blocks: number, more = 0): number {
     try {
-      while (this.free < blocks || this.empty < this.reserve) this.grow()
+      while (!this.hasRoom(blocks, more)) this.grow()
       return 0
     } catch (error) {
       if (error instanceof NotWritten) return error.errno
       throw error
     }
+  }
+  /** The same, as it is now. `more`: so many empty segments beside all that. */
+  hasRoom(blocks: number, more = 0): boolean {
+    return this.free >= blocks + more * SEGMENT_BLOCKS && this.empty >= this.reserve + more
+  }
+  /** `written` blocks can be written and `blocks` more promised, and the file stays as long as it is, also when the free ones are far apart. */
+  isEnough(blocks: number, written: number): boolean {
+    return this.hasRoom(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS))
+  }
+  /** Grow until that is so, and for some time after. 0, or the errno that kept the file from growing. */
+  growAhead(blocks: number, written: number): number {
+    return this.ensure(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS) + AHEAD)
   }
 
   isUsed(block: number): boolean {
@@ -274,6 +300,9 @@ export class Space {
     }
     const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING, isForTree)
     if (found) return found
+    const isShort = !this.mayGrow && this.empty <= reserve
+    const piece = isShort && this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
+    if (piece) return piece
     try {
       while (this.empty <= reserve) this.grow()
       return { block: (this.pickEmpty(isForTree) ?? this.grow()) * SEGMENT_BLOCKS, count: wanted }
@@ -369,7 +398,7 @@ export class Space {
 
   /** When most of the file is empty, give empty segments at its end back, but keep `blocks` free. */
   shrink(blocks: number): void {
-    const kept = this.reserve + Math.ceil(blocks / SEGMENT_BLOCKS) + 1
+    const kept = this.reserve + Math.ceil(blocks / SEGMENT_BLOCKS) + SPARE + AHEAD
     if (this.empty < kept + Math.max(8, this.segments >> 1)) return
     let end = this.segments
     let spare = this.empty - kept

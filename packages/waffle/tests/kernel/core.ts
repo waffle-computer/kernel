@@ -2,6 +2,8 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { type FiveCalls } from "../../kernel/core-ts/combined/core/five.ts"
+export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
+export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   COMMAND_BASE,
   COMMAND_WORDS,
