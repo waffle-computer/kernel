@@ -160,6 +160,27 @@ const cases: Cases = {
     f.equal("its mode then", h.look("/open/a").mode, 0o600)
     f.isWhole(h)
   },
+  "an open says that a directory is there, and that a link is none"(f) {
+    const h = new Hand(false)
+    symlink(h, "/open/d", "/open/way")
+    const [NEW, FOLDER] = [Open.CREAT | Open.EXCL, Open.DIRECTORY]
+    const { EXIST, ISDIR, LOOP, NOTDIR } = Errno
+    for (const [path, flags, want] of [
+      ["/", NEW, EXIST],
+      ["/open/.", NEW, EXIST],
+      ["/open/d/..", NEW, EXIST],
+      ["/open/d/./", NEW, EXIST],
+      ["/open/d", NEW, EXIST],
+      ["/open/new/", NEW, ISDIR],
+      ["/open/.", Open.CREAT, ISDIR],
+      ["/open/way", 0, LOOP],
+      ["/open/way", FOLDER, NOTDIR],
+      ["/open/way", FOLDER | Open.PATH, NOTDIR],
+      ["/open/a", FOLDER, NOTDIR],
+    ] as const)
+      f.equal(`${path}, ${flags}`, h.open(path, { flags, nofollow: true }), -want)
+    f.isWhole(h)
+  },
   // `access` said yes to everything but running a file.
   "access asks the mode of a file, as an open does"(f) {
     const h = new Hand(false)

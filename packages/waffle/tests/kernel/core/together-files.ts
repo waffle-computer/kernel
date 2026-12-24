@@ -194,10 +194,16 @@ const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boo
   const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, follows, found))
   return errno === 0 && found.size === 0
 }
+/**
+ * With these flags Rust answers as Linux does, and TypeScript with another error: a directory cannot be new, and a link that is
+ * not followed is no directory.
+ */
+const otherwiseIn = (path: string, follows: boolean): number =>
+  (/(^|\/)\.{0,2}$/.test(path) ? Open.EXCL : 0) | (follows ? 0 : Open.DIRECTORY)
 const open: Make = (now) => {
   const { dice, directory, path } = now
   const follows = dice.rarely(5) ? 0 : FOLLOW
-  const flags = flagsFrom(dice)
+  const flags = flagsFrom(dice) & ~otherwiseIn(path, follows !== 0)
   const rights = dice.of([READS, WRITES, READS | WRITES, READS | WRITES])
   const appends = dice.rarely(5) ? FdFlag.APPEND : 0
   const openWith = (some: number): Step => {

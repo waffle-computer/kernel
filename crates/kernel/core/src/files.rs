@@ -243,11 +243,11 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     let is_directory = kind == Some(FileType::Dir);
     let only_name = wanted.has(flag::PATH);
     let changes = !only_name && (wanted.writes() || wanted.has(flag::TRUNC));
-    if kind == Some(FileType::Link) && !only_name {
-        return Err(Errno::ELOOP.into());
-    }
     if !is_directory && wanted.has(flag::DIRECTORY) {
         return Err(Errno::ENOTDIR.into());
+    }
+    if kind == Some(FileType::Link) && !only_name {
+        return Err(Errno::ELOOP.into());
     }
     if is_directory && changes {
         return Err(Errno::EISDIR.into());
@@ -328,10 +328,14 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     let mut linked = 0;
     loop {
         let leaf = Leaf::of(quiet, at)?;
-        // A slash at the end asks for a directory, and this makes files.
         let name = match leaf.last {
             Last::Name(name) if !leaf.has_slash => name,
-            _ => return Err(Errno::EISDIR.into()),
+            // A slash at the end asks for a directory, and this makes files.
+            Last::Name(_) => return Err(Errno::EISDIR.into()),
+            Last::Nothing | Last::Here | Last::Above if wanted.has(flag::EXCL) => {
+                return Err(Errno::EEXIST.into());
+            }
+            Last::Nothing | Last::Here | Last::Above => return Err(Errno::EISDIR.into()),
         };
         let Some(entry) = entry_of(quiet, leaf.parent, name)? else {
             let new = NewFile::plan(quiet, at.who, leaf.parent, name, 0)?;
