@@ -36,10 +36,12 @@ pub extern "C" fn end(caller: u32, status: i32) -> Answer {
 // What may end with it. All of that is asked before the first change, because nothing may fail after it.
 
 /// What this module does not do yet: another program that follows, a Worker that was told to stop and may still write, the end of
-/// a terminal's session, a write to a terminal that was cut off, and open files of kinds that JavaScript looks after.
+/// a terminal's session, a write to a terminal that was cut off, open files of kinds that JavaScript looks after, and a thread
+/// that others were told to stop with, because it may be the last one that the parent waits for.
 #[inline(always)]
 fn can_leave(quiet: Quiet, me: Caller) -> bool {
     let is_plain = me.process.after().is(Job::None)
+        && !me.process.news().is(ChildNews::Stopping)
         && me.process.held_by().is(None)
         && me.thread.held_by().is(None);
     let leads = me.process.session().get() == me.process.pid().get()
@@ -554,7 +556,7 @@ fn wait_for(
 fn news_of(row: &Process, wait: Wait) -> Option<Status> {
     let news = row.news().get()?;
     let event = match news {
-        ChildNews::None => return None,
+        ChildNews::None | ChildNews::Stopping => return None,
         ChildNews::Stopped => wait_event::STOPPED,
         ChildNews::Continued => wait_event::CONTINUED,
     };

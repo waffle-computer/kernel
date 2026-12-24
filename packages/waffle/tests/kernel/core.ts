@@ -1,6 +1,8 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
+export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
+export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
