@@ -3,6 +3,7 @@ use super::line::{has_input, is_through};
 use super::screen::{is_stopped, room, shown_end, visible};
 use super::sessions::{Size, hang_up, resize};
 use crate::calls::begin;
+use crate::ends::can_others_end;
 use crate::waits::wake_waiters;
 use abi::layout::Master;
 use abi::{Answer, Refusal};
@@ -48,18 +49,22 @@ pub fn show_page(locked: Locked, terminal: TerminalId) {
 }
 
 /// Looks after the terminals that somebody has left a note about: the page, or a call that had done enough. Whoever gives the lock
-/// back makes this call until there are no more. `BUSY` when somebody else has the lock by then, who does it after that.
+/// back makes this call until there are no more. `BUSY` when somebody else has the lock by then, who does it after that. `NOT_HERE`
+/// when keys or a hang-up could end somebody whose end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn look_after(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        if !can_others_end(locked.quiet()) {
+            return Err(Refusal::NotHere);
+        }
         let noted = noted(locked);
         for terminal in TerminalId::first(TerminalId::MOST) {
             if noted.has(terminal) && terminal.row().is_used().get() {
                 serve(locked, terminal);
             }
         }
-        Ok::<(), Refusal>(())
+        Ok(())
     })
     .into()
 }
@@ -80,17 +85,15 @@ fn serve(locked: Locked, terminal: TerminalId) {
         hang_up(locked, terminal);
     }
 }
-/// The rows, and the columns plus one.
+/// The page asks with the columns plus one, and from bit 16 on the rows.
 #[inline(always)]
 fn size_of(asked: u32) -> Option<Size> {
-    const HALF: u32 = 16;
     if asked == 0 {
         return None;
     }
+    let columns = (asked & 0xffff).wrapping_sub(1);
     Some(Size {
-        rows: asked >> HALF,
-        columns: (asked & 0xffff).wrapping_sub(1),
-        width: 0,
-        height: 0,
+        letters: asked >> 16 | columns << 16,
+        points: 0,
     })
 }

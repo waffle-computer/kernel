@@ -13,9 +13,10 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
-import { P, T, TERMINAL_BASE } from "../core.ts"
+import { Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
-import { as, type Cases, close, neverWaits, open, pipe, thread } from "./case.ts"
+import { OTHER } from "../world.ts"
+import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
 
 const [MASTER, SLAVE] = [0, 1] as const
@@ -108,6 +109,36 @@ function pageTypes(p: Program, keys: string): void {
   const terminals = terminalsOf(p.kernel)
   terminals.line(FIRST).type(new TextEncoder().encode(keys))
   terminals.note(FIRST)
+}
+
+type Child = ReturnType<typeof child>
+/** The first thread of `task` has left, and the only other one has nobody who begins it. So a signal ends the process at once. */
+function leavesOne(p: Program, task: Child): void {
+  as(p, task, () => thread(p, false))
+  p.kernel.end(task.slot, THREAD_OVER)
+}
+/** Its second thread has asked for another program. That waits, because the Worker of the first one may still write. */
+function waitsForNext(p: Program, task: Child): void {
+  const { kernel } = p
+  as(p, task, () => {
+    const second = thread(p)
+    const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+    kernel.replace(second, job)
+    kernel.setProc(task.slot, P.HeldBy, OTHER + 1)
+    for (const slot of [task.slot, second]) kernel.end(slot, 0)
+  })
+}
+/** The caller has only the master, and a child leads the session of the terminal. Then `leaves` says what becomes of the child. */
+function ledByChild(p: Program, leaves: (p: Program, task: Child) => void): void {
+  openMaster(p)
+  ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
+  const leader = child(p)
+  as(p, leader, () => {
+    p.call("setsid")
+    openPeer(p, MASTER)
+    close(p, MASTER)
+  })
+  leaves(p, leader)
 }
 
 const OPENING: Cases = {
@@ -919,6 +950,43 @@ const ENDS: Cases = {
     isLost: true,
     prepare: (p) => terminal(p),
     call: end,
+  },
+  "end of the last master, which ends the leader at once": {
+    isLost: true,
+    prepare: (p) => ledByChild(p, leavesOne),
+    call: end,
+  },
+  "end of the last master, which ends a leader that waits for its next program": {
+    isLost: true,
+    prepare: (p) => ledByChild(p, waitsForNext),
+    call: end,
+    notInRust: true,
+  },
+  "type what ends the only one who has the other side": {
+    prepare: (p) => ledByChild(p, leavesOne),
+    call: (p) => type(p, "a\x03b"),
+  },
+  "type what ends somebody whose file is for TypeScript": {
+    prepare: (p) =>
+      ledByChild(p, (_, leader) => {
+        as(p, leader, () => {
+          open(p, "/open/a")
+          unlink(p, "/open/a")
+        })
+        leavesOne(p, leader)
+      }),
+    call: (p) => type(p, "a\x03b"),
+    notInRust: true,
+  },
+  "hang-up of the page that ends the leader at once": {
+    prepare: (p) => {
+      const leader = child(p)
+      as(p, leader, () => ofPage(p))
+      leavesOne(p, leader)
+      pipe(p)
+      pageAsks(p, Y.AskedEnd, 1)
+    },
+    call: (p) => p.write(1, 1),
   },
   "end of somebody who has both sides": { isLost: true, prepare: (p) => strange(p), call: end },
   "end of somebody who prints": {

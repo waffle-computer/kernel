@@ -12,7 +12,7 @@ import {
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, F, MAX_TERMINALS, Signal } from "../core.ts"
+import { Disposition, F, MAX_TERMINALS } from "../core.ts"
 import {
   BUFFER,
   type Choose,

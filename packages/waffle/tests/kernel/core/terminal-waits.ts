@@ -32,6 +32,7 @@ const TENTH_MS = 100
 /** The unit of the longest time that a terminal can be told. */
 const LONGEST = 255
 const FIRST = 0
+const USR1 = 10
 
 /** That none of these calls needed the TypeScript core. */
 function isInRust(f: Findings, { world: { kernel } }: Hand): void {
@@ -59,7 +60,7 @@ function secondThread(h: Hand): Task {
 function handles(
   h: Hand,
   program: Program,
-  signal: Signal,
+  signal: number,
   answer: number,
   act = (): void => {},
 ): () => number {
@@ -202,7 +203,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, inside, typist] = [new Program(h), new Program(h), new Program(h)]
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
     program.ioctl(slave, Ioctl.TCSETS, raw(3, LONGEST))
-    const handled = handles(h, program, Signal.USR1, RAN_AND_RESTARTS, () => {
+    const handled = handles(h, program, USR1, RAN_AND_RESTARTS, () => {
       f.equal("what the handler finds", left(h, h.task), NOTHING_LEFT)
       onWaits(inside, () => {
         f.equal("until when the handler's read waits", h.task.deadline, Infinity)
@@ -213,7 +214,7 @@ const cases: Readonly<Record<string, Case>> = {
     })
     onWaits(
       program,
-      () => void h.world.kernel.kill(h.task.pid, Signal.USR1),
+      () => void h.world.kernel.kill(h.task.pid, USR1),
       () => {
         f.equal("until when the read waits after the handler", h.task.deadline, Infinity)
         typist.writeText(master, "after")
@@ -281,12 +282,12 @@ const cases: Readonly<Record<string, Case>> = {
     two.by = secondThread(h)
     const { kernel } = h.world
     const writer = (): number => terminalsOf(kernel).get(FIRST, Y.Writer)
-    const handled = handles(h, one, Signal.USR1, RAN, () =>
+    const handled = handles(h, one, USR1, RAN, () =>
       f.equal("who prints while the handler runs", writer(), 0),
     )
     onWaits(one, () => {
       f.equal("who prints while it waits", writer(), h.task.slot + 1)
-      kernel.kill(h.task.pid, Signal.USR1)
+      kernel.kill(h.task.pid, USR1)
     })
     one.list([BUFFER, OUT_RING + 100])
     f.equal("write", one.write(slave), 0)

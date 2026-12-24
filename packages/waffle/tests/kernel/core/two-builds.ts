@@ -5,12 +5,15 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
 import { makeWorld, stopClock } from "../world.ts"
 import { Core } from "./builds.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
+import "./with-terminals.ts"
 
 const KIB = 1024
 const FILE_BYTES = 256 * KIB
@@ -20,6 +23,11 @@ const ROUND_MS = 10
 const AT_ONCE = 32
 const DEEP = "/open/one/two/three/four"
 const BLOCK = 0
+/** What is printed. The other calls of the program don't touch it. */
+const TEXT = 128 * KIB
+const TEXT_BYTES = 16 * KIB
+const LINE = 80
+const [NEW_LINE, A] = [10, 97] as const
 
 type Once = () => void
 const must = (what: string, got: number | undefined): void => {
@@ -67,6 +75,19 @@ function thingsOf(): Readonly<Record<string, Once>> {
     must("fork", child)
     if (!core.end(child!, 0)) throw new Error("the end is not made in Rust")
   }
+  const typist = new Program(h)
+  const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+  /** Lines of 80 signs, which take one byte more each on their way. */
+  const throughTerminal = (size: number): Once => {
+    return () => {
+      program.list([TEXT, size])
+      mustBeDone("print", program.write(slave))
+      typist.list([BUFFER, size * 2])
+      mustBeDone("look", typist.read(master))
+    }
+  }
+  for (let sign = 0; sign < TEXT_BYTES; sign++)
+    program.bytes[TEXT + sign] = sign % LINE === LINE - 1 ? NEW_LINE : A
   return {
     stat: () => must("stat", h.stat("/open/file")),
     "stat, five names": () => must("stat", h.stat(`${DEEP}/file`)),
@@ -77,6 +98,16 @@ function thingsOf(): Readonly<Record<string, Once>> {
     "read 4 KiB of a file": readFile(4 * KIB),
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    "terminal, 80 bytes printed and seen": throughTerminal(LINE),
+    "terminal, 16 KiB printed and seen": throughTerminal(TEXT_BYTES),
+    "terminal, a line typed, seen and read": () => {
+      mustBeDone("type", typist.writeText(master, "echo\r"))
+      typist.list([BUFFER, KIB])
+      mustBeDone("look", typist.read(master))
+      program.list([BUFFER, KIB])
+      mustBeDone("read", program.read(slave))
+    },
+    "terminal, its settings": () => mustBeDone("ioctl", program.ioctl(slave, Ioctl.TCGETS)),
     // Without what an engine needs to put a program aside.
     "pipe, a read that waits and is woken": () => {
       program.list([BUFFER, 1])

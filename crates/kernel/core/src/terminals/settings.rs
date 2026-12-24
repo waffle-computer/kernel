@@ -1,4 +1,5 @@
 //! `ioctl` on a terminal.
+use super::can_signal;
 use super::line;
 use super::notes::go_on;
 use super::open::open_other_side;
@@ -8,12 +9,13 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use abi::layout::{Errno, FileKind, Flush, Master, ioctl as request, termios};
 use abi::{Numbered, Refusal, Reply, Small, Stop};
-use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{FileId, TerminalId};
 use ground::lock::{self, Locked};
 use ground::tables::processes::{Pid, Signal};
-use ground::tables::terminals::{Settings, Terminal};
+use ground::tables::terminals::Terminal;
+
+const WORD: u32 = 4;
 
 /// What a program tells and asks about a terminal. What it tells is on the stage, and `arg` says whether it is, because the program
 /// may have named a place outside its memory. For a request without a pointer `arg` is the number itself. What it asked for is on the
@@ -28,6 +30,7 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
             Some(FileKind::Tty) => false,
             _ => return Err(Refusal::NotHere.into()),
         };
+        can_signal(locked, file, asked == request::TIOCNOTTY)?;
         let terminal = file.row().terminal().get();
         let control = Control {
             locked,
@@ -139,18 +142,16 @@ impl Control<'_> {
         let (locked, row) = (self.locked, self.row);
         match self.asked {
             request::TCGETS => {
-                for index in 0..Settings::WORDS {
-                    let word = row.settings().words().at(index).get();
-                    self.stage().put_word(index * 4, word as u32);
+                for (index, word) in row.settings().words().iter().enumerate() {
+                    self.stage()
+                        .put_word(index as u32 * WORD, word.get() as u32);
                 }
                 return Ok(termios::WORDS);
             }
             request::TIOCGWINSZ => {
-                let halves = |low: u32, high: u32| low & 0xffff | high << 16;
-                let letters = halves(row.rows().get(), row.columns().get());
-                let points = halves(row.width().get(), row.height().get());
-                self.stage().put_word(0, letters);
-                self.stage().put_word(4, points);
+                let size = Size::of(row);
+                self.stage().put_word(0, size.letters);
+                self.stage().put_word(4, size.points);
                 return Ok(8);
             }
             _ => {}
@@ -160,13 +161,7 @@ impl Control<'_> {
             request::TIOCSWINSZ => {
                 let told = self.told()?;
                 let (letters, points) = (told.word(0), told.word(4));
-                let size = Size {
-                    rows: letters & 0xffff,
-                    columns: letters >> 16,
-                    width: points & 0xffff,
-                    height: points >> 16,
-                };
-                resize(locked, self.terminal, size);
+                resize(locked, self.terminal, Size { letters, points });
             }
             request::TCSETS | request::TCSETSW | request::TCSETSF => {
                 let told = self.told()?;

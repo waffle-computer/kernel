@@ -49,28 +49,27 @@ fn can_leave(quiet: Quiet, me: Caller) -> bool {
     }
     can_drop(quiet, me.thread.uses().get())
         && can_drop(quiet, me.thread.uses_too().get())
-        && can_close_all(quiet, me.process)
-        && can_others_end(quiet, me)
+        && can_close_all(me.process)
+        && can_others_end(quiet)
 }
-fn can_close_all(quiet: Quiet, process: &Process) -> bool {
+fn can_close_all(process: &Process) -> bool {
     let fds = 0..process.fd_high().get();
-    can_drop(quiet, process.cwd().get())
-        && can_drop(quiet, process.program().get())
+    can_close(process.cwd().get())
+        && can_close(process.program().get())
         && fds
             .map(|fd| process.fds().at(fd).get())
-            .all(|descriptor| can_drop(quiet, descriptor.map(Descriptor::file)))
+            .all(|descriptor| can_close(descriptor.map(Descriptor::file)))
 }
-/// The end of a process sends SIGHUP to stopped groups that nobody looks after any more, and the end of number 1 sends SIGKILL
-/// to everybody. Most only hear of it. But one whose first thread has left, and whose others have not begun, ends right here.
-#[inline(always)]
-fn can_others_end(quiet: Quiet, me: Caller) -> bool {
-    if global::stopped().is(0) && !global::first().is(Some(me.thread.home().get())) {
-        return true;
-    }
+/// The end of a process sends signals: SIGHUP to stopped groups that nobody looks after any more, and to those of its terminal, and
+/// that of number 1 sends SIGKILL to everybody. A hang-up and a typed key send some too. Most only hear of it. But one whose first
+/// thread has left, and whose others have not begun, ends right here. Not here when a Worker that was told to stop may still write
+/// into one of those.
+#[inline(never)]
+pub fn can_others_end(quiet: Quiet) -> bool {
     for slot in rows_in_use(quiet) {
         let row = slot.row();
         let may_end_here = !row.state().is(ProcessState::Free) && row.first_left().get();
-        if may_end_here && !can_close_all(quiet, row) {
+        if may_end_here && !(row.held_by().is(None) && can_close_all(row)) {
             return false;
         }
     }
@@ -78,7 +77,13 @@ fn can_others_end(quiet: Quiet, me: Caller) -> bool {
 }
 /// Whether an open file can close here, whoever else has it. There is nothing against closing none.
 #[inline(always)]
-pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
+pub fn can_drop(quiet: Quiet, file: Option<FileId>) -> bool {
+    let hangs_up = file.is_some_and(|file| file.row().kind().is(FileKind::Master));
+    can_close(file) && (!hangs_up || can_others_end(quiet))
+}
+/// The same, but for what a hang-up does to others.
+#[inline(always)]
+fn can_close(file: Option<FileId>) -> bool {
     let Some(file) = file else {
         return true;
     };

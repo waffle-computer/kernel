@@ -12,6 +12,7 @@ use ground::ids::{FileId, Slot, TerminalId};
 use ground::lock::{Locked, Quiet};
 use ground::packed::Packed;
 use ground::tables::processes::{Controls, Pid, Process, Signal};
+use ground::tables::terminals::Terminal;
 
 pub const NOBODY: Pid = Pid(0);
 
@@ -94,6 +95,7 @@ pub fn hang_up(locked: Locked, terminal: TerminalId) {
     if let Some(leader) = leader {
         // The group in the foreground hears of it when the leader ends. Until then the leader's row keeps it.
         locked.set(leader.row().terminal(), Controls::Lost(group));
+        // It may end right here, and its last side of this terminal with it. So nothing that was read above holds after this.
         send(locked, leader, Signal::HUP);
         send(locked, leader, Signal::CONT);
     }
@@ -154,30 +156,36 @@ fn stop_group(locked: Locked, slot: Slot, signal: Signal) -> Packed<Result<(), S
     Packed::new(Err(Stop::NotYet(seen)))
 }
 
-/// A new size. Programs in the foreground hear of it.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A size. Each word has two halves, as in the `winsize` of the C library.
+#[derive(Clone, Copy)]
 pub struct Size {
-    pub rows: u32,
-    pub columns: u32,
-    /// In points of the screen.
-    pub width: u32,
-    pub height: u32,
+    /// The rows, and from bit 16 on the columns.
+    pub letters: u32,
+    /// The width in points of the screen, and from bit 16 on the height.
+    pub points: u32,
 }
+impl Size {
+    #[inline(always)]
+    pub fn of(row: &Terminal) -> Size {
+        let halves = |low: u32, high: u32| low & 0xffff | high << 16;
+        Size {
+            letters: halves(row.rows().get(), row.columns().get()),
+            points: halves(row.width().get(), row.height().get()),
+        }
+    }
+}
+/// Programs in the foreground hear of a new size.
 pub fn resize(locked: Locked, terminal: TerminalId, size: Size) {
     let row = terminal.row();
-    let before = Size {
-        rows: row.rows().get(),
-        columns: row.columns().get(),
-        width: row.width().get(),
-        height: row.height().get(),
-    };
-    if before == size {
+    let Size { letters, points } = size;
+    let before = Size::of(row);
+    if before.letters == letters && before.points == points {
         return;
     }
-    locked.set(row.rows(), size.rows);
-    locked.set(row.columns(), size.columns);
-    locked.set(row.width(), size.width);
-    locked.set(row.height(), size.height);
+    locked.set(row.rows(), letters & 0xffff);
+    locked.set(row.columns(), letters >> 16);
+    locked.set(row.width(), points & 0xffff);
+    locked.set(row.height(), points >> 16);
     let group = row.foreground().get();
     if group != NOBODY {
         signal_group(locked, group, Signal::WINCH, None);

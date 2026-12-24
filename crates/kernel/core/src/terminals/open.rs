@@ -9,7 +9,6 @@ use crate::stat::Question;
 use crate::waits::wake_waiters;
 use abi::layout::{Device, Errno, FileKind, Master, access, fd_flag, kept_rows, pty, pty_flag};
 use abi::{Answer, Numbered, Refusal};
-use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, TerminalId};
 use ground::lock::{self, Locked, Outside};
@@ -139,9 +138,8 @@ fn make(locked: Locked, me: Caller, how: How) -> Result<Fd, Errno> {
     let blocks = BlockId::count() - kept_rows::BLOCKS as u32;
     let block = allocate(locked, terminal.into(), blocks).ok_or(Errno::ENOSPC)?;
     new.clear(locked.quiet());
-    for index in 0..Settings::WORDS {
-        let word = new.field(|row| row.settings().words().at(index));
-        locked.fill(word, Settings::at_first(index));
+    for (index, word) in terminal.row().settings().words().iter().enumerate() {
+        locked.set(word, Settings::at_first(index as u32));
     }
     locked.fill(new.field(Terminal::block), block);
     locked.fill(new.field(Terminal::master), Master::Program);
@@ -184,11 +182,11 @@ pub fn close_slave(locked: Locked, terminal: TerminalId) {
     show_page(locked, terminal);
     free_if_unused(locked, terminal);
 }
-/// Nobody types, and nobody has it open.
+/// Nobody types, and nobody has it open. A `hang_up` whose signal ends the leader at once finds it free already.
 #[inline(always)]
 pub fn free_if_unused(locked: Locked, terminal: TerminalId) {
     let row = terminal.row();
-    if !row.master().is(Master::Nobody) || !row.slaves().is(0) {
+    if !row.is_used().get() || !row.master().is(Master::Nobody) || !row.slaves().is(0) {
         return;
     }
     free(locked, row.block().get());

@@ -114,7 +114,7 @@ row! {
     }
 }
 impl Settings {
-    pub const WORDS: u32 = termios::WORDS / WORD;
+    const WORDS: u32 = termios::WORDS / WORD;
     /// The byte that has a meaning of its own, by the numbers in `layout::control_character`.
     #[inline(always)]
     pub fn key(&self, which: i32) -> u8 {

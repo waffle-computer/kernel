@@ -7,11 +7,12 @@ use super::screen::{
 use crate::signals::signal_group;
 use abi::layout::{Flow, Flush, control_character as key, input_flag, local_flag, pty, ring};
 use ascii::{BEL, BS, CARET, CR, LF};
-use ground::Cut;
 use ground::bytes::Bytes;
 use ground::lock::Locked;
 use ground::tables::processes::Signal;
 use ground::tables::terminals::{Edit, Editing, Line, Settings, Terminal};
+
+const WORD: u32 = 4;
 
 /// So many typed bytes go through the rules before others may have the lock.
 const WORK: i32 = 512;
@@ -569,8 +570,8 @@ fn is_added_raw(line: Edit, byte: u8, typed: u8) -> bool {
 pub fn set(locked: Locked, terminal: &'static Terminal, from: &Bytes) {
     let (settings, line) = (terminal.settings(), terminal.line());
     let was_line_mode = is_line_mode(settings);
-    for index in 0..Settings::WORDS {
-        let (word, next) = (settings.words().at(index), from.word(index * 4) as i32);
+    for (index, word) in settings.words().iter().enumerate() {
+        let next = from.word(index as u32 * WORD) as i32;
         if !word.is(next) {
             locked.set(word, next);
         }
