@@ -201,17 +201,13 @@ pub fn missing(area: &Area, directory: InodeId, name: Name) -> Refusal {
 /// Where one text has led.
 #[derive(Clone, Copy)]
 enum Reached {
-    End(Node),
-    /// A name in the directory `from` is a link. `rest` is where the text goes on behind it, if it does.
+    /// Here. `rest` is where the text goes on from there, if it does.
+    At { at: Node, rest: Option<u32> },
+    /// To a link, which is a name in the directory `from`.
     Link {
         from: Node,
         link: Node,
         rest: Option<u32>,
-    },
-    /// Not to its end: the rest of it, from `place` on, begins at `at`.
-    Way {
-        at: Node,
-        place: u32,
     },
 }
 /// Somebody who may look into `/proc`: the process that asks, and the proof that nothing changes there meanwhile.
@@ -277,21 +273,10 @@ impl<'held> Walk<'held> {
             }
             let reached = match at {
                 Node::Stored(inode) => self.go(path, end, place, inode)?,
-                Node::Computed(file) => self.step(path, end, place, at, file, follow)?,
+                Node::Computed(file) => self.step(path, end, place, file)?,
             };
-            match reached {
-                Reached::End(found) if self.waiting == 0 => return Ok(found),
-                Reached::End(found) => {
-                    at = found;
-                    place = self.go_back();
-                }
-                Reached::Way {
-                    at: found,
-                    place: next,
-                } => {
-                    at = found;
-                    place = next;
-                }
+            let (found, rest) = match reached {
+                Reached::At { at, rest } => (at, rest),
                 Reached::Link { from, link, rest } => {
                     if self.is_last(rest) {
                         self.ends_in_link = true;
@@ -299,11 +284,15 @@ impl<'held> Walk<'held> {
                             return Ok(link);
                         }
                     }
-                    self.go_through(link, rest)?;
-                    at = from;
-                    place = 0;
+                    self.go_through(from, link, rest)?
                 }
-            }
+            };
+            at = found;
+            place = match rest {
+                Some(rest) => rest,
+                None if self.waiting == 0 => return Ok(found),
+                None => self.go_back(),
+            };
         }
     }
     /// Whether a link is the last name of the whole path.
@@ -320,7 +309,10 @@ impl<'held> Walk<'held> {
             let is_directory = mode.is(FileType::Dir);
             let from = skip_slashes(path, place, end);
             if from == end && (from == place || is_directory) {
-                return Ok(Reached::End(Node::Stored(at)));
+                return Ok(Reached::At {
+                    at: Node::Stored(at),
+                    rest: None,
+                });
             }
             if !is_directory {
                 return Err(Errno::ENOTDIR.into());
@@ -346,9 +338,9 @@ impl<'held> Walk<'held> {
                 if !mode.has(mode_flag::NAMES_COMPUTED) {
                     return Err(missing(self.area, at, name).into());
                 }
-                return Ok(Reached::Way {
+                return Ok(Reached::At {
                     at: Node::Computed(ProcId::TOP),
-                    place: from,
+                    rest: Some(from),
                 });
             };
             let child = entry.row().child().get().ok_or(Miss::Torn)?;
@@ -362,24 +354,17 @@ impl<'held> Walk<'held> {
             at = child;
         }
     }
-    /// Goes on by one name in a directory of `/proc`. `at` is the same as `directory`.
+    /// Goes on by one name in a directory of `/proc`.
     #[inline(always)]
-    fn step(
-        &mut self,
-        path: &Bytes,
-        end: u32,
-        place: u32,
-        at: Node,
-        directory: ProcId,
-        follow: bool,
-    ) -> Result<Reached, Miss> {
-        let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
+    fn step(&self, path: &Bytes, end: u32, place: u32, directory: ProcId) -> Result<Reached, Miss> {
+        let Looks { quiet, .. } = self.looks.ok_or(Miss::UnderLock)?;
+        let here = Node::Computed(directory);
         let from = skip_slashes(path, place, end);
-        if !proc::is_directory(directory) {
-            return Err(Errno::ENOTDIR.into());
-        }
-        if from == end {
-            return Ok(Reached::End(at));
+        if from == end && proc::is_directory(directory) {
+            return Ok(Reached::At {
+                at: here,
+                rest: None,
+            });
         }
         proc::may_search(quiet, self.who.uid, directory)?;
         let next = next_slash(path, from);
@@ -387,43 +372,43 @@ impl<'held> Walk<'held> {
         if name.len() > LONGEST_NAME {
             return Err(Errno::ENAMETOOLONG.into());
         }
-        let found = match Dots::of(name) {
-            Dots::Here => Some(at),
+        let at = match Dots::of(name) {
+            Dots::Here => Some(here),
             Dots::Above => proc::above(quiet, directory).unpack(),
             Dots::Neither => proc::child(quiet, directory, name).map(Node::Computed),
         }
         .ok_or(Errno::ENOENT)?;
         let rest = if next < end { Some(next) } else { None };
-        let Node::Computed(link) = found else {
-            return Ok(on(found, rest));
-        };
-        if !proc::is_link(link) {
-            return Ok(on(found, rest));
-        }
-        if self.is_last(rest) {
-            self.ends_in_link = true;
-            if !follow {
-                return Ok(Reached::End(found));
-            }
-        }
-        match proc::lead(quiet, self.who.uid, process, link)? {
-            Lead::To(node) => {
-                count_link(self.area)?;
-                Ok(on(node, rest))
-            }
-            Lead::Path => Ok(Reached::Link {
-                from: at,
-                link: found,
+        Ok(match at {
+            Node::Computed(file) if proc::is_link(file) => Reached::Link {
+                from: here,
+                link: at,
                 rest,
-            }),
-        }
+            },
+            _ => Reached::At { at, rest },
+        })
     }
-    /// From here on the text of a link is read. What is left from `rest` on waits, if there is any.
+    /// Goes on at what a link leads to. When that is a text, it is read from here on, and what is left behind the link waits. `from`
+    /// is the directory of the link.
     #[inline(always)]
-    fn go_through(&mut self, link: Node, rest: Option<u32>) -> Result<(), Errno> {
+    fn go_through(
+        &mut self,
+        from: Node,
+        link: Node,
+        rest: Option<u32>,
+    ) -> Result<(Node, Option<u32>), Miss> {
         count_link(self.area)?;
-        if self.size_of(link).is_none() {
-            return Err(Errno::ENOENT);
+        match link {
+            Node::Stored(link) => {
+                size_of_link(link).ok_or(Errno::ENOENT)?;
+            }
+            Node::Computed(link) => {
+                let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
+                let lead = proc::lead(quiet, self.area, self.who.uid, process, link);
+                if let Lead::To(node) = lead.unpack()? {
+                    return Ok((node, rest));
+                }
+            }
         }
         if let Some(rest) = rest {
             const { assert!(LOOP_MAX <= TRAIL) };
@@ -433,7 +418,7 @@ impl<'held> Walk<'held> {
             self.waiting += 1;
         }
         self.text = Some(link);
-        Ok(())
+        Ok((from, Some(0)))
     }
     /// Goes on with what has waited last, and tells from where.
     #[inline(always)]
@@ -442,14 +427,6 @@ impl<'held> Walk<'held> {
         let waited = self.area.trail().at(self.waiting);
         self.text = waited.text().get();
         waited.place().get()
-    }
-    /// How long the text of a link is. Nothing when it leads nowhere.
-    #[inline(always)]
-    fn size_of(&self, link: Node) -> Option<u32> {
-        match link {
-            Node::Stored(link) => size_of_link(link),
-            Node::Computed(link) => proc::exe_bytes(self.looks?.quiet, self.area, link),
-        }
     }
     /// The bytes that are being read, and how many. `own` is how long the path itself is.
     #[inline(always)]
@@ -472,14 +449,6 @@ impl<'held> Walk<'held> {
             }
         };
         Ok((to, bytes))
-    }
-}
-/// A text goes on at `at`, or ends there when it has no rest.
-#[inline(always)]
-fn on(at: Node, rest: Option<u32>) -> Reached {
-    match rest {
-        Some(place) => Reached::Way { at, place },
-        None => Reached::End(at),
     }
 }
 /// Follows a path wherever it goes, also through `/proc`. `looks` is the process that asks.

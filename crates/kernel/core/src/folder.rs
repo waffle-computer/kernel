@@ -100,10 +100,7 @@ fn can_work_in(quiet: Quiet, me: Caller, node: Node) -> Result<(), Errno> {
     let who = Who::of(me.process);
     let inode = match node {
         Node::Stored(inode) => inode.row(),
-        Node::Computed(file) if proc::is_directory(file) => {
-            return proc::may_search(quiet, who.uid, file);
-        }
-        Node::Computed(_) => return Err(Errno::ENOTDIR),
+        Node::Computed(file) => return proc::may_search(quiet, who.uid, file),
     };
     let mode = inode.mode().get();
     if !mode.is(FileType::Dir) {

@@ -1,4 +1,5 @@
 //! What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them.
+use super::shapes::{LONG, up_to_zero};
 use super::{has_ended, load};
 use crate::commands::{Name, name_of, steady};
 use crate::signals::{rows_in_use, threads_of};
@@ -46,8 +47,9 @@ pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot) {
             say_name(text, name_of(text.area(), row), false);
             say!(text, "\n");
         }
-        ProcEntry::Stat => say_stat(quiet, text, row, true),
-        ProcEntry::TaskStat => say_stat(quiet, text, row, false),
+        ProcEntry::Stat | ProcEntry::TaskStat => {
+            say_stat(quiet, text, row, entry == ProcEntry::Stat);
+        }
         ProcEntry::Statm => {
             let pages = pages_of(home);
             text.number(pages);
@@ -100,17 +102,17 @@ fn say_name(text: Text, name: Name, is_on_a_line: bool) {
 /// Whether there was no zero in it, so that the name goes on.
 #[inline(never)]
 fn say_part(text: Text, packed: u64, is_on_a_line: bool) -> bool {
-    let mut left = packed;
-    for _ in 0..u64::BITS / u8::BITS {
+    let name = up_to_zero(packed, LONG);
+    let mut left = name;
+    while left != 0 {
         match left as u8 {
-            0 => return false,
             b'\\' if is_on_a_line => say!(text, "\\\\"),
             b'\n' if is_on_a_line => say!(text, "\\n"),
             byte => text.byte(byte),
         }
         left >>= u8::BITS;
     }
-    true
+    name >> (u64::BITS - u8::BITS) != 0
 }
 /// The size of its memory. One that has ended has none.
 #[inline(always)]
@@ -267,6 +269,7 @@ fn time_of(quiet: Quiet, home: Slot) -> u32 {
 /// Writes what `entry` says about the machine. `now` is in milliseconds, as the times of processes are.
 #[inline(never)]
 pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
+    let up = up_time(now);
     match entry {
         ProcEntry::Cpuinfo => {
             for processor in 0..global::processors() {
@@ -276,7 +279,7 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
             }
         }
         ProcEntry::Loadavg => {
-            load::count(me, ticks(up_time(now)), ran_together());
+            load::count(me, ticks(up), ran_together());
             say_load(text, global::load_one());
             say_load(text, global::load_five());
             say_load(text, global::load_fifteen());
@@ -287,9 +290,8 @@ pub fn say_machine(me: Locked, text: Text, entry: ProcEntry, now: f64) {
             say!(text, "\n");
         }
         ProcEntry::Meminfo => say_memory(text),
-        ProcEntry::MachineStat => say_machine_stat(me, text, now),
+        ProcEntry::MachineStat => say_machine_stat(me, text, up),
         ProcEntry::Uptime => {
-            let up = up_time(now);
             say_hundredths(text, ticks(up));
             say!(text, " ");
             say_hundredths(text, idle(me, up, ran_together()));
@@ -357,7 +359,7 @@ fn say_hundredths(text: Text, value: u64) {
     text.byte(b'0' + (rest % TEN) as u8);
 }
 /// Milliseconds for which programs ran in the Workers from `first` on, each so many after the one before.
-#[inline(always)]
+#[inline(never)]
 fn ran_in(first: u32, apart: u32) -> u64 {
     let mut worker = first;
     let mut ran = 0;
@@ -367,7 +369,7 @@ fn ran_in(first: u32, apart: u32) -> u64 {
     }
     ran
 }
-#[inline(never)]
+#[inline(always)]
 fn ran_together() -> u64 {
     ran_in(0, 1)
 }
@@ -383,8 +385,7 @@ fn idle(me: Locked, up: f64, ran: u64) -> u64 {
     told.get() as u64
 }
 #[inline(always)]
-fn say_machine_stat(me: Locked, text: Text, now: f64) {
-    let up = up_time(now);
+fn say_machine_stat(me: Locked, text: Text, up: f64) {
     let together = ran_together();
     say!(text, "cpu  ");
     say_processor(text, ticks(together as f64), idle(me, up, together));

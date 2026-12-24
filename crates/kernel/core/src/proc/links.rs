@@ -1,5 +1,5 @@
 //! What the links of `/proc` say, and the path of any file there.
-use super::names::{may_look, node_of, open_as};
+use super::names::{above, may_look, node_of, open_as};
 use super::{About, Subject, shapes};
 use crate::calls::{Caller, begin, is_stored};
 use crate::commands::copy_path;
@@ -7,7 +7,7 @@ use crate::path::walk_all;
 use crate::whole_path::{Called, TextBytes, say_entry, say_path as say_stored};
 use abi::layout::{Device, Errno, FileKind, FileType, ProcEntry};
 use abi::{Numbered, Refusal};
-use ground::ids::{FileId, InodeId, Node, ProcId, Slot, VolumeId};
+use ground::ids::{FileId, InodeId, Node, ProcId, Slot};
 use ground::lock::{self, Ending, Quiet};
 use ground::packed::Packed;
 use ground::say;
@@ -217,27 +217,30 @@ fn say_number(text: Text, index: u32) {
 /// Writes the path of a file of `/proc`. `ENOENT` when it is gone.
 #[inline(never)]
 pub fn say_path(quiet: Quiet, text: Text, file: ProcId) -> Result<(), Errno> {
-    let subject = Subject::of(file).ok_or(Errno::ENOENT)?;
-    if !subject.is_there(quiet) {
-        return Err(Errno::ENOENT);
-    }
-    let (_, root) = VolumeId::computed().ok_or(Errno::ENOENT)?;
-    let depth = shapes::depth_of(subject.entry());
+    let subject = Subject::of(file).filter(|subject| subject.is_there(quiet));
+    let depth = shapes::depth_of(subject.ok_or(Errno::ENOENT)?.entry());
     // Without one of the directories above it there is no path, and then nothing of it may be said.
-    up(quiet, subject, depth)?;
+    let Node::Stored(root) = up(quiet, file, depth)? else {
+        return Err(Errno::ENOENT);
+    };
     say_stored(quiet, text, Node::Stored(root))?;
     for steps in (0..depth).rev() {
         text.byte(b'/');
-        up(quiet, subject, steps)?.say_name(text);
+        if let Node::Computed(at) = up(quiet, file, steps)? {
+            Subject::of(at).ok_or(Errno::ENOENT)?.say_name(text);
+        }
     }
     Ok(())
 }
 /// The directory so many steps above.
 #[inline(always)]
-fn up(quiet: Quiet, subject: Subject, steps: u32) -> Result<Subject, Errno> {
-    let mut at = subject;
+fn up(quiet: Quiet, file: ProcId, steps: u32) -> Result<Node, Errno> {
+    let mut at = Node::Computed(file);
     for _ in 0..steps {
-        at = at.directory(quiet).ok_or(Errno::ENOENT)?;
+        let Node::Computed(below) = at else {
+            return Err(Errno::ENOENT);
+        };
+        at = above(quiet, below).unpack().ok_or(Errno::ENOENT)?;
     }
     Ok(at)
 }

@@ -1,5 +1,5 @@
 //! What a directory of `/proc` has in it.
-use super::{About, Subject, shapes};
+use super::{About, Subject, above, shapes};
 use crate::listing::{dirent, file_number, put_head};
 use crate::signals::rows_in_use;
 use abi::Numbered;
@@ -77,6 +77,8 @@ fn put_list(quiet: Quiet, worker: WorkerId, directory: ProcId, mut behind: u32, 
 #[derive(Clone, Copy)]
 struct Listing<'held> {
     quiet: Quiet<'held>,
+    file: ProcId,
+    /// The same.
     directory: Subject,
     /// The process that it is about, if it is about one.
     home: Option<Slot>,
@@ -99,13 +101,14 @@ enum ItemName {
 impl<'held> Listing<'held> {
     /// Nothing when the process is gone, or what it has left has no such directory.
     #[inline(always)]
-    fn of(quiet: Quiet<'held>, directory: ProcId) -> Option<Listing<'held>> {
-        let directory = Subject::of(directory)?;
+    fn of(quiet: Quiet<'held>, file: ProcId) -> Option<Listing<'held>> {
+        let directory = Subject::of(file)?;
         if !directory.is_there(quiet) {
             return None;
         }
         Some(Listing {
             quiet,
+            file,
             directory,
             home: directory.home(quiet),
         })
@@ -125,21 +128,16 @@ impl<'held> Listing<'held> {
     }
     #[inline(always)]
     fn dots(self, behind: u32) -> Item {
-        let is_first = behind < cookie::HERE;
-        let above = self.directory.node_above(self.quiet);
+        let (node, name) = if behind < cookie::HERE {
+            (self.directory.node(), ItemName::Here)
+        } else {
+            (above(self.quiet, self.file).unpack(), ItemName::Above)
+        };
         Item {
             cookie: behind + 1,
-            node: if is_first {
-                self.directory.node()
-            } else {
-                above
-            },
+            node,
             kind: FileType::Dir,
-            name: if is_first {
-                ItemName::Here
-            } else {
-                ItemName::Above
-            },
+            name,
         }
     }
     /// The entry with this number, if it is in here and has a name of its own.

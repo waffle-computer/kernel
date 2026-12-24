@@ -252,6 +252,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("unlink with too many", unlink(h, name(41)), Errno.LOOP)
     f.isWhole(h)
   },
+  "a link counts before anybody asks who may follow it"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    look.h.world.kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
+    const stat = (times: number): number | undefined =>
+      look.program.stat(`${"/proc/self/root".repeat(times)}/proc/${child.pid}/root`)
+    f.equal("the last of 39", stat(19), Errno.ACCES)
+    f.equal("the last of 41", stat(20), Errno.LOOP)
+    f.isWhole(look.h)
+  },
   "nobody works in a directory of /proc that they may not search"(f) {
     const look = new Look(f)
     const child = look.child()

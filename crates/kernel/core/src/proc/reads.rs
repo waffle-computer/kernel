@@ -1,4 +1,6 @@
 //! Reading a file of `/proc`, and giving a process another name.
+use super::names::number_in;
+use super::shapes::{LONG, up_to_zero};
 use super::{Subject, shapes, text};
 use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
@@ -216,57 +218,24 @@ fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Re
     }
     Ok(bytes)
 }
-/// How far the numbers of processes go can't change here. So only the number that is there can be written.
+/// How far the numbers of processes go can't change here. So only the number that is there can be written. A line may end behind it.
 #[inline(always)]
 fn write_most(me: Caller, bytes: u32) -> Result<u32, Stop> {
-    let given = number_in(me.area().staged(0).long(0), bytes);
-    if given != Some(ProcId::PIDS) {
+    let given = me.area().stage().part(0, bytes);
+    let has_end = bytes > 1 && given.byte(bytes - 1) == b'\n';
+    let digits = given.part(0, bytes - has_end as u32);
+    if number_in(digits).unpack() != Some(ProcId::PIDS) {
         return Err(Errno::EINVAL.into());
     }
     Ok(bytes)
 }
-/// The number that the first `bytes` of these say. A line may end behind it.
-#[inline(always)]
-fn number_in(long: u64, bytes: u32) -> Option<u32> {
-    const TEN: u32 = 10;
-    if bytes == 0 || bytes > u64::BITS / u8::BITS {
-        return None;
-    }
-    let mut number = 0;
-    for place in 0..bytes {
-        let byte = (long >> (place * u8::BITS)) as u8;
-        let digit = byte.wrapping_sub(b'0') as u32;
-        if digit < TEN {
-            number = number * TEN + digit;
-        } else if byte != b'\n' || place == 0 || place + 1 < bytes {
-            return None;
-        }
-    }
-    Some(number)
-}
 /// The first bytes of what somebody writes, up to a zero.
 #[inline(always)]
 fn name_on_stage(me: Caller, bytes: u32) -> Name {
-    const LONG: u32 = u64::BITS / u8::BITS;
     let stage = me.area().staged(0);
     let first = up_to_zero(stage.long(0), bytes);
     if first >> (u64::BITS - u8::BITS) == 0 {
         return Name::cut(first, 0);
     }
     Name::cut(first, up_to_zero(stage.long(LONG), bytes - LONG))
-}
-/// The first `bytes` of these, and zeros from the first zero on.
-#[inline(always)]
-fn up_to_zero(long: u64, bytes: u32) -> u64 {
-    let mut kept = 0;
-    let mut shift = 0;
-    while shift < u64::BITS && shift / u8::BITS < bytes {
-        let byte = long >> shift & u8::MAX as u64;
-        if byte == 0 {
-            break;
-        }
-        kept |= byte << shift;
-        shift += u8::BITS;
-    }
-    kept
 }

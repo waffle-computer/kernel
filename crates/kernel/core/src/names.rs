@@ -132,7 +132,7 @@ pub extern "C" fn reap(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     edit(&mut outside, me.worker, |edit| {
-        Ok::<bool, Refusal>(reap_step(edit, ms))
+        Ok::<bool, Refusal>(reap_apart(edit, ms))
     })
     .into()
 }
@@ -583,6 +583,11 @@ pub fn reap_step(edit: Edit, ms: f64) -> bool {
         forget(edit, inode);
     }
     !head().dying().is(None)
+}
+/// The same as a function of its own, for those that do nothing else then.
+#[inline(never)]
+pub fn reap_apart(edit: Edit, ms: f64) -> bool {
+    reap_step(edit, ms)
 }
 /// Whether it has nothing any more.
 #[inline(always)]

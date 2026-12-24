@@ -139,7 +139,10 @@ fn parent_of(
     };
     Packed::new(parent.and_then(|parent| match parent {
         Node::Stored(parent) => searched(parent, Who { uid, gid }),
-        Node::Computed(parent) => searched_there(quiet, uid, parent),
+        Node::Computed(directory) => {
+            proc::may_search(quiet, uid, directory)?;
+            Ok(parent)
+        }
     }))
 }
 /// The root of `/proc` is the only directory there that is in the store.
@@ -158,14 +161,6 @@ fn searched(directory: InodeId, who: Who) -> Result<Node, Refusal> {
     } else {
         Node::Stored(directory)
     })
-}
-#[inline(always)]
-fn searched_there(quiet: Quiet, uid: Uid, directory: ProcId) -> Result<Node, Refusal> {
-    if !proc::is_directory(directory) {
-        return Err(Errno::ENOTDIR.into());
-    }
-    proc::may_search(quiet, uid, directory)?;
-    Ok(Node::Computed(directory))
 }
 #[inline(always)]
 fn without_slashes(path: &Bytes, mut end: u32) -> u32 {

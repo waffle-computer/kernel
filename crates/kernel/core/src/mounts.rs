@@ -5,7 +5,7 @@ use crate::create::{Maker, NewInode};
 use crate::entries::take_away;
 use crate::files::find_node;
 use crate::inodes::{Times, dirty_inode};
-use crate::names::{let_die, lose_name, reap_step, unwatched};
+use crate::names::{let_die, lose_name, reap_apart, unwatched};
 use crate::path::Who;
 use crate::stat::{Head64, Question};
 use crate::whole_path::name_in;
@@ -189,7 +189,7 @@ pub extern "C" fn sweep(caller: u32, from: u32) -> Answer {
         unwatched()?;
         // Files that somebody else had begun to free may still count their pages for this volume.
         if !head().dying().is(None) {
-            reap_step(edit, ms);
+            reap_apart(edit, ms);
             return Ok(Number(from.max(FIRST)));
         }
         if let Some(name) = next_name(volume, from.max(FIRST)) {

@@ -4,7 +4,7 @@ use ground::bytes::Bytes;
 use ground::tables::store::Mode;
 use ground::text::{Text, count, pack};
 
-const LONG: u32 = 8;
+pub const LONG: u32 = 8;
 
 /// `Entry in Directory: Kind mode "name"`, in the order in which a listing has them. A file whose name is a number has none here.
 macro_rules! shapes {
@@ -19,7 +19,7 @@ macro_rules! shapes {
             }
         }
         /// The directory that it is in.
-        #[inline(always)]
+        #[inline(never)]
         pub fn directory_of(entry: ProcEntry) -> ProcEntry {
             match entry {
                 ProcEntry::Top => ProcEntry::Top,
@@ -107,12 +107,24 @@ fn eight(name: &Bytes, from: u32) -> u64 {
     if left == 0 {
         return 0;
     }
-    let all = name.long(from);
-    if left >= LONG {
-        all
+    cut(name.long(from), left)
+}
+/// The first `bytes` of eight, and zeros behind them.
+#[inline(always)]
+fn cut(long: u64, bytes: u32) -> u64 {
+    if bytes >= LONG {
+        long
     } else {
-        all & (1u64.wrapping_shl(left * u8::BITS) - 1)
+        long & (1u64.wrapping_shl(bytes * u8::BITS) - 1)
     }
+}
+/// The first `bytes` of these, and zeros from the first zero on.
+#[inline(always)]
+pub fn up_to_zero(long: u64, bytes: u32) -> u64 {
+    /// 1 in each byte. The lowest zero is the first byte that borrows, so what is above it does not matter.
+    const ONES: u64 = u64::MAX / u8::MAX as u64;
+    let zeros = long.wrapping_sub(ONES) & !long & ONES << (u8::BITS - 1);
+    cut(long, (zeros.trailing_zeros() / u8::BITS).min(bytes))
 }
 
 /// How many directories of `/proc` lead to it, with itself and without the root.

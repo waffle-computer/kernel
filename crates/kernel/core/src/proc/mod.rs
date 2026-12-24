@@ -21,8 +21,7 @@ use ground::text::Text;
 pub use links::{read_link, say_path};
 pub use listing::{list, listed};
 pub use names::{
-    Lead, above, child, copy_exe, exe_bytes, is_directory, is_link, kind, lead, may_open,
-    may_search, may_use,
+    Lead, above, child, copy_exe, is_directory, is_link, kind, lead, may_open, may_search, may_use,
 };
 pub use reads::{AT_POSITION, has_end, read, write};
 pub use stats::stat;
