@@ -1,0 +1,32 @@
+- accept
+the other half: signal 9
+the port is free: 1
+- accept-by-path
+the other half: signal 9
+the name is still there: EADDRINUSE
+and free: 1
+- recv
+the other half: signal 9
+some came: 0
+then the end: 0
+- send
+the other half: signal 9
+some came: 1
+then the end: 0
+- epoll
+the other half: signal 9
+- eventfd
+the other half: signal 9
+- inotify
+the other half: signal 9
+- lock
+the other half: signal 9
+what it held: 0
+what it wanted: 0
+- range
+the other half: signal 9
+what it held: 0
+what it wanted: 0
+- open
+the other half: signal 9
+nobody reads: ENXIO
