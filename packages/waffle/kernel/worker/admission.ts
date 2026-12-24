@@ -14,7 +14,7 @@ export type Admit = (
   options: { readonly profile: InterruptRewriteProfile },
 ) => Uint8Array<ArrayBuffer>
 
-/** What compilers write has up to 26, half of them with debug information. WebKit takes four times as long for twice as many. */
+/** Far more than compilers write: up to 26 were found, half of them with debug information. */
 const MOST_SECTIONS = 1000
 const LEB_BITS = 7
 const MOST_LEB_BITS = 35
