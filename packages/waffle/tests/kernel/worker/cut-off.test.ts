@@ -2,8 +2,8 @@
 import { expect } from "bun:test"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { after, Mishap } from "../../../../../lab/combined/core/mishap.ts"
 import { bootReleased } from "../check.ts"
+import { afterSteps, Mishap } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
 
@@ -20,7 +20,7 @@ test("a program that traps with the lock has given it back before anything else 
   })
   const { kernel } = host
   let traps = 0
-  const trap = after(0, Mishap.TRAP, kernel.words, kernel.worker, () => {
+  const trap = afterSteps(0, Mishap.TRAP, kernel.words, kernel.worker, () => {
     whenStepped(undefined)
     traps++
   })

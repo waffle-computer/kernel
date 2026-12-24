@@ -7,7 +7,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
+import { Fate, repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
 import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -217,6 +217,14 @@ for (const times of met) equal("they were in time", times, 2)
   }
   equal("it tidies up in several steps", steps > 5, true)
 }
+
+/** One that goes on finishes what was done but for its readers. `hard-tests.ts cut-off` cuts off every call. */
+wrong.push(
+  ...stopEverywhere(
+    ["make a file", "empty a file", "close the last of an unlinked file"],
+    Fate.GOES_ON,
+  ).bad,
+)
 
 /** The number belonged to others before. Whoever looked at the lock when one of those had it must not take it from this one. */
 {
