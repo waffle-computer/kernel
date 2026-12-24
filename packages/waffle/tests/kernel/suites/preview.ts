@@ -266,8 +266,8 @@ async function upload({ tab, host }: Shown): Promise<string | undefined> {
   const passed = seen - before
   await ask(tab, "write", "go")
   await closed
-  // What the kernel itself holds, the window, and the piece that has filled it.
-  const isLittle = passed <= WINDOW + (1 << 18)
+  // What the kernel itself holds, not quite the window, and the piece that has filled it, which can be 512 KiB.
+  const isLittle = passed < WINDOW + (1 << 19) + (1 << 17)
   return unlike([isLittle || passed, text.split("\r\n\r\n")[1]], [true, `${UPLOAD}`])
 }
 async function foreign({ tab, host }: Shown): Promise<string | undefined> {
