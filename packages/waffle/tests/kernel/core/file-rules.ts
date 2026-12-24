@@ -5,6 +5,7 @@
 import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Change, Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
