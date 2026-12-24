@@ -1,5 +1,5 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
@@ -73,6 +73,7 @@ const GOES_ON = build({
     { at: 64, bytes: new TextEncoder().encode("/work/lacking\0") },
   ],
 })
+const nextTurn = (): Promise<void> => new Promise((resolve) => void setImmediate(resolve))
 const text = (string: string): Uint8Array => new TextEncoder().encode(string)
 
 const folder = await mkdtemp(`${SCRATCH}/kernel-apps-`)
@@ -214,6 +215,72 @@ test(
     expect(kernel.audit()).toEqual([])
     // The Worker counts nobody any more, so it can rest.
     expect(host.describe()).toEndWith("0 active, 0 compute, 0 wait for a turn, 0 for the tables")
+  },
+  HANG_MS,
+)
+
+// The page looks at the queue to see how many Workers it should start. It would find nobody there.
+test(
+  "a Worker with nothing to do takes one command that computes from the queue, not all of them",
+  async () => {
+    const left: number[] = []
+    const askTurn = (turn: () => void): void => {
+      left.push(kernel.queued)
+      setImmediate(turn)
+    }
+    const { start, ended, kernel, host } = await open({ askTurn })
+    kernel.room = 1
+    const end = async (pid: number): Promise<void> => {
+      expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
+      expect(await ended()).toEqual([pid, Signal.KILL])
+    }
+    // Its code is there from then on, and the next ones begin without a pause.
+    const first = start("/work/endless")
+    while (host.counters.turns < 5) await nextTurn()
+    await end(first)
+    left.length = 0
+    const pids = [start("/work/endless"), start("/work/endless"), start("/work/endless")]
+    while (left.length === 0) await nextTurn()
+    // The one that began has just used up its first turn.
+    expect(left[0]).toBe(2)
+    for (const pid of pids) await end(pid)
+  },
+  HANG_MS,
+)
+test(
+  "a command that waits for a Worker begins as soon as the one before it has ended",
+  async () => {
+    const { start, kernel, host } = await open({ sliceMs: Infinity })
+    kernel.room = 1
+    // The Worker also looks by itself every few milliseconds.
+    const timers = spyOn(globalThis, "setTimeout").mockImplementation((() => 0) as never)
+    try {
+      for (let i = 0; i < 4; i++) start("/usr/bin/count")
+      expect(kernel.queued).toBe(3)
+      for (let looks = 0; looks < 100 && kernel.queued > 0; looks++) await nextTurn()
+      expect([kernel.queued, host.counters.turns]).toEqual([0, 0])
+    } finally {
+      timers.mockRestore()
+    }
+  },
+  HANG_MS,
+)
+test(
+  "many commands that follow each other share a slice, and then messages have their turn",
+  async () => {
+    const { start, ended, kernel, host } = await open({ sliceMs: 1 })
+    kernel.room = 1
+    let ms = performance.now()
+    // One command looks at the clock some ten times, so it is over long before its slice.
+    const clock = spyOn(performance, "now").mockImplementation(() => (ms += 0.01))
+    try {
+      const pids = Array.from({ length: 40 }, () => start("/usr/bin/count"))
+      expect(Math.min(...pids)).toBeGreaterThan(0)
+      for (let i = 0; i < pids.length; i++) await ended()
+      expect(host.counters.turns).toBeGreaterThan(0)
+    } finally {
+      clock.mockRestore()
+    }
   },
   HANG_MS,
 )
