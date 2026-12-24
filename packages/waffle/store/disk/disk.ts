@@ -480,12 +480,13 @@ export class SharedDisk {
   }
   /**
    * The next save has room in the file as it is. Not the first one, because `prove` can make the file longer, nor one that
-   * writes a new tree first. Nor one when nobody may add anything, also because the disk did not take the last save: whoever
-   * wants to asks with a sync, and would take an answer before the file has grown for a full disk.
+   * writes a new tree first. Nor one when nobody may add anything, also because the disk refuses or has failed: whoever wants
+   * to asks with a sync, and would take an answer before the file has grown for a full disk.
    */
   get canSaveNow(): boolean {
-    if (!this.isProven || this.mustStartOver || this.isRefusing) return false
-    return this.space.isEnough(0, this.w[Head.DIRTY_PAGE_COUNT]!)
+    const { w } = this
+    if (!this.isProven || this.mustStartOver || w[Head.FULL] !== 0) return false
+    return this.space.isEnough(0, w[Head.DIRTY_PAGE_COUNT]!)
   }
   /** Before this the disk is not asked again to let the file grow for later saves. One that needs it asks all the same. */
   private growAt = 0
