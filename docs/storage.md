@@ -260,6 +260,10 @@ than are free, the runtime makes those flushes as soon as no program is waiting 
 A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
 try again. Every later write and sync on the volume fails until it is mounted again.
 
+In Firefox before 163, a site can't open its files for writing any more once its page was left while the
+whole device was full ([bug 2076609](https://bugzilla.mozilla.org/show_bug.cgi?id=2076609)). The files are
+still there, and Firefox 163 opens them again.
+
 ## Park a hidden page
 
 Mobile browsers freeze or discard hidden pages, and a frozen page cannot close its OPFS handles. So
