@@ -222,7 +222,7 @@ const BROKEN = {
   signature: {
     about: "imports `proc_exit` with an i64",
     text: "AGFzbQEAAAABCAJgAX4AYAAAAiQBFndhc2lfc25hcHNob3RfcHJldmlldzEJcHJvY19leGl0AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKBAECAAs=",
-    isStarted: true,
+    isStarted: false,
   },
   begin: {
     about: "has no `_start`",
