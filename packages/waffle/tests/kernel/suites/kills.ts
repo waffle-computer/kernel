@@ -7,6 +7,7 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
+const CROWDED = "crowded"
 const FIVE = { workers: 5, warm: 5, volume: "kills" }
 const WAYS: Readonly<Record<string, BootOptions>> = {
   busy: { ...FIVE, host: { spread: "busy" } },
@@ -15,6 +16,7 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   stages: { ...FIVE, host: { spread: "stages" } },
   /** Every instance that is kept is compared with one that never ran. */
   checked: { ...FIVE, host: { spread: "stages", checked: true } },
+  [CROWDED]: FIVE,
 }
 const STORM_SECONDS = 5
 /** The share of Workers that are told before they are ended. */
@@ -25,6 +27,16 @@ const SYNC_FOREVER =
 /** What the shell prints once the disk is lost. */
 const REFUSED = "refused\nopen: I/O error\nmore\nstatus 0"
 const REFUSED_WITHIN_MS = 10_000
+/**
+ * More names than memory has room for, so those that nobody looks for leave. Only the shell itself runs from then on until
+ * the disk ends. Then it needs two programs whose names only the disk could bring back.
+ */
+const CROWD = [
+  'i=0; all=; while [ $i -lt 40 ]; do all="$all crowd/$i"; i=$((i+1)); done; mkdir -p $all',
+  "for d in $all; do i=0; while [ $i -lt 150 ]; do echo >$d/$i; i=$((i+1)); done; done; echo filled",
+  "while echo >crowd/again; do :; done; echo refused; files record later 1; echo more | cat",
+].join("; ")
+const FILLED_WITHIN_MS = 40_000
 const LOOK_MS = 20
 
 interface Storm {
@@ -39,16 +51,18 @@ async function kills(run: TestRun): Promise<void> {
     run.log(JSON.stringify(result))
     return result.failures.join("\n")
   }
-  const all: { name: string; work: Work }[] = MARKS.map((mark) => ({
+  const storms = MARKS.map((mark) => ({
     name: `${part}: Workers end, ${mark * 100}% of them after they were told`,
     work: () => storm(mark),
   }))
+  const all: { name: string; work: Work }[] = part === CROWDED ? [] : storms
   if (part === "checked")
     all.push({
       name: `${part}: programs whose memory was kept are like new`,
       work: () => likeNew(page),
     })
-  all.push({ name: `${part}: the disk's Worker ends`, work: () => diskEnds(page) })
+  const end = part === CROWDED ? crowdLosesDisk : diskEnds
+  all.push({ name: `${part}: the disk's Worker ends`, work: () => end(page) })
   const chosen = run.choose(all)
   if (chosen.length === 0) return
   page = await KernelPage.open(run)
@@ -62,15 +76,28 @@ async function likeNew(page: KernelPage): Promise<string> {
 /** Whoever waits for the disk must be told, and so must whoever creates a file later. The shell goes on. */
 async function diskEnds(page: KernelPage): Promise<string | undefined> {
   await page.call("begin", SYNC_FOREVER)
+  return goesOnWithoutDisk(page)
+}
+async function crowdLosesDisk(page: KernelPage): Promise<string | undefined> {
+  await page.call("begin", CROWD)
+  if (!(await prints(page, "filled", FILLED_WITHIN_MS))) return seen(page)
+  return goesOnWithoutDisk(page)
+}
+async function goesOnWithoutDisk(page: KernelPage): Promise<string | undefined> {
   await Bun.sleep(300)
   await page.call("killDisk")
-  const end = performance.now() + REFUSED_WITHIN_MS
-  let text = ""
+  return (await prints(page, REFUSED, REFUSED_WITHIN_MS)) ? undefined : seen(page)
+}
+async function prints(page: KernelPage, text: string, limitMs: number): Promise<boolean> {
+  const end = performance.now() + limitMs
   while (performance.now() < end) {
-    text = await page.call<string>("printed")
-    if (text.includes(REFUSED)) return undefined
+    if ((await page.call<string>("printed")).includes(text)) return true
     await Bun.sleep(LOOK_MS)
   }
+  return false
+}
+async function seen(page: KernelPage): Promise<string> {
+  const text = await page.call<string>("printed")
   return `the shell printed ${JSON.stringify(text)}\n${await page.describe()}`
 }
 const suite: Suite = {
