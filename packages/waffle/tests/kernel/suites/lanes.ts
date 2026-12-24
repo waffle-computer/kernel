@@ -10,6 +10,9 @@ import {
   CALL_CASES,
   LANE_CASES,
 } from "../../../../../lab/threads/lane/cases.ts"
+import type { ScriptCase } from "../../programs/case.ts"
+import { programsOf } from "../hosts/machine.ts"
+import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -22,6 +25,8 @@ import { type Groups, named, runInPage, type Script, withNewLibrary } from "./sc
 const PLAIN =
   "cat clear cp echo env find grep head ls mkdir rm seq sha256sum sort wc which rg".split(" ")
 const ATTACKS = 20
+/** The folder in `tests/programs` with programs that wait, all of them behind a lane. */
+const AREA = "lane"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
 interface Part {
@@ -51,19 +56,32 @@ const PARTS: Readonly<Record<string, Part>> = {
     },
   },
 }
+/** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
+async function programsPart(): Promise<Part> {
+  const cases = await findCases([`${AREA}/`])
+  const scripts = cases.map(({ each }): Script => {
+    const { script, out, status } = each as ScriptCase
+    return [`PATH=${programsOf(AREA)}:$PATH; ${script}`, out, status]
+  })
+  return { lanes: cPrograms(cases).map(({ name }) => name), groups: { [AREA]: scripts } }
+}
+
 const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS),
+  parts: Object.keys(PARTS).concat("programs"),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL, "jsguest", "costs", "costs-lane"),
+  guests: async () =>
+    kernelGuests(...USUAL, "jsguest", "costs", "costs-lane").concat(
+      cPrograms(await findCases([`${AREA}/`])),
+    ),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
-    const { lanes, groups, needNewLibrary = {} } = PARTS[part]!
+    const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     const chosen = withNewLibrary(run, groups, needNewLibrary)
     await runInPage(run, named(part, chosen), async () => {
       const page = await KernelPage.open(run)

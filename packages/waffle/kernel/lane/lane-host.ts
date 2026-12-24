@@ -244,7 +244,7 @@ export class LaneHost extends Host {
       found = this.look() || found
     }
     const now = performance.now()
-    for (const { p } of Array.from(this.waiting.values())) if (p.deadline <= now) this.woken(p.slot)
+    for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
     // The calls whose waits are over go on in microtasks.
     while (this.runners.some(({ moving }) => moving)) {
       found = true
@@ -276,8 +276,7 @@ export class LaneHost extends Host {
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
         : Infinity
-    for (const { p } of this.waiting.values())
-      limit = Math.min(limit, p.deadline - performance.now())
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, Flag.Up)
