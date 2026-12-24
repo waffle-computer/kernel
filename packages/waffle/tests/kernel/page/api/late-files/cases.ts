@@ -247,23 +247,26 @@ export const lateFileCases: readonly PageCase[] = [
   },
   {
     name: "the page has nothing open of what has come",
-    right: [0, 0],
+    right: [6, 1, 1],
     async got(place) {
       await place.runtime.dispose()
       const { runtime, open } = counted()
       try {
         const store = await storeIn(runtime)
         const root = await runtime.filesystem.root("/work")
-        const before = await open(0)
-        for (let turns = 0; turns < 5; turns++) {
+        const turn = async (): Promise<void> => {
           await store.add("text", bytesOf(TEXT))
           await runtime.run(DASH, ["-c", "cat /work/text"], { env: ENV })
           await root.unlink("text")
           const lease = await runtime.filesystem.directoryHandle("/work")
           lease.release()
         }
+        // The first one opens the directory where stages wait, which stays.
+        await turn()
+        const before = await open(1)
+        for (let turns = 0; turns < 5; turns++) await turn()
         const after = await open(before)
-        return [store.asked.length - 5, after - before]
+        return [store.asked.length, before, after]
       } finally {
         await runtime.dispose()
       }
