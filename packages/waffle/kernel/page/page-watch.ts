@@ -14,6 +14,7 @@ import {
   watchPath,
 } from "../core.ts"
 import { Lookout } from "../events/lookout.ts"
+import { reportLater } from "./own/callbacks.ts"
 
 export const WatchBatchKind = { events: "events", overflow: "overflow", closed: "closed" } as const
 export const WatchEventType = { change: "change", rename: "rename" } as const
@@ -51,7 +52,8 @@ export class PageWatches {
   /** Who watches, by the number of the watch. A file has one, however many watch it. */
   private readonly watchers = new Map<number, Set<Watcher>>()
   private readonly buffer = new Uint8Array(CHUNK)
-  private isLookingAgain = false
+  /** It waits for the lock. */
+  private isAsking = false
   constructor(
     private readonly kernel: Kernel,
     private readonly files: Files,
@@ -96,23 +98,31 @@ export class PageWatches {
     )
   }
 
-  /** Hands over what has happened. The page never waits here: with the lock taken, it comes again. */
+  /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
+    if (this.handOver() || this.isAsking) return
+    this.isAsking = true
+    const again = this.kernel.mutex.again(() => {
+      // Before the work, because who watches may throw.
+      this.isAsking = false
+      if (this.handOver()) return true
+      this.isAsking = true
+      return undefined
+    })
+    void again.catch(reportLater)
+  }
+  /** Hands over what has happened. False when somebody else has the lock, and there may be more. */
+  private handOver(): boolean {
     let count = 0
-    while (
-      this.kernel.tryUpdate(() => void (count = this.watches.takeFor(this.inotify!, this.buffer)))
-    ) {
-      if (count === 0) return this.deliver()
+    const take = (): void => void (count = this.watches.takeFor(this.inotify!, this.buffer))
+    let isFree = this.kernel.tryUpdate(take)
+    while (isFree && count > 0) {
       this.sort(count)
       this.lookout?.sooner()
+      isFree = this.kernel.tryUpdate(take)
     }
     this.deliver()
-    if (this.isLookingAgain) return
-    this.isLookingAgain = true
-    setTimeout(() => {
-      this.isLookingAgain = false
-      this.look()
-    }, 0)
+    return isFree
   }
   private sort(count: number): void {
     const { buffer } = this
