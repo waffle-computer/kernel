@@ -2409,8 +2409,10 @@ export class Kernel {
     if (target < 0 || target >= this.fdLimit(slot)) return exact ? -Errno.BADF : -Errno.INVAL
     if (!exact) return this.bind(slot, target, file, flags)
     if (target === fd) return -Errno.INVAL
-    this.addRef(file)
     if (this.fdWord(slot, target) !== 0) this.closeLocked(slot, target)
+    // Not before the old one is closed. That may take several savepoints, and after a Worker that ends between two of them a file
+    // with one holder too many would stay open for ever.
+    this.addRef(file)
     this.setFd(slot, target, (file + 1) | flags)
     return target
   }
