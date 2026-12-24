@@ -98,10 +98,10 @@ const equal = (what: string, got: unknown, want: unknown): void => {
 const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 /** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
 let [undone, finished] = [0, 0]
-repair.with = (judge) => {
+repair.with = (judge, gone) => {
   const { words } = judge
   const before = COUNTS.map((count) => words[count]!)
-  const count = checksOf(judge).take_over(OTHER, WORKER)
+  const count = checksOf(judge).take_over(OTHER, gone)
   const settled = Math.max(0, count)
   const counted = COUNTS.map((each, i) => words[each]! - before[i]!)
   equal("what it counts", counted.join(), [1, Math.min(1, settled), settled].join())

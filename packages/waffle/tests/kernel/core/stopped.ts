@@ -1422,8 +1422,8 @@ interface Finishing {
 }
 /** After the undo comes what a Worker does whose neighbour is lost: it closes the files that were closed halfway. */
 const undo = repair.with
-repair.with = (judge) => {
-  undo(judge)
+repair.with = (judge, gone) => {
+  undo(judge, gone)
   eventsOf(judge)
   const { kernel } = judge
   kernel.update(() => (kernel as unknown as Finishing).finishClosed())

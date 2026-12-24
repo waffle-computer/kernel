@@ -115,6 +115,57 @@ impl Fd {
         }
     }
 }
+/// Whoever can have the lock, and calls this module: a Worker for programs, or the page. Each has an area of its own. A page has no
+/// row among the Workers, because nobody hands it a program or wakes it there. Inside is one more than the number, as above.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+// Safety invariant: at least 1, and at most `MOST`.
+pub struct Owner(NonZeroU32);
+impl Owner {
+    pub const MOST: u32 = kernel::PAGE_OWNER as u32 + 1;
+    /// The one with this number. A larger one than there is becomes the page.
+    #[inline(always)]
+    pub fn at(number: u32) -> Owner {
+        const { assert!(kernel::PAGE_OWNER as u32 == WorkerId::MOST) };
+        let number = if number < Owner::MOST {
+            number
+        } else {
+            kernel::PAGE_OWNER as u32
+        };
+        Owner(NonZeroU32::MIN.saturating_add(number))
+    }
+    /// Its number.
+    ///
+    /// # Safety-usable invariant
+    ///
+    /// It is below `MOST`.
+    #[inline(always)]
+    pub fn index(self) -> u32 {
+        self.0.get() - 1
+    }
+    /// Its number as the lock has it, where 0 is nobody.
+    #[inline(always)]
+    pub fn word(self) -> i32 {
+        self.0.get() as i32
+    }
+    /// The Worker, for what only Workers do: starting programs and having their memories. The page has no business there.
+    #[inline(always)]
+    pub fn as_worker(self) -> WorkerId {
+        if self.index() >= WorkerId::MOST {
+            crate::trap();
+        }
+        WorkerId::at(self.index())
+    }
+}
+impl From<WorkerId> for Owner {
+    #[inline(always)]
+    fn from(worker: WorkerId) -> Owner {
+        const { assert!(WorkerId::MOST <= Owner::MOST) };
+        // Both count from 1 inside.
+        Owner(worker.0)
+    }
+}
+
 impl crate::abi::Small for Fd {
     #[inline(always)]
     fn small(self) -> u32 {

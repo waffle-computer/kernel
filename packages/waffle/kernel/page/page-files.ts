@@ -1,5 +1,5 @@
 /** The files as a page uses them. Whoever has a page wait for them does it here, and so no longer than the end of its runtime allows. */
-import { Files, type KernelLayout, PAGE_OWNER } from "../core.ts"
+import { Files, type FilesInRust, type KernelLayout, PAGE_OWNER } from "../core.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 
 export class PageFiles extends Files {
@@ -7,6 +7,8 @@ export class PageFiles extends Files {
     memory: SharedArrayBuffer,
     at: KernelLayout,
     readonly lastCalls: LastCalls,
+    /** The same calls in Rust, as far as they are there and the system has that core. */
+    readonly inRust?: FilesInRust | undefined,
   ) {
     super(memory, at, PAGE_OWNER + 1)
     // A page may not sleep.
