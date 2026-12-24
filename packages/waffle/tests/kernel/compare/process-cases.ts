@@ -19,6 +19,8 @@ import type { Program } from "./program.ts"
 
 const STATUS = 5 << 8
 const LAST_NUMBER = 32_767
+/** More than there can be. */
+const ALL = 0xffff
 /** What `sigprocmask` gets: the signals 1 to 64, a bit each. */
 const signals = (...some: readonly number[]): Uint8Array =>
   new Uint8Array(
@@ -468,6 +470,50 @@ const THREADS: Cases = {
   "the last call of a thread, made by the first": { call: (p) => p.call("thread_exit") },
 }
 
+/** Where threads wait, and where nobody does. */
+const [WORD, OTHER_WORD] = [64, 128] as const
+/** So many threads wait for one word, the last one that was made first. */
+function sleepers(p: Program, count: number): void {
+  const slots = Array.from({ length: count }, () => thread(p))
+  for (const slot of slots.toReversed())
+    as(p, new Task(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
+}
+const FUTEXES: Cases = {
+  "wait for a word": { needsThreads: true, call: (p) => p.waitAt(WORD) },
+  "wait for a word for no time": { needsThreads: true, call: (p) => p.waitAt(WORD, 0n) },
+  "wait for a word where there is none": {
+    needsThreads: true,
+    notInRust: true,
+    call: (p) => [p.waitAt(WORD + 2), p.waitAt(p.bytes.length)].join(),
+  },
+  "wake nobody": { needsThreads: true, call: (p) => p.wakeAt(WORD, ALL) },
+  "wake none of several": {
+    needsThreads: true,
+    prepare: (p) => sleepers(p, 2),
+    call: (p) => p.wakeAt(WORD, 0),
+  },
+  "wake the one that has waited longest": {
+    needsThreads: true,
+    prepare: (p) => sleepers(p, 3),
+    call: (p) => p.wakeAt(WORD, 1),
+  },
+  "wake all": {
+    needsThreads: true,
+    prepare: (p) => sleepers(p, 3),
+    call: (p) => p.wakeAt(WORD, ALL),
+  },
+  "wake those who wait for another word": {
+    needsThreads: true,
+    prepare: (p) => sleepers(p, 1),
+    call: (p) => p.wakeAt(OTHER_WORD, ALL),
+  },
+  "wake somebody in another process": {
+    needsThreads: true,
+    prepare: (p) => as(p, childOf(p), () => p.waitAt(WORD)),
+    call: (p) => p.wakeAt(WORD, ALL),
+  },
+}
+
 const moved = (p: Program, pid: number, to: number): unknown => p.call("setpgid", pid, to)
 const GROUPS: Cases = {
   "the own number": { call: (p) => [p.call("getpid"), p.call("process_id")].join() },
@@ -753,6 +799,7 @@ export const PROCESS_CASES: Cases = {
   ...KILLS,
   ...HANDLERS,
   ...THREADS,
+  ...FUTEXES,
   ...GROUPS,
   ...PROCESSES,
   ...ENDS,

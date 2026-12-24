@@ -22,17 +22,26 @@ export interface CoreModules {
   readonly sharedBridge: WebAssembly.Module
   readonly tables: WebAssembly.Memory
 }
+type Wake = (address: number, count: number, offset: number) => number
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
+  /** Only beside a program whose threads share its memory. */
+  readonly wake?: Wake
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 /** The part beside one instance of a program. */
 export class Beside {
+  /** Wakes threads of the program that wait for a word of its memory. A Wasm function, for the program's own table. */
+  readonly wake: Wake | undefined
+  private readonly current: WebAssembly.Global<"i32">
   constructor(
-    private readonly current: WebAssembly.Global<"i32">,
+    exports: BridgeExports,
     private readonly core: RustCore,
-  ) {}
+  ) {
+    this.current = exports.current
+    this.wake = exports.wake
+  }
   /** From now on this process calls. Nothing that a program can reach sets it. */
   enter(slot: number): void {
     this.current.value = this.core.caller(slot)
@@ -45,7 +54,9 @@ interface Offered {
   readonly name: string
 }
 export function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
-  const functions = WebAssembly.Module.exports(bridge).filter(({ kind }) => kind === "function")
+  const functions = WebAssembly.Module.exports(bridge).filter(
+    ({ kind, name }) => kind === "function" && name.includes("."),
+  )
   return functions.map(({ name: whole }) => {
     const dot = whole.indexOf(".")
     return { whole, module: whole.slice(0, dot), name: whole.slice(dot + 1) }
@@ -82,7 +93,7 @@ export class RustCore {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
-  private readonly offered: readonly Offered[]
+  private readonly offered: Readonly<Record<BridgeSection, readonly Offered[]>>
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   private readonly stage: Uint8Array
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
@@ -95,7 +106,10 @@ export class RustCore {
   ) {
     const { at, worker } = around
     this.worker = worker
-    this.offered = offeredBy(modules.bridge)
+    this.offered = {
+      [BridgeSection.OWN]: offeredBy(modules.bridge),
+      [BridgeSection.SHARED]: offeredBy(modules.sharedBridge),
+    }
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
@@ -200,7 +214,9 @@ export class RustCore {
   ): Beside {
     this.budget = budget
     const own = imports as Imports
-    const wanted = this.offered.map(({ whole, module, name }) => ({
+    const isShared = memory.buffer instanceof SharedArrayBuffer
+    const offered = this.offered[isShared ? BridgeSection.SHARED : BridgeSection.OWN]
+    const wanted = offered.map(({ whole, module, name }) => ({
       whole,
       from: own[module],
       name,
@@ -208,7 +224,6 @@ export class RustCore {
     const slow = Object.fromEntries(
       wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]),
     )
-    const isShared = memory.buffer instanceof SharedArrayBuffer
     const { exports } = new WebAssembly.Instance(
       isShared ? this.modules.sharedBridge : this.modules.bridge,
       {
@@ -222,7 +237,6 @@ export class RustCore {
       },
     )
     for (const { whole, from, name } of wanted) if (from?.[name]) from[name] = exports[whole]!
-    const { current } = exports as unknown as BridgeExports
-    return new Beside(current, this)
+    return new Beside(exports as unknown as BridgeExports, this)
   }
 }

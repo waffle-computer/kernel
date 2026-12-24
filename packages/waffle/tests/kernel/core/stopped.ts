@@ -69,7 +69,9 @@ import {
   threadKill,
   unlink,
   wait,
+  waitAt,
   waits,
+  wakeAt,
   write,
 } from "./programs.ts"
 import { Timing } from "./timers.ts"
@@ -79,6 +81,8 @@ class Stopped extends Error {}
 
 const TIMER_BYTES = 8
 const LONG_MS = 1e9
+/** Where a thread waits. */
+const WORD = 64
 
 // ---- Processes ----
 
@@ -643,6 +647,27 @@ const single: Readonly<Record<string, Stop>> = {
       LAST.at = thread(h, true)
     },
     call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
+  },
+  "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
+  "wait for a word until it is late": { call: (h) => waitAt(h, WORD, 0n), several: true },
+  // The wait ends for a signal that the C library has put off.
+  "wait for a word, and leave": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      kernel.critical(h.task.slot, 1)
+      kernel.kill(h.task.pid, Signal.INT)
+    },
+    call: (h) => waitAt(h, WORD),
+    several: true,
+  },
+  "wake two of three threads": {
+    prepare: (h) => {
+      for (const slot of [thread(h, true), thread(h, true), thread(h, true)])
+        going(h, () => waits(() => waitAt(h, WORD)), new Task(slot, h.task.pid, h.task.slot))
+    },
+    call: (h) => wakeAt(h, WORD, 2),
+    wakes: true,
   },
   setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
   setsid: {

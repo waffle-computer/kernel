@@ -14,6 +14,7 @@ export {
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  Futex,
   KEPT_BLOCKS,
   MAX_FILES,
   MODULE_BASE,

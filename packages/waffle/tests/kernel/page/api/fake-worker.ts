@@ -2,7 +2,6 @@
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
-import { newTables } from "../../../../kernel/core/tables.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
@@ -17,7 +16,6 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   newStat,
   NONE,
   notStarted,
@@ -30,15 +28,11 @@ import {
   signaled,
   USER,
   WOULD_BLOCK,
-  wordsOf,
 } from "../../core.ts"
-import { coreNamed, modulesFor } from "../../core/builds.ts"
-import { coreFile } from "../../core/files.ts"
+import { memoryFor } from "./memory.ts"
 
 const WORKER = 1
 const SIZES = { pages: 512, processes: 64 }
-/** With `LAB_CORE=rust` the page asks that core, as far as it can. The programs still ask TypeScript. */
-const compiled = await modulesFor(coreNamed(process.env.LAB_CORE), coreFile, kernelLayout(SIZES))
 const PIPE_BYTES = 65536
 const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const RUNNABLE = 0o755
@@ -222,8 +216,7 @@ export function makeRuntime(
   beside?: (memory: SharedArrayBuffer, at: KernelLayout) => Promise<void>,
 ): Made {
   const at = kernelLayout(SIZES)
-  const core = compiled && { ...compiled, tables: newTables(at) }
-  const memory = core ? wordsOf(core) : newMemory(at)
+  const { memory, core } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const files = new Files(memory, at, PAGE_OWNER + 1)

@@ -125,7 +125,7 @@ impl Owner {
     ///
     /// It is below `MOST`.
     #[inline(always)]
-    pub fn number(self) -> u32 {
+    pub fn index(self) -> u32 {
         self.0.get() - 1
     }
     /// Its number as the lock has it, where 0 is nobody.

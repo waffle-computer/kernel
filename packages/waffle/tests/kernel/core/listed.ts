@@ -80,6 +80,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   dispose: ["handle SIGCHLD", "take the handler from a signal that waits"],
   thread_kill: ["send a thread a signal"],
   retire: ["the last call of a thread"],
+  enter_wait: ["wait for a word"],
+  waited: ["wait for a word until it is late"],
+  leave_wait: ["wait for a word, and leave"],
+  wake_at: ["wake two of three threads"],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

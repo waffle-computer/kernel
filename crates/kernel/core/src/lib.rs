@@ -12,6 +12,7 @@ mod create;
 mod ends;
 mod entries;
 mod files;
+mod futexes;
 mod groups;
 mod handlers;
 mod held;

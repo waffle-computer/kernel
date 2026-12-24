@@ -5,7 +5,7 @@
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Stop};
 use crate::host;
-use crate::ids::{Owner, Slot};
+use crate::ids::{Owner, Slot, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::mask_words;

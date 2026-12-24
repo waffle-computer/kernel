@@ -1,5 +1,5 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
-import { G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
+import { Futex, G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
 import {
   type Answering,
   answering,
@@ -32,11 +32,19 @@ const PROCESSES = 32
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
-/** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
+/**
+ * The tables without what the versions need not have in common: how often somebody was woken, the time of day, and where a thread
+ * has waited for a word that doesn't any more.
+ */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
   const { kernel: words, at } = tables
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    words[row + P.Wake] = 0
+    if (words[row + P.Futex] !== Futex.Waiting)
+      words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
+  }
   for (const worker of [WORKER, OTHER]) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0

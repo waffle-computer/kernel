@@ -11,8 +11,8 @@ import type { PageStore } from "../own/store.ts"
 export interface Machine {
   readonly kernel: Kernel
   readonly files: Files
-  /** What the page asks the core in Rust about files, if there is one. */
-  readonly filesInRust: () => PageFiles | undefined
+  /** What the page asks the core in Rust about files, in a system with one. */
+  readonly filesInRust?: () => PageFiles | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   /** Answers whether all files were saved. */

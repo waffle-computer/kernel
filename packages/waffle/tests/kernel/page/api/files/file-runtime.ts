@@ -14,12 +14,13 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
-  newMemory,
   PAGE_OWNER,
+  rootFilesOf,
   SharedStore,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { memoryFor } from "../memory.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
 
@@ -69,7 +70,7 @@ export async function fileRuntime({
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
-  const memory = newMemory(at)
+  const { memory, core } = memoryFor(at)
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
@@ -84,6 +85,7 @@ export async function fileRuntime({
       kernel,
       files,
       image,
+      filesInRust: rootFilesOf(kernel, core),
       watches: () => addedTo(kernel).watches,
       prepare: () => Promise.resolve(),
       stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),

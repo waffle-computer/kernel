@@ -64,7 +64,7 @@ impl Owner {
     #[inline(always)]
     pub fn area(self) -> &'static Area {
         // SAFETY: a page tells where it has put `COUNT` of these, and the number of an owner is below that.
-        unsafe { row_at(at::areas(), self.number()) }
+        unsafe { row_at(at::areas(), self.index()) }
     }
 }
 impl Area {

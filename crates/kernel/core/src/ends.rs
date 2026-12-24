@@ -1,6 +1,7 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
 use crate::calls::{Behind, Caller, begin};
 use crate::files::{Dropped, is_leaving, is_watched};
+use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::pipes::close_end;
 use crate::signals::{
@@ -8,7 +9,7 @@ use crate::signals::{
 };
 use crate::waits::wait_alone;
 use abi::layout::{
-    ChildNews, Errno, FileKind, Futex, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
+    ChildNews, Errno, FileKind, Job, MemoryState, Over, ProcessState, WaitFor, wait_event,
 };
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
@@ -186,7 +187,7 @@ fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), me.worker().into());
-    // What follows closes files, and that can send the process a signal. It must not end once more in the middle of this.
+    // Closing its files can send it a signal, and that must not end it once more in the middle of this.
     me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));
 }
@@ -216,17 +217,6 @@ fn drop_thread(me: Locked, slot: Slot) {
     // Arguments that it reserved for a program, when the process ended first.
     free_blocks(me, slot);
     vacate(me, slot);
-}
-fn stop_waiting(me: Locked, row: &Process) {
-    if row.futex().is(Futex::None) {
-        return;
-    }
-    if row.futex().is(Futex::Waiting) {
-        let waiters = row.home().get().row().waiters();
-        me.add(waiters, -1);
-        me.confirm(waiters);
-    }
-    me.set(row.futex(), Futex::None);
 }
 /// Tell all threads of a process to leave. The first reason counts. A signal still ends a process that was to run another
 /// program, and one that is stopped takes the signals in their own order.

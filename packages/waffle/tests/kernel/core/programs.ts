@@ -1,6 +1,6 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -16,6 +16,8 @@ const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
 const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
+const WAIT = "__waffle_wait32"
+const FOR_EVER = -1n
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -52,31 +54,66 @@ export function joinApp(
 /** What comes out of a call that would wait. */
 class Waits extends Error {}
 
+const placementOf = ({ calls }: World): Placement<Task> =>
+  parkPlacement(calls as Calls<Task>, () => {
+    throw new Waits("nothing has to wait here")
+  })
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
-  const placement = parkPlacement(world.calls as Calls<Task>, () => {
-    throw new Waits("nothing has to wait here")
-  })
   const place = makePlace(
     {
       wanted: WANTED.map(([module, name]) => ({ module, name })),
       outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
     },
     world.calls,
-    placement,
+    placementOf(world),
     world.kernel.core as RustCore | undefined,
   )
   place.guest.bind(place.memory!)
   places.set(world, place)
   return place
 }
-export function made(h: Hand, module: string, name: string, ...args: number[]): number {
-  const place = placeOf(h.world)
+/** The memory of a program with threads is of another kind. All words of this one stay 0. */
+const threadsMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true })
+const threadsPlaces = new WeakMap<World, Place>()
+function threadsPlaceOf(world: World): Place {
+  const known = threadsPlaces.get(world)
+  if (known) return known
+  const place = makePlace(
+    { wanted: [{ module: PROC, name: WAIT }] },
+    world.calls,
+    placementOf(world),
+    world.kernel.core as RustCore | undefined,
+    threadsMemory,
+  )
+  place.guest.bind(threadsMemory)
+  threadsPlaces.set(world, place)
+  return place
+}
+export const made = (h: Hand, module: string, name: string, ...args: number[]): number =>
+  madeIn(placeOf(h.world), h, module, name, ...args)
+function madeIn(
+  place: Place,
+  h: Hand,
+  module: string,
+  name: string,
+  ...args: (number | bigint)[]
+): number {
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
-  return (place.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  const call = place.imports[module]![name] as unknown as (...args: (number | bigint)[]) => number
+  return call(...args)
+}
+/** Waits while the word at `address` is 0, for so many nanoseconds or for ever. */
+export const waitAt = (h: Hand, address: number, timeout = FOR_EVER): number =>
+  madeIn(threadsPlaceOf(h.world), h, PROC, WAIT, address, 0, timeout, 0)
+export function wakeAt(h: Hand, address: number, count: number): number {
+  const { seat, beside, wake } = threadsPlaceOf(h.world)
+  seat.proc = h.task
+  beside?.enter(h.task.slot)
+  return (beside?.wake ?? wake)(address, count, 0)
 }
 function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
   const {
