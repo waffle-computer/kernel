@@ -18,7 +18,7 @@ macro_rules! rows_of {
             pub const MOST: u32 = $most as u32;
             /// The row with this number, cut to the size of the table.
             #[inline(always)]
-            pub fn at(index: u32) -> $Id {
+            pub const fn at(index: u32) -> $Id {
                 const { assert!($Id::MOST.is_power_of_two()) };
                 $Id(NonZeroU32::MIN.saturating_add(index & ($Id::MOST - 1)))
             }
@@ -77,6 +77,10 @@ rows_of! {
     MemoryId below kernel::MAX_MEMORIES;
     /// A descriptor of a process.
     Fd below kernel::MAX_FDS;
+}
+impl WorkerId {
+    /// The Worker for programs without the tables. No other one has this number.
+    pub const LANES: WorkerId = WorkerId::at(kernel::LANES as u32);
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.

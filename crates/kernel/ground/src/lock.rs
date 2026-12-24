@@ -290,6 +290,9 @@ fn wake_now(own: WorkerId, slot: Slot) {
                 .at(slot.index() / u32::BITS)
                 .set_bits(bit_of(slot));
             there.wake().wake();
+            if worker == WorkerId::LANES {
+                host::ring();
+            }
         }
     }
 }

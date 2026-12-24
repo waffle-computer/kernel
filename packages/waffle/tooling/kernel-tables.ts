@@ -45,10 +45,28 @@ function namedNumbers({ name, values }: Numbers): readonly (readonly [string, nu
   if (named.length === 0) throw new Error(`${name} is empty`)
   return named as [string, number][]
 }
+/**
+ * Two changes can each take the same free word of a row, and nothing else tells: they merge, and both languages agree. The
+ * names of a shared word have to be on its list, all of them and no others.
+ */
+function refuseSharedWords(numbers: Numbers): void {
+  const { name, shared } = numbers
+  if (!shared) return
+  const allowed = shared.map((names) => names.toSorted().join(" and "))
+  const byWord = Map.groupBy(namedNumbers(numbers), ([, word]) => word)
+  const found = Array.from(byWord, ([word, all]) => ({ word, names: all.map(([field]) => field) }))
+    .filter(({ names }) => names.length > 1)
+    .map(({ word, names }) => ({ word, names: names.toSorted().join(" and ") }))
+  const wrong = found.find(({ names }) => !allowed.includes(names))
+  if (wrong) throw new Error(`${name}: ${wrong.names} are both word ${wrong.word}`)
+  const old = allowed.find((names) => !found.some((one) => one.names === names))
+  if (old) throw new Error(`${name}: ${old} are not one word any more`)
+}
 function moduleOf(numbers: Numbers): string {
   const { name, type, scale } = numbers
   const [least, most] = LIMITS[type]
   const isEnum = type === RustType.ENUM
+  refuseSharedWords(numbers)
   const taken = new Set<string>()
   const lines = namedNumbers(numbers).map(([field, value]) => {
     const constant = nameIn(numbers, field)

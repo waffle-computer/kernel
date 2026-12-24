@@ -1,5 +1,6 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -56,6 +57,8 @@ export interface Around {
   readonly worker: number
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
+  /** What the Worker for programs without the tables sleeps on, in a system that has one. */
+  readonly bell?: { readonly words: Int32Array } | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
   /**
@@ -95,6 +98,7 @@ export class RustCore {
     const host = {
       now: () => this.now(),
       woken: (slot: number) => this.woken(slot),
+      ring: () => this.ring(),
       notes: () => this.notes(),
       spend: (calls: number) => this.spend(calls),
     }
@@ -113,6 +117,10 @@ export class RustCore {
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
+  }
+  protected ring(): void {
+    const { bell } = this.around
+    if (bell) ring(bell.words)
   }
   protected notes(): void {
     this.around.mutex.onDropped?.()

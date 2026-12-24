@@ -83,7 +83,11 @@ export class SharedLock {
   take(): boolean {
     const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
     if (before !== 0) {
-      if ((before & LOCK_OWNER) === this.mine) return true
+      if ((before & LOCK_OWNER) === this.mine) {
+        // It may have been cut short before it noted its work, or after it noted the end.
+        this.noteWork(this.owner)
+        return true
+      }
       this.win()
     }
     if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()
@@ -143,8 +147,7 @@ export class SharedLock {
     if (!isChecked) return
     this.mustHold()
     const before = Atomics.exchange(this.words, Head.AT_WORK, 0) & LOCK_NUMBER
-    // Nobody is there when a full stack has cut an earlier try short between here and the exchange that frees the lock.
-    if (before !== 0 && before !== this.owner) this.onMisused(`${this.owner} gives the lock back, and ${before} is at work under it`)
+    if (before !== this.owner) this.onMisused(`${this.owner} gives the lock back, and ${before} is at work under it`)
   }
   /** A page has given the lock back before anything else runs there. This comes right after the code that took it. */
   private watchPage(): void {
@@ -264,6 +267,8 @@ export class SharedLock {
   }
   /** Worker `number` is proven stopped, and its number can be used again. Only who has the lock says so. */
   admit(number: number): void {
+    // It is read and then written, so of two at once one would lose a turn.
+    if (isChecked && !this.held()) this.onMisused(`${this.owner} lets ${number} begin again, and ${this.holder} has the lock`)
     const at = Head.RETIRED + number
     Atomics.store(this.words, at, (Atomics.load(this.words, at) | IS_RETIRED) + 1)
   }

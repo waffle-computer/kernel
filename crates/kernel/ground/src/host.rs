@@ -10,6 +10,8 @@ unsafe extern "C" {
     safe fn host_now() -> f64;
     #[link_name = "woken"]
     safe fn host_woken(slot: u32);
+    #[link_name = "ring"]
+    safe fn host_ring();
     #[link_name = "notes"]
     safe fn host_notes();
     #[link_name = "spend"]
@@ -23,6 +25,10 @@ pub fn now(_: &Outside) -> f64 {
 /// A process of this Worker may go on. Its stack is a promise of this Worker.
 pub(crate) fn woken(slot: Slot) {
     host_woken(slot.index());
+}
+/// The Worker for programs without the tables sleeps on a bell in another memory, because those programs ring it too.
+pub(crate) fn ring() {
+    host_ring();
 }
 /// The page has left something to do.
 #[inline(never)]
