@@ -8,6 +8,7 @@
 #![feature(asm_experimental_arch)]
 
 mod apps;
+mod burial;
 mod calls;
 mod create;
 mod descriptors;

@@ -34,6 +34,24 @@ pub fn free_memory(me: Locked, process: &Process) {
         me.set(process.memory(), None);
     }
 }
+/// The Worker may still write into the memory of this process, so no other program gets it yet.
+pub fn lose_memory(me: Locked, process: &Process, gone: WorkerId) {
+    if let Some(memory) = process.memory().get() {
+        put_bit(me, memory.row().lost(), gone.index(), true);
+    }
+}
+/// The Worker is gone, and its memories with it.
+pub fn forget_memories(me: Locked, gone: WorkerId) {
+    for memory in MemoryId::first(MemoryId::MOST) {
+        let row = memory.row();
+        if row.state().is(MemoryState::None) {
+            continue;
+        }
+        put_bit(me, row.known(), gone.index(), false);
+        put_bit(me, row.lost(), gone.index(), false);
+        me.savepoint();
+    }
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn release_memory(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);

@@ -302,6 +302,7 @@ const core: readonly Numbers[] = [
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
   values("wait_how", WaitHow),
+  values("taken_over", TakenOver),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

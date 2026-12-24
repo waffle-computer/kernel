@@ -5,7 +5,7 @@ import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller, Claimed } from "./shared-numbers.ts"
+import { Answer, Caller, Claimed, TakenOver } from "./shared-numbers.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -80,6 +80,11 @@ export interface KernelExports {
   reboot(caller: number, command: number): number
   force_stop(caller: number): number
   end_everybody(caller: number): number
+  condemn(caller: number, gone: number, now: number): number
+  take_over(caller: number, gone: number): number
+  bury(caller: number, gone: number, now: number): number
+  revive(caller: number, gone: number): number
+  end_disk_waits(caller: number): number
 }
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
@@ -122,6 +127,25 @@ export abstract class HostCalls {
   end(slot: number, status: number): boolean | undefined {
     const answer = this.call("end", this.caller(slot), status, sharedNow())
     return answer === undefined ? undefined : answer !== 0
+  }
+  /** Tells the Worker `gone` to stop, and ends its programs. `undefined` when TypeScript has to do it. */
+  condemn(gone: number): true | undefined {
+    return this.call("condemn", this.caller(0), gone, sharedNow()) === undefined ? undefined : true
+  }
+  /** Only for a Worker that has stopped for good. How many words it left half done, or `undefined` when it didn't have the lock. */
+  takeOver(gone: number): number | undefined {
+    const settled = this.calls.take_over(this.caller(0), gone)
+    return settled === TakenOver.NOT_THEIRS ? undefined : settled
+  }
+  /** The same once nobody has the lock because of it: others get what it had. `undefined` when TypeScript has to do it. */
+  bury(gone: number): true | undefined {
+    return this.call("bury", this.caller(0), gone, sharedNow()) === undefined ? undefined : true
+  }
+  revive(gone: number): true | undefined {
+    return this.call("revive", this.caller(0), gone) === undefined ? undefined : true
+  }
+  endDiskWaits(): true | undefined {
+    return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
   }
   /** `undefined` when TypeScript has to do it. */
   prepareExec(slot: number): true | undefined {

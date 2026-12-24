@@ -560,6 +560,7 @@ export class Kernel {
    * change and not told anyone.
    */
   async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
+    if (this.core) return this.recoverWith(this.core, worker)
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
@@ -567,6 +568,16 @@ export class Kernel {
     this.wakeEveryone()
     if (this.handles?.mayReap) await this.handles.reapLater()
     return { heldLock, undone }
+  }
+  /** It has counted what it put back. */
+  private async recoverWith(core: HostCalls, worker: number): Promise<{ heldLock: boolean; undone: number }> {
+    const undone = core.takeOver(worker)
+    if (!core.bury(worker)) {
+      await this.whenTaken(() => this.clearAfter(worker, 0))
+      this.wakeEveryone()
+    }
+    if (this.handles?.mayReap) await this.handles.reapLater()
+    return { heldLock: undone !== undefined, undone: undone ?? 0 }
   }
   private clearAfter(worker: number, undone: number): void {
     const { words } = this
@@ -608,6 +619,7 @@ export class Kernel {
    * what these have open in the file store (`staysOpen`).
    */
   condemn(worker: number): void {
+    if (this.core?.condemn(worker)) return
     this.take()
     this.mutex.retire(worker + 1)
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
@@ -621,6 +633,7 @@ export class Kernel {
    * else: it may have taken some from the list and ended before it woke them.
    */
   async endDiskWaits(): Promise<void> {
+    if (this.core?.endDiskWaits()) return
     await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
     this.wakeEveryone()
   }
@@ -665,7 +678,7 @@ export class Kernel {
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.HeldBy] !== worker + 1) continue
-      for (const use of [P.Uses, P.UsesToo, P.Closing]) this.dropKept(row + use)
+      for (const use of [P.Uses, P.UsesToo]) this.dropKept(row + use)
       // Its first thread is gone, and others may still run, or have asked for the next program.
       const goesOn = words[row + P.State] === ProcState.Running
       const high = goesOn ? 0 : words[row + P.FdHigh]!
@@ -703,7 +716,7 @@ export class Kernel {
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.HeldBy] === 0) continue
-      for (const use of [P.Uses, P.UsesToo, P.Closing]) if (words[row + use] === file + 1) others--
+      for (const use of [P.Uses, P.UsesToo]) if (words[row + use] === file + 1) others--
       if (slot !== ending && words[row + P.State] === ProcState.Running) continue
       const end = row + P.Fds + words[row + P.FdHigh]!
       for (let at = row + P.Fds; at < end; at++) if ((words[at]! & FD_FILE) === file + 1) others--
@@ -1370,7 +1383,6 @@ export class Kernel {
     const row = rowOf(slot)
     const file = this.words[row + P.Closing]! - 1
     if (file === NONE) return
-    if (this.staysOpen(row, file)) return this.unlockKept(slot, file)
     if (this.words[G.Locks] !== 0) this.locks!.descriptorClosed(slot, file, this.inodeOf(file))
     this.dropKept(row + P.Closing)
   }
@@ -2979,7 +2991,8 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  revive(worker: number): Promise<void> {
+  async revive(worker: number): Promise<void> {
+    if (this.core?.revive(worker)) return
     return this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)

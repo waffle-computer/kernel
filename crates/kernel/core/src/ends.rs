@@ -1,6 +1,6 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
 use crate::apps::leave_app;
-use crate::calls::{Behind, Caller, begin};
+use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::exec::go_on;
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::first::end_system;
@@ -34,7 +34,7 @@ use ground::word::{OrZero, Word};
 pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_leave(locked.quiet(), me) {
+        if !can_leave(locked.quiet(), me.slot) {
             return Err(Refusal::NotHere);
         }
         leave(locked, me.slot, Status::from_number(status), now);
@@ -45,16 +45,16 @@ pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
 
 // What may end with it. All of that is asked before the first change, because nothing may fail after it.
 
-/// What this module does not do yet: a Worker that was told to stop and may still write, the end of a terminal's session, a write
-/// to a terminal that was cut off, and open files of kinds that JavaScript looks after.
-#[inline(always)]
-fn can_leave(quiet: Quiet, me: Caller) -> bool {
-    me.thread.held_by().is(None)
-        && can_anybody_end()
-        && can_drop(quiet, me.thread.uses().get())
-        && can_drop(quiet, me.thread.uses_too().get())
-        && can_end(quiet, me.process)
-        && can_others_end(quiet, me)
+/// What this module does not do yet: the end of a terminal's session, a write to a terminal that was cut off, and open files of
+/// kinds that JavaScript looks after.
+pub fn can_leave(quiet: Quiet, slot: Slot) -> bool {
+    let thread = slot.row();
+    let home = thread.home().get();
+    can_anybody_end()
+        && can_drop(quiet, thread.uses().get())
+        && can_drop(quiet, thread.uses_too().get())
+        && can_end(quiet, home.row())
+        && can_others_end(quiet, home)
 }
 /// Whether these processes can be sent a signal here. Most only hear of it, but see `can_all_end`.
 #[inline(always)]
@@ -67,7 +67,7 @@ pub fn can_anybody_end() -> bool {
 fn can_end(quiet: Quiet, process: &Process) -> bool {
     let leads =
         process.session().get() == process.pid().get() && !process.terminal().is(Controls::Nothing);
-    process.held_by().is(None) && !leads && can_close_all(quiet, process)
+    !leads && can_close_all(quiet, process)
 }
 /// A terminal goes on with others when its writer stops or leaves.
 #[inline(always)]
@@ -85,8 +85,8 @@ fn can_close_all(quiet: Quiet, process: &Process) -> bool {
 /// The end of a process sends SIGHUP to stopped groups that nobody looks after any more, and the end of number 1 sends SIGKILL
 /// to everybody.
 #[inline(always)]
-fn can_others_end(quiet: Quiet, me: Caller) -> bool {
-    let sends = !global::stopped().is(0) || global::first().is(Some(me.thread.home().get()));
+fn can_others_end(quiet: Quiet, home: Slot) -> bool {
+    let sends = !global::stopped().is(0) || global::first().is(Some(home));
     !sends || can_all_end(quiet)
 }
 /// A process whose first thread has left, and whose others have not begun, ends right where somebody sends it a deadly signal.
@@ -130,9 +130,20 @@ pub fn drop_file(me: Locked, file: FileId) {
         return drop_stored(me, file);
     }
     me.add(row.refs(), -1);
-    if !row.refs().is(0) {
-        return;
+    if row.refs().is(0) {
+        close_file(me, file, behind);
     }
+}
+/// Closes an open file that nobody has any more. A Worker was lost before it was through with that.
+pub fn close_orphan(me: Locked, file: FileId) {
+    match Behind::of(file.row().kind().get()) {
+        Behind::Store => drop_stored(me, file),
+        behind => close_file(me, file, behind),
+    }
+}
+#[inline(always)]
+fn close_file(me: Locked, file: FileId, behind: Behind) {
+    let row = file.row();
     me.set(row.kind(), FileKind::Free);
     me.fill(global::file_hint(), file);
     match behind {
@@ -189,12 +200,12 @@ fn drop_stored(me: Locked, file: FileId) {
 // Leaving
 
 /// The process is over when its last thread has left, so nobody runs in its memory any more.
-fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
+pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
-    drop_from(me, row.uses());
-    drop_from(me, row.uses_too());
+    drop_use(me, row, row.uses());
+    drop_use(me, row, row.uses_too());
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     let is_over = slot == home && row.threads().is(0) && row.after().is(Job::None);
     if is_over {
@@ -215,11 +226,7 @@ fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     if !process.still().is(None) {
         wake_threads(me, home);
     }
-    match process.after().get() {
-        Some(Job::None) | None => finish_when_left(me, home),
-        Some(after) if has_left(process) => go_on(me, home, after, now),
-        Some(_) => {}
-    }
+    finish_or_go_on(me, home, now);
     // It may be the last one that ran of a program that was told to stop.
     stands_still(me, home);
 }
@@ -227,6 +234,18 @@ fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
 #[inline(always)]
 fn has_left(process: &Process) -> bool {
     process.threads().is(0) && process.first_left().get()
+}
+/// What follows when no thread of a process is left: its end, or its next program.
+pub fn finish_or_go_on(me: Locked, home: Slot, now: Moment) {
+    let process = home.row();
+    match process.after().get() {
+        Some(Job::None) | None => finish_when_left(me, home),
+        // The Worker of the first thread may still write into this row. Then the program waits until `bury`.
+        Some(after) if has_left(process) && process.held_by().is(None) => {
+            go_on(me, home, after, now);
+        }
+        Some(_) => {}
+    }
 }
 /// Whoever takes the last thread away ends the process, when no other program follows.
 pub fn finish_when_left(me: Locked, home: Slot) {
@@ -325,7 +344,8 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     finish_closing(me, row);
     for fd in 0..row.fd_high().get() {
         let place = row.fds().at(fd);
-        if !place.is(None) {
+        let has_to_close = |old: Descriptor| !stays_open(row, old.file());
+        if place.get().is_some_and(has_to_close) {
             put_descriptor(me, row, place, None);
             me.savepoint();
         }
@@ -360,6 +380,42 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     if global::first().is(Some(slot)) && global::over().is(Over::No) {
         end_system(me, Over::Init, status);
     }
+}
+/// Whether an open file of this process or thread stays open when that ends. Its Worker was told to stop. It moves the position of
+/// a file that only one process has without the lock, so it has to be gone before somebody else gets the file, or has it alone.
+#[inline(always)]
+fn stays_open(row: &Process, file: FileId) -> bool {
+    !row.held_by().is(None) && is_stored(file.row().kind().get())
+}
+fn drop_use(me: Locked, row: &Process, word: &Word<OrZero<FileId>>) {
+    if !word.get().is_some_and(|file| stays_open(row, file)) {
+        drop_from(me, word);
+    }
+}
+/// The Worker of this process or thread was told to stop when it ended, and has stopped by now. So what stayed open closes, and
+/// others can have the row.
+pub fn let_go(me: Locked, slot: Slot, now: Moment) {
+    let row = slot.row();
+    for word in [row.uses(), row.uses_too()] {
+        drop_from(me, word);
+        me.savepoint();
+    }
+    // Its first thread is gone. Others may still run, or have asked for the next program.
+    let goes_on = row.state().is(ProcessState::Running);
+    let fds = if goes_on { 0 } else { row.fd_high().get() };
+    for fd in 0..fds {
+        let place = row.fds().at(fd);
+        if let Some(old) = place.get() {
+            me.set(place, None);
+            drop_file(me, old.file());
+            me.savepoint();
+        }
+    }
+    me.set(row.held_by(), None);
+    if goes_on {
+        finish_or_go_on(me, slot, now);
+    }
+    me.savepoint();
 }
 /// Lets go of the open file that a word names, if it names one.
 fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
@@ -402,16 +458,35 @@ fn unqueue(me: Locked, row: &Process) {
     }
 }
 fn free_blocks(me: Locked, slot: Slot) {
-    let mut count = 0;
+    hand_over(me, BlockOwner::from(slot), None, 0, 0);
+}
+/// Gives blocks to somebody else, or to nobody, but for some that stay: so many from `kept` on.
+pub fn hand_over(me: Locked, from: BlockOwner, to: Option<BlockOwner>, kept: u32, count: u32) {
+    let mut given = 0;
     for block in BlockId::first(BlockId::count()) {
-        if block.owner().is(Some(BlockOwner::from(slot))) {
-            me.set(block.owner(), None);
-            count += 1;
+        let stays = block.index().wrapping_sub(kept) < count;
+        if block.owner().is(Some(from)) && !stays {
+            me.set(block.owner(), to);
+            given += 1;
         }
     }
-    if count > 0 {
-        me.add(global::blocks(), -count);
+    if to.is_none() && given > 0 {
+        me.add(global::blocks(), -given);
     }
+}
+/// The blocks of a process whose Worker is lost. Those of its next program stay.
+pub fn give_up_blocks(me: Locked, slot: Slot, to: Option<BlockOwner>) {
+    let row = slot.row();
+    let (kept, count) = if row.after().is(Job::None) {
+        (0, 0)
+    } else {
+        let bytes = row.job_bytes().get();
+        (
+            row.job_block().get().index(),
+            bytes.div_ceil(BlockId::BYTES),
+        )
+    };
+    hand_over(me, BlockOwner::from(slot), to, kept, count);
 }
 /// Nobody has this row any more.
 fn vacate(me: Locked, slot: Slot) {
