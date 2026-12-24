@@ -27,6 +27,8 @@ export interface SlotCounts {
   made: number
   reused: number
   dropped: number
+  /** Memories that went to a new instance of another program. */
+  passedOn: number
   /** Comparisons with an instance that never ran, and what they found. */
   checked: number
   readonly wrong: string[]
@@ -38,7 +40,14 @@ export class Slots {
   private pages = 0
   /** Instances let go since the last collection that this Worker asked for. */
   private dead = 0
-  readonly counts: SlotCounts = { made: 0, reused: 0, dropped: 0, checked: 0, wrong: [] }
+  readonly counts: SlotCounts = {
+    made: 0,
+    reused: 0,
+    dropped: 0,
+    passedOn: 0,
+    checked: 0,
+    wrong: [],
+  }
   /** With `fresh`, which makes an instance that nobody runs, every kept one is compared with it. */
   constructor(
     private readonly most = LIMITS,
@@ -59,6 +68,32 @@ export class Slots {
     if (this.fresh) this.check(image, "taken")
     this.counts.reused++
     return image
+  }
+  /**
+   * A memory for a new instance of `program`, as empty as a new one: that of a program that has run only once, and may never
+   * come back. It may be smaller. WebKit has room for eight memories in a page, and collects garbage for each new one from
+   * the fourth on. Undefined when there is none, or when instances make their memories themselves.
+   */
+  takeMemory({ outside, first: { pages } }: Program): WebAssembly.Memory | undefined {
+    if (!outside) return undefined
+    const at = this.idle.findIndex(
+      (image) =>
+        image.program.runs === 1 &&
+        image.program.outside?.maximum === outside.maximum &&
+        sizeOf(image) <= pages + this.most.grown,
+    )
+    if (at < 0) return undefined
+    const [image] = this.idle.splice(at, 1) as [Image]
+    this.pages -= sizeOf(image)
+    if (image.used) this.putBack(image)
+    const { first } = image.program
+    image.exports.__waffle_clear(first.from, first.from + first.bytes.length)
+    this.counts.passedOn++
+    return image.memory
+  }
+  /** A new instance has begun in such a memory. Its globals are new. */
+  begun(image: Image): void {
+    if (this.fresh) this.check(image, "in the memory of another program", differentMemory)
   }
   /** The program in `image` is gone. */
   give(image: Image): void {
@@ -122,9 +157,9 @@ export class Slots {
       // Collected, and still no room.
     }
   }
-  private check(image: Image, when: string): void {
+  private check(image: Image, when: string, compare = difference): void {
     this.counts.checked++
-    const found = difference(image, this.fresh!(image.program))
+    const found = compare(image, this.fresh!(image.program))
     if (found && this.counts.wrong.length < 20)
       this.counts.wrong.push(`${image.program.name} ${when}: ${found}`)
   }
@@ -156,7 +191,10 @@ function putBack({ exports, place: { guest }, program: { first }, resetCopies }:
 }
 
 /** The first byte or global that is not as in an instance that never ran. */
-function difference(image: Image, fresh: Image): string | undefined {
+const difference = (image: Image, fresh: Image): string | undefined =>
+  differentMemory(image, fresh) ?? differentGlobal(image, fresh)
+
+function differentMemory(image: Image, fresh: Image): string | undefined {
   const [mine, theirs] = [image, fresh].map(
     ({
       place: {
@@ -167,6 +205,9 @@ function difference(image: Image, fresh: Image): string | undefined {
   for (let i = 0; i < mine.length; i++)
     if (mine[i] !== (i < theirs.length ? theirs[i] : 0))
       return `${mine[i]} at address ${i * Int32Array.BYTES_PER_ELEMENT}`
+  return undefined
+}
+function differentGlobal(image: Image, fresh: Image): string | undefined {
   const [values, first] = [image, fresh].map(
     ({ exports }) => exports as unknown as Record<string, () => unknown>,
   ) as [Record<string, () => unknown>, Record<string, () => unknown>]

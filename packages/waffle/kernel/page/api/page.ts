@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
+import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
 import type { Notices } from "../own/notices.ts"
@@ -61,6 +62,8 @@ export interface Page {
   readonly life: Life
   readonly supplies: Supplies
   readonly use: Use
+  /** The directories that callers hold open by a number. All groups have the same ones, and the first need of them loads them. */
+  readonly directories: () => Promise<Directories>
   /** Settled when the programs that the options name can be found. The first command waits for it. */
   installed: Promise<unknown>
 }
