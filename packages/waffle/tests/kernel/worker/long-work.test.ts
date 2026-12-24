@@ -6,7 +6,7 @@ import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootReleased } from "../check.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Ask } from "../../../kernel/worker/first-memory.ts"
-import { MOST_LOCALS } from "../../../kernel/worker/long-code.ts"
+import { MANY_LOCALS, MOST_LOCALS } from "../../../kernel/worker/long-code.ts"
 import { MOST_ENTRIES, MOST_UNCOUNTED, STEP } from "../../../kernel/worker/long-work.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
@@ -177,6 +177,36 @@ test("the entries of a table count, and there is a limit to them", () => {
   expect(() => prepare(withTable(MOST_ENTRIES + 1))).toThrow("too large")
 })
 
+// Counted here and not in the kernel by turns: an engine may leave out a call that does nothing, and the time with it.
+test("each call of a function with many locals counts them", () => {
+  const { few, many, __waffle_ask } = new WebAssembly.Instance(
+    new WebAssembly.Module(
+      prepare(
+        build({
+          functions: [
+            { ...withLocals(MANY_LOCALS - 1), export: "few" },
+            { ...withLocals(MOST_LOCALS), export: "many" },
+            { code: [], export: "_start" },
+          ],
+        }),
+        false,
+        true,
+      ).bytes,
+    ),
+  ).exports as unknown as Record<"few" | "many", () => void> & {
+    readonly __waffle_ask: WebAssembly.Table
+  }
+  let pauses = 0
+  __waffle_ask.set(
+    Ask.PAUSE,
+    asked(() => pauses++),
+  )
+  for (let i = 0; i < 1000; i++) few()
+  expect(pauses).toBe(0)
+  for (let i = 0; i < 1000; i++) many()
+  expect(pauses).toBeGreaterThanOrEqual(100)
+})
+
 testReleased(
   "a copy of any program can be prepared as one that nobody vouches for, also with threads",
   async () => {
@@ -269,7 +299,7 @@ const withLocals = (count: number): Func => ({
   code: [],
 })
 /** `turns` turns of a loop. The second local is not 0. */
-const loops = (turns: number, code: readonly number[], more: readonly Func[] = []): Shape => ({
+const loops = (turns: number, code: readonly number[]): Shape => ({
   functions: [
     {
       locals: [I32, I64, I64],
@@ -291,17 +321,13 @@ const loops = (turns: number, code: readonly number[], more: readonly Func[] = [
         Op.END,
       ),
       export: "_start",
-    } satisfies Func as Func,
-  ].concat(more),
+    } satisfies Func,
+  ],
 })
 const JUMP = [Op.BLOCK, 0x40].concat(times(48, DIVISION), Op.BR, 0, times(10, DIVISION), Op.END)
 const LONG: readonly Long[] = [
   { name: "a loop of 100,000 divisions", shape: loops(100, times(100_000, DIVISION)) },
   { name: "the same with jumps over a part of them", shape: loops(100, times(2000, JUMP)) },
-  {
-    name: "20,000 calls with 10,000 locals",
-    shape: loops(20_000, call(1), [withLocals(MOST_LOCALS)]),
-  },
   {
     name: "a fill of 1 GiB",
     shape: run(

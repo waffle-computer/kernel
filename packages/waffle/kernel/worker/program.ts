@@ -137,7 +137,8 @@ export interface SharedMemory {
   readonly memory: WebAssembly.Memory
   readonly size: RunSize
   readonly sizeAt: SharedSize
-  grow(pages: number): number
+  /** As `memory.grow`. `clear` gets the addresses of what somebody had before. */
+  grow(pages: number, clear: Exports["__waffle_clear"]): number
 }
 
 /** A running instance. */
@@ -272,7 +273,8 @@ function connect(
   { size, grow }: SharedMemory,
 ): void {
   const calls = exports.__waffle_size_calls!
-  forTable(() => size.value, grow, place.wake).forEach((call, at) => void calls.set(at, call))
+  const more = (pages: number): number => grow(pages, exports.__waffle_clear)
+  forTable(() => size.value, more, place.wake).forEach((call, at) => void calls.set(at, call))
   if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
@@ -450,9 +452,14 @@ export function whole(image: Image, snapshot: Snapshot): Snapshot {
   bytes.set(memory.subarray(from, end))
   return { ...snapshot, bytes, ranges: [{ from, end }], pages, shared: false }
 }
-/** Give the program in `image` another size. What a larger one before it had beyond that is cleared. */
-function resize({ size, place }: Image, pages: number): void {
-  if (size.value > pages) place.guest.bytes.fill(0, pages * PAGE, size.value * PAGE)
+/**
+ * Give the program in `image` another size. What a larger one before it had beyond that is cleared, and in a private memory
+ * also what one has written behind its end. In a shared one that waits until a program grows to there.
+ */
+function resize({ size, place: { guest }, number, exports }: Image, pages: number): void {
+  const old = size.value
+  if (old > pages) guest.bytes.fill(0, pages * PAGE, old * PAGE)
+  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, guest.bytes.length)
   size.value = pages
 }
 /** Put a saved program into `image`. */
