@@ -98,6 +98,7 @@ const HEARD: Readonly<Record<Domain, number>> = {
   [Domain.INET6]: Option.HEARS_IPV4 | Option.HEARS_IPV6,
   [Domain.UNIX]: Option.HEARS_LOCAL,
 }
+const ANYBODY = Option.HEARS_IPV4 | Option.HEARS_IPV6 | Option.HEARS_LOCAL
 /** What the socket of a new connection doesn't get from its listener. Its name is the listener's, so nobody finds it by that. */
 const OF_LISTENER = Option.ANY | Option.GATEWAY | Option.HEARS_LOCAL
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
@@ -110,6 +111,11 @@ const isInternet = (domain: number): boolean => domain !== (Domain.UNIX as numbe
 /** Whether whoever uses this address speaks IPv4. A socket for IPv6 can have one too: `::ffff:127.0.0.1`. */
 const isIpv4 = ({ domain, host }: Address): boolean => domain === Domain.INET4 || (domain === Domain.INET6 && host[10] === 0xff && host[11] === 0xff && host.subarray(0, 10).every((byte) => byte === 0))
 const withBit = (options: number, bit: Option, on: boolean): number => (on ? options | bit : options & ~bit)
+/** Which sockets hear whoever uses this address. */
+function heardBy(address: Address): Option {
+  if (!isInternet(address.domain)) return Option.HEARS_LOCAL
+  return isIpv4(address) ? Option.HEARS_IPV4 : Option.HEARS_IPV6
+}
 /** The bits of a socket that gets this address. `::` is for both families, and any other one leaves its own. */
 function bitsAt(options: number, address: Address): number {
   if (!isInternet(address.domain) || (address.isAny && !isIpv4(address))) return withBit(options, Option.ANY, address.isAny)
@@ -253,21 +259,22 @@ export class Sockets implements FileType {
 
   // Names
 
-  /** The socket that has this name or port, in a state that can be talked to. */
-  private find(address: Address, type: SocketType): number {
+  /** The socket that has this name or port, in a state that can be talked to. With `heard` it has to have one of these bits. */
+  private find(address: Address, type: SocketType, heard = ANYBODY): number {
     const { words } = this.kernel
     if (address.inode) return address.named && this.get(address.named - 1, K.Inode) === address.inode ? address.named - 1 : NONE
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
       const row = rowOf(socket)
       if (!words[row] || words[row + K.Type] !== type || isInternet(words[row + K.Domain]!) !== isInternet(address.domain)) continue
+      if (!(words[row + K.Options]! & heard)) continue
       if (type === SocketType.STREAM && (words[row] === SocketState.CONNECTED || words[row] === SocketState.CONNECTING)) continue
       if (isInternet(address.domain) ? words[row + K.Port] === address.port && address.port !== 0 : this.hasName(row, address.name)) return socket
     }
     return NONE
   }
-  private atPort(port: number, type: SocketType): number {
+  private atPort(port: number, type: SocketType, heard?: Option): number {
     this.to.port = port
-    return this.find(this.to, type)
+    return this.find(this.to, type, heard)
   }
   private hasName(row: number, name: Uint8Array): boolean {
     const { words, bytes } = this.kernel
@@ -427,7 +434,7 @@ export class Sockets implements FileType {
       if (state === SocketState.REFUSED) return this.hearOfRefusal(file, socket)
       if (state !== SocketState.NEW) return -Errno.INVAL
       const isOut = !address.isLocal
-      const listener = isOut ? this.gatewayOf(slot) : this.find(address, type)
+      const listener = isOut ? this.gatewayOf(slot) : this.find(address, type, heardBy(address))
       if (isOut && listener === NONE) return -NetErrno.NETUNREACH
       if (listener === NONE || this.get(listener, K.State) !== SocketState.LISTENING) return this.refuse(socket, nonblock)
       const list = rowOf(listener) + K.Wait
@@ -589,13 +596,14 @@ export class Sockets implements FileType {
       if (!port) return -NetErrno.DESTADDRREQ
       if (address && !address.isLocal) return -NetErrno.NETUNREACH
       this.havePort(socket, SocketType.DGRAM, port)
-      const target = this.atPort(port, SocketType.DGRAM)
+      const byIpv4 = address ? isIpv4(address) : (this.get(socket, K.Options) & Option.PEER_IPV4) !== 0
+      const target = this.atPort(port, SocketType.DGRAM, byIpv4 ? Option.HEARS_IPV4 : Option.HEARS_IPV6)
       if (target === NONE) {
         if (port === this.get(socket, K.PeerPort)) this.put(socket, K.Error, NetErrno.CONNREFUSED)
         return from.length
       }
       const only = this.get(target, K.PeerPort)
-      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from, address ? isIpv4(address) : (this.get(socket, K.Options) & Option.PEER_IPV4) !== 0)
+      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from, byIpv4)
       return from.length
     })
   }

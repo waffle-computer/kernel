@@ -15,6 +15,7 @@ import {
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
+import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -22,8 +23,10 @@ import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
 import { Asleep } from "./program.ts"
 import { inet, inet6, LENGTH, putAddress, putRoom, unix, VALUE } from "./socket-steps.ts"
+import { socketsOf } from "./sockets.ts"
 import { isInRust, onWaits, onWakes, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
+import { Watching } from "./watching.ts"
 
 const [PORT, OTHER_PORT] = [5000, 5001] as const
 const HERE = inet(PORT)
@@ -45,6 +48,15 @@ function bindErrno(talker: Talker, fd: number, address: Uint8Array): number | un
 function sharesPort(talker: Talker, fd: number): void {
   talker.program.view.setInt32(VALUE, 1, true)
   talker.must("setsockopt", fd, OptionLevel.SOCKET, SocketOption.REUSEADDR, VALUE, 4)
+}
+
+/** A socket for IPv6 alone at a port, which leaves the same port for IPv4 to others. */
+function aloneAt(talker: Talker, type: SocketType): number {
+  const fd = talker.socket(Domain.INET6, type)
+  talker.program.view.setInt32(VALUE, 1, true)
+  talker.must("setsockopt", fd, OptionLevel.IPV6, IPV6_V6ONLY, VALUE, 4)
+  talker.bind(fd, inet6(PORT, []))
+  return fd
 }
 
 /** A listener and a client that both have a name. The last call told the socket that was taken. */
@@ -390,6 +402,40 @@ const cases: Cases = {
     f.equal("a client of the one for IPv4", talker.connect(talker.socket(), HERE), 0)
     f.isWhole(h)
     isInRust(f, h, "bind", "connect", "setsockopt")
+  },
+  "a client that an epoll watches finds the listener for its kind of address too"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const watching = new Watching(h)
+    talker.must("listen", aloneAt(talker, SocketType.STREAM), 4)
+    const listener = talker.listener(HERE)
+    const client = talker.socket()
+    // TypeScript makes the connections of such a one.
+    watching.control(watching.create(), Ctl.ADD, client)
+    f.equal("connect", talker.connect(client, HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.isWhole(h)
+  },
+  "a datagram finds the socket for its kind of address, also when TypeScript sends it"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { kernel } = h.world
+    aloneAt(talker, SocketType.DGRAM)
+    const there = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(there, HERE)
+    const sender = talker.socket(Domain.INET4, SocketType.DGRAM)
+    f.equal("connect", talker.connect(sender, HERE), 0)
+    // As the call does with which the time of a program is over.
+    const { slot } = h.task
+    const sent = socketsOf(kernel).send(
+      slot,
+      kernel.file(slot, sender),
+      Uint8Array.of(ONE),
+      undefined,
+    )
+    f.equal("send", sent, 1)
+    talker.receives(there, ONE, 1)
+    f.isWhole(h)
   },
   "whoever talks by IPv4 has such an address for a socket of IPv6"(f) {
     const h = new Hand(false)
