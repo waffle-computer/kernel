@@ -1,6 +1,7 @@
 /** A page that brings files late, for the checks in browsers. */
 import { auditStore } from "./audit-store.ts"
 import type { Result } from "../combined/driver.ts"
+import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
 import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
@@ -46,7 +47,7 @@ async function each(cases: readonly (readonly [name: string, run: () => Promise<
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot(options: SystemOptions = {}) {
     await system?.stop()
-    system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...options })
+    system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...pageCore, ...options })
     shelf.machine = machineOf(system)
     // A volume from before may have it already.
     for (const directory of [LATE, "/work"]) await system.call("giveDir", [directory])

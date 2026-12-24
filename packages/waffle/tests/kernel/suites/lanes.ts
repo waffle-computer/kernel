@@ -102,7 +102,7 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.New,
   // For `FIRST`, whose page is asked for files.
-  build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), true),
+  build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
   guests: async () =>
     kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
       kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),

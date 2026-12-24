@@ -121,7 +121,8 @@
         ],
         "rules": { "no-restricted-properties": "off" }
       },
-      // The kernel's core has two doors. The older test pages in lab/ are for the test runner only.
+      // The kernel's core has two doors. The older test pages in lab/ are for the test runner only. The core in Rust and the
+      // list of its numbers know the tables that both cores share.
       {
         "files": ["packages/waffle/**/*.ts"],
         "rules": {
@@ -186,13 +187,15 @@
         "files": [
           "packages/waffle/kernel/core.ts",
           "packages/waffle/kernel/core-install.ts",
-          "packages/waffle/tests/kernel/core.ts"
+          "packages/waffle/kernel/core/*.ts",
+          "packages/waffle/tests/kernel/core.ts",
+          "packages/waffle/tooling/kernel-numbers.ts"
         ],
         "rules": { "no-restricted-imports": "off" }
       },
       // The kernel's test runner starts the pages and cases of the older suites, which are in lab/.
       {
-        "files": ["packages/waffle/tests/kernel/{hosts,runner,suites}/**/*.ts"],
+        "files": ["packages/waffle/tests/kernel/{core,hosts,runner,suites}/**/*.ts"],
         "rules": { "no-restricted-imports": "off" }
       },
       {
@@ -305,7 +308,10 @@
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
-          "tests/kernel/hosts/new-page.ts",
+          "tests/kernel/hosts/{core,new}-page.ts",
+          // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
+          // two builds.
+          "tests/kernel/core/{borders-node,hard-tests,listed,readers,thrown,two-builds}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.

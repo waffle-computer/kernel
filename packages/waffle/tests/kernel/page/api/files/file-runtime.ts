@@ -21,6 +21,7 @@ import {
   kernelLayout,
   newMemory,
   PAGE_OWNER,
+  StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -106,6 +107,7 @@ export async function fileRuntime({
       files,
       image,
       watches: () => addedTo(kernel).watches,
+      bring: () => Promise.resolve(-StoreErrno.IO),
       prepare: () => Promise.resolve(),
       stop: () => (disk === Disk.NONE ? Promise.resolve(true) : saved(files)),
     }),
