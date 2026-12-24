@@ -1,6 +1,7 @@
 /** What `stopped.ts` tries with sockets: calls and ends that are cut short at every step. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { BLOCK_BYTES, type Task } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { childOf, thread } from "./relatives.ts"
@@ -87,6 +88,17 @@ function readsFromParent(h: Hand): void {
   })
 }
 
+/** Three connections wait, and each has sent something. */
+function crowded(h: Hand): void {
+  socket(h)
+  netWith(h, "bind", 0, HERE)
+  net(h, "listen", 0, 5)
+  for (const fd of [1, 2, 3]) {
+    socket(h)
+    netWith(h, "connect", fd, HERE)
+    write(h, fd, LITTLE)
+  }
+}
 export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
   "make a pair of sockets": { call: (h) => socketPair(h) },
   "make a pair that closes with exec and doesn't wait": { call: (h) => socketPair(h, true) },
@@ -341,6 +353,81 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     prepare: datagrams,
     call: (h) => net(h, "recv", 0, BUFFER, LITTLE, Message.DONTWAIT, RESULT),
   },
+  "close a listener with three connections, for somebody who waits": {
+    prepare: (h) => {
+      crowded(h)
+      const child = childOf(h, h.task, OTHER)
+      close(h, 1)
+      as(h, child, () => {
+        close(h, 0)
+        waits(() => read(h, 2, LITTLE))
+      })
+    },
+    call: (h) => close(h, 0),
+    wakes: true,
+    several: true,
+  },
+  "dup onto a listener with three connections": {
+    prepare: crowded,
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+    wakes: true,
+    several: true,
+  },
+  "dup onto a socket with bytes in it, for somebody who waits": {
+    prepare: (h) => readsFromParent(h),
+    call: (h) => {
+      net(h, "socket", Domain.INET4, SocketType.STREAM, 0, RESULT)
+      return h.world.five.dup(0, 1, DupFlag.EXACT)
+    },
+    wakes: true,
+    several: true,
+  },
+  "look into a large datagram": {
+    prepare: (h) => {
+      datagrams(h)
+      sendTo(h, LARGE)
+    },
+    call: (h) => net(h, "recv", 0, BUFFER, LARGE, Message.PEEK, RESULT),
+    several: true,
+  },
+  "send a large datagram to somebody who waits": {
+    prepare: (h) => {
+      datagrams(h)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => waits(() => receive(h, LARGE)))
+    },
+    call: (h) => sendTo(h, LARGE),
+    wakes: true,
+    several: true,
+  },
+  "send a large datagram in a thread": {
+    prepare: (h) => {
+      datagrams(h)
+      withThread(h)
+    },
+    call: (h) => sendTo(h, LARGE),
+    several: true,
+  },
+  "shut down both sides for somebody who waits for room": {
+    prepare: (h) => {
+      const child = pairWithChild(h)
+      write(h, 0, BLOCK_BYTES)
+      as(h, child, () => waits(() => write(h, 0, LITTLE)))
+    },
+    call: (h) => net(h, "shutdown", 0, Shut.BOTH),
+    wakes: true,
+  },
+  "receive a large part in a thread, for somebody who waits for room": {
+    prepare: (h) => {
+      const child = pairWithChild(h)
+      write(h, 0, BLOCK_BYTES)
+      as(h, child, () => waits(() => write(h, 0, LITTLE)))
+      withThread(h)
+    },
+    call: (h) => net(h, "recv", 1, BUFFER, LARGE, Message.WAITALL, RESULT),
+    wakes: true,
+    several: true,
+  },
 }
 /** Whoever leaves has these. */
 export const SOCKET_ENDS: Readonly<Record<string, SocketEnd>> = {
@@ -364,6 +451,26 @@ export const SOCKET_ENDS: Readonly<Record<string, SocketEnd>> = {
       datagrams(h)
       sendTo(h, LARGE)
     },
+  },
+  "exit of the last that has a listener with three connections": { prepare: crowded },
+  "dup onto a listener with three connections, and be lost": {
+    prepare: crowded,
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+  },
+  "send a large datagram in a thread, and be lost": {
+    prepare: (h) => {
+      datagrams(h)
+      withThread(h)
+    },
+    call: (h) => sendTo(h, LARGE),
+  },
+  "look into a large datagram, and be lost": {
+    prepare: (h) => {
+      datagrams(h)
+      sendTo(h, LARGE)
+      withThread(h)
+    },
+    call: (h) => net(h, "recv", 0, BUFFER, LARGE, Message.PEEK, RESULT),
   },
 }
 /** In TypeScript the thread keeps its open file in a change of its own, before the one that puts it on the list. */
