@@ -515,9 +515,14 @@ const cases: readonly Case[] = sent.concat([
   },
   // Waits
   {
-    name: "a wait without time lets a signal in",
+    name: "of the waits without time, only ppoll lets a signal in",
     script: "wait-masks no-time",
-    out: lines("ppoll: EINTR, handled 1, blocked 1"),
+    out: lines(
+      "ppoll: EINTR, handled 1, it waits 0, blocked 1",
+      "  a moment later: 0, handled 1",
+      "epoll_pwait: 0, handled 0, it waits 1, blocked 1",
+      "  a moment later: EINTR, handled 1",
+    ),
   },
   {
     name: "a jump out of a handler keeps the mask of the wait",
