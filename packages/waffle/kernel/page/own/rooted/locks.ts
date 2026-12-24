@@ -10,7 +10,6 @@ import {
   Errno as KernelErrno,
   FILE_ACCESS,
   FileKind,
-  type Files,
   type Kernel,
   LockErrno,
   LockKind,
@@ -20,9 +19,12 @@ import {
   OpenFlag,
   P,
   PROC_BASE,
+  type UnderLock,
   WOULD_BLOCK,
 } from "../../../core.ts"
 import { addedTo } from "../../../core-install.ts"
+import type { PageFiles } from "../../page-files.ts"
+import { canceled } from "../last-calls.ts"
 import type { Notices } from "../notices.ts"
 import type { OpenedFile } from "./opened.ts"
 
@@ -53,8 +55,6 @@ export interface LockOrder {
 }
 type Range = readonly [start: number, end: number]
 
-/** Whoever has the kernel's own lock for longer never gives it back. */
-const LOCK_LIMIT_MS = 1_000
 const EVERYTHING: Range = [0, NO_END]
 const bad = (errno: ErrnoCode, why: string): VfsErrnoError => new VfsErrnoError(errno, why)
 
@@ -76,6 +76,33 @@ function mustBeOpenFor({ kind, mode }: LockOrder, flags: number): void {
   if (!isOpen) throw bad(Errno.EBADF, "The file is not open for such a lock")
 }
 
+/** What the holder works on. */
+interface Tables {
+  readonly kernel: Kernel
+  readonly files: PageFiles
+}
+/**
+ * Makes one change of the kernel's tables as soon as nobody else has their lock. A Worker may keep that for good, so a runtime
+ * that ends waits for it no longer than for its files. Nothing when that was too long.
+ */
+function whenTaken<T>(
+  { kernel, files }: Tables,
+  work: UnderLock<T>,
+): Promise<{ readonly answer: T } | undefined> {
+  const isTooLate = files.lastCalls.waiting(files.w)
+  return kernel.whenTaken(
+    () => ({ answer: work() }),
+    undefined,
+    () => isTooLate(false),
+  )
+}
+/** The same for a caller who needs the answer. */
+async function changeTables<T>(tables: Tables, work: UnderLock<T>): Promise<T> {
+  const done = await whenTaken(tables, work)
+  if (!done) throw canceled()
+  return done.answer
+}
+
 /** The process that has the files. */
 class Holder {
   private waiting: (() => void)[] = []
@@ -83,30 +110,33 @@ class Holder {
   private readonly leave: () => void
 
   private constructor(
-    private readonly kernel: Kernel,
+    private readonly tables: Tables,
     private readonly slot: number,
     notices: Watching,
   ) {
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.goOn())
   }
-  static async start(kernel: Kernel, notices: Watching): Promise<Holder> {
-    const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
+  static async start(tables: Tables, notices: Watching): Promise<Holder> {
+    const { kernel } = tables
+    const slot = await changeTables(tables, () => kernel.createHost(kernel.worker))
     if (slot < 0) throw bad(Errno.ENOLCK, "The system has no room for one more process")
-    return new Holder(kernel, slot, notices)
+    return new Holder(tables, slot, notices)
   }
   async stop(): Promise<void> {
+    const { slot, tables } = this
     this.leave()
     // When somebody keeps the lock, the system ends without this too.
-    await this.kernel.whenTaken(() => this.kernel.end(this.slot, 0), LOCK_LIMIT_MS)
+    await whenTaken(tables, () => tables.kernel.end(slot, 0))
   }
 
   /** The descriptor that has this handle of the store from now on. */
   take(handle: number, flags: number): Promise<number> {
-    const { kernel, slot } = this
+    const { slot, tables } = this
+    const { kernel } = tables
     const reads = flags & OpenFlag.READ ? Access.Read : 0
     const writes = flags & OpenFlag.WRITE ? Access.Write : 0
-    return kernel.whenTaken(() => {
+    return changeTables(tables, () => {
       // What kind of file it is matters only to programs, and none has it.
       const file = kernel.newFile(FileKind.Regular, handle, (reads | writes) << FILE_ACCESS, slot)
       const fd = file === NONE ? -KernelErrno.NFILE : kernel.bind(slot, 0, file, 0)
@@ -116,21 +146,24 @@ class Holder {
     })
   }
   async close(fd: number): Promise<void> {
-    await this.kernel.whenTaken(() => this.kernel.close(this.slot, fd))
+    const { slot, tables } = this
+    await changeTables(tables, () => tables.kernel.close(slot, fd))
   }
   /** As when a process closes a descriptor of a file: that ends its locks on ranges of it. */
   async dropRanges(inode: number): Promise<void> {
-    const { kernel, slot } = this
+    const { slot, tables } = this
+    const { kernel } = tables
     const { locks } = addedTo(kernel)
-    await kernel.whenTaken(() => kernel.update(() => locks.descriptorClosed(slot, NONE, inode)))
+    await changeTables(tables, () => kernel.update(() => locks.descriptorClosed(slot, NONE, inode)))
   }
 
   /** What `work` answers once it no longer has to wait. `mayWait` throws when it should not. */
   async until(fd: number, work: HolderWork, mayWait: () => void): Promise<number> {
-    const { kernel, slot, wakeAt } = this
+    const { slot, tables, wakeAt } = this
+    const { kernel } = tables
     for (;;) {
       const seen = Atomics.load(kernel.words, wakeAt)
-      const result = await kernel.whenTaken(() => work(slot, kernel.file(slot, fd)))
+      const result = await changeTables(tables, () => work(slot, kernel.file(slot, fd)))
       if (result !== WOULD_BLOCK) return result
       mayWait()
       if (Atomics.load(kernel.words, wakeAt) === seen)
@@ -143,8 +176,9 @@ class Holder {
   }
   /** The page is in nobody's way as one who waits. Those of its calls that still do say so again when they look the next time. */
   async giveUp(): Promise<void> {
-    const { locks } = addedTo(this.kernel)
-    await this.kernel.whenTaken(() => locks.giveUp(this.slot))
+    const { slot, tables } = this
+    const { locks } = addedTo(tables.kernel)
+    await whenTaken(tables, () => locks.giveUp(slot))
   }
 }
 type HolderWork = (slot: number, file: number) => number
@@ -166,7 +200,7 @@ export class FileLocks {
 
   constructor(
     private readonly kernel: Kernel,
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly notices: Watching,
   ) {}
   /** Nobody waits any longer, and no later call does. Locks stay until their files are closed. */
@@ -235,7 +269,8 @@ export class FileLocks {
   }
 
   private start(): Promise<Holder> {
-    const start = (this.holder ??= Holder.start(this.kernel, this.notices))
+    const { files, kernel, notices } = this
+    const start = (this.holder ??= Holder.start({ files, kernel }, notices))
     // The next lock may find room.
     start.catch(() => (this.holder = undefined))
     return start
