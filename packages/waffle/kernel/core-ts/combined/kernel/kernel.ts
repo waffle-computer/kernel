@@ -1,6 +1,7 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { sharedNow } from "../../../../store/clock.ts"
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
@@ -80,7 +81,7 @@ import {
   WorkerState,
   WOULD_BLOCK,
 } from "./layout.ts"
-import type { KernelLayout } from "./memory.ts"
+import { beganIn, type KernelLayout } from "./memory.ts"
 import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../terminals/kernel/rows.ts"
 import type { HostCalls } from "../../../core/host-calls.ts"
@@ -112,8 +113,8 @@ const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 
 const bitOf = (signal: number) => 1 << signal
-/** Milliseconds for all agents of the page, as far as their clocks agree. Only differences mean something, and it wraps around. */
-const clock = (): number => (performance.timeOrigin + performance.now()) | 0
+/** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
+const clock = (): number => sharedNow() | 0
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
 /** Signals without effect unless handled. */
 const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.URG, Signal.WINCH, Signal.CANCEL]
@@ -185,6 +186,8 @@ export interface Handles {
   reap(): void
   /** The same for a page, which may not sleep. */
   reapLater(): Promise<void>
+  /** Frees what a lost Worker has left of files that nobody names or has open any more. */
+  reapLeft(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
 }
@@ -271,6 +274,8 @@ export class Kernel {
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
+  /** When the system began, as `sharedNow` counts. */
+  readonly began: number
 
   constructor(
     readonly memory: SharedArrayBuffer,
@@ -283,6 +288,7 @@ export class Kernel {
     this.words = new Int32Array(memory)
     this.bytes = new Uint8Array(memory)
     this.commands = new Commands(this.words, at.processes)
+    this.began = beganIn(memory)[0]!
     this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
@@ -527,7 +533,7 @@ export class Kernel {
    * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
   countMemory(pages: number): void {
-    Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
+    if (!this.core?.countMemory(pages)) Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
   }
   /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
   memoryHeld(): number {
@@ -537,6 +543,7 @@ export class Kernel {
   }
   /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
   reserveMemory(pages: number, most: number): boolean {
+    if (this.core) return this.core.reserveMemory(pages, most)
     this.countMemory(pages)
     if (this.memoryHeld() <= most) return true
     this.countMemory(-pages)
@@ -545,12 +552,13 @@ export class Kernel {
 
   /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
   starve(ms: number): void {
-    const { words, worker } = this
-    const at = G.Starving + (worker >>> 5)
-    Atomics.or(words, at, bitOf(worker))
-    this.wakeEveryone()
+    if (!this.core?.beginStarving()) this.beginStarving()
     sleep(this.never, 0, 0, ms)
-    Atomics.and(words, at, ~bitOf(worker))
+    if (!this.core?.endStarving()) Atomics.and(this.words, G.Starving + (this.worker >>> 5), ~bitOf(this.worker))
+  }
+  private beginStarving(): void {
+    Atomics.or(this.words, G.Starving + (this.worker >>> 5), bitOf(this.worker))
+    this.wakeEveryone()
   }
 
   // Death of a Worker
@@ -562,6 +570,7 @@ export class Kernel {
    * change and not told anyone.
    */
   async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
+    if (this.core) return this.recoverWith(this.core, worker)
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
@@ -569,6 +578,16 @@ export class Kernel {
     this.wakeEveryone()
     if (this.handles?.mayReap) await this.handles.reapLater()
     return { heldLock, undone }
+  }
+  /** It has counted what it put back. */
+  private async recoverWith(core: HostCalls, worker: number): Promise<{ heldLock: boolean; undone: number }> {
+    const undone = core.takeOver(worker)
+    if (!core.bury(worker)) {
+      await this.whenTaken(() => this.clearAfter(worker, 0))
+      this.wakeEveryone()
+    }
+    await this.handles?.reapLeft()
+    return { heldLock: undone !== undefined, undone: undone ?? 0 }
   }
   private clearAfter(worker: number, undone: number): void {
     const { words } = this
@@ -610,6 +629,7 @@ export class Kernel {
    * what these have open in the file store (`staysOpen`).
    */
   condemn(worker: number): void {
+    if (this.core?.condemn(worker)) return
     this.take()
     this.mutex.retire(worker + 1)
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
@@ -623,6 +643,7 @@ export class Kernel {
    * else: it may have taken some from the list and ended before it woke them.
    */
   async endDiskWaits(): Promise<void> {
+    if (this.core?.endDiskWaits()) return
     await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
     this.wakeEveryone()
   }
@@ -667,7 +688,7 @@ export class Kernel {
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.HeldBy] !== worker + 1) continue
-      for (const use of [P.Uses, P.UsesToo, P.Closing]) this.dropKept(row + use)
+      for (const use of [P.Uses, P.UsesToo]) this.dropKept(row + use)
       // Its first thread is gone, and others may still run, or have asked for the next program.
       const goesOn = words[row + P.State] === ProcState.Running
       const high = goesOn ? 0 : words[row + P.FdHigh]!
@@ -705,7 +726,7 @@ export class Kernel {
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.HeldBy] === 0) continue
-      for (const use of [P.Uses, P.UsesToo, P.Closing]) if (words[row + use] === file + 1) others--
+      for (const use of [P.Uses, P.UsesToo]) if (words[row + use] === file + 1) others--
       if (slot !== ending && words[row + P.State] === ProcState.Running) continue
       const end = row + P.Fds + words[row + P.FdHigh]!
       for (let at = row + P.Fds; at < end; at++) if ((words[at]! & FD_FILE) === file + 1) others--
@@ -1002,6 +1023,7 @@ export class Kernel {
 
   /** The page keeps an eye on this word, and then starts `missingWorkers` up to its limit. */
   demandWorker(): void {
+    if (this.core?.demandWorker()) return
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
   }
@@ -1029,7 +1051,7 @@ export class Kernel {
     return this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] === 1
   }
   set needsSpare(needs: boolean) {
-    this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
+    if (!this.core?.setSpare(needs)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
   }
   /** How many Workers have nothing to do, beside the one that somebody may need. Negative when that one is missing. */
   get spareWorkers(): number {
@@ -1051,7 +1073,7 @@ export class Kernel {
     return Atomics.load(this.words, G.Room)
   }
   set room(workers: number) {
-    Atomics.store(this.words, G.Room, workers)
+    if (!this.core?.setRoom(workers)) Atomics.store(this.words, G.Room, workers)
   }
   /** How long ago the process in `slot` was sent, in milliseconds. */
   queueTime(slot: number): number {
@@ -1092,7 +1114,7 @@ export class Kernel {
   }
   /** Says how many of this Worker's processes run or could run. */
   setActive(processes: number): void {
-    this.words[WORKER_BASE + this.worker * W.WORDS + W.Active] = processes
+    if (!this.core?.setActive(processes)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Active] = processes
   }
 
   /** Moves a process to one certain Worker, which takes it when it can. */
@@ -1173,6 +1195,7 @@ export class Kernel {
 
   /** Says whether other Workers may give this one something to do. Only a hint, so it takes no lock. */
   setIdle(idle: boolean): void {
+    if (this.core?.setIdle(idle)) return
     const row = WORKER_BASE + this.worker * W.WORDS
     if (idle) this.words[row + W.Used] = Atomics.add(this.words, G.Uses, 1) + 1
     const from = idle ? WorkerState.Busy : WorkerState.Idle
@@ -1181,7 +1204,7 @@ export class Kernel {
   }
   /** The page: only this start of the Worker may touch the tables from now on. 0 is no start at all. */
   allow(worker: number, birth: number): void {
-    Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
+    if (!this.core?.allow(worker, birth)) Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
   }
   /** The Worker asks this once it has its Web Lock. If the page says no later, it sees that lock taken and waits for it. */
   isAllowed(birth: number): boolean {
@@ -1189,7 +1212,7 @@ export class Kernel {
   }
   /** This Worker is ready for programs, unless it was told to stop while it started. */
   begin(): void {
-    Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
+    if (!this.core?.beReady()) Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
   }
   /**
    * The stamp of when `worker` last had something to do, or -1 when it has something now or a process that waits. The page
@@ -1219,7 +1242,7 @@ export class Kernel {
     return false
   }
   setLoad(processes: number): void {
-    this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
+    if (!this.core?.setLoad(processes)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
   }
 
   private knows(module: number, kind: Job, worker = this.worker): boolean {
@@ -1374,7 +1397,6 @@ export class Kernel {
     const row = rowOf(slot)
     const file = this.words[row + P.Closing]! - 1
     if (file === NONE) return
-    if (this.staysOpen(row, file)) return this.unlockKept(slot, file)
     if (this.words[G.Locks] !== 0) this.locks!.descriptorClosed(slot, file, this.inodeOf(file))
     this.dropKept(row + P.Closing)
   }
@@ -2180,7 +2202,7 @@ export class Kernel {
   }
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
-    Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
+    if (!this.core?.setRunning(slot, runs)) Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
   }
   /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
   stoodStill(home: number): void {
@@ -2326,7 +2348,7 @@ export class Kernel {
     return Atomics.load(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages)
   }
   setMemoryPages(memory: number, pages: number): void {
-    Atomics.store(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages, pages)
+    if (!this.core?.setMemoryPages(memory, pages)) Atomics.store(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages, pages)
   }
   /** Makes the program in a memory larger. `reserve` makes room for that many pages, or throws. Answers the old size, or -1. */
   growMemory(memory: number, delta: number, reserve: (pages: number) => void): number {
@@ -2340,7 +2362,7 @@ export class Kernel {
       } catch {
         return -1
       }
-      if (Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
+      if (this.core?.growMemory(memory, pages, wanted) ?? Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
     }
   }
 
@@ -2524,7 +2546,7 @@ export class Kernel {
   }
   /** The program of `slot` has been read. */
   closeProgram(slot: number): void {
-    this.change(this, this.closeProgramLocked, rowOf(slot))
+    if (!this.core?.closeProgram(slot)) this.change(this, this.closeProgramLocked, rowOf(slot))
   }
   private closeProgramLocked(row: number): void {
     const file = this.words[row + P.Program]! - 1
@@ -2580,7 +2602,7 @@ export class Kernel {
   }
   /** The call is over. What nobody has any more closes now. */
   releaseFiles(slot: number): void {
-    this.change(this, this.releaseLocked, rowOf(slot))
+    if (!this.core?.releaseFiles(slot)) this.change(this, this.releaseLocked, rowOf(slot))
   }
   private releaseLocked(row: number): void {
     for (const use of [P.Uses, P.UsesToo]) {
@@ -2988,7 +3010,8 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  revive(worker: number): Promise<void> {
+  async revive(worker: number): Promise<void> {
+    if (this.core?.revive(worker)) return
     return this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)

@@ -7,6 +7,7 @@ import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { sharedNow, wallNow } from "../../../store/clock.ts"
 import { Disposition, Errno, P, Signal } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -30,6 +31,11 @@ const NO_SUCH_FD = 40
 const HIGHEST = 0xffff_ffff
 /** More than one call may ask. */
 const TOO_MANY = 1025
+/** The clocks that a poll can name, and how to read them. */
+const CLOCKS = [
+  [Clock.REALTIME, wallNow],
+  [Clock.MONOTONIC, sharedNow],
+] as const
 
 function asks(f: Findings, program: Program, what: string, want: string, ...asked: Asked[]): void {
   f.equal(what, program.poll(...asked), 0)
@@ -264,8 +270,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.onPark = () => void waits++
     asks(f, program, "no time at all", "2 time", toRead(0), inTime(Clock.MONOTONIC, 0))
     f.equal("waits for that", waits, 0)
-    const now = (): number => performance.timeOrigin + performance.now()
-    for (const clock of [Clock.REALTIME, Clock.MONOTONIC])
+    for (const [clock, now] of CLOCKS)
       for (const isMoment of [false, true]) {
         const begin = now()
         waits = 0

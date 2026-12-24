@@ -1,6 +1,6 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
-import type { KernelExports } from "../../../kernel/core/host-calls.ts"
+import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -48,13 +48,16 @@ export const CALLS = [
   "fd_fdstat_set_flags",
   "fd_renumber",
   "umask",
+  "sigsuspend",
+  "signal_pending",
+  "thread-spawn",
+  "sigtimedwait",
   "poll_oneoff",
   "eventfd",
   "timerfd_create",
   "timerfd_settime",
   "timerfd_gettime",
   "signalfd",
-  "sigtimedwait",
   "epoll_create1",
   "epoll_ctl",
   "epoll_pwait",
@@ -117,6 +120,8 @@ export class Tally {
 
 export class CheckedCore extends RustCore {
   readonly tally = new Tally()
+  /** What the module hears when it asks for the time. A test may let something happen meanwhile. */
+  readMoment: () => number = () => super.moment()
   /** `before` runs before every store and every atomic access. It may throw, and nothing in the module can catch that. */
   constructor(
     modules: CoreModules,
@@ -145,7 +150,7 @@ export class CheckedCore extends RustCore {
   }
   protected override moment(): number {
     this.mustBeFree("moment")
-    return super.moment()
+    return this.readMoment()
   }
   protected override woken(slot: number): void {
     this.mustBeFree("woken")
@@ -172,5 +177,13 @@ export class CheckedCore extends RustCore {
     } finally {
       ownWork.depth--
     }
+  }
+  protected override withoutLock<Name extends keyof WithoutLock>(
+    name: Name,
+    ...given: Parameters<WithoutLock[Name]>
+  ): number | undefined {
+    const answer = super.withoutLock(name, ...given)
+    this.tally.count(name, true)
+    return answer
   }
 }

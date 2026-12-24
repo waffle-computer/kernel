@@ -180,10 +180,6 @@ export const eventStops: Readonly<Record<string, Stop>> = {
     },
     call: (h) => programOf(h).takeSignals(FIRST),
   },
-  "take a signal": {
-    prepare: (h) => holdBack(h, Signal.INT),
-    call: (h) => works(programOf(h).sigtimedwait(setOf(Signal.INT, Signal.HUP))),
-  },
 
   // What an `epoll` watches
 

@@ -34,7 +34,7 @@ pub extern "C" fn socketpair(domain: i32, kind: i32, protocol: i32, out: u32) ->
 #[inline(always)]
 fn make_pair(domain: i32, kind: i32, out: u32) -> Here<()> {
     const BYTES: u32 = 8;
-    turns(0)?;
+    turns(0);
     let Some(out) = Span::of(out, BYTES) else {
         return Some(Err(Errno::EFAULT.into()));
     };

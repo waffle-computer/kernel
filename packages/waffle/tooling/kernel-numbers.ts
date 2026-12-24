@@ -11,7 +11,15 @@
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, KEPT } from "../kernel/core/area.ts"
-import { Answer, Caller, Claimed, JobFor, Step, WaitHow } from "../kernel/core/shared-numbers.ts"
+import {
+  Answer,
+  Caller,
+  Claimed,
+  JobFor,
+  Step,
+  TakenOver,
+  WaitHow,
+} from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
   FROM_THREAD,
@@ -57,7 +65,6 @@ import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
 import {
   EVENT_BYTES,
   Flag,
-  SIGINFO_BYTES,
   TIMER_BYTES,
   TimerClockName,
   TimerFlag,
@@ -331,7 +338,7 @@ const program: readonly Numbers[] = [
   values("timer_flag", TimerFlag),
   states("TimerClockName", TimerClockName),
   unsigned("signal_record", { ...SignalRecord, BYTES: SIGNAL_RECORD }),
-  unsigned("record", { EVENT_BYTES, TIMER_BYTES, SIGINFO_BYTES }),
+  unsigned("record", { EVENT_BYTES, TIMER_BYTES }),
   values("socket_flag", socketWire.TypeFlag),
   values("message", socketWire.Message),
   states("Protocol", socketWire.Protocol),
@@ -355,6 +362,7 @@ const core: readonly Numbers[] = [
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
   values("wait_how", WaitHow),
+  values("taken_over", TakenOver),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

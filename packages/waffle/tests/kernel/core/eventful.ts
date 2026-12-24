@@ -45,10 +45,8 @@ export function observe({ kernel, calls }: World, task: Task, path: string): voi
   const watch = calls.files.withNames(() => kernel.update(add))
   if (watch < 0) throw new Error(`nobody can watch ${path}: ${watch}`)
 }
-// For the programs of kernels that have them by then.
 modules.imports.push((seat, guest, calls) => {
-  const tables = known.get(calls.kernel)
-  if (!tables) return {}
+  const tables = eventsOf({ kernel: calls.kernel, calls })
   return {
     ...eventImports(seat, guest, calls, tables),
     ...watchImports(seat, guest, calls, tables.files),

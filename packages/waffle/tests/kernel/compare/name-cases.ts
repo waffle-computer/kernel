@@ -1,5 +1,5 @@
 /** Calls that change names. */
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { PAGE } from "../core.ts"
 import { telling } from "../core/eventful.ts"
 import { LONG } from "../world.ts"
 import {

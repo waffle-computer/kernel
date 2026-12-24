@@ -1,10 +1,11 @@
 //! `epoll_create1`, `epoll_ctl` and `epoll_pwait`.
-use crate::events::{make, wait_up_to};
+use crate::events::make;
 use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, once_free, or_negative};
-use abi::Numbered;
-use abi::layout::{EpollControl, FileKind, record};
+use crate::waits::{Handled, Tried, Tries};
+use crate::{Here, host, once_free, or_negative};
+use abi::layout::{EpollControl, FileKind, record, step};
+use abi::{Numbered, Reply};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -63,7 +64,7 @@ pub extern "C" fn epoll_ctl(epoll: i32, how: i32, fd: i32, event: u32) -> Done {
 }
 #[inline(always)]
 fn control(epoll: i32, how: i32, fd: i32, event: u32) -> Here<u32> {
-    turns(0)?;
+    turns(0);
     let (events, data) = if how == EpollControl::Del.number() {
         (0, 0)
     } else {
@@ -99,7 +100,7 @@ pub extern "C" fn epoll_pwait(
 #[inline(always)]
 fn wait(epoll: i32, events: u32, most: i32, timeout: i64, count: u32) -> Here<u32> {
     const NS_PER_MS: f64 = 1e6;
-    turns(0)?;
+    turns(0);
     if most <= 0 {
         return None;
     }
@@ -117,4 +118,27 @@ fn wait(epoll: i32, events: u32, most: i32, timeout: i64, count: u32) -> Here<u3
         count.put_word::<0>(told);
         0
     }))
+}
+/// Makes a call that answers 0 when it has found nothing, and that waits so many milliseconds for something. A call that finds
+/// something at once, or that doesn't wait, never asks what time it is. That takes as long as the rest of it.
+#[inline(always)]
+fn wait_up_to(time: f64, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+    let mut may_wait = time == f64::INFINITY;
+    let mut tries = Tries::new(Handled::Ends);
+    if !may_wait {
+        tries = tries.saying(step::LATE);
+    }
+    loop {
+        let found = match tries.after(make(tries.how())) {
+            Tried::Done(found) => found,
+            Tried::Again => continue,
+            Tried::Failed(failure) => return Some(Err(failure)),
+            Tried::NotHere => return None,
+        };
+        if found > 0 || may_wait || time <= 0.0 {
+            return Some(Ok(found));
+        }
+        may_wait = true;
+        tries = Tries::new(Handled::Ends).until(host::now() + time);
+    }
 }

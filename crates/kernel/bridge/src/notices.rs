@@ -34,14 +34,13 @@ pub extern "C" fn inotify_init1(flags: i32) -> Done {
 }
 #[unsafe(export_name = "runtime_fs.inotify_add_watch")]
 pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -> Done {
-    let added = turns(bytes)
-        .and_then(|()| Path::of(path, bytes))
-        .and_then(|path| {
-            once_free(|| {
-                path.send();
-                registers::watch_file(fd, mask, path)
-            })
-        });
+    turns(bytes);
+    let added = Path::of(path, bytes).and_then(|path| {
+        once_free(|| {
+            path.send();
+            registers::watch_file(fd, mask, path)
+        })
+    });
     match added {
         Some(added) => finish(Call::InotifyAddWatch, bytes, or_negative(added)),
         None => elsewhere(Call::InotifyAddWatch, path, bytes, || {
@@ -51,9 +50,8 @@ pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -
 }
 #[unsafe(export_name = "runtime_fs.inotify_rm_watch")]
 pub extern "C" fn inotify_rm_watch(fd: i32, number: i32) -> Done {
-    let removed =
-        turns(0).and_then(|()| once_free(|| kernel::stop_watching_file(caller(), fd, number)));
-    match removed {
+    turns(0);
+    match once_free(|| kernel::stop_watching_file(caller(), fd, number)) {
         Some(removed) => finish(Call::InotifyRmWatch, 0, or_negative(removed)),
         None => elsewhere(Call::InotifyRmWatch, 0, 0, || {
             slow::inotify_rm_watch(fd, number)

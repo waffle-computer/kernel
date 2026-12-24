@@ -97,7 +97,9 @@ fn write_file(
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<(HandleId, InodeId), Refusal> {
     let row = opened(me, fd, step)?.row();
-    let is_usual = row.kind().is(FileKind::Regular) && row.flags().get().may_write();
+    let flags = row.flags().get();
+    // Nothing here waits for the disk.
+    let is_usual = row.kind().is(FileKind::Regular) && flags.may_write() && !flags.saves();
     if !is_usual {
         return Err(Refusal::NotHere);
     }

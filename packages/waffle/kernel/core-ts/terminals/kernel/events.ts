@@ -1,6 +1,6 @@
 /** `eventfd`, `timerfd` and `signalfd`: numbers that programs read and wait for like files. */
+import { ofWall, sharedNow, toShared } from "../../../../store/clock.ts"
 import { codeOf, valueOf } from "../../combined/kernel/child-status.ts"
-import { sharedNow } from "../../combined/kernel/clock.ts"
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
@@ -146,13 +146,17 @@ export class Timers implements FileType {
   closed(file: number): void {
     this.kernel.set(this.row(file), 0)
   }
-  /** `first` is from now on, or a moment as `sharedNow` counts. Answers what was set before in `old`. */
+  /** When the timer's own clock says `ms`, as `sharedNow` counts. */
+  private momentOf(row: number, ms: number): number {
+    return this.kernel.words[row + M.Clock] === (TimerClock.REALTIME as number) ? toShared(ofWall(ms)) : ms
+  }
+  /** `first` is from now on, or a moment of the timer's clock. Answers what was set before in `old`. */
   settime(file: number, first: number, absolute: boolean, period: number, old: TimerSetting): number {
     const { kernel } = this
     return kernel.update(() => {
       const row = this.row(file)
       this.gettimeIn(row, old)
-      this.setDouble(row + M.Due, first === 0 ? 0 : absolute ? first : sharedNow() + first)
+      this.setDouble(row + M.Due, first === 0 ? 0 : absolute ? this.momentOf(row, first) : sharedNow() + first)
       this.setDouble(row + M.Period, period)
       kernel.set(row + M.Ticks, 0)
       // Whoever sleeps until the old moment has to look at the new one.

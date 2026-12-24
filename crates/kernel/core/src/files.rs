@@ -631,7 +631,8 @@ impl Dropped {
         let free = notes.note(head().handle_free());
         let opens = notes.note(inode.row().opens());
         let marked = notes.mark();
-        marked.put(refs, refs.get() - 1);
+        // It may have had none since the Worker that closed it was lost.
+        marked.put(refs, 0);
         marked.put(kind, FileKind::Free);
         marked.put(opened, None);
         marked.put(next, free.get());

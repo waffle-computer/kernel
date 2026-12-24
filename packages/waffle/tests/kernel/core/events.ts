@@ -5,15 +5,16 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ChildCode, Clock } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
-import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
 import { FD_CLOEXEC, FILE_FLAGS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Flag, TimerClockName, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { sharedNow, wallNow } from "../../../store/clock.ts"
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
@@ -86,18 +87,21 @@ function handles(h: Hand, program: EventProgram, signal: Signal): () => number {
 }
 
 /** Time goes on by this much after the next look at the clock, and then `meanwhile` runs. */
-function whenClockIsRead(ms: number, meanwhile: () => void): void {
-  const read = performance.now.bind(performance)
-  performance.now = () => {
+function whenClockIsRead(h: Hand, ms: number, meanwhile: () => void): void {
+  const { core } = h.world.kernel
+  if (!(core instanceof CheckedCore)) throw new Error("nobody can stop this core at its clock")
+  const read = core.readMoment
+  core.readMoment = () => {
     const now = read()
-    performance.now = () => read() + ms
+    core.readMoment = () => read() + ms
     meanwhile()
     return now
   }
 }
-/** TypeScript has the lock when it reads the clock, so nobody comes in between. */
+const chosen = coreNamed(process.env.LAB_CORE)
+const isTypeScript = chosen === Core.TYPESCRIPT
+/** TypeScript has the lock when it reads the clock, so nobody comes in between. And the module of a page has no place for a test. */
 const COUNTED_MEANWHILE = "another Worker counts a time of the timer while this one reads the clock"
-const isTypeScript = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
 
 const cases: Readonly<Record<string, Case>> = {
   "a number that programs add to and take"(f) {
@@ -338,7 +342,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("set it anew", program.setTime(fd, inMs(LONG_MS)), 0)
     isSetTo(f, "one that was due", program, 0)
     f.equal("what nobody has read is forgotten", program.take(fd), Errno.AGAIN)
-    const now = BigInt(Math.floor(sharedNow())) * BigInt(NS_PER_MS)
+    const now = BigInt(Math.floor(wallNow())) * BigInt(NS_PER_MS)
     const second = 10n ** 9n
     const since = { first: now - 10n * second, period: 3n * second }
     program.setTime(fd, since, TimerFlag.ABSTIME)
@@ -357,12 +361,12 @@ const cases: Readonly<Record<string, Case>> = {
     const [period, sooner] = [3 * LONG_MS, LONG_MS]
     program.setTime(fd, inMs(sooner, period))
     // The other one gets to the timer first, after this one has read the clock.
-    whenClockIsRead(sooner + SHORT_MS, () => other.look(fd))
+    whenClockIsRead(h, sooner + SHORT_MS, () => other.look(fd))
     f.equal("look", program.look(fd), 0)
     const left = Number(program.times.first) / NS_PER_MS
     f.isTrue(`${left} ms are left, and the period has ${period}`, left > 0 && left <= period)
     program.setTime(fd, inMs(sooner, period))
-    whenClockIsRead(sooner + SHORT_MS, () => other.look(fd))
+    whenClockIsRead(h, sooner + SHORT_MS, () => other.look(fd))
     f.equal("set it anew", program.setTime(fd, inMs(sooner)), 0)
     const old = Number(program.times.first) / NS_PER_MS
     f.isTrue(`${old} ms were left, and the period has ${period}`, old > 0 && old <= period)
@@ -553,5 +557,6 @@ const cases: Readonly<Record<string, Case>> = {
 }
 
 stopClock()
-await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(cases, (name) => isTypeScript && name === COUNTED_MEANWHILE)
+await chooseCore(chosen, coreFile)
+const hasNoPlace = isTypeScript || chosen === Core.RUST
+await runCases(cases, (name) => hasNoPlace && name === COUNTED_MEANWHILE)

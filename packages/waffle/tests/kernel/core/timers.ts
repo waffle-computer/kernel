@@ -1,10 +1,8 @@
 /** `timerfd` in the small kernels of `../world.ts`. TypeScript makes and sets the timers in both versions. */
-import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
-import type { Timers } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import { TimerClock, type Timers } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { eventsOf } from "./eventful.ts"
-
-const TIMER_CLOCK = 0
 
 export class Timing {
   private readonly timers: Timers
@@ -12,7 +10,7 @@ export class Timing {
     this.timers = eventsOf(h.world).timers
   }
   create(nonblock = false): number {
-    const fd = this.timers.create(this.h.task.slot, TIMER_CLOCK, nonblock, false)
+    const fd = this.timers.create(this.h.task.slot, TimerClock.MONOTONIC, nonblock, false)
     if (fd < 0) throw new Error(`timer: ${fd}`)
     return fd
   }

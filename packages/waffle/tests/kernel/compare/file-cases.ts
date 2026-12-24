@@ -3,15 +3,20 @@ import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
   COLD_MAP,
   DiskState,
+  DupFlag,
+  Errno,
   FIRST_VOLUME,
+  FOLLOW,
+  Head,
   InodeField,
   ModeFlag,
   MountField,
+  mountRow,
   PAGE,
   PLACES_LOST_LEAST,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { DupFlag, Errno, FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
+  ROOT_INO,
+  STAT_BYTES,
+} from "../core.ts"
 import { telling } from "../core/eventful.ts"
 import { LONG } from "../world.ts"
 import {

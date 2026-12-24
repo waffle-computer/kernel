@@ -57,9 +57,11 @@ import {
   differences,
   furnish,
   idle,
+  joinWaiting,
   newTask,
   newWorker,
   type Tables,
+  tablesFor,
   tablesOf,
   unusedPages,
   USERS,
@@ -229,7 +231,7 @@ export class Side {
     readonly habits: Habits,
   ) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
-    const memory = answering.tables(at)
+    const memory = tablesFor(at)
     SharedStore.format(memory, at, habits.isDurable)
     this.workers = WORKERS.map((worker) => this.addWorker(memory, at, worker))
     const [first] = this.workers as [World, World]
@@ -546,6 +548,7 @@ export class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    joinWaiting(tables)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     return tables
   }
@@ -564,6 +567,8 @@ export interface Step {
 type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
 /** No process ever has this number. */
 const NOBODY = 31_999
+/** SIGTSTP. */
+const STOP_FROM_KEYS = 20
 const SIGNALS = [
   1,
   2,
@@ -573,9 +578,13 @@ const SIGNALS = [
   Signal.CHLD,
   Signal.CONT,
   Signal.STOP,
-  20,
+  STOP_FROM_KEYS,
   3,
 ] as const
+const NO_SIGNAL = 0
+/** Those that end a process which doesn't handle them. SIGKILL does it also while the process is stopped. */
+const ENDS: ReadonlySet<number> = new Set([1, 2, 3, 10, Signal.TERM])
+const STOPS: ReadonlySet<number> = new Set([Signal.STOP, STOP_FROM_KEYS])
 const LENGTHS = [
   0, 1, 5, 8, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
@@ -764,22 +773,93 @@ function eventStep(dice: Dice, fd: number, pid: number, given: Given): Step {
   }
 }
 type Call = (name: Name, ...args: number[]) => Step
-/** A program chooses what a signal does or which ones wait, or sends itself one. */
-function signalStep(dice: Dice, side: Side, call: Call, through: Through): Step {
+/**
+ * Rust follows Linux in some places where TypeScript did not, and `repaired.ts` has a case for each. The two have nothing in common
+ * any more once a step has come to such a place. So this knows the places, and whoever chooses a step takes a harmless one there.
+ */
+class Repairs {
+  private readonly kernel: World["kernel"]
+  constructor(private readonly side: Side) {
+    this.kernel = side.workers[0]!.kernel
+  }
+  private home(slot: number, field: P): number {
+    return this.kernel.proc(this.kernel.homeOf(slot), field)
+  }
+  /** Whether a signal for whom the field says would act on a process that is stopped, or wait there beside one of the thread's own. */
+  isAtKill(field: P.Pid | P.Group, id: number, signal: number): boolean {
+    return Array.from(this.side.runners.keys()).some(
+      (slot) =>
+        this.home(slot, field) === id &&
+        (this.actsOnStopped(slot, signal) || this.isSecond(slot, signal)),
+    )
+  }
+  /** In Rust a signal waits until the process goes on. In TypeScript it ends it, and a second stop is forgotten. */
+  private actsOnStopped(slot: number, signal: number): boolean {
+    const isKept = (this.home(slot, P.Caught) | this.home(slot, P.Ignored)) & (1 << signal)
+    const acts = ENDS.has(signal) || STOPS.has(signal)
+    return this.home(slot, P.Stopped) !== 0 && isKept === 0 && acts
+  }
+  /** Whether the only thread has this signal waiting. */
+  isSecond(slot: number, signal: number): boolean {
+    return this.isAlone(slot) && this.waits(slot, 1 << signal)
+  }
+  /** Whether a signal waits that does nothing from now on. */
+  isAtDispose(slot: number, signal: number, how: number): boolean {
+    const doesNothing =
+      how === SignalMode.IGNORE || (how === SignalMode.DEFAULT && !ENDS.has(signal))
+    const home = this.kernel.homeOf(slot)
+    return (
+      doesNothing &&
+      Array.from(this.side.runners.keys()).some(
+        (other) => this.kernel.homeOf(other) === home && this.waits(other, 1 << signal),
+      )
+    )
+  }
+  /** Whether a second thread could take what the first one has sent itself. */
+  isAtThread(slot: number): boolean {
+    return this.isAlone(slot) && this.waits(slot, -1)
+  }
+  private isAlone(slot: number): boolean {
+    return this.home(slot, P.Threads) === 0
+  }
+  private waits(slot: number, signals: number): boolean {
+    return (this.kernel.waitingSignals(slot) & signals) !== 0
+  }
+}
+/** Another process or a group gets a signal. */
+function killStep(dice: Dice, side: Side, others: readonly Runner[], call: Call): Step {
   const signal = dice.of(SIGNALS)
+  const { pid } = dice.of(others).task
+  const [name, field] = dice.rarely(3)
+    ? (["killGroup", P.Group] as const)
+    : (["kill", P.Pid] as const)
+  return call(name, pid, new Repairs(side).isAtKill(field, pid, signal) ? NO_SIGNAL : signal)
+}
+/** A program chooses what a signal does or which ones wait, or sends itself one. */
+function signalStep(dice: Dice, side: Side, slot: number, call: Call, through: Through): Step {
+  const signal = dice.of(SIGNALS)
+  const repairs = new Repairs(side)
+  const isSecond = repairs.isSecond(slot, signal)
   const change = dice.of([MaskChange.Block, MaskChange.Unblock])
   if (dice.rarely(3))
     return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) =>
       kernel.changeMask(slot, change, 1 << signal),
     )
-  if (dice.rarely(5)) return call("threadKill", dice.below(5), dice.of([0, signal]))
-  if (dice.rarely(5)) return call("signal", signal, dice.of([SignalMode.RAISE, SignalMode.QUERY]))
+  if (dice.rarely(5))
+    return call("threadKill", dice.below(5), dice.of([NO_SIGNAL, isSecond ? NO_SIGNAL : signal]))
+  if (dice.rarely(5))
+    return call(
+      "signal",
+      signal,
+      dice.of([isSecond ? SignalMode.QUERY : SignalMode.RAISE, SignalMode.QUERY]),
+    )
   const how = dice.of(
     [SignalMode.DEFAULT, SignalMode.IGNORE].concat(
       side.habits.hasHandlers ? [SignalMode.HANDLE, SignalMode.HANDLE] : [],
     ),
   )
   const [noWait, noStop] = [dice.rarely(6) ? 0x200 : 0, dice.rarely(6) ? 0x100 : 0]
+  if (repairs.isAtDispose(slot, signal, how)) return call("signal", signal, SignalMode.QUERY)
   return call("signal", signal, how | noWait | noStop)
 }
 /** Who a program and the others are, and which groups and sessions they make. */
@@ -935,12 +1015,10 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 20:
     case 21: {
       if (others.length === 0) return call("close", fd)
-      const signal = dice.of(SIGNALS)
-      const target = pidOf(dice.of(others))
-      return call(dice.rarely(3) ? "killGroup" : "kill", target, signal)
+      return killStep(dice, side, others, call)
     }
     case 22:
-      return signalStep(dice, side, call, through)
+      return signalStep(dice, side, slot, call, through)
     case 23:
       return groupStep(dice, side, task, call)
     case 24: {
@@ -948,6 +1026,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
         return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }
       if (!dice.rarely(3) || slot === 0 || !side.habits.hasThreads)
         return call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
+      if (new Repairs(side).isAtThread(slot)) return call("flags", fd, 0)
       return { text: "start a thread", run: (at) => at.startThread(slot) }
     }
     case 25:

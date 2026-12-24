@@ -263,10 +263,13 @@ fn take_queued(me: Locked, now: i32) -> Option<Slot> {
 }
 /// Also without the lock, and then it is only a hint.
 fn given_to(worker: WorkerId) -> Option<Slot> {
-    Slot::first(global::proc_high().get()).find(|slot| {
+    running_in(worker).find(|slot| !slot.row().job().is(Job::None))
+}
+/// The processes and threads that run in this Worker.
+pub fn running_in(worker: WorkerId) -> impl Iterator<Item = Slot> {
+    Slot::first(global::proc_high().get()).filter(move |slot| {
         let row = slot.row();
-        let is_there = row.state().is(ProcessState::Running) && row.worker().is(Lives::In(worker));
-        is_there && !row.job().is(Job::None)
+        row.state().is(ProcessState::Running) && row.worker().is(Lives::In(worker))
     })
 }
 /// The one that has waited longest of those that `worker` can start. A hint too without the lock.

@@ -382,12 +382,6 @@ impl Status {
     pub fn stopped_by(signal: Signal) -> Status {
         Status(signal.word() << 8 | child_status::STOPPED)
     }
-    /// The signal that ended it, if one did.
-    #[inline(always)]
-    pub fn signal(self) -> Option<Signal> {
-        const SIGNAL: i32 = 127;
-        Signal::from_word(self.0 & SIGNAL)
-    }
 }
 
 // Beside the processes
@@ -399,6 +393,18 @@ row! {
         wake: Word<i32> = WAKE;
         /// A bit for each process of its that may go on.
         woken: [Word<u32>; kernel::MASK_WORDS as usize] = WOKEN;
+        /// How much memory its programs have, in pages, and how much of that it has given up. The Worker counts without the lock.
+        pages: Word<u32> = PAGES;
+        dropped: Word<u32> = DROPPED;
+        /// Which start of this number may touch the tables, or 0 for none. The page says so.
+        birth: Word<i32> = BIRTH;
+        /// Which of all uses of a Worker was its last one, so the page can end those that nobody has needed for long.
+        used: Word<i32> = USED;
+        /// What it says about itself for whoever looks for a Worker.
+        memories: Word<u32> = MEMORIES;
+        load: Word<u32> = LOAD;
+        active: Word<u32> = ACTIVE;
+        spare: Word<u32> = SPARE;
     }
 }
 impl WorkerId {
@@ -453,7 +459,7 @@ row! {
         lost: Workers = LOST;
     }
 }
-type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
+pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
 impl Memory {
     /// Everything but the first word, which says whether there is one.
     #[inline(always)]

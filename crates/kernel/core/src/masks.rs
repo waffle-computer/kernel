@@ -1,10 +1,14 @@
 //! What a thread lets through: its signal mask, the depth of parts that no signal may cut short, and the signal that it handles next.
-use crate::calls::{Caller, begin, uncovers};
+use crate::calls::{Caller, begin, due, uncovers};
+use crate::held::Step;
 use crate::signals::{UNCATCHABLE, drop, pass_on, settle};
-use abi::layout::{Job, MaskChange, claimed};
-use abi::{Answer, Numbered, Refusal, Reply, Small};
+use crate::waits::wait_alone;
+use abi::layout::{Errno, Job, MaskChange, claimed};
+use abi::{Answer, Numbered, Refusal, Reply, Small, Stop};
+use ground::Cut;
 use ground::lock::{self, Locked};
-use ground::tables::processes::{Signal, SignalSet};
+use ground::tables::area::Loaded;
+use ground::tables::processes::{Pid, Signal, SignalSet, Status};
 use ground::word::Named;
 
 // The mask
@@ -78,8 +82,29 @@ fn put_mask(me: Locked, caller: Caller, next: SignalSet) {
     settle(me, row);
     pass_on(me, row.home().get(), next.without(old));
 }
+/// The signals that wait because this thread holds them back, for itself or for its process. A program hears nothing of the one
+/// that `pthread_cancel` sends.
+#[unsafe(no_mangle)]
+pub extern "C" fn held_signals(caller: u32) -> u32 {
+    let me = Caller::of(caller);
+    let waiting = me.thread.pending().load().and(me.process.shared().load());
+    let held = waiting.within(me.thread.blocked().get());
+    held.without(SignalSet::of(Signal::CANCEL)).bits()
+}
 
 // Another mask for as long as a call waits
+
+/// Whether handlers are due and this mask would let none of their signals through. Also when the process is stopped, because it
+/// runs its handlers when it goes on. Then all that comes before a call that waits with this mask: nothing interrupts a program,
+/// so a signal that has come would wait as long as the call does.
+#[unsafe(no_mangle)]
+pub extern "C" fn holds_back(caller: u32, bits: u32) -> bool {
+    let me = Caller::of(caller);
+    let due = due(me);
+    let next = SignalSet::from_bits(bits);
+    // The signals come first: a stop may come or go between the two looks, and what has come before must not be missed.
+    !due.is_empty() && due.without(next).is_empty() || me.process.stopped().load().is_some()
+}
 
 /// Puts this mask in place of the thread's own one until [`end_suspend`], or leaves that one when `has_mask` is 0. It does nothing
 /// when the call is made again.
@@ -149,10 +174,10 @@ pub extern "C" fn critical(caller: u32, begins: i32) -> Answer {
     .into()
 }
 /// A signal whose handler begins now.
-struct Claimed {
-    signal: Signal,
+pub struct Claimed {
+    pub signal: Signal,
     /// Another thread of the process has sent it.
-    is_from_thread: bool,
+    pub is_from_thread: bool,
 }
 impl Small for Claimed {
     #[inline(always)]
@@ -165,37 +190,71 @@ impl Small for Claimed {
         self.signal.word() as u32 | from
     }
 }
-/// Takes the next signal whose handler is due, first of those that were sent to the thread itself. Answers 0 for none, else one
-/// more than the signal with `claimed::FROM_THREAD`.
+/// Takes the next of `signals` that waits, first of those that were sent to the thread itself.
+#[inline(always)]
+pub fn take_next(locked: Locked, me: Caller, signals: SignalSet) -> Option<Claimed> {
+    let (own, shared) = (me.thread.pending(), me.process.shared());
+    // They wait for the next program.
+    if !me.process.after().is(Job::None) {
+        return None;
+    }
+    let next_of = |waiting: SignalSet| waiting.within(signals).lowest();
+    if let Some(signal) = next_of(own.get()) {
+        drop(locked, own, SignalSet::of(signal));
+        return Some(Claimed {
+            signal,
+            is_from_thread: me.has_threads(),
+        });
+    }
+    let signal = next_of(shared.get())?;
+    drop(locked, shared, SignalSet::of(signal));
+    Some(Claimed {
+        signal,
+        is_from_thread: false,
+    })
+}
+/// Takes the next signal whose handler is due. Answers 0 for none, else one more than the signal with `claimed::FROM_THREAD`.
 #[unsafe(no_mangle)]
 pub extern "C" fn claim_signal(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let (row, process) = (me.thread, me.process);
-        // They wait for the next program.
-        if !process.after().is(Job::None) {
-            return Ok(None);
-        }
-        let open = process.caught().get().without(row.blocked().get());
-        let next_of = |waiting: SignalSet| waiting.within(open).lowest();
-        if let Some(signal) = next_of(row.pending().get()) {
-            drop(locked, row.pending(), SignalSet::of(signal));
-            let is_from_thread = me.has_threads();
-            return Ok(Some(Claimed {
-                signal,
-                is_from_thread,
-            }));
-        }
-        let shared = next_of(process.shared().get());
-        if let Some(signal) = shared {
-            drop(locked, process.shared(), SignalSet::of(signal));
-        }
-        Ok::<_, Refusal>(shared.map(|signal| Claimed {
-            signal,
-            is_from_thread: false,
-        }))
+        let open = me.process.caught().get().without(me.thread.blocked().get());
+        Ok::<_, Refusal>(take_next(locked, me, open))
     })
     .into()
+}
+/// Takes the next of these signals, whether it is held back or has a handler, or waits for one. The words of the answer are the two
+/// of a [`Reply`] with the signal as [`claim_signal`] tells it, then who sent it, and what became of that child.
+#[unsafe(no_mangle)]
+pub extern "C" fn take_signal_into(caller: u32, signals: u32, how: u32) -> Loaded {
+    /// A program can't take these, so nobody waits for them.
+    const NEVER: SignalSet = UNCATCHABLE.and(SignalSet::of(Signal::CANCEL));
+    let (me, mut outside) = begin(caller);
+    let signals = SignalSet::from_bits(signals).without(NEVER);
+    let mut sender = (Pid(0), Status::NONE);
+    let taken = lock::with(&mut outside, me.worker, |locked| {
+        let Some(claimed) = take_next(locked, me, signals) else {
+            return Err(if Step(how).is_late() {
+                Errno::EAGAIN.into()
+            } else {
+                Stop::NotYet(wait_alone(me.slot))
+            });
+        };
+        let process = me.process;
+        if claimed.is_from_thread {
+            sender.0 = process.pid().get();
+        } else if claimed.signal == Signal::CHLD {
+            sender = (process.child_pid().get(), process.child_status().get());
+        }
+        Ok(claimed.small())
+    });
+    let (answer, claimed) = Reply::from(taken).words();
+    let reply = me.area().reply();
+    reply.at(0).put(answer.number());
+    reply.at(1).put(claimed as i32);
+    reply.at(2).put(sender.0.0);
+    reply.at(3).put(sender.1.number());
+    reply.into()
 }
 /// The thread has taken this signal for its process and leaves before the handler has begun. The next program gets it, if there is
 /// one.

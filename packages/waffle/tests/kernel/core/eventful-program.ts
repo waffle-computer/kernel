@@ -7,7 +7,6 @@ import {
 } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { SIGNAL_RECORD, SignalRecord } from "../../../kernel/core-ts/terminals/kernel/events.ts"
-import type { Signal } from "../core.ts"
 import { ANSWERS, BUFFER, OUT, PROC, Program } from "./program.ts"
 
 /** Behind the answers of `stat` and before the bytes of the program. */
@@ -19,7 +18,7 @@ const COUNT_BYTES = 8
 const UNTOUCHED = 0x7e
 
 /** The set of a program, which has signal 1 at bit 0. */
-export const setOf = (...signals: readonly Signal[]): bigint =>
+export const setOf = (...signals: readonly number[]): bigint =>
   signals.reduce((set, signal) => set | (1n << BigInt(signal - 1)), 0n)
 /** Two lengths of time in nanoseconds: until a timer is due, and its period. */
 export interface Times {
