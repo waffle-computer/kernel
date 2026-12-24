@@ -156,8 +156,18 @@ export class Tabs {
     return before
   }
   /** Starts it in the background of this tab. */
-  async record(tab: Tab): Promise<void> {
-    await tab.call("begin", "files record rec 100000 >said")
+  record = (tab: Tab): Promise<void> => this.beginRecording(tab, "files record rec 100000 >said")
+  /**
+   * The same with pauses, for a case that takes long. Without them it writes up to 900 MB meanwhile, and WebKit on Linux gives a
+   * site 1,000. Then it hears that there is no space left, and ends.
+   */
+  recordSlowly = (tab: Tab): Promise<void> =>
+    this.beginRecording(
+      tab,
+      "i=0; while [ $i -lt 2000 ]; do files record rec 20 || exit; sleep 0.05; i=$((i+1)); done >said",
+    )
+  private async beginRecording(tab: Tab, script: string): Promise<void> {
+    await tab.call("begin", script)
     if ((await this.more(tab, 0)) === 0)
       throw new Error(`nothing was saved: ${await tab.call<string>("diagnose")}`)
   }

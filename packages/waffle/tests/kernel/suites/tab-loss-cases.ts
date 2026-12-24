@@ -210,8 +210,8 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
     /** The last save can't get the lock that it needs, so the disk Worker ends before it. */
     async "left while it closes without a disk Worker"(t, volume) {
       const tab = await t.open(volume)
-      await t.sh(tab, "echo saved >saved; sync; echo late >late")
-      await tab.call("standStill")
+      await t.sh(tab, "echo saved >saved; sync")
+      await t.inTime("stand still", tab.call("standStill", "echo late >late"))
       const closing = tab.call<boolean>("close")
       await tab.call("killDisk")
       await t.until(tab, "away", "closed")
@@ -234,8 +234,8 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
     /** One of its Workers never gives the lock back that the disk Worker needs for the last save, so that takes too long. */
     async "left while the disk takes too long"(t, volume) {
       const [first, second] = [await t.open(volume), await t.open(volume)]
-      await t.sh(first, "echo saved >saved; sync; echo late >late")
-      await first.call("standStill")
+      await t.sh(first, "echo saved >saved; sync")
+      await t.inTime("stand still", first.call("standStill", "echo late >late"))
       const left = await t.inTime("leave", first.call<Left>("leaveBusy", 0))
       await t.until(second, "leading")
       const { out } = await t.sh(second, "cat saved")
