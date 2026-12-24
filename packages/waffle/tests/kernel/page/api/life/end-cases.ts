@@ -275,7 +275,7 @@ export const endCases: readonly PageCase[] = [
       const options = { filesystem: { shutdownTimeoutMs: DISK_MS } }
       const runtime = createRuntime(inVolume("end-slow-hook", options))
       await sh(runtime, "echo saved >/work/file; sync")
-      runtime.onDispose(() => sleep(DISK_MS + SETTLE_MS))
+      runtime.onDispose(() => sleep(DISK_MS + IMPATIENT_MS))
       const said = await codeOf(runtime.dispose())
       return [said, await printed("end-slow-hook", "cat /work/file")]
     },
