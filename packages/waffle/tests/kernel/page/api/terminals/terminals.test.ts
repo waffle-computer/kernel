@@ -203,6 +203,30 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
     }
   })
 })
+test("a key that comes at any step of the opening is shown at once", async () => {
+  await withPrograms({}, async ({ runtime }) => {
+    // The first one also loads the code for terminals.
+    const first = runtime.openTerminal()
+    type(first, "x")
+    await new Looking(first).until("x")
+    first.close()
+    const late: number[] = []
+    for (let steps = 0; steps < OPENING_STEPS; steps++) {
+      const terminal = runtime.openTerminal()
+      let isShown = false
+      const seen = new Looking(terminal).until("x").then(() => (isShown = true))
+      for (let step = 0; step < steps; step++) await Promise.resolve()
+      type(terminal, "x")
+      // The page's timer doesn't come in between, because these are all microtasks.
+      for (let step = 0; step < 10 * OPENING_STEPS && !isShown; step++) await Promise.resolve()
+      if (!isShown) late.push(steps)
+      await seen
+      terminal.close()
+      await Bun.sleep(1)
+    }
+    expect(late).toEqual([])
+  })
+})
 test("a terminal that is closed before it is open, or whose runtime ends, leaves none in the kernel", async () => {
   await withPrograms({ sleeps }, async ({ runtime, worker }) => {
     for (let i = 0; i < 3; i++) runtime.openTerminal().close()

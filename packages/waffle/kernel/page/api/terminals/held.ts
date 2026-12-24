@@ -79,7 +79,10 @@ export class HeldTerminal {
         return undefined
       }
       if (this.size !== size) screen.resize(this.size.rows, this.size.cols)
-      return (this.screen = screen)
+      this.screen = screen
+      // A key may have come since the screen looked for some.
+      screen.typed()
+      return screen
     } catch (error) {
       this.fail(error instanceof Error ? error : new Error(String(error)))
       return undefined

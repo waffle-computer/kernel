@@ -51,16 +51,15 @@ class TerminalStreams implements Streams {
   ): Promise<Streams> {
     // Of two commands that are started at once, the first one gets it.
     if (!held.claim()) throw busyTerminal()
-    try {
-      const { stdin = CLOSED } = options
-      const pipes = await open(process, { stdin, stdout: CLOSED, stderr: CLOSED })
-      const streams = new TerminalStreams(held, process, pipes)
-      await streams.take(options)
-      return streams
-    } catch (error) {
+    const { stdin = CLOSED } = options
+    const pipes = await open(process, { stdin, stdout: CLOSED, stderr: CLOSED }).catch((error) => {
       held.unclaim()
       throw error
-    }
+    })
+    // From here on the streams give the terminal back, once. The next command may have it right afterwards.
+    const streams = new TerminalStreams(held, process, pipes)
+    await streams.take(options)
+    return streams
   }
   private async take({ stdin, stdout, stderr }: StreamOptions): Promise<void> {
     try {
