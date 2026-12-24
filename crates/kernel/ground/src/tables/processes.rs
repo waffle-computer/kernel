@@ -139,6 +139,9 @@ impl Uid {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Gid(pub i32);
+impl Gid {
+    pub const ROOT: Gid = Gid(kernel::ROOT_UID);
+}
 stored_as! {
     Pid: i32, Pid, |pid: Pid| pid.0;
     Uid: i32, Uid, |uid: Uid| uid.0;

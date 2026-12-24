@@ -93,10 +93,10 @@ impl Text {
     pub fn back_to(self, bytes: u32) {
         self.0.text_end().put(bytes);
     }
-    /// See `Own::settle_loads`, for what is read into a text while somebody may be changing it.
+    /// The area of the Worker that writes it.
     #[inline(always)]
-    pub fn settle_loads(self) {
-        self.0.fence().settle_loads();
+    pub fn area(self) -> &'static Area {
+        self.0
     }
     /// Bytes that are in the tables, such as a name.
     #[inline(never)]

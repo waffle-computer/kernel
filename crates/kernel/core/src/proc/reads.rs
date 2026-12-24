@@ -1,5 +1,5 @@
 //! Reading a file of `/proc`, and giving a process another name.
-use super::{Subject, is_there, text};
+use super::{Subject, text};
 use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
@@ -7,7 +7,7 @@ use abi::layout::{Errno, FileKind};
 use abi::{Refusal, Reply, Stop};
 use ground::host;
 use ground::ids::{FileId, Node};
-use ground::lock::{self, Locked, Outside, Quiet};
+use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::store::Handle;
@@ -82,7 +82,7 @@ fn contents(
         return Ok(());
     }
     let row = subject.row(locked.quiet()).ok_or(Errno::ESRCH)?;
-    if is_there(subject, row.row().home().get()) {
+    if subject.is_left(row.row().home().get()) {
         text::say_process(
             locked.quiet(),
             all,
@@ -108,7 +108,7 @@ fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Re
     let file = opened(me, fd, step)?;
     let (_, subject) = subject_of(file, |row| row.flags().get().may_write())?;
     let own = me.thread.home().get();
-    if home_of(locked.quiet(), subject)? != own {
+    if subject.home(locked.quiet()).ok_or(Errno::ESRCH)? != own {
         return Err(Errno::EINVAL.into());
     }
     keep(locked, me, file, step);
@@ -116,11 +116,6 @@ fn write_name(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> Re
         rename(locked, own, name_on_stage(me, bytes));
     }
     Ok(bytes)
-}
-#[inline(always)]
-fn home_of(quiet: Quiet, subject: Subject) -> Result<ground::ids::Slot, Errno> {
-    let row = subject.row(quiet).ok_or(Errno::ESRCH)?;
-    Ok(row.row().home().get())
 }
 /// The first bytes of what somebody writes, up to a zero.
 #[inline(always)]

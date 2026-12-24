@@ -1616,6 +1616,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/second-module.ts
           bun packages/waffle/tests/kernel/core/proc-files.ts
+          bun packages/waffle/tests/kernel/core/proc-names.ts
           bun packages/waffle/tests/kernel/core/readers.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped

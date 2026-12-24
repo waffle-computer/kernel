@@ -1,15 +1,16 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Miss, Walk, Who, charge_links};
+use crate::path::{Miss, Walk, Who, charge_links, walk_all};
+use crate::proc;
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
-use ground::ids::InodeId;
-use ground::lock::{self, Outside};
+use ground::ids::{InodeId, Node, Slot};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, Found, Kept, Led, Side};
 use ground::tables::processes::{Gid, Uid};
-use ground::tables::store::{Inode, head};
+use ground::tables::store::{Inode, Mode, head};
 
 const TRIES: u32 = 64;
 const PIECE_BYTES: u32 = abi::REGISTERS;
@@ -148,7 +149,7 @@ pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static 
     match remembered.and_then(|led| recalled(question.area, entry, led)) {
         Ok(found) => return Ok(found),
         Err(Miss::Refused(refusal)) => return Err(refusal),
-        Err(Miss::Torn) => {}
+        Err(Miss::Torn | Miss::UnderLock) => {}
     }
     let found = followed(outside, me, given, question);
     charge_links(outside, question.area);
@@ -172,15 +173,38 @@ fn followed(
             Ok(found) => return Ok(found),
             Err(Miss::Refused(refusal)) => return Err(refusal),
             Err(Miss::Torn) => {}
+            Err(Miss::UnderLock) => break,
         }
     }
-    // Names keep changing, and under the lock they don't.
-    lock::with(outside, me.worker, |_| {
-        look(given.by(me)?).map_err(|miss| match miss {
-            Miss::Refused(refusal) => refusal,
-            Miss::Torn => Refusal::NotHere,
-        })
+    // The path goes through `/proc`, or names keep changing. Under the lock they don't.
+    lock::with(outside, me.worker, |locked| {
+        look_locked(locked.quiet(), me.thread.home().get(), given.by(me)?)
     })
+}
+#[inline(always)]
+fn look_locked(quiet: Quiet, looks: Slot, question: Question) -> Result<&'static Found, Refusal> {
+    question.lay_out();
+    let Question {
+        area,
+        who,
+        start,
+        bytes,
+        follow,
+        path: _,
+    } = question;
+    let out = area.out();
+    match walk_all(quiet, area, looks, who.uid, who.gid, start, bytes, follow).unpack()? {
+        Node::Stored(inode) => {
+            let row = inode.row();
+            if is_terminal(row) || !read_row(area, out, inode, row.seq().get()) {
+                return Err(Refusal::NotHere);
+            }
+        }
+        // The link of a pipe or a terminal, which leads to that itself. TypeScript knows what those say.
+        Node::Computed(file) if follow && proc::is_link(file) => return Err(Refusal::NotHere),
+        Node::Computed(file) => proc::stat(quiet, file, looks, out)?,
+    }
+    Ok(out)
 }
 #[inline(always)]
 fn look(question: Question) -> Result<&'static Found, Miss> {
@@ -257,7 +281,7 @@ fn stat_by_name(
     let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0;
     let path = Head64::at(area.path(Side::First));
     let mut walk = Walk::new(area, Who { uid, gid });
-    let walked = walk.follow(start, bytes, follow);
+    let walked = walk.follow_stored(start, bytes, follow);
     if can_keep {
         // What was here is written over.
         entry.length().put(0);
@@ -310,16 +334,19 @@ fn is_terminal(row: &Inode) -> bool {
     row.mode().get().is(FileType::Char)
         && row.aux().get() >> NUMBER_BITS == terminal_device::PTY_MAJOR >> NUMBER_BITS
 }
+/// The number of the file system and the mode: the volume, the type and the permissions, from the top.
+#[inline(always)]
+pub fn shown(mode: Mode, volume: i32) -> u32 {
+    const VOLUME: u32 = 24;
+    const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
+    mode.bits() & SHOWN | ((file_system::FILES + volume) as u32) << VOLUME
+}
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
 fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
-    /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
-    const VOLUME: u32 = 24;
-    const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
     let row = inode.row();
     let kind = row.mode().get();
-    let mode = kind.bits();
-    if before & 1 != 0 || mode == 0 {
+    if before & 1 != 0 || kind.bits() == 0 {
         return false;
     }
     let device = if kind.is(FileType::Char) {
@@ -327,9 +354,8 @@ fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     } else {
         0
     };
-    let volume = (file_system::FILES + row.volume().get()) as u32;
     to.file().put(row.file().get() & !store::ON_DISK);
-    to.mode().put(mode & SHOWN | volume << VOLUME);
+    to.mode().put(shown(kind, row.volume().get()));
     to.uid().put(row.uid().get());
     to.gid().put(row.gid().get());
     to.links().put(row.links().get());

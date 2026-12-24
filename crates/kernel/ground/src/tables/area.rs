@@ -7,7 +7,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{InodeId, Node, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -118,7 +118,7 @@ row! {
     /// A text that goes on behind a link, which is read first.
     Waiting at waiting, area::TRAIL_BYTES, aligned 4 {
         /// The link whose text it is, or nothing for the path itself.
-        text: Own<OrZero<InodeId>> = TEXT;
+        text: Own<OrZero<Node>> = TEXT;
         /// Where it goes on.
         place: Own<u32> = PLACE;
     }

@@ -321,11 +321,11 @@ fn walk_locked(
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<InodeId, Refusal>> {
-    let walked = Walk::new(area, Who { uid, gid }).follow(start, bytes, follow);
+    let walked = Walk::new(area, Who { uid, gid }).follow_stored(start, bytes, follow);
     Packed::new(walked.map_err(|miss| match miss {
         Miss::Refused(refusal) => refusal,
         // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
-        Miss::Torn => Refusal::NotHere,
+        Miss::Torn | Miss::UnderLock => Refusal::NotHere,
     }))
 }
 

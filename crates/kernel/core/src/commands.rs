@@ -2,10 +2,11 @@
 //!
 //! The one thread of a process writes this without the lock, because nobody else does. So whoever reads it looks at the sequence
 //! word before and after, also with the lock.
+use ground::bytes::Bytes;
 use ground::ids::Slot;
 use ground::lock::Locked;
+use ground::tables::area::Area;
 use ground::tables::processes::Command;
-use ground::text::Text;
 
 /// 15 bytes at most, and zeros after them.
 #[derive(Clone, Copy)]
@@ -20,28 +21,35 @@ impl Name {
 }
 
 /// What `read` finds in the row while nobody changes it. A Worker that was ended in the middle left it as if somebody did, so after
-/// some tries it counts as it is. `read` may write a text, and begins that anew each time.
+/// some tries it counts as it is. `read` may run several times, and only what it does last counts.
 #[inline(always)]
-pub fn steady<T>(slot: Slot, text: Text, read: impl Fn(&'static Command) -> T) -> T {
+pub fn steady<T>(area: &Area, slot: Slot, read: impl Fn(&'static Command) -> T) -> T {
     const TRIES: u32 = 100;
     let row = slot.command();
-    let begun = text.bytes();
     for _ in 0..TRIES {
         let seq = row.seq().load();
         let found = read(row);
-        text.settle_loads();
+        area.fence().settle_loads();
         if seq & 1 == 0 && row.seq().load() == seq {
             return found;
         }
-        text.back_to(begun);
     }
     read(row)
 }
 #[inline(always)]
-pub fn name_of(slot: Slot, text: Text) -> Name {
-    steady(slot, text, |row| {
+pub fn name_of(area: &Area, slot: Slot) -> Name {
+    steady(area, slot, |row| {
         let [first, last] = row.name();
         Name(first.get() as u64, last.get() as u64)
+    })
+}
+/// Puts the path of the program at the start of `to`. How long it is, or 0 when the process runs none.
+#[inline(always)]
+pub fn copy_path(area: &Area, slot: Slot, to: &Bytes) -> u32 {
+    steady(area, slot, |row| {
+        let path = row.path();
+        to.take(path);
+        path.len()
     })
 }
 

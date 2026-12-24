@@ -40,9 +40,15 @@ fn booted() -> f64 {
 pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks: Slot) {
     let home = row.row().home().get();
     match entry {
-        ProcEntry::Cmdline => steady(home, text, |command| text.copy(command.arguments())),
+        ProcEntry::Cmdline => {
+            let begun = text.bytes();
+            steady(text.area(), home, |command| {
+                text.back_to(begun);
+                text.copy(command.arguments());
+            });
+        }
         ProcEntry::Comm | ProcEntry::TaskComm => {
-            say_name(text, name_of(home, text), false);
+            say_name(text, name_of(text.area(), home), false);
             say!(text, "\n");
         }
         ProcEntry::Stat => say_stat(quiet, text, row, true, looks),
@@ -156,7 +162,7 @@ fn say_status(text: Text, row: Slot, looks: Slot) {
     let home = row.row().home().get();
     let process = home.row();
     say!(text, "Name:\t");
-    say_name(text, name_of(home, text), true);
+    say_name(text, name_of(text.area(), home), true);
     say!(text, "\nState:\t");
     match state_of(row.row(), looks) {
         State::Running => say!(text, "R (running)"),
@@ -204,7 +210,7 @@ fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool, looks: Slot) {
     let state = state_of(row.row(), looks);
     text.signed(row.row().pid().get().0);
     say!(text, " (");
-    say_name(text, name_of(home, text), false);
+    say_name(text, name_of(text.area(), home), false);
     say!(text, ") ");
     text.byte(state as u8);
     say!(text, " ");
@@ -235,7 +241,7 @@ fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool, looks: Slot) {
     say!(text, " 0 20 0 ");
     text.number(process.threads().get() as u64 + 1);
     say!(text, " 0 ");
-    let started = steady(home, text, |command| command.started().get());
+    let started = steady(text.area(), home, |command| command.started().get());
     column(text, ticks(started - booted()));
     let pages = pages_of(home);
     column(text, pages * WASM_PAGE);

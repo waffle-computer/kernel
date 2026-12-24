@@ -2,8 +2,10 @@
 //! tables that all share. Nothing is stored, and no other Worker is asked.
 //!
 //! All of it is looked at with the lock. So a process cannot end in the middle of an answer, and nothing here looks twice.
+mod names;
 mod reads;
 mod shapes;
+mod stats;
 mod text;
 
 use crate::signals::rows_in_use;
@@ -12,7 +14,9 @@ use abi::layout::{ProcEntry, ProcessState};
 use ground::ids::{Fd, ProcId, Slot};
 use ground::lock::Quiet;
 use ground::tables::processes::Pid;
+pub use names::{Lead, above, child, copy_exe, exe_bytes, is_directory, is_link, lead, may_search};
 pub use reads::{read, write};
+pub use stats::stat;
 
 /// What a file of `/proc` is about a process, or about the machine.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -36,6 +40,23 @@ impl Subject {
             about: about(file.about())?,
         })
     }
+    /// Something else about the same.
+    #[inline(always)]
+    fn has(self, about: About) -> Subject {
+        Subject {
+            pid: self.pid,
+            about,
+        }
+    }
+    /// Its number. Nothing for a process whose own number has no room there.
+    #[inline(always)]
+    fn file(self) -> Option<ProcId> {
+        let about = match self.about {
+            About::Entry(entry) => entry as u32,
+            About::Open(fd) => ProcEntry::Fd as u32 + fd.index(),
+        };
+        ProcId::new(self.pid.0 as u32, about)
+    }
     /// The entry in the list of all, which has one for all open files together.
     #[inline(always)]
     fn entry(self) -> ProcEntry {
@@ -52,6 +73,21 @@ impl Subject {
     #[inline(always)]
     fn row(self, quiet: Quiet) -> Option<Slot> {
         find(quiet, self.pid, shapes::is_of_thread(self.entry()))
+    }
+    /// The row of the process.
+    #[inline(always)]
+    fn home(self, quiet: Quiet) -> Option<Slot> {
+        self.row(quiet).map(|row| row.row().home().get())
+    }
+    /// Whether it still exists. What is about the machine always does, and of a process that has ended a part is left.
+    #[inline(always)]
+    fn is_there(self, quiet: Quiet) -> bool {
+        self.is_about_machine() || self.home(quiet).is_some_and(|home| self.is_left(home))
+    }
+    /// The same with the row of its process.
+    #[inline(always)]
+    fn is_left(self, home: Slot) -> bool {
+        !has_ended(home) || shapes::is_of_zombies(self.entry())
     }
 }
 #[inline(always)]
@@ -76,9 +112,4 @@ fn find(quiet: Quiet, pid: Pid, is_thread: bool) -> Option<Slot> {
 #[inline(always)]
 fn has_ended(home: Slot) -> bool {
     home.row().state().is(ProcessState::Zombie)
-}
-/// Whether the process still has this. `home` is the row of the process.
-#[inline(always)]
-fn is_there(subject: Subject, home: Slot) -> bool {
-    !has_ended(home) || shapes::is_of_zombies(subject.entry())
 }
