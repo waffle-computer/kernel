@@ -11,6 +11,7 @@ import {
   P,
   PROC_BASE,
   QUEUE_BASE,
+  RINGS,
   T,
   TERMINAL_BASE,
   TerminalRow,
@@ -34,7 +35,6 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import { L, RINGS } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import type { Case } from "./case.ts"
 import { Program } from "./program.ts"
 
@@ -92,14 +92,20 @@ export function comparable(live: Tables): Tables {
 const LINE_ENDS = RINGS.lines * WORD_BYTES
 /** The rings of a terminal, one behind the other in its block, and the words that say what is in them. */
 const RINGS_AT = [
-  { from: 0, bytes: LINE_ENDS, tail: L.LineTail, head: L.LineHead, unit: WORD_BYTES },
-  { from: LINE_ENDS, bytes: RINGS.raw, tail: L.RawTail, head: L.RawHead, unit: 1 },
-  { from: LINE_ENDS + RINGS.raw, bytes: RINGS.read, tail: L.ReadTail, head: L.EditHead, unit: 1 },
+  { from: 0, bytes: LINE_ENDS, tail: LineWord.LineTail, head: LineWord.LineHead, unit: WORD_BYTES },
+  { from: LINE_ENDS, bytes: RINGS.raw, tail: LineWord.RawTail, head: LineWord.RawHead, unit: 1 },
+  {
+    from: LINE_ENDS + RINGS.raw,
+    bytes: RINGS.read,
+    tail: LineWord.ReadTail,
+    head: LineWord.EditHead,
+    unit: 1,
+  },
   {
     from: LINE_ENDS + RINGS.raw + RINGS.read,
     bytes: RINGS.out,
-    tail: L.OutTail,
-    head: L.OutHead,
+    tail: LineWord.OutTail,
+    head: LineWord.OutHead,
     unit: 1,
   },
 ] as const

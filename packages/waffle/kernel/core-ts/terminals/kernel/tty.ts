@@ -78,7 +78,7 @@ export const newRead = (): ReadState => ({ until: Infinity, arrived: -1 })
  * them in tenths of a second.
  */
 export enum TtyCall {
-  NOTHING = 0,
+  NO_CALL = 0,
   WRITES = 1,
   READS = 2,
   KIND = 3,
@@ -358,7 +358,7 @@ export class Terminals implements FileType {
   }
   private endRead(slot: number, terminal: number, result: number): number {
     if (this.readOf(slot) === 0) return result
-    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NO_CALL)
     if (this.get(terminal, Y.Reader) !== slot + 1) return result
     this.put(terminal, Y.Reader, 0)
     // Of what is left after some bytes, `goOn` has told the others.
@@ -430,12 +430,12 @@ export class Terminals implements FileType {
   }
   private giveTurn(slot: number, terminal: number): void {
     this.passOn(terminal)
-    if (this.callOf(slot) !== TtyCall.NOTHING) this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+    if (this.callOf(slot) !== TtyCall.NO_CALL) this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NO_CALL)
   }
   /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew. */
   private callLeft(slot: number): void {
-    if (this.callOf(slot) === TtyCall.NOTHING) return
-    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+    if (this.callOf(slot) === TtyCall.NO_CALL) return
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NO_CALL)
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
       if (this.isWriting(slot, terminal)) this.passOn(terminal)
       if (this.get(terminal, Y.Reader) !== slot + 1) continue

@@ -1,21 +1,28 @@
 /** Calls on terminals. The caller has the master as descriptor 0 and the other side as 1, unless a case says otherwise. */
 import { SignalMode } from "../../../kernel/abi/wire.ts"
-import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   Cc,
   CC_BYTE,
+  FILE_ACCESS,
   FlowCall,
   Flush,
+  G,
   Iflag,
   Ioctl,
+  Job,
   Lflag,
+  LineWord as L,
+  Master,
   Oflag,
+  P,
   PtyFlag,
+  Signal,
+  T,
+  TERMINAL_BASE,
+  TerminalRow as Y,
   TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
-import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { G, Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
+  THREAD_OVER,
+} from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"

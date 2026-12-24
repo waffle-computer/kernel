@@ -12,6 +12,7 @@ import {
   hasBegun,
   Job,
   MaskChange,
+  Master,
   MAX_TERMINALS,
   NONE,
   P,
@@ -20,7 +21,6 @@ import {
   startFor,
   Task,
 } from "../core.ts"
-import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, childOf, mask, open, pipe } from "./case.ts"

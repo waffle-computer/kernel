@@ -389,7 +389,7 @@ impl Stored for AtTerminal {
     fn read(bits: i32) -> AtTerminal {
         let bits = bits as u32;
         match bits & call::KIND {
-            call::NOTHING => AtTerminal::Nothing,
+            call::NO_CALL => AtTerminal::Nothing,
             call::WRITES => AtTerminal::Writes,
             _ => AtTerminal::Reads(Needs {
                 least: (bits >> call::LEAST_SHIFT) as u8,
@@ -400,7 +400,7 @@ impl Stored for AtTerminal {
     #[inline(always)]
     fn bits(at: AtTerminal) -> i32 {
         let bits = match at {
-            AtTerminal::Nothing => call::NOTHING,
+            AtTerminal::Nothing => call::NO_CALL,
             AtTerminal::Writes => call::WRITES,
             AtTerminal::Reads(Needs { least, tenths }) => {
                 let least = (least as u32) << call::LEAST_SHIFT;

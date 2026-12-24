@@ -20,7 +20,7 @@ import {
 } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf } from "./relatives.ts"
 import { terminalsOf } from "./with-terminals.ts"
 
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
