@@ -32,7 +32,8 @@ row! {
         reply: [Own<i32>; 4] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file.
+        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
+        /// meanwhile.
         position: Own<f64> = POSITION;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
@@ -59,6 +60,8 @@ row! {
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
         has_wakes: Own<bool> = ANY_WAKES;
+        /// A call has found the lock taken. Its turn counts when it has given the lock back.
+        has_waited: Own<bool> = HAS_WAITED;
     }
 }
 impl WorkerId {

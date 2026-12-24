@@ -211,11 +211,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.deadline = Infinity
     }
     return {
-      putAside() {
+      putAside: () => {
         const { proc } = seat
-        const { ticket } = proc
+        const { ticket, slot } = proc
+        const wasWoken = this.kernel.endWaitAt(slot)
         clear(seat)
-        return () => void (proc.ticket = ticket)
+        return () => {
+          proc.ticket = ticket
+          if (wasWoken) this.kernel.wakeAgain(slot)
+        }
       },
       forget: () => {
         clear(seat)
@@ -1007,11 +1011,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
         return 0
       case SignalMode.CRITICAL_EXIT:
         kernel.critical(p.slot, -1)
-        return this.gone(p) ? GONE : 0
+        if (this.gone(p)) return GONE
+        p.taken = 0
+        return 0
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return fromTables(kernel.claimSignal(p.slot))
+        return fromTables(this.take(p))
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
@@ -1056,8 +1062,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
   }
-  claim(p: Task, out: SignalInfo): number {
+  private take(p: Task): number {
     const signal = this.kernel.claimSignal(p.slot)
+    p.taken = this.kernel.isFromThread ? 0 : signal
+    return signal
+  }
+  claim(p: Task, out: SignalInfo): number {
+    const signal = this.take(p)
     this.describeSignal(p, signal, out)
     return fromTables(signal)
   }

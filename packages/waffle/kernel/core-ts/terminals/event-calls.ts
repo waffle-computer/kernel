@@ -1,5 +1,5 @@
 /** The system calls of `epoll`, `eventfd`, `timerfd` and `signalfd`, as docs/host-abi.md has them. */
-import { BLOCK, SignalInfo } from "../abi/calls.ts"
+import { BLOCK, GONE, SignalInfo } from "../abi/calls.ts"
 import { type BlockingImport, NO_DEADLINE, Restart, type Seat } from "../abi/placement.ts"
 import { EBADF, EFAULT, EINTR, EINVAL, EPERM, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
@@ -112,7 +112,8 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
   function endWait(result: number): number {
     seat.deadline = NO_DEADLINE
     // A handler may have made a call like this one, so `wait` says nothing any more.
-    if (wait.mask || result === -EINTR) calls.endSuspend(seat.proc)
+    // A signal that only this mask kept out can end the process now, and then nobody hears the result.
+    if ((wait.mask || result === -EINTR) && calls.endSuspend(seat.proc) === GONE) return GONE
     if (result < 0) return result
     guest.view.setInt32(wait.count, result, true)
     return 0

@@ -90,7 +90,6 @@ export const running = (): {
 export const ops = {
   /** `more` can be another shell, directory or environment. */
   sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
-  preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
   put: async (path: string, bytes: ArrayLike<number>, mode?: number) =>
     files.put(path, Uint8Array.from(bytes), mode),
   /** A file whose contents the page brings when somebody wants them, and then these contents. */

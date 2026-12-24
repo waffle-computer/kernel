@@ -4,6 +4,7 @@
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN } from "../abi/wire.ts"
+import type { StartedAs } from "./start-request.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
   type Files,
@@ -54,11 +55,15 @@ export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
   protected readonly entrance: Entrance
   private readonly sliceMs: number
+  private readonly sharedSliceMs: number
   private readonly lentSliceMs: number
   private readonly wakeSliceMs: number
   /** The program whose slice is running, and when it ends. */
   private current: Task | undefined
   private sliceEnd = 0
+  /** When it ends if it computes and somebody else could go on, and from when on a sleeping program could. */
+  private sharedEnd = 0
+  private dueAt = Infinity
   /** The same once another Worker has woken somebody here. */
   private wakeEnd = 0
   /** Programs that wait for something in the tables, by slot. */
@@ -88,10 +93,11 @@ export class SuspendHost extends Host {
   constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions) {
     super(kernel, files, image, options)
     this.sliceMs = options.sliceMs ?? 4
+    this.sharedSliceMs = options.sharedSliceMs ?? 1
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), true, this.meteredCalls)
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.turnStart = performance.now()
@@ -120,6 +126,7 @@ export class SuspendHost extends Host {
   private turn(): void {
     this.counters.turns++
     this.turnStart = performance.now()
+    if (this.turnStart >= this.dueAt) this.wakeDue(this.turnStart)
     this.look()
     if (this.kernel.queued > 0) this.lookAtQueue()
     if (this.computing.size > 0) this.sayNeed()
@@ -128,6 +135,10 @@ export class SuspendHost extends Host {
     const due = this.nextTurn.splice(0)
     if (this.heldBack) this.askTurn()
     for (const resume of this.heldBack ? due : due.concat(this.nextSlice.splice(0))) resume()
+  }
+  /** Their timers come late or, in WebKit, not at all while turns follow each other. */
+  private wakeDue(time: number): void {
+    for (const p of this.waiting.values()) if (p.goesOnAt <= time) this.wake(p)
   }
   /**
    * This may run on a program's stack, which can be full at any call. So ask first: a turn with nothing to do does no
@@ -212,14 +223,29 @@ export class SuspendHost extends Host {
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     const time = performance.now()
     if (this.current !== p) {
-      this.current = p
-      this.sliceEnd = time + (p.image!.lenders.length > 0 ? this.lentSliceMs : this.sliceMs)
-      this.wakeEnd = Math.min(this.sliceEnd, time + this.wakeSliceMs)
+      this.beginTurn(p, time)
       return 0
     }
     if (p.threaded && this.kernel.mustHold(p.home)) return this.giveTurn(p)
-    if (time < (this.listener.called ? this.wakeEnd : this.sliceEnd)) return 0
+    if (time < this.turnEnd(p, time)) return 0
     return this.giveTurn(p)
+  }
+  private beginTurn(p: Task, time: number): void {
+    this.current = p
+    this.sliceEnd = time + (p.image!.lenders.length > 0 ? this.lentSliceMs : this.sliceMs)
+    this.wakeEnd = Math.min(this.sliceEnd, time + this.wakeSliceMs)
+    this.sharedEnd = Math.min(this.sliceEnd, time + this.sharedSliceMs)
+    this.dueAt = Infinity
+    for (const { goesOnAt } of this.waiting.values()) this.dueAt = Math.min(this.dueAt, goesOnAt)
+  }
+  /**
+   * Only a program that has used up a turn gets shorter ones while others wait here, because each stop costs it a part of its
+   * cache. Several that compute share the Worker in long turns for the same reason.
+   */
+  private turnEnd(p: Task, time: number): number {
+    if (this.listener.called) return this.wakeEnd
+    const isAwaited = time >= this.dueAt || this.active > this.computing.size
+    return isAwaited && this.computing.has(p) ? this.sharedEnd : this.sliceEnd
   }
   private giveTurn(p: Task): number {
     p.yielding = true
@@ -234,7 +260,6 @@ export class SuspendHost extends Host {
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */
   private async stand(p: Task): Promise<void> {
-    this.standStill(p)
     await this.pause(p)
     while (!this.mayRun(p)) await this.pause(p)
   }
@@ -250,6 +275,8 @@ export class SuspendHost extends Host {
       this.split(image, yielding)
     }
     return new Promise((resolve) => {
+      // One that waits only for its turn still runs, unless it looks before it goes on, as one of several threads does.
+      if (!yielding || p.threaded) this.standStill(p)
       if (yielding) return this.giveWay(p, resolve)
       this.stopsComputing(p)
       p.resume = resolve
@@ -257,11 +284,13 @@ export class SuspendHost extends Host {
       this.kernel.fallsAsleep(p.slot, seen)
       if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
+      // A timer drops the part of a millisecond. The program would find itself too early, and Chromium lets the timer after that take 4 ms.
       if (p.until !== Infinity)
         p.timer = setTimeout(
           () => this.wake(p),
-          Math.min(LONGEST_TIMER_MS, Math.max(0, p.until - performance.now())),
+          Math.min(LONGEST_TIMER_MS, Math.max(0, Math.ceil(p.until - performance.now()))),
         )
+      p.goesOnAt = p.until
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
       // What this may start and wake would run on the rest of this program's stack.
@@ -333,8 +362,14 @@ export class SuspendHost extends Host {
     const { resume } = p
     if (!resume) return
     p.seen = this.kernel.proc(p.slot, P.Wake)
-    // What it waited for can wait until it goes on. That is another wake-up.
-    if (this.kernel.isStopped(p.slot)) return
+    if (this.kernel.isStopped(p.slot)) {
+      // What it waited for can wait until it goes on. That is another wake-up, so nobody has to make room for it before.
+      p.goesOnAt = Infinity
+      return
+    }
+    this.kernel.setRunning(p.slot, true)
+    // Another Worker stopped it just now, and may have seen that it runs.
+    if (this.kernel.isStopped(p.slot)) return this.staysStopped(p)
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
@@ -345,6 +380,11 @@ export class SuspendHost extends Host {
     // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
     if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
     else resume()
+  }
+  private staysStopped(p: Task): void {
+    this.kernel.setRunning(p.slot, false)
+    // The kernel may be waking a list of programs at this moment. Another change of the tables would begin that list again.
+    queueMicrotask(() => this.tellStill(p))
   }
   private woken(slot: number): void {
     this.calls.atOnce.get(slot)?.()
@@ -415,6 +455,34 @@ export class SuspendHost extends Host {
     const image = this.startCompiled(p, program)
     if (image) this.enter(image)
     else this.suspended()
+  }
+  protected startCommand(p: Task, given: StartedAs): void {
+    this.resumed()
+    void this.startCommandLater(p, given)
+  }
+  private async startCommandLater(p: Task, given: StartedAs): Promise<void> {
+    const image = this.launchCommand(p, await this.findFirst(p, given))
+    if (image) this.enter(image)
+    else this.suspended()
+  }
+  /** What `exec` answers for the first program. When it throws there is no program yet that could end by it. */
+  private async findFirst(p: Task, { cwd, request }: StartedAs): Promise<number> {
+    try {
+      const errno = await this.repeat(p, () => this.calls.chdir(p, cwd))
+      return errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.brokenOff(error)
+    }
+  }
+  /** Makes a call of `p` again until it need not wait. `BLOCK` when somebody has ended `p` first. */
+  private async repeat(p: Task, call: () => number): Promise<number> {
+    while (!this.calls.gone(p)) {
+      const result = call()
+      if (result !== BLOCK) return result
+      await this.pause(p)
+    }
+    return BLOCK
   }
   protected awaitCompanion(p: Task, program: Program): number {
     this.loadCompanion(program)
@@ -488,7 +556,7 @@ export class SuspendHost extends Host {
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
-    if (p.threaded && !this.mayRun(p)) {
+    if (!this.mayRun(p)) {
       void this.stand(p).then(() => this.enter(image))
       return undefined
     }
@@ -522,6 +590,7 @@ export class SuspendHost extends Host {
         void this.forkApart(image)
         return undefined
       }
+      this.standStill(proc)
       this.lend(image)
       return image
     }

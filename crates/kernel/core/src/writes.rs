@@ -22,11 +22,12 @@ use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 
-/// The first `bytes` of the stage go out, or as many as there is room for.
+/// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
+/// that the program has so many in all.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    let (bytes, step) = (bytes.min(STAGE_BYTES), Step(how));
+    let step = Step(how);
     let file = match opened(me, fd, step) {
         Ok(file) => file,
         Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
@@ -37,9 +38,9 @@ pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
         return write_stored(&mut outside, me, file, fd, bytes, step).into();
     }
     if kind == Some(FileKind::Computed) {
-        return proc::write(caller, fd, bytes, step);
+        return proc::write(caller, fd, bytes.min(STAGE_BYTES), step);
     }
-    pipes::write(&mut outside, me, fd, bytes, step).into()
+    pipes::write(&mut outside, me, fd, bytes.min(STAGE_BYTES), step).into()
 }
 #[inline(always)]
 fn write_stored(
@@ -51,7 +52,7 @@ fn write_stored(
     step: Step,
 ) -> Result<u32, Stop> {
     let row = file.row();
-    if step.is_of_several() {
+    if step.is_later() || bytes > STAGE_BYTES {
         return Err(Refusal::NotHere.into());
     }
     if row.kind().is(FileKind::Device) {

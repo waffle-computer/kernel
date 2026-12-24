@@ -1,0 +1,25 @@
+send, and it reads a part: a part
+the other half: exit 0
+SIGPIPE 0
+send once more: EPIPE
+SIGPIPE 1
+send, and it reads nothing: a part
+the other half: exit 0
+SIGPIPE 0
+recv all, and it ends: 100000
+right: 100000
+recv once more: 0
+the other half: exit 0
+send a piece: 65536
+recv all, with a time limit: 65536
+right: 65536
+recv once more: EAGAIN
+send, with a time limit: a part
+send once more: EAGAIN
+recv all, with a signal: 65536
+send, with a signal: a part
+write, with a signal: a part
+getsockname: 0
+length 2
+getsockopt: 0
+length 4

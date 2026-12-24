@@ -278,6 +278,8 @@ row! {
         lock: Word<i32> = LOCK;
         /// Who is changing something under the lock. Only TypeScript says so, and only in tests.
         at_work: Word<i32> = AT_WORK;
+        /// How often somebody had the lock who had to wait for it. The lowest bit is for pages.
+        turns: Word<i32> = TURNS;
         /// How often a number was given to another Worker, and whether the one that has it now was told to stop.
         retired: [Word<i32>; store::MAX_WORKERS as usize] = RETIRED;
         /// Odd while a name changes, and while one is taken away or somebody may search less.

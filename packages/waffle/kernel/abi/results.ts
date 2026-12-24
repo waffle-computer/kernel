@@ -1,6 +1,6 @@
 /** Results as programs expect them. The kernel's core uses these too. */
 import { BLOCK, type Stat } from "./calls.ts"
-import { writeTimes, writeU64 } from "./wire.ts"
+import { type LentView, writeTimes, writeU64 } from "./wire.ts"
 
 /** After so many bytes a call asks whether the turn is over. */
 export const MOST_AT_ONCE = 1 << 20
@@ -18,7 +18,7 @@ enum StatExt {
   FIFO = 8,
   RDEV = 16,
 }
-export function writeStat(view: DataView, ptr: number, stat: Stat, extended: boolean): 0 {
+export function writeStat(view: LentView, ptr: number, stat: Stat, extended: boolean): 0 {
   writeU64(view, ptr, stat.dev)
   writeU64(view, ptr + 8, stat.ino)
   writeU64(view, ptr + 16, stat.type)

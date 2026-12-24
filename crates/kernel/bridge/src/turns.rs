@@ -52,7 +52,8 @@ global!(masks set_masks "masks");
 #[inline(always)]
 pub fn caller() -> u32 {
     let value: u32;
-    // SAFETY: as above. The host changes it only between two calls, so one look is as good as two.
+    // SAFETY: as above. While a call waits, another process may borrow the instance. The host sets this back before the call goes
+    // on, so within a call one look is as good as two.
     unsafe {
         asm!("global.get current", "local.set {}", out(local) value, options(pure, readonly, nostack))
     };

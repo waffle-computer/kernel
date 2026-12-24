@@ -32,17 +32,16 @@ mod slow {
     }
 }
 
-/// The tries of a call that is to move `total` bytes.
+/// The longest read that is over after one step, whatever that brings.
+const READ_AT_ONCE: u32 = area::STAGE_BYTES;
+/// The same for a write. A longer one goes out in parts when a pipe has too little room, even if it fits onto the stage.
+const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
+
+/// The tries of a call that moves bytes. `is_long` says that it can take several steps.
 #[inline(always)]
-fn tries_for(total: u32) -> Tries {
-    const PIPE_BUF: u32 = limits::PIPE_BUF as u32;
-    let more = if total > area::STAGE_BYTES {
-        step::MORE
-    } else {
-        0
-    };
-    let whole = if total <= PIPE_BUF { step::WHOLE } else { 0 };
-    Tries::new(Handled::Restarts).saying(more | whole)
+fn tries_for(is_long: bool) -> Tries {
+    let length = if is_long { step::MORE } else { step::WHOLE };
+    Tries::new(Handled::Restarts).saying(length)
 }
 /// How a call ended, and how many bytes it has moved by then. Without an end the import that was there before goes on with it.
 struct Moved {
@@ -99,7 +98,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
         return elsewhere(Call::Read, 0, 0, make);
     };
-    let mut tries = tries_for(total);
+    let mut tries = tries_for(total > READ_AT_ONCE);
     let moved = read_pieces(&mut tries, fd, list, total);
     settle(Call::Read, fd, out_there, tries, moved, make)
 }
@@ -137,7 +136,7 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
         return elsewhere(Call::Write, 0, 0, make);
     };
-    let mut tries = tries_for(total);
+    let mut tries = tries_for(total > WRITE_AT_ONCE);
     let moved = write_pieces(&mut tries, fd, list, total);
     settle(Call::Write, fd, out_there, tries, moved, make)
 }
@@ -148,11 +147,17 @@ fn write_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> M
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
-        let staged = ahead.gather((total - done).min(area::STAGE_BYTES));
+        let left = total - done;
+        let staged = ahead.gather(left.min(area::STAGE_BYTES));
         if staged == 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
-        let gone = match tries.after(kernel::write(caller(), fd, staged, tries.how())) {
+        let wanted = if staged == area::STAGE_BYTES {
+            left
+        } else {
+            staged
+        };
+        let gone = match tries.after(kernel::write(caller(), fd, wanted, tries.how())) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) if failure.is(Errno::EPIPE) => {

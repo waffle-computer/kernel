@@ -1,0 +1,53 @@
+/** What a page can show of its files: whether they can be used, and whether the disk is let go of for now. */
+import {
+  type SharedFilesystemState,
+  type SharedFilesystemStateObserver,
+  SharedFilesystemStatus,
+} from "../../types/files.ts"
+import type { Page, Started } from "../page.ts"
+
+const asError = (reason: unknown): Error =>
+  reason instanceof Error ? reason : new Error(String(reason))
+
+export class FilesState {
+  current: SharedFilesystemState = Object.freeze({ status: SharedFilesystemStatus.Opening })
+  observer: SharedFilesystemStateObserver | undefined
+
+  constructor({ options, started }: Page) {
+    this.observer = options.filesystem?.onStateChange
+    started.then(
+      (all) => this.begin(all),
+      (reason: unknown) =>
+        this.change({ status: SharedFilesystemStatus.Failed, error: asError(reason) }),
+    )
+  }
+  end(): void {
+    this.change({ status: SharedFilesystemStatus.Disposed })
+  }
+
+  private begin({ store: { saving }, notices }: Started): void {
+    const status = SharedFilesystemStatus.Ready
+    if (!saving.isDurable) return this.change({ status })
+    const ready = { status, lockGrantedAt: performance.now() }
+    let wasParked = saving.isParked
+    const tell = (): void => this.change(wasParked ? { ...ready, parked: true } : ready)
+    tell()
+    // Ends with the page's other waits.
+    saving.watch(notices, () => {
+      if (saving.isParked === wasParked) return
+      wasParked = !wasParked
+      tell()
+    })
+  }
+  private change(next: SharedFilesystemState): void {
+    if (this.current.status === SharedFilesystemStatus.Disposed) return
+    this.current = Object.freeze(next)
+    try {
+      const told = this.observer?.(next)
+      // Nobody waits for the one who looks on, and an error there is none of the files'.
+      if (told) told.then(undefined, () => {})
+    } catch (error) {
+      reportError(error)
+    }
+  }
+}

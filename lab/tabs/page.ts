@@ -1,9 +1,11 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { playDisk } from "../faults/hold-disk.ts"
 import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import {
   failForGood,
+  isDirty,
   isSaved,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
@@ -14,6 +16,7 @@ const LAST_WORKER = MAX_WORKERS
 let tab: Tab | undefined
 const began: Promise<string>[] = []
 const openedAt = Date.now()
+let holdDisk: (() => void) | undefined
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
   async open(volume: string, options: TabOptions = {}) {
@@ -103,14 +106,31 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     const { w } = tab!.system!.files
     return { isSaved: isSaved(w), errno: w[Head.SYNC_ERRNO]!, full: w[Head.FULL]! }
   },
+  /** Before this tab opens: `holdDisk` can stop its disk. */
+  async playDisk() {
+    holdDisk = playDisk()
+  },
+  /** From here on nothing gets to the disk any more. */
+  async holdDisk() {
+    holdDisk!()
+  },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {
     tab!.system!.disk!.terminate()
   },
-  /** As if a program's Worker stood still for good in the middle of a change. */
-  async standStill() {
+  /**
+   * As if a program's Worker stood still for good in the middle of a change, so the disk Worker can't save any more. It saves
+   * soon after every change, so `script` changes something again until that is not saved yet.
+   */
+  async standStill(script: string) {
     const { kernel, files } = tab!.system!
-    await kernel.whenTaken(() => Atomics.store(files.w, Head.LOCK, LAST_WORKER))
+    const stopIfUnsaved = (): boolean => {
+      const isUnsaved = isDirty(files.w)
+      if (isUnsaved) Atomics.store(files.w, Head.LOCK, LAST_WORKER)
+      return isUnsaved
+    }
+    do await tab!.sh(script)
+    while (!(await kernel.whenTaken(stopIfUnsaved)))
   },
   async numbers() {
     return tab!.system!.diskNumbers()

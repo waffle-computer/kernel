@@ -276,6 +276,10 @@ fn wake_all(worker: WorkerId) {
         global::over_wake().wake();
         area.wakes_system().put(false);
     }
+    if area.has_waited().get() {
+        count_turn();
+        area.has_waited().put(false);
+    }
     area.has_wakes().put(false);
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
@@ -319,7 +323,7 @@ fn owner_word(worker: WorkerId, life: i32) -> i32 {
 #[inline(always)]
 fn take(worker: WorkerId) -> bool {
     let mine = owner_word(worker, life(worker));
-    if !head().lock().exchange(0, mine) && !spin(mine) {
+    if !head().lock().exchange(0, mine) && !spin(worker, mine) {
         return false;
     }
     // Not before it has the lock: whoever tells it to stop has the lock at that moment.
@@ -330,12 +334,24 @@ fn take(worker: WorkerId) -> bool {
     true
 }
 #[inline(never)]
-fn spin(mine: i32) -> bool {
+fn spin(worker: WorkerId, mine: i32) -> bool {
     let lock = head().lock();
     if lock.load() & store::LOCK_OWNER == mine {
         return false;
     }
-    (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine))
+    if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
+        return true;
+    }
+    // JavaScript waits now, and then the call is made again. Whoever gives the lock back looks at the second mark.
+    let area = worker.area();
+    area.has_waited().put(true);
+    area.has_wakes().put(true);
+    false
+}
+/// Somebody who had to wait for the lock has had it. A Worker that takes it again and again steps aside until then.
+#[inline(always)]
+fn count_turn() {
+    head().turns().wake_by(store::ONE_TURN);
 }
 /// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
 #[cold]

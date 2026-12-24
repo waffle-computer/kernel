@@ -7,6 +7,7 @@ import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-req
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
+import { type StartedAs, unpackStart } from "./start-request.ts"
 import {
   FileType,
   newStat,
@@ -21,6 +22,7 @@ import {
   RustCore,
   type Files,
   Condemned,
+  Errno,
   type JobRequest,
   type Kernel,
   MaskChange,
@@ -37,6 +39,9 @@ import {
   signaled,
   THREAD_OVER,
   wasSignaled,
+  hasBegun,
+  isBeginning,
+  notStarted,
   type Preparing,
   type Reading,
   Task,
@@ -334,7 +339,7 @@ export abstract class Host implements Lifecycle {
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
     this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
-    program.failure = error instanceof WebAssembly.CompileError ? ENOEXEC : ENOMEM
+    program.failure = reasonOf(error)
   }
   /** Tells why a program cannot run. */
   private failureOf(program: Program): number {
@@ -436,6 +441,8 @@ export abstract class Host implements Lifecycle {
       }
     return image
   }
+  /** The errno for the last program that got none. */
+  private whyNoInstance = ENOMEM
   /** An instance for `program` in process `p` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, p: Task, pages = 0): Image | undefined {
     for (let tries = 0; ; tries++) {
@@ -453,6 +460,7 @@ export abstract class Host implements Lifecycle {
           continue
         }
         this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
+        this.whyNoInstance = reasonOf(error)
         return undefined
       }
     }
@@ -462,9 +470,12 @@ export abstract class Host implements Lifecycle {
     const memory = this.shared.memoryFor(program, p.home)
     const size = Math.max(pages, program.first.pages)
     // The program may say how large its memory is at least, and the engine compares.
-    grow(memory.memory, size)
+    const had = Math.min(grow(memory.memory, size), size)
     const image = this.threadImage(program, memory)
-    image.exports.__waffle_clear(0, memory.size.value * PAGE)
+    const before = memory.size.value
+    image.exports.__waffle_clear(0, before * PAGE)
+    // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
+    image.exports.__waffle_clear(before * PAGE, had * PAGE)
     memory.size.value = size
     if (pages === 0) fillMemory(image)
     return image
@@ -485,12 +496,15 @@ export abstract class Host implements Lifecycle {
     p.next = undefined
     const image = this.instance(program, p)
     if (!image) {
-      p.over = signaled(Signal.KILL)
+      p.over = isBeginning(this.kernel, p.slot)
+        ? notStarted(this.whyNoInstance)
+        : signaled(Signal.KILL)
       this.finish(p)
       return undefined
     }
     image.start = image.main
     this.occupy(image, p)
+    hasBegun(this.kernel, p.slot)
     if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
@@ -509,28 +523,33 @@ export abstract class Host implements Lifecycle {
     if (!image || image.number === NONE || image.program.id === NONE || !this.alone(image))
       return -EAGAIN
     p.threaded = true
-    this.kernel.setRunning(p.slot, true)
     const thread = this.kernel.spawnThread(p.slot, image.program.id, argument)
     if (this.kernel.queued > 0) this.missed()
     return thread
   }
-  /** Says that a thread waits, so that another one may copy their memory. */
+  /** Says that a thread runs no code of its program, so that another one may copy their memory, and its parent hear of a stop. */
   protected standStill(p: Task): void {
+    this.kernel.setRunning(p.slot, false)
+    this.tellStill(p)
+  }
+  /** Whoever waits until the threads of `p` stand still looks again. */
+  protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    kernel.setRunning(p.slot, false)
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
+    if (kernel.mustHold(p.home)) kernel.tellHolder(p.slot)
+    kernel.stoodStill(p.home)
     kernel.parkedAt = seen
   }
   /**
-   * Says that the thread runs, and then looks whether it may. Who holds the threads does it the other way around, so
-   * one of the two always sees the other.
+   * Says that the thread runs, and then looks whether it may. Who holds the threads or stops them does it the other way
+   * around, so one of the two always sees the other.
    */
   protected mayRun(p: Task): boolean {
     const { kernel } = this
     kernel.setRunning(p.slot, true)
     kernel.blockUntil(p.slot)
-    if (!kernel.mustHold(p.home) || this.calls.gone(p)) return true
+    const mayRun = !kernel.mustHold(p.home) && !kernel.isStopped(p.slot)
+    if (mayRun || this.calls.gone(p)) return true
     this.standStill(p)
     return false
   }
@@ -632,6 +651,7 @@ export abstract class Host implements Lifecycle {
     if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
+    if (p.taken !== 0) this.kernel.giveBack(p.slot, p.taken)
     this.kernel.end(p.slot, p.over!)
   }
   /**
@@ -1018,6 +1038,7 @@ export abstract class Host implements Lifecycle {
     const { kernel } = this
     const only = this.onlyIn(program)
     this.stopClock(p)
+    this.standStill(p)
     if (only === NONE) kernel.dispatchJob(p.slot, job, true)
     else kernel.giveJob(p.slot, only, job)
     if (kernel.queued > 0) this.missed()
@@ -1100,7 +1121,8 @@ export abstract class Host implements Lifecycle {
   }
   /** Whether a program that is about to start should do so in another Worker. */
   protected goesAway(p: Task): boolean {
-    if (this.spread === Spread.NONE) return false
+    // The first program of a command was sent here just now.
+    if (this.spread === Spread.NONE || isBeginning(this.kernel, p.slot)) return false
     return (
       this.isCrowded(p) ||
       (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) ||
@@ -1196,6 +1218,7 @@ export abstract class Host implements Lifecycle {
     }
     const request = this.request(p, p.slot, program, job, payload)
     if (!request) return false
+    this.standStill(p)
     const moved = kernel.dispatchJob(p.slot, request, queue)
     if (!moved) kernel.releaseBlocks(request.block, request.bytes)
     if (!moved || kernel.queued > 0) this.missed()
@@ -1247,6 +1270,12 @@ export abstract class Host implements Lifecycle {
     counters.takenMs += waited
     counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
+    if (job.kind === Job.Begin) {
+      const given = unpackStart(kernel.data(job.block, job.bytes))
+      kernel.finishJob(slot)
+      this.startCommand(task, given)
+      return undefined
+    }
     const program = job.module === NONE ? this.programBehind(slot) : this.programs.get(job.module)!
     if (!program) return this.cannotStart(task)
     if (job.kind === Job.Thread) return this.startThread(task, program, job)
@@ -1282,6 +1311,28 @@ export abstract class Host implements Lifecycle {
     return image
   }
 
+  /** Find the first program of a command, bring and compile it, and then `launchCommand`. */
+  protected abstract startCommand(p: Task, given: StartedAs): void
+  /** `result` is what `exec` has answered for it, or the call before that. */
+  protected launchCommand(p: Task, result: number): Image | undefined {
+    if (p.moved) {
+      this.forgetTask(p)
+      return undefined
+    }
+    const isGone = this.calls.gone(p)
+    if (result === GONE && !isGone) return this.launch(p)
+    p.next = undefined
+    if (!isGone) p.over = notStarted(-result)
+    this.conclude(p, LEAVE)
+    this.finish(p)
+    return undefined
+  }
+  /** A call threw in the middle, and there is no program that would end by it. Answers what the call says instead. */
+  protected brokenOff(error: unknown): number {
+    this.files.waiter = -1
+    this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
+    return -reasonOf(error)
+  }
   private cannotStart(p: Task): undefined {
     p.over = exited(CANNOT_START)
     this.finish(p)
@@ -1451,6 +1502,12 @@ export abstract class Host implements Lifecycle {
   }
 }
 
+/** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
+function reasonOf(error: unknown): number {
+  const { CompileError, LinkError } = WebAssembly
+  if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
+  return error instanceof TypeError ? Errno.IO : ENOMEM
+}
 /** Nothing is under way for it. */
 const isSettled = ({ work }: Program): boolean => work === undefined
 

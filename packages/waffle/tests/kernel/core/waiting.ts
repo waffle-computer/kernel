@@ -14,7 +14,7 @@ import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { coreFile } from "./files.ts"
+import { bridgeAlone, coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -26,17 +26,20 @@ const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
 const SHORT_SLEEP_MS = 20
 const TIMER_BYTES = 8
+const NS_PER_SECOND = 1_000_000_000
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
 /**
- * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. And a handler
- * ends a call that waits for the disk. That core is a copy that goes when the last call is in Rust, so it stays as it is.
+ * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
+ * ends a call that waits for the disk. And it takes any time for a sleep. That core is a copy that goes when the last call is in
+ * Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
+  "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
   "every call that Rust has asks for handlers when it is over",
 ])
@@ -74,6 +77,47 @@ function onFirstWait(program: Program, act: () => void): () => number {
   return () => waits
 }
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
+/**
+ * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
+ * `act`. Any other sleep throws.
+ */
+function handlesEarly(
+  h: Hand,
+  program: Program,
+  naps: boolean,
+  act: () => void,
+  answer = RAN_AND_RESTARTS,
+): () => number {
+  let isNapping = false
+  const handled = handles(h, program, answer, () => {
+    isNapping = naps
+    if (naps) program.sleep(Clock.MONOTONIC, SHORT_SLEEP_MS, true)
+    isNapping = false
+    act()
+  })
+  program.onPark = () => {
+    if (!isNapping) throw new Asleep("the call sleeps")
+  }
+  send(h)
+  return handled
+}
+/** Such a handler puts a pipe with bytes in the place of the one that a read has just found empty. */
+function replacesEarly(f: Findings, naps: boolean, isThreaded: boolean): void {
+  const h = new Hand(false)
+  const [reader, writer] = [new Program(h), new Program(h)]
+  reader.pipe()
+  reader.pipe()
+  if (isThreaded) secondThread(h)
+  const handled = handlesEarly(h, reader, naps, () => {
+    f.equal("a file that the thread keeps in the handler", kept(h), 0)
+    f.equal("the other pipe for the descriptor", h.world.calls.dup(h.task, 2, 0, true, false), 0)
+    writes(f, writer, 3, NEW)
+  })
+  reads(f, reader, 0, NEW)
+  f.equal("handlers that ran", handled(), 1)
+  f.equal("a file that the thread still keeps", kept(h), 0)
+  f.isWhole(h)
+}
 function writes(f: Findings, program: Program, fd: number, byte: number): void {
   program.fill(byte)
   program.list([BUFFER, LITTLE])
@@ -98,7 +142,7 @@ const HANDLERS = "handlers"
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
 async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
-  const module = await WebAssembly.compile(await coreFile("plain/bridge.wasm"))
+  const module = await bridgeAlone()
   const names = WebAssembly.Module.exports(module)
     .filter(({ kind }) => kind === "function")
     .map(({ name }) => name)
@@ -228,6 +272,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a handler puts a pipe in the place before a read sleeps": (f) => replacesEarly(f, false, false),
+  "a handler naps and does that": (f) => replacesEarly(f, true, false),
+  "a handler naps and does that, in a program with threads": (f) => replacesEarly(f, true, true),
+  "a handler naps, and closes the pipe before a read sleeps"(f) {
+    const h = new Hand(false)
+    const reader = new Program(h)
+    reader.pipe()
+    handlesEarly(h, reader, true, () => f.equal("close", h.world.calls.close(h.task, 0), 0))
+    reader.list([BUFFER, LITTLE])
+    f.equal("read", reader.read(0), Errno.BADF)
+    f.isWhole(h)
+  },
+  "a handler naps and ends a read, and the next one sleeps until it is woken"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    handlesEarly(h, reader, true, () => {}, RAN)
+    reader.list([BUFFER, LITTLE])
+    f.equal("the read that a handler ends", reader.read(0), Errno.INTR)
+    const waits = onFirstWait(reader, () => writes(f, writer, 1, OLD))
+    reads(f, reader, 0, OLD)
+    f.equal("waits", waits(), 1)
+    f.isWhole(h)
   },
   "a handler without SA_RESTART ends a read that waits"(f) {
     const h = new Hand(false)
@@ -398,6 +466,25 @@ const cases: Readonly<Record<string, Case>> = {
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
     f.isWhole(h)
   },
+  // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
+  "a quiet change of the mask runs no handler, and the next call does"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    const handled = handles(h, program, RAN)
+    const signal = 1n << BigInt(Signal.INT - 1)
+    const change = (what: string, how: number, runs: number): void => {
+      f.equal(what, program.mask(how, signal), 0)
+      f.equal(`handlers that ran after ${what}`, handled(), runs)
+    }
+    change("a mask that holds it back", MaskChange.Block, 0)
+    send(h)
+    change("the same mask once more", MaskChange.Block, 0)
+    change("a quiet mask that lets it in", MaskChange.Unblock | NO_DISPATCH, 0)
+    writes(f, program, 1, OLD)
+    f.equal("handlers that ran after the write", handled(), 1)
+    f.isWhole(h)
+  },
   // Whoever adds a call adds nothing here.
   async "every call that Rust has asks for handlers when it is over"(f) {
     const h = new Hand(false)
@@ -448,6 +535,27 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "clock_nanosleep")
     f.equal("a clock that is none", program.sleep(7 as Clock, 0, true), -Errno.INVAL)
     f.isWhole(h)
+  },
+  "a sleep for a time that is none"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const times: readonly (readonly [seconds: number, nanoseconds: number])[] = [
+      [0, NS_PER_SECOND],
+      [0, -1],
+      [-1, 0],
+      [-1, NS_PER_SECOND - 1],
+    ]
+    for (const isLong of [true, false])
+      for (const [seconds, rest] of times)
+        f.equal(
+          `${seconds} s and ${rest} ns`,
+          program.sleepFor(Clock.MONOTONIC, seconds, rest, isLong),
+          -Errno.INVAL,
+        )
+    const last = program.sleepFor(Clock.MONOTONIC, 0, NS_PER_SECOND - 1, false)
+    f.equal("the last one of a second, long ago", last, 0)
+    f.isWhole(h)
+    isInRust(f, h, "clock_nanosleep")
   },
   "a handler ends a sleep, and the program gets the rest"(f) {
     const h = new Hand(false)

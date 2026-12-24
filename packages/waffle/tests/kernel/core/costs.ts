@@ -13,11 +13,13 @@ import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,
   Files,
+  Job,
   Kernel,
   kernelLayout,
   newMemory,
+  P,
   SharedStore,
-  type Task,
+  Task,
 } from "../core.ts"
 import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
@@ -150,8 +152,8 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     program.once(open(path, flags, rights))
     return program.word(out)
   }
-  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number): Made =>
-    program.call(name, fd, program.piece(bytes), 1, out)
+  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number, by = program): Made =>
+    by.call(name, fd, by.piece(bytes), 1, by === program ? out : by.room(4))
   /** Goes through a file, and begins again at its end. */
   const through = (name: "fd_read" | "fd_write", fd: number, bytes: number): Turns => ({
     calls: [moved(name, fd, bytes)],
@@ -159,15 +161,17 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     after: [program.call("fd_seek", fd, 0n, Whence.SET, out)],
   })
 
+  program.once(program.call("pipe2", out, 0))
+  const [from, into] = [program.word(out), program.word(out + 4)]
+  // Before any file is open, because one that a child has too is read in another way.
+  const threads = new Program(calls, childWithThreads(calls, task), () => {})
   files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), MODE)
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), MODE)
   const file = opened("/open/file")
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
-  program.once(program.call("pipe2", out, 0))
-  const [from, into] = [program.word(out), program.word(out + 4)]
-  const throughPipe = (bytes: number): Turns => ({
-    calls: [moved("fd_write", into, bytes), moved("fd_read", from, bytes)],
+  const throughPipe = (bytes: number, by = program): Turns => ({
+    calls: [moved("fd_write", into, bytes, by), moved("fd_read", from, bytes, by)],
   })
   const wakes = callerOf(waker.memory, {
     calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
@@ -230,6 +234,8 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     },
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    "pipe, 8 KiB there and back": throughPipe(8 * KIB),
+    "pipe, 8 KiB with two threads": throughPipe(8 * KIB, threads),
     // Without what an engine needs to put a program aside.
     "pipe, a read that waits and is woken": { calls: [moved("fd_read", from, 1)] },
     "sleep for no time": {
@@ -245,6 +251,18 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
   return [program, costs]
 }
 const BLOCK = 0
+/** A process that keeps the open file of a call, because another thread could close it. */
+function childWithThreads({ kernel }: CombinedCalls, parent: Task): Task {
+  const slot = kernel.fork(parent.slot)
+  const child = new Task(slot, kernel.proc(slot, P.Pid))
+  kernel.addModule(0, Job.Thread)
+  kernel.begin()
+  kernel.setIdle(false)
+  if (kernel.spawnThread(slot, 0, 0) < 0) throw new Error("no thread")
+  kernel.finishJob(kernel.nextJob())
+  child.threaded = true
+  return child
+}
 function newTaskIn(calls: CombinedCalls): Task {
   calls.files.makeDirs("/open")
   return newTask(calls, USERS[0]!)

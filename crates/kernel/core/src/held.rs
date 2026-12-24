@@ -17,10 +17,6 @@ impl Step {
     pub fn is_later(self) -> bool {
         self.0 & step::LATER != 0
     }
-    #[inline(always)]
-    pub fn is_of_several(self) -> bool {
-        self.0 & (step::MORE | step::LATER) != 0
-    }
     /// The call has begun already, so the file that its thread keeps is its own.
     #[inline(always)]
     fn goes_on(self) -> bool {
