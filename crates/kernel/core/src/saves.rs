@@ -1,5 +1,5 @@
 //! `fsync`, `fdatasync` and `sync`. The disk Worker saves everything together, so each of these waits until it has saved what there was
-//! when the call began, whatever file that is in.
+//! when the call began, whatever file that is in. A file that is only in memory has nothing to wait for, as on Linux.
 use crate::calls::{Behind, Caller, begin};
 use crate::waits::wait_on;
 use abi::layout::{DiskState, Errno, store};
@@ -11,16 +11,16 @@ use ground::tables::store::head;
 /// Asks for that with an open file. The answer is 0 when there is nothing to wait for, and otherwise what [`saved`] has to hear.
 #[unsafe(no_mangle)]
 pub extern "C" fn save(caller: u32, fd: i32) -> LongAnswer {
-    let (me, mut outside) = begin(caller);
-    has_a_place(me, fd)
-        .and_then(|()| ask(&mut outside, me))
-        .into()
+    match is_open_for_disk(Caller::of(caller), fd) {
+        Ok(true) => ask(caller),
+        Ok(false) => Ok::<_, Refusal>(NOTHING).into(),
+        Err(refusal) => Err::<u64, _>(refusal).into(),
+    }
 }
 /// Asks for it without one. The answer is as that of [`save`].
 #[unsafe(no_mangle)]
 pub extern "C" fn save_all(caller: u32) -> LongAnswer {
-    let (me, mut outside) = begin(caller);
-    ask(&mut outside, me).into()
+    ask(caller)
 }
 /// Waits until the disk Worker has done what `ticket` stands for.
 #[unsafe(no_mangle)]
@@ -29,19 +29,29 @@ pub extern "C" fn saved(caller: u32, ticket: i32) -> Reply {
     wait_for(&mut outside, me, ticket).into()
 }
 
-/// Whether the file could be on a disk.
+const NOTHING: u64 = 0;
+
+/// Whether the file is in the volume that a disk can have. The others are only in memory, and what is in `/proc` is nowhere.
 #[inline(always)]
-fn has_a_place(me: Caller, fd: i32) -> Result<(), Refusal> {
+fn is_open_for_disk(me: Caller, fd: i32) -> Result<bool, Refusal> {
     let file = me.file(fd)?;
     match Behind::of(file.kind().get()) {
-        Behind::Store => Ok(()),
-        Behind::Pipe(_) | Behind::Terminal => Err(Errno::EINVAL.into()),
-        Behind::Elsewhere => Err(Refusal::NotHere),
+        Behind::Store => {}
+        Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EINVAL.into()),
+        Behind::Elsewhere => return Err(Refusal::NotHere),
     }
+    let handle = file.handle().get().ok_or(Refusal::NotHere)?;
+    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
+    Ok(!inode.is_computed() && inode.row().volume().is(store::FIRST_VOLUME))
+}
+/// Both calls come here, and what looks under the lock would need a stack if each of them had a copy.
+#[inline(never)]
+fn ask(caller: u32) -> LongAnswer {
+    let (me, mut outside) = begin(caller);
+    ask_disk(&mut outside, me).into()
 }
 #[inline(always)]
-fn ask(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
-    const NOTHING: u64 = 0;
+fn ask_disk(outside: &mut Outside, me: Caller) -> Result<u64, Refusal> {
     let head = head();
     if head.is_disk_gone().load() {
         return Err(Errno::EIO.into());

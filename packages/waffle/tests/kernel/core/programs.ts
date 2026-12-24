@@ -160,10 +160,10 @@ function movesAt(
   name: "fd_pread" | "fd_pwrite",
   fd: number,
   position: number,
-  length: number,
+  ...lengths: number[]
 ): number {
-  put(h, [length])
-  return made(h, WASI, name, fd, IOVS, 1, BigInt(position), OUT)
+  put(h, lengths)
+  return made(h, WASI, name, fd, IOVS, lengths.length, BigInt(position), OUT)
 }
 /** A read of two steps, where the bytes of the first go over the list. So the second finds no place for its own. */
 export function readOverList(h: Hand, fd: number, step: number): number {
@@ -187,8 +187,10 @@ export function fillAt(h: Hand, fd: number, position: number, length: number): n
   someBytes(h, length)
   return movesAt(h, "fd_pwrite", fd, position, length)
 }
-export const readAt = (h: Hand, fd: number, position: number, length: number): number =>
-  movesAt(h, "fd_pread", fd, position, length)
+export const readAt = (h: Hand, fd: number, position: number, ...lengths: number[]): number =>
+  movesAt(h, "fd_pread", fd, position, ...lengths)
+export const writeAt = (h: Hand, fd: number, position: number, ...lengths: number[]): number =>
+  movesAt(h, "fd_pwrite", fd, position, ...lengths)
 /** What the last read brought, of one piece. */
 export function bytesOf(h: Hand): Uint8Array {
   const {

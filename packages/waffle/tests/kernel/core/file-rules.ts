@@ -4,7 +4,7 @@
  */
 import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FIRST_VOLUME, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
@@ -27,6 +27,7 @@ import {
   pipe,
   placeless,
   read,
+  readAt,
   readlink,
   rename,
   resize,
@@ -38,6 +39,7 @@ import {
   truncate,
   unlink,
   write,
+  writeAt,
 } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -318,6 +320,68 @@ const cases: Cases = {
         f.equal(`read of ${what}, ${pieces.length} pieces`, read(h, fd, ...pieces), ofRead)
         f.equal(`write to ${what}, ${pieces.length} pieces`, write(h, fd, ...pieces), ofWrite)
       }
+    f.isWhole(h)
+  },
+  // `preadv` and `pwritev` were over at the first empty piece, and for `preadv` that is the end of the file.
+  "a list goes on after an empty piece"(f) {
+    const h = new Hand(false)
+    const fd = h.open("/open/pieces", { flags: Open.CREAT, write: true })
+    f.equal("the file", fill(h, fd, 100), 0)
+    for (const pieces of [
+      [0, 3],
+      [5, 0],
+      [3, 0, 5],
+      [0, 0, 7, 0, 0, 2],
+    ]) {
+      const want = pieces.reduce((sum, bytes) => sum + bytes)
+      for (const [what, call] of [
+        ["pwritev", () => writeAt(h, fd, 10, ...pieces)],
+        ["preadv", () => readAt(h, fd, 10, ...pieces)],
+        ["writev", () => write(h, fd, ...pieces)],
+        ["readv", () => (seek(h, fd, 0), read(h, fd, ...pieces))],
+      ] as const) {
+        f.equal(`${what} of ${pieces}`, call(), 0)
+        f.equal(`${what} of ${pieces}, its count`, moved(h), want)
+      }
+    }
+    f.isWhole(h)
+  },
+  // It waited for the disk, and failed when that had no room.
+  "a file that is only in memory is saved at once, whatever the disk says"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    const { files } = h.world
+    f.isTrue("a volume in memory", new Volumes(files).mount("/open/d") > FIRST_VOLUME)
+    const [flags, write] = [Open.CREAT, true]
+    const inMemory = h.open("/open/d/file", { flags, write })
+    const folder = h.open("/open/d", { flags: Open.DIRECTORY })
+    const onDisk = h.open("/open/kept", { flags, write })
+    for (const fd of [inMemory, onDisk]) f.equal("write", fill(h, fd, 100), 0)
+    let waits = 0
+    program.onPark = () => {
+      waits++
+      files.w[Head.SYNC_DONE] = files.w[Head.SYNC_WANT]!
+      files.w[Head.SYNC_ERRNO] = Errno.IO
+      h.world.kernel.wakeDiskWaiters()
+    }
+    const saves = (state: string, wantOnDisk: number, wantWaits: number): void => {
+      for (const [what, fd, want, times] of [
+        ["a file in memory", inMemory, 0, 0],
+        ["a directory in memory", folder, 0, 0],
+        ["a file that is kept", onDisk, wantOnDisk, wantWaits],
+      ] as const)
+        for (const [name, call] of [
+          ["fsync", () => program.sync(fd)],
+          ["fdatasync", () => program.datasync(fd)],
+        ] as const) {
+          waits = 0
+          f.equal(`${name} of ${what}, ${state}`, call(), want)
+          f.equal(`${name} of ${what}, ${state}: its waits`, waits, times)
+        }
+    }
+    saves("while the disk has no room", Errno.IO, 1)
+    files.w[Head.DISK_GONE] = 1
+    saves("when the disk is gone", Errno.IO, 0)
     f.isWhole(h)
   },
   // The times of a file changed, and it was cut and saved, through a name that nobody had opened as a file.
