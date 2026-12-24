@@ -1,5 +1,5 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { ENV, run, sh } from "../../../kernel/worker/driver.ts"
 import { SCRATCH } from "../places.ts"
@@ -8,18 +8,17 @@ import { NAP_MS, putNap, sleeper } from "./nap.ts"
 
 const LONGEST = 2 ** 31 - 1
 const YEARS = 300_000_000n
-
 const HANG_MS = 60_000
 
-/** Has `onTimer` begin each timer until it goes out of scope. It gets the real `setTimeout`. */
+afterEach(() => mock.restore())
+
+/** Has `onTimer` begin each timer until the test ends. It gets the real `setTimeout`. */
 function replaceTimers(
   onTimer: (real: typeof setTimeout, call: () => void, ms: number) => Timer,
-): Disposable {
+): void {
   const real = globalThis.setTimeout
-  const timers = spyOn(globalThis, "setTimeout")
-  timers.mockImplementation(((call: () => void, ms = 0) =>
+  spyOn(globalThis, "setTimeout").mockImplementation(((call: () => void, ms = 0) =>
     onTimer(real, call, ms)) as typeof setTimeout)
-  return { [Symbol.dispose]: () => timers.mockRestore() }
 }
 
 test(
@@ -35,7 +34,7 @@ test(
     const asleep = Promise.withResolvers<void>()
     // Shorter ones are not the sleep: a Worker that checks programs ends after some idle seconds, for example.
     const long: number[] = []
-    using _timers = replaceTimers((real, call, ms) => {
+    replaceTimers((real, call, ms) => {
       if (ms >= LONGEST) {
         long.push(ms)
         asleep.resolve()
@@ -65,9 +64,9 @@ testReleased(
     // The kernel asks for what is left of a sleep. This clock moves only when a timer ends, so that is always the whole sleep,
     // however long the computer takes to get there.
     let now = performance.now()
-    using _clock = spyOn(performance, "now").mockImplementation(() => now)
+    spyOn(performance, "now").mockImplementation(() => now)
     const waits: number[] = []
-    using _timers = replaceTimers((real, call, ms) => {
+    replaceTimers((real, call, ms) => {
       waits.push(ms)
       const end = now + ms
       return real(() => {
