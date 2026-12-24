@@ -11,7 +11,9 @@ const MARK = 42
 const MARKING = `export default () => ({ imports: {}, after: async () => ${MARK} })`
 /** As a program that nothing can run. */
 const REFUSED = "start-failed 8"
-/** What a shell answers then. */
+/** As one that isn't there. */
+const MISSING = "start-failed 2"
+/** What a shell answers for one that nothing can run. */
 const CANNOT_START = 126
 const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
 const SWAPS = 300
@@ -61,6 +63,8 @@ const startCases: readonly PageCase[] = [
     async got(place) {
       await place.sh("mkdir /work/bin")
       mark(place, "/work/bin/tool")
+      // The file is there when a command starts, and has no contents yet.
+      await place.sh(":")
       await place.inFiles((files) => files.symlink("tool", ROOT_INO, "/work/bin/node"))
       await place.inFiles((files) =>
         files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
@@ -162,7 +166,7 @@ const swapCases: readonly PageCase[] = [
 const endCases: readonly PageCase[] = [
   {
     name: "a program that runs goes on when it and its adapter are taken back",
-    right: ["late words\n", 0, "start-failed 44"],
+    right: ["late words\n", 0, MISSING],
     async got(place) {
       const { runtime } = place
       const { bytes, receipt } = await builtProgram("jsguest")
