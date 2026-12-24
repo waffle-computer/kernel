@@ -13,6 +13,9 @@ const HANG_MS = 60_000
 const STATE_MS = 2000
 /** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
 const PATIENCE_MS = 200
+/** With a disk that takes longer than this for a save, one that has begun and the last one may take longer than that. */
+const SLOW_MS = PATIENCE_MS / 4
+const TOO_SLOW = "the disk was too slow when this page was left"
 /** Forget what the page before has heard. */
 const FORGET = `localStorage.removeItem("left")`
 /** A program that goes on saves many records in this time. */
@@ -51,6 +54,11 @@ export type OpenOptions = {
   readonly keepsWhenHidden?: boolean
 }
 
+interface DiskNumbers {
+  readonly commits: number
+  readonly writeUs: number
+  readonly flushUs: number
+}
 interface Kept {
   readonly out: string
   readonly left: Left | null
@@ -146,6 +154,15 @@ export class Tabs {
     const gaveUp = left?.isSaved === false && left.ms >= PATIENCE_MS
     return [out === expected || gaveUp, { out, left }]
   }
+
+  /** The disk of this tab takes so long for a save that a page may give up before the last one is there. */
+  async hasSlowDisk(tab: Tab): Promise<boolean> {
+    const { commits, writeUs, flushUs } = await tab.call<DiskNumbers>("numbers")
+    return (writeUs + flushUs) / commits > SLOW_MS * 1000
+  }
+  /** The page has waited long enough for its last save, and the tab says so. */
+  gaveUp = ({ isSaved, ms }: Left, story: readonly string[]): boolean =>
+    !isSaved && ms >= PATIENCE_MS && story[0]?.startsWith(TOO_SLOW) === true
 
   /** What the next page in this tab would hear. */
   note = async (tab: Tab): Promise<string> => (await tab.call<string[]>("note")).join()
