@@ -316,14 +316,11 @@ pub extern "C" fn access(
 fn may_use(who: Who, row: &Inode, wanted: i32) -> Result<(), Refusal> {
     const ANY_RUN: u32 = 0o111;
     let mode = row.mode().get();
-    if wanted & may::SEARCH == 0 || mode.is(FileType::Dir) {
-        return Ok(());
+    // Root runs a file only when its mode lets somebody run it.
+    let runs = wanted & may::SEARCH != 0 && !mode.is(FileType::Dir);
+    let is_for_nobody = runs && mode.bits() & ANY_RUN == 0;
+    if is_for_nobody || !who.may(row, mode, wanted & (may::READ | may::WRITE | may::SEARCH)) {
+        return Err(Errno::EACCES.into());
     }
-    let may_run =
-        mode.is(FileType::File) && mode.bits() & ANY_RUN != 0 && who.may(row, mode, may::SEARCH);
-    if may_run {
-        Ok(())
-    } else {
-        Err(Errno::EACCES.into())
-    }
+    Ok(())
 }

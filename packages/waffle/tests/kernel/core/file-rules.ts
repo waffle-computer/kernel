@@ -1,0 +1,170 @@
+/**
+ * What calls with files do in Rust as Linux does it, and not in TypeScript, so that the comparison of both leaves it out. In a
+ * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/file-rules.ts [CASE...]`.
+ */
+import { Open } from "../../../kernel/abi/wire.ts"
+import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Errno, Head } from "../core.ts"
+import { clock, copyOf, differences, stopClock, tablesOf } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
+import { type Cases, runCases } from "./findings.ts"
+import { access, link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
+import { chooseCore } from "./version.ts"
+
+const [ROOT, OWNER, STRANGER] = [0, 1, 3] as const
+/** What `access` can ask for. */
+const [READS, WRITES, RUNS] = [4, 2, 1] as const
+
+const cases: Cases = {
+  "an open that empties a file tells the time, also of one that was empty"(f) {
+    const h = new Hand(true)
+    const { words, at } = h.world
+    const times = (path: string): readonly bigint[] => {
+      const row = at.base + at.inode + h.look(path).ino * InodeField.WORDS
+      const long = new BigInt64Array(words.buffer)
+      return [InodeField.MTIME, InodeField.CTIME].map((field) => long[(row + field) / 2]!)
+    }
+    for (const [path, size] of [
+      ["/open/empty", 0],
+      ["/open/a", 4096],
+    ] as const) {
+      h.world.five.close(h.open(path, { flags: Open.CREAT, write: true }))
+      f.equal(`${path}: its size`, h.look(path).size, size)
+      const before = times(path)
+      const changes = h.head(Head.CHANGES)
+      clock.now += 60_000
+      h.world.five.close(h.open(path, { flags: Open.TRUNC, write: true }))
+      const after = times(path)
+      f.isTrue(`${path}: when it was changed`, after[0]! > before[0]!)
+      f.isTrue(`${path}: when its inode was changed`, after[1]! > before[1]!)
+      f.isTrue(`${path}: the disk hears of it`, h.head(Head.CHANGES) > changes)
+      f.equal(`${path}: its size afterwards`, h.look(path).size, 0)
+    }
+    const before = times("/dev/null")
+    clock.now += 60_000
+    h.open("/dev/null", { flags: Open.TRUNC, write: true })
+    f.equal("a device keeps its time", times("/dev/null").join(), before.join())
+    f.isWhole(h)
+  },
+  "a new file has all bits of its mode that the mask leaves"(f) {
+    const h = new Hand(false)
+    const ALL = 0o7777
+    for (const [mask, mode, want] of [
+      [0o022, 0o1777, 0o1755],
+      [0o022, 0o4755, 0o4755],
+      [0o022, 0o2755, 0o2755],
+      [0o077, 0o7777, 0o7700],
+      [0o022, 0o170644, 0o644],
+    ] as const) {
+      h.world.calls.umask(h.task, mask)
+      const path = `/open/mode-${mode}-${mask}`
+      h.open(path, { flags: Open.CREAT, write: true, mode })
+      f.equal(path, h.look(path).mode & ALL, want)
+    }
+    f.isWhole(h)
+  },
+  // `unlink("file/")` removed the file, and `rename("link/", …)` moved the link.
+  "only a directory has a name with a slash at its end"(f) {
+    const h = new Hand(false)
+    const { NOENT, NOTDIR, ISDIR, EXIST, PERM } = Errno
+    symlink(h, "/open/d", "/open/way")
+    const tables = copyOf(tablesOf(h.world))
+    for (const [what, got, want] of [
+      ["unlink of a file", unlink(h, "/open/a/"), NOTDIR],
+      ["unlink of a link", unlink(h, "/open/way/"), NOTDIR],
+      ["unlink of a directory", unlink(h, "/open/d//"), ISDIR],
+      ["unlink of nothing", unlink(h, "/open/none/"), NOENT],
+      ["rmdir of a file", rmdir(h, "/open/a/"), NOTDIR],
+      ["rmdir of a link", rmdir(h, "/open/way/"), NOTDIR],
+      ["rename of a file", rename(h, "/open/a/", "/open/c"), NOTDIR],
+      ["rename of a file to such a name", rename(h, "/open/a", "/open/c/"), NOTDIR],
+      ["rename of a file onto such a name", rename(h, "/open/a", "/open/b/"), NOTDIR],
+      ["rename of a link", rename(h, "/open/way/", "/open/c"), NOTDIR],
+      ["rename of nothing", rename(h, "/open/none/", "/open/c"), NOENT],
+      ["symlink", symlink(h, "a", "/open/c/"), NOENT],
+      ["symlink where a file is", symlink(h, "a", "/open/a/"), EXIST],
+      ["link of a file", link(h, "/open/a/", "/open/c"), NOTDIR],
+      ["link of a file to such a name", link(h, "/open/a", "/open/c/"), NOENT],
+      ["link of what a link leads to", link(h, "/open/way/", "/open/c"), PERM],
+      ["mkdir where a file is", mkdir(h, "/open/a/"), EXIST],
+    ] as const)
+      f.equal(what, got, want)
+    const changes = differences(tables, tablesOf(h.world), true)
+    f.equal("what is different afterwards", changes.join(), "")
+    for (const [what, got] of [
+      ["mkdir", mkdir(h, "/open/more/")],
+      ["rename", rename(h, "/open/more/", "/open/less//")],
+      ["rmdir", rmdir(h, "/open/less/")],
+    ] as const)
+      f.equal(what, got, 0)
+    f.isWhole(h)
+  },
+  "a file that somebody neither owns nor may write gets no other name"(f) {
+    const h = new Hand(false)
+    h.open("/open/set-user", { flags: Open.CREAT, write: true })
+    h.chmod("/open/set-user", 0o4777)
+    h.open("/open/set-group", { flags: Open.CREAT, write: true })
+    h.chmod("/open/set-group", 0o2676)
+    symlink(h, "a", "/open/way")
+    const { ACCES, PERM } = Errno
+    for (const [user, path, want] of [
+      [STRANGER, "/etc/passwd", PERM],
+      [STRANGER, "/open/a", 0],
+      [STRANGER, "/open/set-user", PERM],
+      [STRANGER, "/open/set-group", PERM],
+      [STRANGER, "/open/way", PERM],
+      [STRANGER, "/dev/null", PERM],
+      [OWNER, "/home/u/ro", 0],
+      [ROOT, "/etc/shadow", 0],
+      [ROOT, "/open/set-user", 0],
+    ] as const)
+      f.equal(
+        `${path} for user ${user}`,
+        link(h.as(user), path, `/open/${user}${path.length}`),
+        want,
+      )
+    h.as(STRANGER)
+    f.equal("the directory is asked last", link(h, "/etc/passwd", "/etc/other"), PERM)
+    f.equal("and it says no", link(h, "/open/a", "/etc/other"), ACCES)
+    f.isWhole(h)
+  },
+  // `access` said yes to everything but running a file.
+  "access asks the mode of a file, as an open does"(f) {
+    const h = new Hand(false)
+    const { ACCES } = Errno
+    h.open("/open/closed", { flags: Open.CREAT, write: true })
+    h.chmod("/open/closed", 0)
+    h.open("/open/tool", { flags: Open.CREAT, write: true })
+    h.chmod("/open/tool", 0o711)
+    symlink(h, "/open/closed", "/open/way")
+    for (const [user, path, wanted, want] of [
+      [OWNER, "/etc/passwd", READS, 0],
+      [OWNER, "/etc/passwd", WRITES, ACCES],
+      [OWNER, "/etc/passwd", READS | WRITES, ACCES],
+      [OWNER, "/home/u/ro", READS, 0],
+      [OWNER, "/home/u/ro", WRITES, ACCES],
+      [STRANGER, "/open/closed", 0, 0],
+      [STRANGER, "/open/closed", READS, ACCES],
+      [STRANGER, "/open/way", READS, ACCES],
+      [STRANGER, "/open/tool", RUNS, 0],
+      [STRANGER, "/open/tool", RUNS | READS, ACCES],
+      [STRANGER, "/dev/null", READS | WRITES, 0],
+      [STRANGER, "/dev/null", RUNS, ACCES],
+      [ROOT, "/open/closed", READS | WRITES, 0],
+      [ROOT, "/open/closed", RUNS, ACCES],
+      [ROOT, "/open/tool", READS | WRITES | RUNS, 0],
+    ] as const)
+      f.equal(`${path} for user ${user}, ${wanted}`, access(h.as(user), path, wanted), want)
+    h.as(ROOT).chmod("/open/d", 0o700)
+    f.equal("a directory of root", access(h.as(STRANGER), "/open/d", RUNS), ACCES)
+    h.as(ROOT).chmod("/open/d", 0)
+    f.equal("root searches it all the same", access(h.as(ROOT), "/open/d", RUNS), 0)
+    f.isWhole(h)
+  },
+}
+
+stopClock()
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

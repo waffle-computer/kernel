@@ -258,9 +258,10 @@ const readlink: Make = (now) => {
   const args = [directory, PATH, path.length, BUFFER, dice.of([5, 100, PAGE]), OUT]
   return call(now, "readlink", args, path, putText(path))
 }
+/** Rust asks the mode of a file, as Linux does. TypeScript only asks it who may run one. */
 const access: Make = (now) => {
-  const { dice, directory, path } = now
-  const args = [directory, PATH, path.length, dice.below(8), FOLLOW]
+  const { directory, path } = now
+  const args = [directory, PATH, path.length, 0, FOLLOW]
   return call(now, "access", args, path, putText(path))
 }
 const TIMES = [1_234_567_890_123, 9_876_543_210_987] as const
