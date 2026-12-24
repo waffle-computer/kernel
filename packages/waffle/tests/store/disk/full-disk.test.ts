@@ -218,8 +218,9 @@ class ScarceFile extends MemoryFile {
   most = Infinity
   left = Infinity
   override write(from: Uint8Array, options: { at: number }): number {
-    this.left -= from.length / PAGE
-    if (this.left < 0) throw new DOMException("no space left on device", "QuotaExceededError")
+    const blocks = from.length / PAGE
+    if (blocks > this.left) throw new DOMException("no space left on device", "QuotaExceededError")
+    this.left -= blocks
     return super.write(from, options)
   }
 }
@@ -248,6 +249,21 @@ test("as long as the disk refuses a file's contents, a power cut shows what was 
   expect(sync()).toBe(0)
   expect(valueOf(afterPowerCut(file), "/settings")).toBe(2)
   expect(valueOf(afterPowerCut(file), "/settings.new")).toBe(-Errno.NOENT)
+})
+
+test("with enough free blocks nobody flushes for those of a deleted file", async () => {
+  const file = new FullFile()
+  await liveDay(file, function* (day) {
+    file.now = day.now
+    const { store } = day
+    put(store, "/old", 1, 20)
+    expect(yield* synced(day)).toBe(0)
+    expect(store.unlink(ROOT_INO, "/old")).toBe(0)
+    expect(yield* synced(day)).toBe(0)
+    file.flushedAt.length = 0
+    yield LONG_MS
+    expect(file.flushedAt).toEqual([])
+  })
 })
 
 /** A nearly full volume, on which just now more blocks wait to be free than are free. It had `count` files of 64 pages. */
