@@ -805,7 +805,7 @@ export class SuspendHost extends Host {
       const home = this.second(program, lender.proc, lender.pages)
       if (home) return this.goHome(home, lenders, lender)
       lender.proc.over = signaled(Signal.KILL)
-      this.bury(lender)
+      this.bury(lender, lenders)
     }
   }
   private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
