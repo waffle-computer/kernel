@@ -110,6 +110,11 @@ const ops = {
   async read(path: string): Promise<string | null> {
     return (await runtime!.filesystem.readText(path)) ?? null
   },
+  /** The page has no time for anything. */
+  async busy(ms: number): Promise<void> {
+    const end = performance.now() + ms
+    while (performance.now() < end);
+  },
   erase(volume: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong
     return told(() => images.eraseCorrupt(volume))
