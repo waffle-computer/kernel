@@ -19,9 +19,10 @@ import type {
   RunningCommand,
 } from "../types/commands.ts"
 import { snapshotCommand } from "./command-options.ts"
-import { NotBuiltYet, refuse } from "./not-built.ts"
+import { refuse } from "./not-built.ts"
 import type { Page, Started } from "./page.ts"
 import type { OpenStreams, Outputs, Streams } from "./streams.ts"
+import { busyTerminal, streamsFor } from "./terminals/streams.ts"
 import type { GraphicsPrograms } from "./windows.ts"
 
 export type ProgramsApi = Pick<Runtime, "run" | "spawn">
@@ -34,9 +35,8 @@ export function programsOf(page: Page, open: OpenStreams, graphics: GraphicsProg
     page.ending.mustGoOn()
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
     refuse(input, ["audio", "media"])
-    if (input.terminal) throw new NotBuiltYet("option terminal")
     if (input.graphics) graphics.check(input.graphics)
-    return new Command(page, open, executable, input, graphics)
+    return new Command(page, streamsFor(page, input.terminal, open), executable, input, graphics)
   }
   return { spawn, run: async (...given) => spawn(...given).result }
 }
@@ -133,17 +133,20 @@ class Command implements RunningCommand {
     try {
       program = await this.start(process, streams)
     } catch (error) {
-      if (error instanceof KernelError) return startFailure(error.errno)
-      throw error
+      if (!(error instanceof KernelError)) throw error
+      // Only one session can have a terminal.
+      if (streams.terminal !== undefined && error.errno === Errno.PERM) throw busyTerminal()
+      return startFailure(error.errno)
     }
     return program ? this.lead(program, streams) : null
   }
   private async start(process: PageProcess, streams: Streams): Promise<Program | undefined> {
     const { args = [], cwd = "/", env = {}, graphics } = this.input
     const path = this.executable
-    const plan = { path, argv: [path].concat(args), env, cwd, descriptors: streams.given }
+    const { given: descriptors, terminal } = streams
+    const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal }
     try {
-      const program = await process.start(plan, this.stopping.signal)
+      const program = await process.start(plan, this.stopping.signal, streams.mustGoOn)
       // At once: its first question about the graphics card may be on its way.
       if (program && graphics) this.graphics.allow(graphics, program)
       this.begun.resolve(program)
@@ -177,12 +180,12 @@ class Command implements RunningCommand {
   }
 }
 
+/** What the kernel says when a table for pipes, open files or terminals is full. */
+const FULL: readonly number[] = [Errno.MFILE, Errno.NFILE, Errno.NOSPC]
 /** Too many commands run at once. That has one name, whichever of the kernel's tables is full. */
 function withoutPipes(error: unknown): ProcessExit {
-  const isFull =
-    error instanceof KernelError && (error.errno === Errno.MFILE || error.errno === Errno.NFILE)
-  if (!isFull) throw error
-  return startFailure(Errno.AGAIN)
+  if (error instanceof KernelError && FULL.includes(error.errno)) return startFailure(Errno.AGAIN)
+  throw error
 }
 const silence = (): CommandOutput => ({ bytes: new Uint8Array(0), truncated: false })
 const nothingSaid = (): Outputs => ({ stdout: silence(), stderr: silence() })

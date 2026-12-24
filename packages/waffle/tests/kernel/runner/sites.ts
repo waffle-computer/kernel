@@ -52,6 +52,10 @@ const SHIPPED: Entries = {
   "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
   "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
   "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+  "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
+  "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
+  // What a program brings along that runs JavaScript.
+  "adapter.js": join(HOSTS, "adapter.ts"),
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
@@ -128,6 +132,14 @@ const receipts: BunPlugin = {
     build.onResolve({ filter: /^#prepared-receipt$/ }, () => ({ path }))
   },
 }
+/** Tests for `bun test` that a page runs too. */
+const testsInPage: BunPlugin = {
+  name: "bun:test in a page",
+  setup(build) {
+    const path = join(HOSTS, "../page/api/terminals/bun-test.ts")
+    build.onResolve({ filter: /^bun:test$/ }, () => ({ path }))
+  },
+}
 /** With `later` there are more files than `to`, beside it. `later` keeps its name. */
 async function bundle(
   source: string,
@@ -141,7 +153,7 @@ async function bundle(
     naming: { entry: "[name].js" },
     target: "browser",
     format: "esm",
-    plugins: [receipts],
+    plugins: [receipts, testsInPage],
     define,
   })
   if (!built.success) throw new AggregateError(built.logs, `cannot build ${source}`)

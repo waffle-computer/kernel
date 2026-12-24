@@ -17,7 +17,7 @@ import { foldersOf, MOUNT_OPTIONS, mountsOf } from "./mounts.ts"
 import { networkOf } from "./network.ts"
 import { startOnHost } from "./node.ts"
 import { refuse } from "./not-built.ts"
-import { errorsOf, OBSERVE_OPTIONS, observeOf } from "./observe.ts"
+import { errorsOf, observeOf } from "./observe.ts"
 import type { Page, StartMachine } from "./page.ts"
 import { programsOf } from "./programs.ts"
 import { rootedOf } from "./rooted.ts"
@@ -30,9 +30,6 @@ export { runtimeAvailability } from "./life/page-owner.ts"
 
 /** Workers for sound, which that group will start. */
 const WORKER_OPTIONS = ["media", "audioWorklet"] as const
-/** Two options on that list are read here, see `live`. */
-const READ_OPTIONS: ReadonlySet<string> = new Set(["onStartupStage", "sharedMemory"])
-const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => !READ_OPTIONS.has(name))
 
 /**
  * What starts the Workers is loaded only when a runtime starts. A server that doesn't answer holds neither the start nor the end up.
@@ -80,7 +77,6 @@ function runtimeOf(
   refuse(options.workers ?? {}, WORKER_OPTIONS)
   refuse(options, CATALOG_OPTIONS)
   refuse(options, MOUNT_OPTIONS)
-  refuse(options, UNREAD_OPTIONS)
   refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)

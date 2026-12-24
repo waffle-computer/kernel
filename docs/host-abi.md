@@ -322,6 +322,14 @@ thread destructors, stream flushing and join notifications. This also applies in
 cleanup handler or destructor that forked. Explicit `_exit` preserves the requested status.
 The parent keeps its threads and their ordinary cleanup and join behavior.
 
+A signal handler can fork too. The parent finishes the handler and goes on with whatever the signal
+interrupted. The child goes on in the handler, and can call `exec`, `_exit` and all else that a handler can.
+If it returns or jumps out of its handler, the kernel ends it with `SIGKILL` and the page's console says
+why. On Linux it would go on with the interrupted code, but that part of the stack is only in the parent: no
+engine lets the kernel copy the stack of a running program. After `vfork` in a handler the child has a copy
+of the memory, so nothing that it writes reaches the parent, and the parent doesn't wait. In a program linked
+with `-pthread`, libc refuses a `fork` in a handler with `ENOSYS`.
+
 On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
 the two functions alone does not qualify a command. A module registered with `cooperative: true`
 has no receipt. A malformed receipt or an unprocessed `wafflify.suspend` fails earlier at load
@@ -1615,7 +1623,7 @@ real exits 126/127.
 
 Host/browser `ProcessExit` keeps a named `error`, Linux-style `code`, and
 `status: null` for startup failures. The shared atomic startup tag remains 3;
-it is separate from guest WaitResult kind 2. These are the eight produced errors:
+it is separate from guest WaitResult kind 2. These are the nine produced errors:
 
 | Error   | Host code | Guest WASI value | Cause                                                                                                                                                                                                                                                   |
 | ------- | --------: | ---------------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1627,6 +1635,14 @@ it is separate from guest WaitResult kind 2. These are the eight produced errors
 | ENOMEM  |        12 |               48 | Allocation failure during loading or host/Worker setup                                                                                                                                                                                                  |
 | EAGAIN  |        11 |                6 | Process/setup resource capacity exhausted after reservation                                                                                                                                                                                             |
 | EIO     |         5 |               29 | Other loader or host setup failure                                                                                                                                                                                                                      |
+| ETXTBSY |        26 |               74 | Somebody wrote to the program's file while it was read                                                                                                                                                                                                  |
+
+A start opens the file that the program's name leads to, once. Permissions, the interpreter line and
+the program itself all come from that open file, so what somebody does to a link or a name
+meanwhile doesn't change what starts. Linux refuses to start a file that is open for writing. Here
+only a write during the read counts, and that start fails with ETXTBSY. When another Worker reads
+the file, as for a program with threads, the old program has ended before that, and the process ends
+with SIGKILL. Once the whole file is read, a later write or removal doesn't change what runs.
 
 Executing a directory or non-regular file uses EACCES, not EISDIR. Symlink loops during executable
 lookup map to ELOOP. Loader, network, digest and arbitrary adapter exceptions are not evidence of an
