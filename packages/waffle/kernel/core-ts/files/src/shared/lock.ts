@@ -310,9 +310,9 @@ export class SharedLock {
       sleep(this.words, Head.TURNS, turns, left)
     }
   }
-  /** Since the last `drop` somebody who waited has had the lock, and no page waits. */
+  /** Since the last `drop` somebody who waited has had the lock, and no page waits. Another writer that takes back a page's mark is no turn. */
   private isOver(turns: number): boolean {
-    return turns !== this.turns && (turns & PAGE_WAITS) === 0
+    return ((turns ^ this.turns) & ~PAGE_WAITS) !== 0 && (turns & PAGE_WAITS) === 0
   }
   wakeAll(): void {
     Atomics.notify(this.words, Head.LOCK)

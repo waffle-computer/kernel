@@ -83,3 +83,24 @@ test("when the one who was woken never comes, the next one is woken", async () =
   lock.stepAside()
   expect(await Promise.all([ended, next])).toEqual(["ok", "ok"])
 })
+test("a page's mark that another writer takes back is nobody's turn", async () => {
+  const words = shared(Head.LOADS)
+  const [page, first, second] = [PAGE, WRITER, SLEEPER].map((owner) => new SharedLock(words, owner))
+  const ask = (): unknown => page!.nextLook(performance.now())
+  first!.take()
+  ask()
+  const marked = Atomics.load(words, Head.LOCK)
+  // Each `drop` wakes one, and so does each writer to whom nobody came. None of them ever comes.
+  const asleep = Array.from(
+    { length: 4 },
+    () => Atomics.waitAsync(words, Head.LOCK, marked, NEVER_MS).value,
+  )
+  first!.drop()
+  second!.take()
+  ask()
+  second!.drop()
+  // The page doesn't come either, so this one takes its mark back.
+  first!.stepAside()
+  second!.stepAside()
+  expect(await Promise.all(asleep)).toEqual(["ok", "ok", "ok", "ok"])
+})
