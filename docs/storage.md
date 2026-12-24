@@ -245,12 +245,23 @@ in memory, and the runtime tries again:
 - A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
   file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
   memory have room for one more name.
-- After a program has deleted or shortened something, the next try comes 40 ms later. When that takes
-  long and does not help, the pause before the next one is nine times as long as the try.
+- Those tables can fill up when programs go on changing names for a long time, after some thousand
+  changes. Then every call on a file whose directory isn't in memory fails with `ENOMEM`, also a delete,
+  until the disk takes a save.
+- After a program has deleted or shortened something, the next try comes 40 ms later, whatever the error
+  was. When that takes long and does not help, the pause before the next one is nine times as long as the
+  try.
 - When programs change nothing, the runtime tries again after a second, then less and less often, up to
   every 30 seconds. So the data is also saved when room comes from elsewhere.
+- What programs change meanwhile stays in the memory of the tab, and grows with each change until the disk
+  takes a save.
 - `dispose()` tries once more and then reports what it could not save. That is gone, as it is when the
   tab closes first.
+
+A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
+fails, keep the page open, and tell the person that their last changes are only in this tab until there
+is room. They can delete files of the site or make room on the device. When a later `sync()` returns,
+everything is saved.
 
 A volume keeps a few MiB of its file back, so that a deletion can be saved when nothing else fits. The
 blocks of a deleted file are free after the save and four more flushes. Until then a power cut could

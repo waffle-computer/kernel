@@ -34,7 +34,7 @@ import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { Retries } from "./retries.ts"
 import { APART, R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
-import { NotWritten, type Run, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
+import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /** Bring the tree on disk up to date once the log has grown by this much. A mount reads at most about this much of it. */
 const CHECKPOINT_BYTES = 4 << 20
@@ -219,10 +219,6 @@ export class SharedDisk {
   /** Called after waiting programs got their pages or names, also in the middle of a commit, and after syncs got their answer. */
   onAnswered: () => void = () => {}
   readonly retries: Retries
-  /** Of the records that no commit has saved yet. */
-  get waitingWords(): number {
-    return this.unlogged.reduce((sum, { length }) => sum + length, 0)
-  }
   private leftovers: Int32Array
   /** Records that are not in the log yet, oldest first. The first `applied` of them are in the tree. */
   private unlogged: Int32Array[] = []
@@ -292,7 +288,10 @@ export class SharedDisk {
   private mustFlush(): boolean {
     if (!this.isProven || this.mustStartOver || this.isRefusing || this.space.isShortOfSegments)
       return true
-    return this.gatheredBlocks > GATHERED_BLOCKS || this.waitingWords > GATHERED_WORDS
+    return (
+      this.gatheredBlocks > GATHERED_BLOCKS ||
+      this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
+    )
   }
   private gatheredBlocks = 0
 
@@ -338,7 +337,6 @@ export class SharedDisk {
     const needsRoom = this.hasToSave(isSync)
     if (needsRoom && this.lacksSegments) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    this.tryRoom()
     // Programs may have changed something since `startOver` looked. Behind a gap that has to wait for the next save.
     const copies = this.mustStartOver ? [] : this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
@@ -350,30 +348,6 @@ export class SharedDisk {
     // Before anybody is refused, a tree gives back all of the log that is older.
     if (needsRoom && !this.hurryTree()) return
     this.refuse(needsRoom ? this.findRoom() : this.makeSure())
-  }
-
-  /**
-   * Each save that fails leaves its records in this Worker's memory, and programs can go on changing names. So once many
-   * are waiting, the disk first has to take as many blocks as the save needs. Until then all changes stay in the tables,
-   * which have their size.
-   */
-  private tryRoom(): void {
-    const words = this.waitingWords
-    if (!this.isRefusing || words <= GATHERED_WORDS) return
-    this.claim()
-    const runs: Run[] = []
-    let left = this.w[Head.DIRTY_PAGE_COUNT]! + Math.ceil(words / PAGE_WORDS)
-    try {
-      while (left > 0) {
-        const run = this.space.take(left)
-        runs.push(run)
-        this.space.write(this.staging.subarray(0, run.count * PAGE), run.block)
-        left -= run.count
-      }
-    } finally {
-      for (const { block, count } of runs)
-        for (let i = 0; i < count; i++) this.space.release(block + i)
-    }
   }
 
   private get held(): Held {
