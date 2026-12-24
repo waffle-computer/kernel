@@ -385,7 +385,8 @@ export function forget({ bytes }: Snapshot): void {
 export const heldBy = ({ ranges }: Snapshot): number =>
   Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
 
-function direct<T>(call: () => T): T {
+/** Calls functions of a program that aren't part of what it does. */
+export function direct<T>(call: () => T): T {
   host.calling = true
   try {
     return call()
@@ -416,9 +417,12 @@ export function rewind(
     ? entrance.thread(run, arena, number, argument)
     : () => run(arena, number, argument)
 }
-/** Give `image`, on a memory of its own, all that a program with threads has in `from`. */
+/** Give `image` a copy of the memory of `from`, which has `pages`. */
 export const copyMemory = (from: Image, image: Image, pages: number): void =>
-  image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+  direct(() => {
+    resize(image, pages)
+    image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+  })
 
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only
@@ -452,10 +456,11 @@ function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   }
   return { proc, bytes, ranges, pages, arena, shared: stackOnly }
 }
-function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot): void {
+/** `memory` begins at the address `start`. */
+function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot, start = 0): void {
   let at = 0
   for (const { from, end } of ranges) {
-    memory.set(bytes.subarray(at, at + end - from), from)
+    memory.set(bytes.subarray(at, at + end - from), from - start)
     at += end - from
   }
 }
@@ -470,6 +475,22 @@ export function whole(image: Image, snapshot: Snapshot): Snapshot {
   const bytes = room(end - from)
   bytes.set(memory.subarray(from, end))
   return { ...snapshot, bytes, ranges: [{ from, end }], pages, shared: false }
+}
+/**
+ * The same when the child is gone and had lent the instance itself: then the memory they shared is what was saved of the
+ * child. It takes the place of both.
+ */
+export function wholeFrom(child: Snapshot, parent: Snapshot): Snapshot {
+  const { from: childFrom, end } = child.ranges[0]!
+  // Either may have more on the stack than the other.
+  const from = Math.min(childFrom, parent.ranges[0]!.from)
+  const isRoomy = child.bytes.length >= end - from
+  const bytes = isRoomy ? child.bytes : room(end - from)
+  bytes.set(child.bytes.subarray(0, end - childFrom), childFrom - from)
+  putBack(bytes, parent, from)
+  if (!isRoomy) forget(child)
+  forget(parent)
+  return { ...parent, bytes, ranges: [{ from, end }], pages: child.pages, shared: false }
 }
 /**
  * Give the program in `image` another size. What a larger one before it had beyond that is cleared, and in a private memory
