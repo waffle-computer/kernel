@@ -7,8 +7,8 @@ import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 const LOOK_MS = 3000
 /** So much of what the page said during a case is shown with what was wrong. */
 const SAID_LINES = 20
-/** So much of what the browser's processes wrote is shown with a page that has crashed. */
-const LAST_WORDS = 5
+/** So much of what the browser's processes wrote is shown with a page that has crashed. Chromium's stack takes about thirty lines. */
+const LAST_WORDS = 40
 /** Playwright marks what comes from their standard error so. */
 const FROM_STDERR = "[err]"
 /** Answers what is wrong, or nothing. */
@@ -106,8 +106,8 @@ export class TestRun {
     return [problem, "The page said:"].concat(this.said.slice(-SAID_LINES)).join("\n")
   }
   /**
-   * The browser has ended the process of a page. Playwright tells whoever waits for that page only that it was closed. A case may do
-   * that on purpose, so only one that is wrong says it.
+   * The process of a page has ended. Whoever waits for a page of WebKit hears only that it was closed. A case may end one on
+   * purpose, so only one that is wrong says it.
    */
   pageCrashed(): void {
     this.crashes.push(new Date().toISOString())
