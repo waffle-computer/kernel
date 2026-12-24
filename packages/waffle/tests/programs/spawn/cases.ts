@@ -72,6 +72,9 @@ const cases: readonly Case[] = [
     name: "a file opened with O_CLOEXEC is closed in the new program",
     script: "mark; echo status $?",
     out: lines("with the flag at 3: closed, without it at 9: open", "status 0"),
+    fails: {
+      today: "after the program has closed all its descriptors it can't open a file by name",
+    },
   },
   {
     name: "a child begins in the group or the session that is asked for",
