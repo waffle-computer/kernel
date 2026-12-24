@@ -216,6 +216,8 @@ export enum P {
   Pages = 66,
   /** The command or app that it belongs to, as a row number plus one, or 0. Its children get the same. See `apps.ts`. */
   App = 67,
+  /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
+  AfterMask = 68,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,
