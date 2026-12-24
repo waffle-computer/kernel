@@ -134,11 +134,11 @@ test("a try that takes long is followed by nine times that without one, unless i
   try {
     const w = new Int32Array(new SharedArrayBuffer(layoutOf(SIZES).bytes))
     const retries = new Retries(w)
-    const tryFor = (tookMs: number, errno: number): void => {
+    const tryFor = (tookMs: number, errno: number, isRefusing = errno !== 0): void => {
       retries.begin()
       ms += tookMs
       w[Head.SYNC_ERRNO] = errno
-      retries.end(errno !== 0)
+      retries.end(isRefusing)
     }
     tryFor(200, Errno.NOSPC)
     expect(retries.restUntil).toBe(ms + 1800)
@@ -151,6 +151,10 @@ test("a try that takes long is followed by nine times that without one, unless i
     w[Head.CHANGES] = 2
     expect(retries.hasNews).toBe(false)
     expect(retries.waitsForNews).toBe(false)
+    // It took all there was, and has no room for more.
+    tryFor(200, 0, true)
+    expect(retries.restUntil).toBe(0)
+    expect(retries.at).toBeGreaterThan(ms)
     tryFor(200, 0)
     expect(retries.restUntil).toBe(0)
     expect(retries.at).toBe(0)
