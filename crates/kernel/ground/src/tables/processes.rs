@@ -79,8 +79,13 @@ row! {
         still: Word<bool> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
         pages: Word<u32> = PAGES;
+        /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
+        futex_at: Word<u32> = FUTEX_AT;
+        futex_turn: Word<u32> = FUTEX_TURN;
+        /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
+        turns: Word<u32> = TURNS;
         cpu: Word<u32> = CPU;
         cpu_past: Word<u32> = CPU_PAST;
         cpu_children: Word<u32> = CPU_CHILDREN;

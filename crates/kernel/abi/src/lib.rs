@@ -222,6 +222,12 @@ impl Small for layout::Disposition {
         self as u32
     }
 }
+impl Small for layout::WaitResult {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
 impl Small for bool {
     #[inline(always)]
     fn small(self) -> u32 {

@@ -26,6 +26,8 @@ export interface Case {
    * takes this away. The comparison fails when it is missing, and when it is no longer true.
    */
   readonly notInRust?: true
+  /** Only a program whose threads share its memory makes this call. */
+  readonly needsThreads?: true
 }
 export type Cases = Readonly<Record<string, Case>>
 

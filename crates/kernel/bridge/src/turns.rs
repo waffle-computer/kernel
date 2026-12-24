@@ -168,6 +168,12 @@ pub enum Call {
     ThreadIdOf = 30,
     ThreadKill = 31,
     ThreadExit = 32,
+    #[cfg(feature = "shared")]
+    WaitForWord = 33,
+    #[cfg(feature = "shared")]
+    WaitForLong = 34,
+    #[cfg(feature = "shared")]
+    Wake = 35,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

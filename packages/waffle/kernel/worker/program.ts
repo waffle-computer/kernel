@@ -281,9 +281,15 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
   const calls = exports.__waffle_size_calls!
   const more = (pages: number): number => grow(pages, exports.__waffle_clear)
   forTable(() => size.value, more, place.wake).forEach((call, at) => void calls.set(at, call))
+  const wake = place.beside?.wake
+  if (wake) calls.set(SizeCall.WAKE, wake)
 }
-/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
-export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
+/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
+export function fillMemory({ exports, place }: Image, { slot }: Task): void {
+  // The start function wakes whoever waits for it, and a kept instance still calls for the process that had it.
+  place.beside?.enter(slot)
+  direct(() => exports.__waffle_start?.())
+}
 
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {

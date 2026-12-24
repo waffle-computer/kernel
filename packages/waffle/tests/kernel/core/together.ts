@@ -26,6 +26,7 @@ import {
   F,
   FileKind,
   FOLLOW,
+  Futex,
   G,
   Job,
   kernelLayout,
@@ -96,6 +97,7 @@ const IMPORTS = {
   signal: [PROC, "signal", "ii"],
   thread: [PROC, "thread_id_of", "i"],
   threadKill: [PROC, "thread_kill", "ii"],
+  waitAt: [PROC, "__waffle_wait32", "iiIi"],
   stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
@@ -146,9 +148,17 @@ export class Dice {
 
 /** Chromium has room for about a hundred memories at once, so those of programs that have ended are used again. */
 const memories: WebAssembly.Memory[] = []
-function cleanMemory(): WebAssembly.Memory {
-  const memory = memories.pop()
-  if (!memory) return new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
+const sharedMemories: WebAssembly.Memory[] = []
+const memoriesFor = ({ hasThreads }: Habits): WebAssembly.Memory[] =>
+  hasThreads ? sharedMemories : memories
+function cleanMemory(habits: Habits): WebAssembly.Memory {
+  const memory = memoriesFor(habits).pop()
+  if (!memory)
+    return new WebAssembly.Memory({
+      initial: GUEST_PAGES,
+      maximum: GUEST_PAGES,
+      shared: habits.hasThreads,
+    })
   new Uint8Array(memory.buffer).fill(0)
   return memory
 }
@@ -225,7 +235,7 @@ export class Side {
       calls,
       placement,
       kernel.core as RustCore | undefined,
-      cleanMemory(),
+      cleanMemory(this.habits),
     )
     place.guest.bind(place.memory!)
     place.seat.proc = task
@@ -376,7 +386,7 @@ export class Side {
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
-    if (!busy) memories.push(place.memory!)
+    if (!busy) memoriesFor(this.habits).push(place.memory!)
   }
   fork(slot: number, moves: boolean): number {
     const { worker } = this.runners.get(slot)!
@@ -450,6 +460,11 @@ export class Side {
     this.countThreads(kernel)
     return number
   }
+  /** A program wakes threads with an instruction, which is no call. */
+  wakeAt(slot: number, address: number, count: number): number {
+    const { beside, wake } = this.runners.get(slot)!.place
+    return (beside?.wake ?? wake)(address, count, 0)
+  }
   /** What a call must know is also on the tasks. */
   private countThreads(kernel: World["kernel"]): void {
     for (const { task } of this.runners.values()) task.threaded = kernel.hasThreads(task.slot)
@@ -486,7 +501,13 @@ export class Side {
   comparable(): Tables {
     const tables = copyOf(this.tables)
     const { kernel: words } = tables
-    for (let slot = 0; slot < PROCESSES; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+    // Nor how many turns there were at the words that threads wait for. Rust takes none when the word has changed already. Who has
+    // waited longest shows in who is woken.
+    for (let slot = 0; slot < PROCESSES; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      for (const field of [P.Wake, P.Turns, P.FutexTurn]) words[row + field] = 0
+      if (words[row + P.Futex] !== Futex.Waiting) words[row + P.FutexAt] = 0
+    }
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
@@ -527,6 +548,9 @@ const LENGTHS = [
 const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
 /** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
 const [NO_TIME, LONG_TIME] = [0, 1_000_000] as const
+const FOR_EVER = -1
+/** Where threads wait for each other. The last one is not where a word can be. */
+const WORDS = [2048, 2048, 2052, 2050] as const
 const PATHS = [
   "/open/a",
   "/open/b",
@@ -676,6 +700,21 @@ function groupStep(dice: Dice, side: Side, { slot }: Task, call: Call): Step {
   if (dice.rarely(4) && slot !== 0) return call("setsid")
   return call("setpgid", one, dice.of([0, 0, -1, dice.of(pids)]))
 }
+/** A thread waits for a word of its memory, or wakes others that do. All words there are 0, and the memories are apart. */
+function futexStep(dice: Dice, slot: number, call: Call): Step {
+  const address = dice.of(WORDS)
+  if (dice.rarely(2)) {
+    const [expected, timeout] = dice.of([
+      [0, FOR_EVER],
+      [0, FOR_EVER],
+      [0, NO_TIME],
+      [1, FOR_EVER],
+    ] as const)
+    return call("waitAt", address, expected, timeout, 0)
+  }
+  const count = dice.of([0, 1, 1, 2, 100])
+  return { text: `wakeAt(${address}, ${count})`, run: (at) => at.wakeAt(slot, address, count) }
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -697,6 +736,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const isThread = side.workers[0]!.kernel.homeOf(slot) !== slot
+  if (side.habits.hasThreads && dice.rarely(8)) return futexStep(dice, slot, call)
   switch (dice.below(side.habits.watches ? 32 : 27)) {
     case 0:
     case 1:

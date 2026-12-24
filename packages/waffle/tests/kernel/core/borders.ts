@@ -21,6 +21,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
   Errno,
+  Futex,
   G,
   Head,
   I as Pipe,
@@ -33,6 +34,7 @@ import {
   Signal,
   Task,
   THREAD_OVER,
+  WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
 import {
@@ -51,7 +53,7 @@ import {
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
-import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
+import { Asleep, BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
 import { joinApp, link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
@@ -1046,6 +1048,24 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
+  "another thread changes a word when a thread waits for it, but hasn't looked yet"(f) {
+    const WORD = 64
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const { slot } = h.task
+    const memory = threadsMemory()
+    const words = new Int32Array(memory.buffer)
+    // It finds nobody to wake, or has asked before the thread counted as one who waits.
+    const change = (): void => {
+      if (kernel.proc(slot, P.Futex) === Futex.Waiting) words[WORD / 4] = 1
+    }
+    h.with(newWorker(kernel.memory, at, WORKER, tasks, change))
+    const program = new Program(h, 1, memory)
+    f.equal("the wait", program.waitAt(WORD), WaitResult.Changed)
+    f.equal("the word", words[WORD / 4], 1)
+    f.equal("threads that wait", kernel.proc(slot, P.Waiters), 0)
+    f.isWhole(h)
+  },
   "a write wakes every epoll for everything that it watches"(f) {
     const h = new Hand(false).with(makeWorld(false, CACHE_PAGES, MOST_PROCESSES))
     const [program, watching] = [new Program(h), new Watching(h)]
@@ -1173,6 +1193,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
+  "another thread changes a word when a thread waits for it, but hasn't looked yet",
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
@@ -1182,6 +1203,7 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
 const NEEDS_RUST: ReadonlySet<string> = new Set([
   "the disk answers before a read is on the list of those who wait",
   "somebody may be sending a signal while a program blocks it",
+  "another thread changes a word when a thread waits for it, but hasn't looked yet",
   "somebody has the lock when a long read goes on",
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",

@@ -39,6 +39,9 @@ export const CALLS = [
   "thread_id_of",
   "thread_kill",
   "thread_exit",
+  "__waffle_wait32",
+  "__waffle_wait64",
+  "wake",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

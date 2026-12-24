@@ -145,13 +145,14 @@ export async function compareCase(
   versions: readonly [Version, Version],
 ): Promise<Compared> {
   const texts: string[] = []
-  for (const { isDurable, isShared } of WAYS) {
+  const ways = WAYS.filter(({ isShared }) => isShared || !tried.needsThreads)
+  for (const { isDurable, isShared } of ways) {
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
     const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
     const whole = compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
-    if (isShared) continue
+    if (isShared && !tried.needsThreads) continue
     const { text, bad } = await compareStops(sides())
     if (bad.length > 0) return { text: about, bad: bad.map((one) => about + one) }
     texts.push(about + text)

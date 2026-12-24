@@ -474,7 +474,7 @@ export abstract class Host implements Lifecycle {
     // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
     image.exports.__waffle_clear(before * PAGE, had * PAGE)
     memory.size.value = size
-    if (pages === 0) fillMemory(image)
+    if (pages === 0) fillMemory(image, p)
     return image
   }
   private threadImage(program: Program, memory: SharedMemory): Image {
