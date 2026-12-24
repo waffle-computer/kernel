@@ -7,6 +7,7 @@ import type { HostOptions } from "./options.ts"
 import type { Compiled } from "./program.ts"
 import type { ImageData } from "../late/system-image.ts"
 import { addFeatures } from "../features.ts"
+import { takePageClock } from "./page-clock.ts"
 
 export interface WorkerSetup {
   readonly memory: SharedArrayBuffer
@@ -43,10 +44,12 @@ export async function join({
   bell,
 }: WorkerSetup): Promise<Joined | Refusal> {
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
-  const [seesPage] = await Promise.all([
+  const locks = Promise.all([
     isTaken(navigator.locks, pageLock),
     holdLock(navigator.locks, lockName),
   ])
+  takePageClock((question) => postMessage(question))
+  const [seesPage] = await locks
   if (!seesPage) return Refusal.OtherLocks
   addFeatures()
   const kernel = new Kernel(memory, at, number, bell)

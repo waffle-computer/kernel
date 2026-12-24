@@ -1,5 +1,7 @@
 /** The program's end of a lane: its imports, which copy what a call needs into the window and ask the kernel's end. */
+import { now } from "../../store/clock.ts"
 import type { StringBlock } from "../abi/calls.ts"
+import { timeOf } from "../abi/clocks.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import {
@@ -28,7 +30,7 @@ import {
   WINDOW_START,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import { fillRandom, now, wallTime } from "./realm.ts"
+import { fillRandom } from "./realm.ts"
 import { failureOf, Kind, type Part, type Shape, SHAPES } from "./shapes.ts"
 import { type Cut, inPieces } from "./transfers.ts"
 
@@ -343,7 +345,7 @@ export class Caller implements LaneCalls, Cut {
         () => (clock: number, _precision: bigint, out: number) => {
           const errno = clockErrno(guest, clock, out)
           if (errno !== 0) return errno
-          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? wallTime() : now())
+          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? timeOf(clock) : now())
           return 0
         },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) =>

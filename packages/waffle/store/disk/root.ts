@@ -1,6 +1,7 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged, Trouble, VolumeError } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { hasGroupAbove } from "./segment-log.ts"
 import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
@@ -116,17 +117,29 @@ export function readRoots(file: DiskFile): readonly Int32Array[] {
   // Our file has whole segments only. Without any record, those of the first commits are missing, although others came.
   const hasLostBoth =
     slots.every(({ state }) => state === Slot.BLANK) && file.getSize() % SEGMENT === 0
-  if (isNew || hasLostBoth) return []
+  if (isNew || hasLostBoth) {
+    // The first flush brings a record, and each group begins only after one more flush. A power cut undoes no more than the last
+    // few of them, so with a later group in the file, a record was there for good. What took it away is not known.
+    if (hasGroupAbove(file, APART)) throw new Damaged("both root records are gone")
+    return []
+  }
   if (has(Slot.TORN)) throw new Damaged("both root records")
   throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
 }
 
-/** Of a file without a root record: has it anything that was saved? A new volume puts contents and its log into these two segments. */
-export const hasRemains = (file: DiskFile): boolean => !isBlank(file, 0) || !isBlank(file, 1)
+/**
+ * Of a file without a root record: has it anything that was saved? Large first saves can have written to any segment. All of the
+ * file is read only when nothing is in it, and then the first saves have made it as long as it is.
+ */
+export function hasRemains(file: DiskFile): boolean {
+  const words = new Int32Array(SEGMENT / 4)
+  for (let segment = 0; segment * SEGMENT < file.getSize(); segment++)
+    if (!isBlank(file, segment, words)) return true
+  return false
+}
 
 /** Nothing in this segment, except perhaps part of the first record. Files of other kinds may begin with zeros too. */
-function isBlank(file: DiskFile, segment: number): boolean {
-  const words = new Int32Array(SEGMENT / 4)
+function isBlank(file: DiskFile, segment: number, words = new Int32Array(SEGMENT / 4)): boolean {
   file.read(new Uint8Array(words.buffer), { at: segment * SEGMENT })
   const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
   if (segment === 0 && words[PAGE / 4] === MAGIC[0]) record.fill(0)

@@ -1,4 +1,5 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
+import { sharedNow } from "../../store/clock.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -141,9 +142,7 @@ export class RustCore {
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
   fork(caller: number): number | undefined {
-    return this.onceFree(() =>
-      this.calls.fork(this.caller(caller), performance.timeOrigin + performance.now()),
-    )
+    return this.onceFree(() => this.calls.fork(this.caller(caller), sharedNow()))
   }
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {

@@ -1,29 +1,24 @@
 /** The page's process on real tables, without programs. A test plays the program, because the page has both ends of each pipe. */
-import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { Files, Kernel, kernelLayout, newMemory, PAGE_OWNER, SharedStore } from "../../../core.ts"
-
-const SIZES = { pages: 512, processes: 32 }
+import type { Kernel } from "../../../core.ts"
+import { machineOf } from "../life/machine.ts"
 
 export interface OwnPage {
   readonly process: PageProcess
+  readonly kernel: Kernel
   /** Processes, open files, pipes and blocks in use. */
   counts(): ReturnType<Kernel["counts"]>
   stop(): Promise<void>
 }
 export async function openPage(): Promise<OwnPage> {
-  const at = kernelLayout(SIZES)
-  const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
-  const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
-  files.lock.mayPark = kernel.mutex.mayPark = false
-  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
+  const { kernel, files, image } = machineOf()
   const notices = new Notices(kernel.words)
-  const process = await PageProcess.open(kernel, files, image, notices)
+  const { signal } = new AbortController()
+  const process = await PageProcess.open(kernel, files, image, notices, { signal, ending: signal })
   return {
     process,
+    kernel,
     counts: () => kernel.counts(),
     async stop() {
       await process.stop()
