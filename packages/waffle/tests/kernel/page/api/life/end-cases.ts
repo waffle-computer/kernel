@@ -51,23 +51,50 @@ const HOOKS: readonly ((runtime: Runtime) => Promise<unknown>)[] = [
   ({ filesystem }) => filesystem.remove(OLD),
 ]
 /** Whatever a page may have been through when its runtime ends. */
-const SIGHTS: readonly (readonly Sight[])[] = [
-  [],
-  [Sight.Hidden],
-  [Sight.Hidden, Sight.Visible],
-  [Sight.Left],
-  [Sight.Left, Sight.Restored],
-  [Sight.Left, Sight.Restored, Sight.Hidden],
-]
+const WAYS: Readonly<Record<string, readonly Sight[]>> = {
+  "is seen all the time": [],
+  "is hidden": [Sight.Hidden],
+  "is hidden and seen again": [Sight.Hidden, Sight.Visible],
+  "is left": [Sight.Left],
+  "is left and restored": [Sight.Left, Sight.Restored],
+  "is left, restored and hidden": [Sight.Left, Sight.Restored, Sight.Hidden],
+}
 interface Moment {
-  readonly sights: readonly Sight[]
+  /** After each of these ways. */
   readonly pauseMs: number
   /** The page is left as soon as the end has begun. */
   readonly isLeft: boolean
 }
-const MOMENTS: readonly Moment[] = SIGHTS.flatMap((sights) =>
-  [0, 20].flatMap((pauseMs) => [false, true].map((isLeft) => ({ sights, pauseMs, isLeft }))),
-)
+const momentsOf = (sights: readonly Sight[]): readonly Moment[] =>
+  (sights.length > 0 ? [0, 20] : [0]).flatMap((pauseMs) =>
+    [false, true].map((isLeft) => ({ pauseMs, isLeft })),
+  )
+const savedWhenIt = (what: string, sights: readonly Sight[]): PageCase => {
+  const moments = momentsOf(sights)
+  const volume = `end-${what.replaceAll(/\W+/g, "-")}`
+  return {
+    name: `what a page wrote is saved when it ${what} before its end`,
+    right: [[], moments.map((_, at) => at).join(" ")],
+    async got(place) {
+      await place.runtime.dispose()
+      const failures: unknown[] = []
+      for (const [at, { pauseMs, isLeft }] of moments.entries()) {
+        const eyes = new Eyes()
+        const runtime = createRuntime(inVolume(volume), undefined, eyes)
+        await sh(runtime, `echo ${at} >>/work/log`)
+        for (const sight of sights) {
+          eyes.see(sight)
+          await sleep(pauseMs)
+        }
+        const ending = codeOf(runtime.dispose())
+        if (isLeft) eyes.see(Sight.Left)
+        const failure = await ending
+        if (failure !== undefined) failures.push(`${at}: ${failure}`)
+      }
+      return [failures, (await printed(volume, "echo $(cat /work/log)")).trim()]
+    },
+  }
+}
 
 export const endCases: readonly PageCase[] = [
   {
@@ -251,26 +278,5 @@ export const endCases: readonly PageCase[] = [
       return [said, await printed("end-slow-hook", "cat /work/file")]
     },
   },
-  {
-    name: "whenever a page is hidden, left or seen again before its end, what it wrote before that is saved",
-    right: [[], MOMENTS.map((_, at) => at).join(" ")],
-    async got(place) {
-      await place.runtime.dispose()
-      const failures: unknown[] = []
-      for (const [at, { sights, pauseMs, isLeft }] of MOMENTS.entries()) {
-        const eyes = new Eyes()
-        const runtime = createRuntime(inVolume("end-moments"), undefined, eyes)
-        await sh(runtime, `echo ${at} >>/work/log`)
-        for (const sight of sights) {
-          eyes.see(sight)
-          await sleep(pauseMs)
-        }
-        const ending = codeOf(runtime.dispose())
-        if (isLeft) eyes.see(Sight.Left)
-        const failure = await ending
-        if (failure !== undefined) failures.push(`${at}: ${failure}`)
-      }
-      return [failures, (await printed("end-moments", "echo $(cat /work/log)")).trim()]
-    },
-  },
+  ...Object.entries(WAYS).map(([what, sights]) => savedWhenIt(what, sights)),
 ]
