@@ -7,9 +7,12 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
+import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { makeWorld, stopClock } from "../world.ts"
 import { Core } from "./builds.ts"
 import { BUFFER, Program } from "./program.ts"
+import { inet, putAddress, RESULT, type SocketName } from "./socket-steps.ts"
+import "./sockets.ts"
 import { chooseCore } from "./version.ts"
 
 const KIB = 1024
@@ -20,6 +23,7 @@ const ROUND_MS = 10
 const AT_ONCE = 32
 const DEEP = "/open/one/two/three/four"
 const BLOCK = 0
+const PORT = 5000
 
 type Once = () => void
 const must = (what: string, got: number | undefined): void => {
@@ -59,6 +63,7 @@ function thingsOf(): Readonly<Record<string, Once>> {
       mustBeDone("read", program.read(0))
     }
   }
+  const talks = talksOf(h)
   const core = kernel.core as RustCore | undefined
   const { slot } = h.task
   const forkAndEnd = (): void => {
@@ -82,10 +87,64 @@ function thingsOf(): Readonly<Record<string, Once>> {
       program.list([BUFFER, 1])
       mustBeDone("read", program.read(0))
     },
+    ...talks,
     "sleep for no time": () => mustBeDone("sleep", program.sleep(Clock.MONOTONIC, 0, true)),
     "fork, exit and wait": () => {
       forkAndEnd()
       mustBeDone("wait", program.waitid(WaitId.ALL, 0, WaitOption.EXITED))
+    },
+  }
+}
+/** What programs do with sockets. */
+function talksOf(h: Hand): Readonly<Record<string, Once>> {
+  const program = new Program(h)
+  const { view } = program
+  const net = (name: SocketName, ...args: readonly number[]): void =>
+    mustBeDone(name, program.net(name, ...args))
+  const pair = (): readonly [number, number] => {
+    net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+    return [view.getUint32(RESULT, true), view.getUint32(RESULT + 4, true)]
+  }
+  const socket = (type: SocketType): number => {
+    net("socket", Domain.INET4, type, 0, RESULT)
+    return view.getUint32(RESULT, true)
+  }
+  const close = (fd: number): void => mustBeDone("close", program.close(fd))
+  const here = putAddress(program.place.memory!, inet(PORT))
+  const [one, other] = pair()
+  const [listener, from, to] = [
+    socket(SocketType.STREAM),
+    socket(SocketType.DGRAM),
+    socket(SocketType.DGRAM),
+  ]
+  net("bind", listener, ...here)
+  net("listen", listener, 1)
+  net("bind", to, ...here)
+  const throughPair = (size: number): Once => {
+    return () => {
+      program.list([BUFFER, size])
+      mustBeDone("write", program.write(one))
+      mustBeDone("read", program.read(other))
+    }
+  }
+  return {
+    "pair, 1 byte there and back": throughPair(1),
+    "pair, 64 KiB there and back": throughPair(64 * KIB),
+    "pair, 1 byte with send and recv": () => {
+      net("send", one, BUFFER, 1, 0, RESULT)
+      net("recv", other, BUFFER, 1, 0, RESULT)
+    },
+    "datagram, 100 bytes": () => {
+      net("sendto", from, BUFFER, 100, 0, ...here, RESULT)
+      net("recvfrom", to, BUFFER, 100, 0, 0, 0, RESULT, 0)
+    },
+    "socketpair and close": () => pair().forEach(close),
+    "connect, accept and close": () => {
+      const client = socket(SocketType.STREAM)
+      net("connect", client, ...here)
+      net("accept4", listener, 0, 0, 0, RESULT)
+      close(client)
+      close(view.getUint32(RESULT, true))
     },
   }
 }

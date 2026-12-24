@@ -1,0 +1,482 @@
+/**
+ * How sockets wait, and what ends that: another side, a time limit, a handler, or an answer from another computer.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/talks.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import {
+  LINGER_BYTES,
+  Message,
+  OptionLevel,
+  SocketOption,
+  TypeFlag,
+} from "../../../kernel/abi/socket-wire.ts"
+import { Clock } from "../../../kernel/abi/wire.ts"
+import {
+  Domain,
+  NetErrno,
+  Shut,
+  SocketType,
+} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Errno, P, Signal } from "../core.ts"
+import { coreNamed } from "./builds.ts"
+import { CheckedCore } from "./checked.ts"
+import { coreFile } from "./files.ts"
+import { type Case, runCases } from "./findings.ts"
+import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
+import { Asleep, BUFFER } from "./program.ts"
+import {
+  ADDRESS,
+  FLAGS,
+  inet,
+  inet6,
+  RESULT,
+  type SocketName,
+  unix,
+  VALUE,
+} from "./socket-steps.ts"
+import { socketsOf } from "./sockets.ts"
+import { chooseCore } from "./version.ts"
+import { Talker, onWaits, handles, interrupt, isInRust, two, kept, keptToo } from "./talker.ts"
+
+const LITTLE = 100
+const STAGE_BYTES = 8192
+const PIPE_BYTES = 65536
+const LONGEST_DATAGRAM = 65507
+const [PORT, OTHER_PORT] = [5000, 5001] as const
+const FAR = inet(PORT, [10, 0, 0, 1])
+const LIMIT_MS = 20
+const LONG_MS = 100_000
+/** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
+const RAN = 1
+const RAN_AND_RESTARTS = 1 | 2
+/** A poll with this never waits. */
+const NOW = inTime(Clock.MONOTONIC, 0)
+const [ONE, TWO] = [0x4f, 0x54] as const
+
+const cases: Readonly<Record<string, Case>> = {
+  "accept waits for a connection and tells whose it is"(f) {
+    const [h, server, client] = two(f)
+    const listener = server.listener(inet(PORT))
+    let fd = 0
+    const waits = onWaits(server, () => {
+      f.isTrue("the thread keeps no file while it waits", kept(h) !== 0)
+      fd = client.socket()
+      f.equal("connect", client.connect(fd, inet(PORT)), 0)
+    })
+    f.equal("accept", server.accept(listener, TypeFlag.NONBLOCK), 0)
+    const accepted = server.told
+    f.equal("waits", waits(), 1)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.equal("the address of the other side", server.address, client.name(fd, "getsockname"))
+    f.equal("the peer of the client", client.name(fd, "getpeername"), inet(PORT).join())
+    f.equal("send", client.send(fd, ONE), 0)
+    server.receives(accepted, ONE, LITTLE)
+    f.equal("the accepted one doesn't wait", server.receive(accepted), Errno.AGAIN)
+    f.isWhole(h)
+    isInRust(f, h, "socket", "bind", "listen", "accept4", "connect", "getsockname", "getpeername")
+  },
+  "accept gives up after its time limit"(f) {
+    const h = new Hand(false)
+    const server = new Talker(f, h)
+    const listener = server.listener(unix("\0here"))
+    server.limit(listener, SocketOption.RCVTIMEO, LIMIT_MS)
+    let waits = 0
+    server.program.onPark = () => void waits++
+    const begin = performance.now()
+    f.equal("accept", server.accept(listener), Errno.AGAIN)
+    f.isTrue("it was over too soon", performance.now() - begin > LIMIT_MS - 1)
+    f.isTrue("it did not wait", waits > 0)
+    f.isWhole(h)
+    isInRust(f, h, "accept4", "setsockopt")
+  },
+  "connect waits for room at a listener that is full"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(inet(PORT))
+    while (
+      client.connect(
+        client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK),
+        inet(PORT),
+      ) === 0
+    );
+    const waits = onWaits(client, () => f.equal("accept", server.accept(listener), 0))
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, inet(PORT)), 0)
+    f.equal("waits", waits(), 1)
+    f.equal("connect once more", client.connect(fd, inet(PORT)), NetErrno.ISCONN)
+    f.isWhole(h)
+    isInRust(f, h, "connect", "accept4")
+  },
+  "nobody listens there"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    f.equal("connect", client.connect(client.socket(), inet(PORT)), NetErrno.CONNREFUSED)
+    f.equal(
+      "to a name",
+      client.connect(client.socket(Domain.UNIX), unix("\0none")),
+      NetErrno.CONNREFUSED,
+    )
+    const quick = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    f.equal("without waiting", client.connect(quick, inet(PORT)), NetErrno.INPROGRESS)
+    f.equal("the error of it", client.option(quick, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.equal("and once more", client.option(quick, SocketOption.ERROR), 0)
+    f.equal("the next connect", client.connect(quick, inet(PORT)), NetErrno.CONNABORTED)
+    f.equal("and the one after it", client.connect(quick, inet(PORT)), NetErrno.INPROGRESS)
+    f.equal("which hears why", client.connect(quick, inet(PORT)), NetErrno.CONNREFUSED)
+    f.equal("another computer", client.connect(client.socket(), FAR), NetErrno.NETUNREACH)
+    f.isWhole(h)
+    isInRust(f, h, "connect", "getsockopt")
+  },
+  "another computer answers"(f) {
+    const [h, client, gate] = two(f)
+    const { kernel } = h.world
+    const sockets = socketsOf(kernel)
+    const listener = gate.socket()
+    const fileOf = (fd: number): number => kernel.file(h.task.slot, fd)
+    kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(fileOf(listener)))
+    const [there, refused] = [client.socket(), client.socket()]
+    const quick = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    const accepted = (errno: number) => (): void => {
+      f.equal("accept of the gateway", gate.accept(listener), 0)
+      f.equal("settle", sockets.settle(fileOf(gate.told), errno), 0)
+    }
+    onWaits(client, accepted(0))
+    f.equal("connect", client.connect(there, FAR), 0)
+    f.equal("its peer", client.name(there, "getpeername"), FAR.join())
+    onWaits(client, accepted(NetErrno.CONNREFUSED))
+    f.equal("connect that is refused", client.connect(refused, FAR), NetErrno.CONNREFUSED)
+    client.program.onPark = () => {
+      throw new Asleep("it may not wait")
+    }
+    f.equal("connect that doesn't wait", client.connect(quick, FAR), NetErrno.INPROGRESS)
+    f.equal("another one", client.connect(quick, FAR), NetErrno.ALREADY)
+    f.equal("send before that", client.send(quick, ONE), Errno.AGAIN)
+    accepted(0)()
+    f.equal("connect that finds it made", client.connect(quick, FAR), 0)
+    f.equal("and the next", client.connect(quick, FAR), NetErrno.ISCONN)
+    f.isWhole(h)
+    isInRust(f, h, "connect", "accept4", "getpeername")
+  },
+  "a connect with a time limit gives up, and the connection still comes"(f) {
+    const [h, client, gate] = two(f)
+    const { kernel } = h.world
+    const sockets = socketsOf(kernel)
+    const listener = gate.socket()
+    kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(kernel.file(h.task.slot, listener)))
+    const fd = client.socket()
+    client.limit(fd, SocketOption.SNDTIMEO, LIMIT_MS)
+    let waits = 0
+    client.program.onPark = () => void waits++
+    f.equal("connect", client.connect(fd, FAR), NetErrno.INPROGRESS)
+    f.isTrue("it did not wait", waits > 0)
+    f.equal("accept of the gateway", gate.accept(listener), 0)
+    sockets.settle(kernel.file(h.task.slot, gate.told), 0)
+    f.equal("the next connect", client.connect(fd, FAR), 0)
+    f.isWhole(h)
+    isInRust(f, h, "connect")
+  },
+  "a receive with a time limit gives up, and any handler ends it"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [one] = talker.pair()
+    talker.limit(one, SocketOption.RCVTIMEO, LIMIT_MS)
+    let waits = 0
+    talker.program.onPark = () => void waits++
+    const begin = performance.now()
+    f.equal("receive", talker.receive(one), Errno.AGAIN)
+    f.isTrue("it was over too soon", performance.now() - begin > LIMIT_MS - 1)
+    f.isTrue("it did not wait", waits > 0)
+    talker.limit(one, SocketOption.RCVTIMEO, LONG_MS)
+    const handled = handles(talker, Signal.INT, RAN_AND_RESTARTS)
+    const until: number[] = []
+    onWaits(talker, () => {
+      until.push(h.task.deadline - performance.now())
+      interrupt(h)
+    })
+    f.equal("receive with a handler", talker.receive(one), Errno.INTR)
+    f.equal("handlers that ran", handled(), 1)
+    const [left = 0] = until
+    f.isTrue(`it sleeps for ${left} ms`, left > LONG_MS / 2 && left <= LONG_MS)
+    f.isWhole(h)
+    isInRust(f, h, "recvfrom", "setsockopt")
+  },
+  "a handler with SA_RESTART lets a receive go on, and one without it ends it"(f) {
+    const [h, reader, writer] = two(f)
+    const [one, other] = reader.pair()
+    let handled = handles(reader, Signal.INT, RAN_AND_RESTARTS)
+    onWaits(
+      reader,
+      () => interrupt(h),
+      () => f.equal("send", writer.send(other, ONE), 0),
+    )
+    reader.receives(one, ONE, LITTLE)
+    f.equal("handlers that ran", handled(), 1)
+    handled = handles(reader, Signal.INT, RAN)
+    onWaits(reader, () => interrupt(h))
+    f.equal("receive", reader.receive(one), Errno.INTR)
+    f.equal("handlers that ran then", handled(), 1)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, "recvfrom", "send")
+  },
+  "a receive that wants everything waits for each part"(f) {
+    const [h, reader, writer] = two(f)
+    const [one, other] = reader.pair()
+    const sends = (): void => f.equal("send", writer.send(other, ONE, STAGE_BYTES), 0)
+    const waits = onWaits(reader, sends, sends, sends)
+    reader.receives(one, ONE, 2.5 * STAGE_BYTES, Message.WAITALL)
+    f.equal("waits", waits(), 3)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    onWaits(reader, () => f.equal("shutdown", writer.net("shutdown", other, Shut.WRITE), 0))
+    reader.receives(one, ONE, STAGE_BYTES / 2, Message.WAITALL, STAGE_BYTES)
+    reader.receives(one, ONE, 0, Message.WAITALL, STAGE_BYTES)
+    f.isWhole(h)
+    isInRust(f, h, "recvfrom", "shutdown")
+  },
+  "a look at more than the stage holds leaves everything there"(f) {
+    const [h, reader, writer] = two(f)
+    const [one, other] = reader.pair()
+    f.equal("send", writer.send(other, ONE, 2 * STAGE_BYTES), 0)
+    f.equal("send of others", writer.send(other, TWO, STAGE_BYTES), 0)
+    reader.receives(one, ONE, LITTLE, Message.PEEK)
+    f.equal("look", reader.receive(one, PIPE_BYTES, Message.PEEK), 0)
+    f.equal("how many", reader.told, 3 * STAGE_BYTES)
+    f.equal("the first", reader.count(ONE), 2 * STAGE_BYTES)
+    f.equal("the last", reader.count(TWO), STAGE_BYTES)
+    reader.receives(one, ONE, 2 * STAGE_BYTES)
+    reader.receives(one, TWO, STAGE_BYTES)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, "recvfrom")
+  },
+  "nobody can read what a send writes"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [one, other] = talker.pair()
+    f.equal("close", talker.program.close(other), 0)
+    const handled = handles(talker, Signal.PIPE, RAN)
+    f.equal("send", talker.send(one, ONE), Errno.PIPE)
+    f.equal("signals", handled(), 1)
+    f.equal(
+      "send that wants no signal",
+      talker.send(one, ONE, LITTLE, Message.NOSIGNAL),
+      Errno.PIPE,
+    )
+    f.equal("signals for that", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "send")
+  },
+  "a send of more than there is room for ends with its part"(f) {
+    const [h, writer, reader] = two(f)
+    const [one, other] = writer.pair()
+    f.equal("send", writer.send(one, ONE, 2 * PIPE_BYTES, Message.DONTWAIT), 0)
+    f.equal("how many", writer.told, PIPE_BYTES)
+    f.equal("send of more", writer.send(one, ONE, LITTLE, Message.DONTWAIT), Errno.AGAIN)
+    writer.limit(one, SocketOption.SNDTIMEO, LIMIT_MS)
+    writer.program.onPark = () => {}
+    f.equal("send until the limit", writer.send(one, ONE), Errno.AGAIN)
+    writer.limit(one, SocketOption.SNDTIMEO, 0)
+    onWaits(writer, () => reader.receives(other, ONE, PIPE_BYTES))
+    f.equal("send that waits for room", writer.send(one, TWO), 0)
+    reader.receives(other, TWO, LITTLE)
+    f.isWhole(h)
+    isInRust(f, h, "send", "setsockopt")
+  },
+  "datagrams keep their length and say who sent them"(f) {
+    const [h, reader, writer] = two(f)
+    const [one, other] = [reader, writer].map((it) =>
+      it.socket(Domain.INET4, SocketType.DGRAM),
+    ) as [number, number]
+    reader.bind(one, inet(PORT))
+    for (const bytes of [LITTLE, 0, STAGE_BYTES, STAGE_BYTES + 1, LONGEST_DATAGRAM]) {
+      onWaits(reader, () => {
+        f.equal(`send of ${bytes}`, writer.sendTo(other, inet(PORT), ONE, bytes), 0)
+        f.equal(`send of ${bytes}, how many`, writer.told, bytes)
+      })
+      reader.receives(one, ONE, bytes, 0, PIPE_BYTES)
+      f.equal("the sender", reader.address, inet(32768).join())
+      f.equal("the flags", reader.program.view.getUint32(FLAGS, true), 0)
+      f.equal("files that the threads still keep", kept(h) + keptToo(h), 0)
+    }
+    const tooLong = writer.sendTo(other, inet(PORT), ONE, LONGEST_DATAGRAM + 1)
+    f.equal("send of more than one can have", tooLong, NetErrno.MSGSIZE)
+    f.equal("send", writer.sendTo(other, inet(PORT), ONE, 3 * STAGE_BYTES), 0)
+    reader.receives(one, ONE, 2 * STAGE_BYTES, Message.PEEK)
+    f.equal("receive of a part", reader.receive(one, LITTLE, Message.TRUNC), 0)
+    f.equal("its whole length", reader.told, 3 * STAGE_BYTES)
+    f.equal("its flags", reader.program.view.getUint32(FLAGS, true), Message.TRUNC)
+    f.equal("the rest is gone", reader.receive(one, LITTLE, Message.DONTWAIT), Errno.AGAIN)
+    f.isWhole(h)
+    isInRust(f, h, "sendto", "recvfrom", "socket")
+  },
+  "read and write move datagrams too"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { program } = talker
+    const fd = talker.socket(Domain.INET6, SocketType.DGRAM)
+    talker.bind(fd, inet6(PORT))
+    program.list([BUFFER, LITTLE])
+    f.equal("write to nobody", program.write(fd), NetErrno.DESTADDRREQ)
+    f.equal("connect", talker.connect(fd, inet6(PORT)), 0)
+    for (const bytes of [LITTLE, 3 * STAGE_BYTES]) {
+      program.bytes.fill(ONE, BUFFER, BUFFER + bytes)
+      // In TypeScript each piece of a long write becomes a datagram.
+      const first = h.world.kernel.core === undefined ? bytes : bytes >> 1
+      program.list([BUFFER, first], [BUFFER, bytes - first])
+      f.equal(`write of ${bytes}`, program.write(fd), 0)
+      f.equal(`write of ${bytes}, how many`, program.moved, bytes)
+      program.fill(0)
+      program.list([BUFFER + bytes, bytes], [BUFFER, LITTLE])
+      f.equal(`read of ${bytes}`, program.read(fd), 0)
+      f.equal(`read of ${bytes}, how many`, program.moved, bytes)
+      const there = program.bytes.subarray(BUFFER + bytes, BUFFER + 2 * bytes)
+      f.equal("how many are right", there.filter((it) => it === ONE).length, bytes)
+    }
+    f.isWhole(h)
+  },
+  "a datagram for a port that nobody has comes back as an error"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const fd = talker.socket(Domain.INET4, SocketType.DGRAM)
+    f.equal("to somebody else", talker.sendTo(fd, inet(PORT), ONE), 0)
+    f.equal("connect", talker.connect(fd, inet(OTHER_PORT)), 0)
+    f.equal("send", talker.send(fd, ONE), 0)
+    f.equal("receive", talker.receive(fd), NetErrno.CONNREFUSED)
+    f.equal("send again", talker.send(fd, ONE), 0)
+    f.equal("and once more", talker.send(fd, ONE), NetErrno.CONNREFUSED)
+    f.equal("another computer", talker.sendTo(fd, FAR, ONE), NetErrno.NETUNREACH)
+    f.isWhole(h)
+    isInRust(f, h, "send", "sendto", "recvfrom", "connect")
+  },
+  "the end of one side"(f) {
+    const [h, reader, writer] = two(f)
+    const listener = reader.listener(inet(PORT))
+    const fd = writer.socket()
+    f.equal("shutdown of none", writer.net("shutdown", fd, Shut.WRITE), NetErrno.NOTCONN)
+    f.equal("connect", writer.connect(fd, inet(PORT)), 0)
+    f.equal("accept", reader.accept(listener), 0)
+    const accepted = reader.told
+    onWaits(reader, () => f.equal("shutdown", writer.net("shutdown", fd, Shut.WRITE), 0))
+    reader.receives(accepted, ONE, 0)
+    f.equal("send back", reader.send(accepted, TWO), 0)
+    writer.receives(fd, TWO, LITTLE)
+    f.equal("a wrong side", writer.net("shutdown", fd, 7), Errno.INVAL)
+    // Whoever closes with `linger` of no time drops everything.
+    writer.program.view.setInt32(VALUE, 1, true)
+    writer.program.view.setInt32(VALUE + 4, 0, true)
+    const [level, option] = [OptionLevel.SOCKET, SocketOption.LINGER]
+    writer.must("setsockopt", fd, level, option, VALUE, LINGER_BYTES)
+    f.equal("close", writer.program.close(fd), 0)
+    f.equal("close of the listener", reader.program.close(listener), 0)
+    f.isWhole(h)
+    isInRust(f, h, "shutdown", "accept4", "setsockopt")
+  },
+  "the end of a listener ends those who wait to be accepted"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(inet(PORT))
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, inet(PORT)), 0)
+    onWaits(client, () => f.equal("close", server.program.close(listener), 0))
+    f.equal("receive", client.receive(fd), NetErrno.CONNRESET)
+    f.equal("the next one", client.receive(fd), 0)
+    f.isWhole(h)
+  },
+  "what poll says about each kind of socket"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { program } = talker
+    const asks = (what: string, fd: number, want: string): void => {
+      f.equal(what, program.poll(toRead(fd), toWrite(fd), forErrors(fd), NOW), 0)
+      f.equal(`${what}, the answers`, program.heard, want)
+    }
+    const fresh = talker.socket()
+    asks("a new one", fresh, "1 hup, 2 out+hup, 3 hup")
+    const listener = talker.listener(inet(PORT))
+    asks("a listener", listener, "4 time")
+    f.equal("connect", talker.connect(fresh, inet(PORT)), 0)
+    asks("a listener with somebody", listener, "1 in")
+    asks("a connection", fresh, "2 out")
+    f.equal("accept", talker.accept(listener), 0)
+    const accepted = talker.told
+    f.equal("send", talker.send(accepted, ONE), 0)
+    asks("one with bytes", fresh, "1 in, 2 out")
+    f.equal("send until it is full", talker.send(fresh, ONE, 2 * PIPE_BYTES, Message.DONTWAIT), 0)
+    asks("a full one", fresh, "1 in")
+    f.equal("shutdown", talker.net("shutdown", accepted, Shut.WRITE), 0)
+    asks("one whose other side says nothing more", fresh, "1 in")
+    f.equal("close", program.close(accepted), 0)
+    asks("one whose other side is gone", fresh, "1 in+err+hup, 2 out+err+hup, 3 err+hup")
+    const [one, other] = talker.pair()
+    f.equal("shutdown of a pair", talker.net("shutdown", one, Shut.BOTH), 0)
+    asks("a mute one", one, "1 in+hup, 2 out+hup, 3 hup")
+    asks("the other one", other, "1 in, 2 out")
+    const datagrams = talker.socket(Domain.INET4, SocketType.DGRAM)
+    talker.bind(datagrams, inet(PORT))
+    asks("datagrams", datagrams, "2 out")
+    f.equal("send of a datagram", talker.sendTo(datagrams, inet(PORT), ONE), 0)
+    asks("one datagram", datagrams, "1 in, 2 out")
+    f.isWhole(h)
+    if (h.world.kernel.core instanceof CheckedCore)
+      f.equal("polls in TypeScript", h.world.kernel.core.tally.calls.poll_oneoff!.missed, 0)
+  },
+  "each change of a socket ends the wait of a poll"(f) {
+    const [h, waiter, other] = two(f)
+    const { program } = waiter
+    const listener = waiter.listener(inet(PORT))
+    const client = other.socket()
+    const ends = (
+      what: string,
+      want: string,
+      asked: Asked,
+      act: () => number | undefined,
+    ): void => {
+      const waits = onWaits(waiter, () => f.equal(what, act(), 0))
+      f.equal(`poll until ${what}`, program.poll(asked), 0)
+      f.equal(`poll until ${what}, the answers`, program.heard, want)
+      f.equal(`poll until ${what}, waits`, waits(), 1)
+    }
+    ends("a connection", "1 in", toRead(listener), () => other.connect(client, inet(PORT)))
+    f.equal("accept", waiter.accept(listener), 0)
+    const accepted = waiter.told
+    ends("bytes", "1 in", toRead(accepted), () => other.send(client, ONE))
+    waiter.receives(accepted, ONE, LITTLE)
+    f.equal("fill", waiter.send(accepted, ONE, 2 * PIPE_BYTES, Message.DONTWAIT), 0)
+    ends("room", "1 out", toWrite(accepted), () => other.receive(client, PIPE_BYTES))
+    ends("the end", "1 in", toRead(accepted), () => other.net("shutdown", client, Shut.WRITE))
+    const fd = waiter.socket(Domain.INET4, SocketType.DGRAM)
+    waiter.bind(fd, inet(PORT))
+    const from = other.socket(Domain.INET4, SocketType.DGRAM)
+    ends("a datagram", "1 in", toRead(fd), () => other.sendTo(from, inet(PORT), ONE))
+    f.isWhole(h)
+    if (h.world.kernel.core instanceof CheckedCore)
+      f.equal("polls in TypeScript", h.world.kernel.core.tally.calls.poll_oneoff!.missed, 0)
+  },
+  "sockets that are none"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    f.equal("pipe", talker.program.pipe(), 0)
+    const [pipe, nothing, outside] = [0, 40, 0xffff_fff0]
+    const calls: readonly (readonly [SocketName, readonly number[]])[] = [
+      ["bind", [ADDRESS, 7]],
+      ["listen", [1]],
+      ["connect", [outside, 7]],
+      ["accept4", [outside, outside, 0, outside]],
+      ["getsockname", [outside, outside]],
+      ["getpeername", [outside, outside]],
+      ["getsockopt", [1, 3, outside, outside]],
+      ["setsockopt", [1, 3, outside, 4]],
+      ["send", [outside, 100, -1, RESULT]],
+      ["recv", [outside, 100, -1, RESULT]],
+      ["shutdown", [9]],
+    ]
+    for (const [name, args] of calls) {
+      f.equal(`${name} of a pipe`, talker.net(name, pipe, ...args), NetErrno.NOTSOCK)
+      f.equal(`${name} of nothing`, talker.net(name, nothing, ...args), Errno.BADF)
+    }
+    f.isWhole(h)
+    isInRust(f, h, ...calls.map(([name]) => name))
+  },
+}
+
+const chosen = coreNamed(process.env.LAB_CORE)
+await chooseCore(chosen, coreFile)
+await runCases(cases, () => false)

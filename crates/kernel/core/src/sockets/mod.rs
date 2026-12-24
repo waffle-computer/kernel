@@ -1,5 +1,9 @@
 //! Sockets between programs of this computer. A connected stream is two pipes, so its bytes go the way that those of a pipe go:
 //! see `streams.rs`. Here is how sockets are made, and how they end.
+mod connections;
+mod datagrams;
+mod names;
+mod options;
 mod ready;
 mod streams;
 
@@ -8,22 +12,115 @@ pub use streams::{read, write};
 
 use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
+use crate::held::{Step, opened};
 use crate::pipes::{End, Ends, close_end, held, new_pipe_within};
-use crate::waits::wake_waiters;
+use crate::waits::{give_up_after, wait_if_it_may, wake_waiters};
 use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType, access, fd_flag, kernel};
 use abi::layout::{socket_flag, store};
-use abi::{Answer, Refusal};
+use abi::times::{Handled, Limit, Milliseconds};
+use abi::{Answer, Numbered, Refusal, Small, Stop};
 use ground::free::Fresh;
-use ground::ids::{Fd, PipeId, SocketId};
+use ground::ids::{Fd, FileId, PipeId, SocketId};
 use ground::lock::{self, Locked};
 use ground::packed::Packed;
-use ground::tables::files::{File, FileFlags};
+use ground::tables::files::{File, FileFlags, WaitList};
 use ground::tables::processes::Pid;
 use ground::tables::sockets::{Marks, Shut, Socket};
+use ground::word::Word;
 
 // The end of a listener ends all connections that wait for it, and each writes down up to so many words. Two pipes belong to one.
 const WORDS_TO_END: i32 = 16;
 const _: () = assert!(store::UNDO_PAIRS >= WORDS_TO_END * kernel::MOST_PIPES / 2);
+
+/// How many bytes a call has put onto the stage for the program.
+#[derive(Clone, Copy)]
+struct Length(u32);
+impl Small for Length {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0
+    }
+}
+
+// What each call does first and last
+
+/// The socket behind `fd`, or behind the open file that this thread has kept for its call.
+#[inline(always)]
+pub fn socket_of(me: Caller, fd: i32, step: Step) -> Result<(FileId, SocketId), Refusal> {
+    if me.thread.uses().is(None) && me.descriptor(fd).is_none() {
+        return Err(Errno::EBADF.into());
+    }
+    let file = opened(me, fd, step)?;
+    let row = file.row();
+    if row.kind().is(FileKind::Socket) {
+        Ok((file, row.socket().get()))
+    } else {
+        Err(Errno::ENOTSOCK.into())
+    }
+}
+const AT_ONCE: Step = Step(0);
+/// Does `work` with the socket behind `fd`, for a call that never waits.
+#[inline(always)]
+fn with_socket<T>(
+    caller: u32,
+    fd: i32,
+    work: impl FnOnce(Locked, Caller, SocketId) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let (_, socket) = socket_of(me, fd, AT_ONCE)?;
+        work(locked, me, socket)
+    })
+}
+/// An error of the connection is told once. That stays so, although the call fails with it.
+#[inline(always)]
+pub fn told(me: Locked, socket: &Socket, error: Errno) -> Errno {
+    me.set(socket.error(), None);
+    me.savepoint();
+    error
+}
+/// The call goes on when somebody wakes this list, and gives up when the limit of the socket is over. As on Linux every handler
+/// ends a call with a limit.
+#[inline(always)]
+pub fn wait(
+    me: Locked,
+    caller: Caller,
+    file: FileId,
+    step: Step,
+    list: &WaitList,
+    limit: &Word<u32>,
+) -> Stop {
+    if step.is_late() {
+        return Errno::EAGAIN.into();
+    }
+    let limit = match limit.get() {
+        0 => None,
+        time => Some(Limit {
+            time: Milliseconds(time as f64),
+            handled: Handled::Ends,
+        }),
+    };
+    match wait_if_it_may(me, caller, file, list) {
+        Ok(seen) => give_up_after(caller, seen, limit),
+        Err(errno) => errno.into(),
+    }
+}
+/// The number of a `SocketType`.
+struct Kind(i32);
+impl Small for Kind {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0 as u32
+    }
+}
+/// Whether what `fd` stands for is a socket, and of which type. Another thread can put something else there at once, so nobody has
+/// more from this than a hint which call to make.
+#[unsafe(no_mangle)]
+pub extern "C" fn socket_type(caller: u32, fd: i32) -> Answer {
+    socket_of(Caller::of(caller), fd, AT_ONCE)
+        .map(|(_, socket)| Kind(socket.row().kind().raw().get()))
+        .into()
+}
 
 // Making them
 
@@ -46,6 +143,19 @@ impl Ways {
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn socket(caller: u32, domain: i32, ways: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let domain = Domain::from_number(domain).ok_or(Errno::EAFNOSUPPORT)?;
+        let kind = SocketType::from_number(ways & socket_flag::BASE).ok_or(Errno::ENOTSUP)?;
+        let new = create(locked, domain, kind).ok_or(Errno::ENFILE)?;
+        give(locked, caller, new, Ways(ways))
+            .unpack()
+            .map_err(Refusal::from)
+    })
+    .into()
+}
 /// Two Unix sockets that are connected.
 #[unsafe(no_mangle)]
 pub extern "C" fn socket_pair(caller: u32, ways: i32) -> Answer {
@@ -105,6 +215,46 @@ fn give(me: Locked, caller: u32, socket: SocketId, ways: Ways) -> Packed<Result<
     let open_on = |new: Fresh<_>| me.fill(new.field(File::socket), socket);
     let file = new_file(me, caller, FileKind::Socket, ways.flags(), open_on);
     Packed::new(file.and_then(|file| bind(me, caller, file, ways.closes_with_exec())))
+}
+
+// Ending them
+
+/// One or both directions of a connection are over.
+#[unsafe(no_mangle)]
+pub extern "C" fn shutdown(caller: u32, fd: i32, how: i32) -> Answer {
+    with_socket(caller, fd, |me, _, socket| {
+        let how = Shut::from_program(how).ok_or(Errno::EINVAL)?;
+        end_directions(me, socket.row(), how).map_err(Refusal::from)
+    })
+    .into()
+}
+#[inline(always)]
+fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
+    if row.state().is(SocketState::Refused) {
+        me.set(row.state(), SocketState::Dead);
+        me.savepoint();
+    }
+    let has_peer = if row.kind().is(SocketType::Stream) {
+        row.state().is(SocketState::Connected)
+    } else {
+        !row.peer_port().is(0)
+    };
+    if !has_peer {
+        return Err(Errno::ENOTCONN);
+    }
+    me.set(row.shut(), row.shut().get().and(how));
+    if how.has(Shut::READ)
+        && let Some(pipe) = row.incoming().get()
+    {
+        wake_waiters(me, pipe.row().read_wait());
+    }
+    if how.has(Shut::WRITE)
+        && let Some(pipe) = row.outgoing().get()
+    {
+        me.set(row.outgoing(), None);
+        close_end(me, pipe, End::Write);
+    }
+    Ok(())
 }
 
 // Closing them

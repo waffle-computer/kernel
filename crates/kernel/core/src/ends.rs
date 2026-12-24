@@ -331,7 +331,7 @@ fn end_process(me: Locked, slot: Slot, status: Status) {
     }
 }
 /// Lets go of the open file that a word names, if it names one.
-fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
+pub fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
     if let Some(file) = word.get() {
         me.set(word, None);
         drop_file(me, file);

@@ -8,6 +8,7 @@ import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -600,6 +601,7 @@ function comparable(live: Tables): Tables {
       words[WORKER_BASE + worker * W.WORDS + field] = 0
   for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
     words[word] = 0
+  words[NETWORK_BASE + Network.Listeners] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */

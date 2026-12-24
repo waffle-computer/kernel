@@ -148,6 +148,22 @@ pub enum Call {
     Sleep = 11,
     Poll = 12,
     SocketPair = 13,
+    Socket = 14,
+    Bind = 15,
+    Listen = 16,
+    Connect = 17,
+    Accept = 18,
+    OwnName = 19,
+    PeerName = 20,
+    GetOption = 21,
+    SetOption = 22,
+    Shutdown = 23,
+    Send = 24,
+    SendTo = 25,
+    SendMessage = 26,
+    Receive = 27,
+    ReceiveFrom = 28,
+    ReceiveMessage = 29,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

@@ -20,6 +20,22 @@ export const CALLS = [
   "clock_nanosleep",
   "poll_oneoff",
   "socketpair",
+  "socket",
+  "bind",
+  "listen",
+  "connect",
+  "accept4",
+  "getsockname",
+  "getpeername",
+  "getsockopt",
+  "setsockopt",
+  "shutdown",
+  "send",
+  "sendto",
+  "sendmsg",
+  "recv",
+  "recvfrom",
+  "recvmsg",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

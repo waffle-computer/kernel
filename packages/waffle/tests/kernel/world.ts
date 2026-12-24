@@ -313,7 +313,7 @@ export function furnish(files: Furnished): void {
 
 const MOST = 12
 const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
-const AFTER_SOCKETS = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
+export const AFTER_SOCKETS = SOCKET_BASE + MAX_SOCKETS * Socket.WORDS
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -355,6 +355,8 @@ interface Table {
   /** Fields that mean nothing in one that is not. */
   readonly busy?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
+  /** Whether a field means nothing because of what else its row says. */
+  readonly isUnused?: (table: Int32Array, row: number, field: number) => boolean
   /** Fields that hold a time of day. */
   readonly times?: readonly number[]
 }
@@ -394,6 +396,9 @@ function freeNames({ at, store }: Tables): Set<number> {
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
+/** What is behind the name of a socket. */
+const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
+  field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -490,6 +495,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       words: Socket.WORDS,
       idle: upTo(Socket.WORDS),
       isFree: (table, row) => table[row + Socket.State] === SocketState.FREE,
+      isUnused: isBehindName,
     },
     {
       name: "after the sockets",
@@ -554,7 +560,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
+  for (const { name, of, from, rows, words, idle, busy, isFree, isUnused, times } of tables) {
     const [one, two] = [a[of], b[of]]
     for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
       if (one[word] === two[word]) continue
@@ -569,6 +575,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
         (isFree(one, row) ? idle : busy)?.includes(field)
       )
         continue
+      if (undone && isUnused?.(one, row, field) && isUnused(two, row, field)) continue
       bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
     }
   }

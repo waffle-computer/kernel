@@ -10,13 +10,13 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import type { World } from "../world.ts"
 import { type Asked, putQuestions } from "./polling.ts"
+import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import "./sockets.ts"
 
-const GUEST_PAGES = 2
+const GUEST_PAGES = 3
 const [IOVS, OUT, QUESTIONS, ANSWERS, BUFFER] = [0, 256, 1024, 2048, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
-const NET = "runtime_net"
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -24,9 +24,9 @@ const WANTED = [
   [PROC, "waitid"],
   [WASI, "poll_oneoff"],
   [WASI, "fd_close"],
-  [NET, "socketpair"],
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ] as const
 
 /** What comes out of a call that would wait. */
@@ -90,7 +90,21 @@ export const close = (h: Hand, fd: number): number => made(h, WASI, "fd_close", 
 /** The two descriptors are the first that are free. With `quick` they close with `exec`, and no call waits for them. */
 export function socketPair(h: Hand, quick = false): number {
   const ways = quick ? TypeFlag.CLOEXEC | TypeFlag.NONBLOCK : 0
-  return made(h, NET, "socketpair", Domain.UNIX, SocketType.STREAM | ways, 0, OUT)
+  return net(h, "socketpair", Domain.UNIX, SocketType.STREAM | ways, 0, OUT)
+}
+/** A call of `runtime_net`, with `address` where `socket-steps.ts` puts one. */
+export function net(h: Hand, name: SocketName, ...args: number[]): number {
+  return made(h, SOCKET_IMPORTS[name][0], name, ...args)
+}
+export function netWith(
+  h: Hand,
+  name: SocketName,
+  fd: number,
+  address: Uint8Array,
+  ...before: number[]
+): number {
+  const there = putAddress(placeOf(h.world).memory!, address)
+  return net(h, name, fd, ...before, ...there, ...(before.length > 0 ? [OUT] : []))
 }
 /** Makes a call that has to wait, and leaves it there. */
 export function waits(call: () => number): void {

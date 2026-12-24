@@ -15,8 +15,35 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open: ["open a file", "make a file", "empty a file"],
-  close: ["close one of two", "close the last", "close a socket"],
+  close: [
+    "close one of two",
+    "close the last",
+    "close a socket",
+    "close a listener that has a connection",
+  ],
+  socket: ["make a socket", "make a socket for datagrams"],
   socket_pair: ["make a pair of sockets"],
+  bind: ["bind to a port", "bind to a name"],
+  listen: ["listen without a port"],
+  connect: [
+    "connect to somebody who waits",
+    "connect to a name",
+    "connect to a listener that is full",
+    "connect that doesn't wait and is refused",
+    "connect that is refused at once and hears of it later",
+  ],
+  accept: ["accept a connection, for somebody who waits for room", "accept when nobody comes"],
+  shutdown: ["shut down a connection for somebody who waits"],
+  option: ["take the error of a socket"],
+  set_option: ["set an option"],
+  send: [
+    "send a datagram",
+    "send a datagram to somebody who waits",
+    "send a large datagram",
+    "send a datagram to a port that nobody has",
+  ],
+  receive: ["receive a datagram", "receive a large datagram", "receive when nothing comes"],
+  peek: ["look into a socket in a thread that has to wait"],
   dup: ["dup"],
   mask: ["block a signal"],
   stat: ["stat"],
@@ -55,6 +82,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "exit",
     "exit of the last that has a pipe",
     "exit of the last that has a pair of sockets",
+    "exit of the last that has a listener with a connection",
+    "exit of the last that has datagrams",
     "end of a thread",
   ],
 }
@@ -71,6 +100,10 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",
+  address: "it only reads the stage",
+  own_address: "bytes for the stage",
+  name_of: "bytes for the stage",
+  socket_type: "a hint, which it reads without the lock",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

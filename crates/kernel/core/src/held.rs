@@ -2,7 +2,7 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{Caller, begin};
-use crate::ends::{can_drop, drop_file};
+use crate::ends::{can_drop, drop_from};
 use abi::layout::step;
 use abi::{Answer, Refusal};
 use ground::ids::FileId;
@@ -30,6 +30,16 @@ impl Step {
     #[inline(always)]
     pub fn is_late(self) -> bool {
         self.0 & step::LATE != 0
+    }
+    /// What it reads stays there for the next call.
+    #[inline(always)]
+    pub fn is_peek(self) -> bool {
+        self.0 & step::PEEK != 0
+    }
+    /// It waits until it has everything, also when it has moved some already.
+    #[inline(always)]
+    pub fn wants_all(self) -> bool {
+        self.0 & step::ALL != 0
     }
     /// Its bytes have to go out together.
     #[inline(always)]
@@ -74,15 +84,18 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let Some(kept) = me.thread.uses().get() else {
+    let files = [me.thread.uses(), me.thread.uses_too()];
+    if files[0].is(None) && files[1].is(None) {
         return Answer::DONE;
-    };
+    }
     lock::with(&mut outside, me.worker, |locked| {
-        if !can_drop(locked.quiet(), Some(kept)) {
+        let quiet = locked.quiet();
+        if !can_drop(quiet, files[0].get()) || !can_drop(quiet, files[1].get()) {
             return Err(Refusal::NotHere);
         }
-        locked.set(me.thread.uses(), None);
-        drop_file(locked, kept);
+        for kept in files {
+            drop_from(locked, kept);
+        }
         Ok(())
     })
     .into()

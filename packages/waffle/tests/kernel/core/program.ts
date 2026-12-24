@@ -8,6 +8,7 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
 import { AT_CWD } from "../world.ts"
+import { SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
 const WASI = "wasi_snapshot_preview1"
@@ -28,6 +29,7 @@ const WANTED = [
   [PROC, "ppoll"],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
+  ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ] as const
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -170,6 +172,10 @@ export class Program {
   /** What the last `poll` heard. */
   get heard(): string {
     return answersAt(this.view, ANSWERS, this.moved ?? 0).join(", ")
+  }
+  /** A call of `runtime_net`, with the places of `socket-steps.ts` for what it needs in the memory. */
+  net(name: SocketName, ...args: readonly number[]): number | undefined {
+    return this.call(SOCKET_IMPORTS[name][0], name, ...args)
   }
   waitid(kind: number, id: number, options: number): number | undefined {
     return this.call(PROC, "waitid", kind, id, options, OUT)

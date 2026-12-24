@@ -4,9 +4,19 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK_BYTES, type Task } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { childOf, thread } from "./findings.ts"
-import { close, read, socketPair, waits, write } from "./programs.ts"
+import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { close, net, netWith, read, socketPair, waits, write } from "./programs.ts"
+import { ADDRESS, FLAGS, inet, LENGTH, RESULT, unix, VALUE } from "./socket-steps.ts"
 
 const LITTLE = 100
+/** More than one step of a call has. */
+const LARGE = 20_000
+const BUFFER = 4096
+const VALUE_BYTES = 4
+const PORT = 5000
+const HERE = inet(PORT)
+const NAME = unix("\0here")
 /** Another process makes calls, and then the one that called before goes on. */
 function as(h: Hand, task: Task, act: () => void): void {
   const { seat } = h.world
@@ -24,6 +34,30 @@ function pairWithChild(h: Hand): Task {
   socketPair(h)
   return childOf(h, h.task, OTHER)
 }
+const socket = (h: Hand, type: number = SocketType.STREAM, domain = Domain.INET4): number =>
+  net(h, "socket", domain, type, 0, RESULT)
+/** Descriptor 0 listens. */
+function listens(h: Hand, address = HERE, backlog = 1): void {
+  socket(h, SocketType.STREAM, address[0])
+  netWith(h, "bind", 0, address)
+  net(h, "listen", 0, backlog)
+}
+/** Descriptor 0 listens, and descriptor 1 has connected to it. */
+function connected(h: Hand, address = HERE): void {
+  listens(h, address)
+  socket(h, SocketType.STREAM, address[0])
+  netWith(h, "connect", 1, address)
+}
+const accept = (h: Hand): number => net(h, "accept4", 0, 0, 0, 0, RESULT)
+/** Descriptor 0 gets datagrams, and descriptor 1 can send them. */
+function datagrams(h: Hand): void {
+  socket(h, SocketType.DGRAM)
+  socket(h, SocketType.DGRAM)
+  netWith(h, "bind", 0, HERE)
+}
+const sendTo = (h: Hand, bytes: number): number => netWith(h, "sendto", 1, HERE, BUFFER, bytes, 0)
+const receive = (h: Hand, bytes: number): number =>
+  net(h, "recvfrom", 0, BUFFER, bytes, 0, ADDRESS, LENGTH, RESULT, FLAGS)
 
 /** What is made in one step. */
 export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
@@ -74,6 +108,13 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => waits(() => read(h, 0, LITTLE)),
   },
+  "look into a socket in a thread that has to wait": {
+    prepare: (h) => {
+      socketPair(h)
+      withThread(h)
+    },
+    call: (h) => waits(() => net(h, "recv", 0, BUFFER, LITTLE, Message.PEEK, RESULT)),
+  },
   "read of a socket whose other side is closed with bytes in it": {
     prepare: (h) => {
       socketPair(h)
@@ -104,6 +145,142 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => close(h, 1),
   },
+  "make a socket": { call: (h) => socket(h) },
+  "make a socket for datagrams": { call: (h) => socket(h, SocketType.DGRAM) },
+  "bind to a port": {
+    prepare: (h) => void socket(h),
+    call: (h) => netWith(h, "bind", 0, inet(0, [0, 0, 0, 0])),
+  },
+  "bind to a name": {
+    prepare: (h) => void socket(h, SocketType.STREAM, Domain.UNIX),
+    call: (h) => netWith(h, "bind", 0, NAME),
+  },
+  "listen without a port": {
+    prepare: (h) => void socket(h),
+    call: (h) => net(h, "listen", 0, 5),
+    wakes: true,
+  },
+  "connect to somebody who waits": {
+    prepare: (h) => {
+      listens(h)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => waits(() => accept(h)))
+      socket(h)
+    },
+    call: (h) => netWith(h, "connect", 1, HERE),
+    wakes: true,
+  },
+  "connect to a name": {
+    prepare: (h) => {
+      listens(h, NAME)
+      socket(h, SocketType.STREAM, Domain.UNIX)
+    },
+    call: (h) => netWith(h, "connect", 1, NAME),
+  },
+  "connect to a listener that is full": {
+    prepare: (h) => {
+      connected(h)
+      socket(h)
+    },
+    call: (h) => waits(() => netWith(h, "connect", 2, HERE)),
+  },
+  "connect that is refused at once and hears of it later": {
+    prepare: (h) => {
+      socket(h, SocketType.STREAM | TypeFlag.NONBLOCK)
+      netWith(h, "connect", 0, HERE)
+    },
+    call: (h) => netWith(h, "connect", 0, HERE),
+  },
+  "connect that doesn't wait and is refused": {
+    prepare: (h) => void socket(h, SocketType.STREAM | TypeFlag.NONBLOCK),
+    call: (h) => netWith(h, "connect", 0, HERE),
+  },
+  "accept a connection, for somebody who waits for room": {
+    prepare: (h) => {
+      connected(h)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => {
+        socket(h)
+        waits(() => netWith(h, "connect", 2, HERE))
+      })
+    },
+    call: (h) => accept(h),
+    wakes: true,
+  },
+  "accept when nobody comes": { prepare: (h) => listens(h), call: (h) => waits(() => accept(h)) },
+  "close a listener that has a connection": {
+    prepare: (h) => connected(h),
+    call: (h) => close(h, 0),
+    wakes: true,
+  },
+  "shut down a connection for somebody who waits": {
+    prepare: (h) => {
+      connected(h)
+      accept(h)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => waits(() => read(h, 2, LITTLE)))
+    },
+    call: (h) => net(h, "shutdown", 1, Shut.BOTH),
+    wakes: true,
+  },
+  "set an option": {
+    prepare: (h) => void socket(h),
+    call: (h) =>
+      net(h, "setsockopt", 0, OptionLevel.SOCKET, SocketOption.REUSEADDR, VALUE, VALUE_BYTES),
+  },
+  "take the error of a socket": {
+    prepare: (h) => {
+      socket(h, SocketType.STREAM | TypeFlag.NONBLOCK)
+      netWith(h, "connect", 0, HERE)
+    },
+    call: (h) => net(h, "getsockopt", 0, OptionLevel.SOCKET, SocketOption.ERROR, VALUE, LENGTH),
+  },
+  "send a datagram": { prepare: datagrams, call: (h) => sendTo(h, LITTLE) },
+  "send a datagram to somebody who waits": {
+    prepare: (h) => {
+      datagrams(h)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => waits(() => receive(h, LITTLE)))
+    },
+    call: (h) => sendTo(h, LITTLE),
+    wakes: true,
+  },
+  "send a large datagram": {
+    prepare: datagrams,
+    call: (h) => sendTo(h, LARGE),
+    several: true,
+  },
+  "send a datagram to a port that nobody has": {
+    prepare: (h) => {
+      datagrams(h)
+      netWith(h, "connect", 1, HERE)
+      close(h, 0)
+    },
+    call: (h) => write(h, 1, LITTLE),
+  },
+  "receive a datagram": {
+    prepare: (h) => {
+      datagrams(h)
+      sendTo(h, LITTLE)
+    },
+    call: (h) => receive(h, LITTLE),
+  },
+  "receive a large datagram": {
+    prepare: (h) => {
+      datagrams(h)
+      sendTo(h, LARGE)
+    },
+    call: (h) => receive(h, LARGE),
+    several: true,
+  },
+  "receive when nothing comes": {
+    prepare: datagrams,
+    call: (h) => waits(() => receive(h, LITTLE)),
+  },
+  "receive without waiting": {
+    prepare: datagrams,
+    call: (h) => net(h, "recv", 0, BUFFER, LITTLE, Message.DONTWAIT, RESULT),
+  },
 }
 /** Whoever leaves has these. */
 export const SOCKET_ENDS: Readonly<Record<string, { prepare(h: Hand): void }>> = {
@@ -113,9 +290,17 @@ export const SOCKET_ENDS: Readonly<Record<string, { prepare(h: Hand): void }>> =
       write(h, 0, LITTLE)
     },
   },
+  "exit of the last that has a listener with a connection": { prepare: (h) => connected(h) },
+  "exit of the last that has datagrams": {
+    prepare: (h) => {
+      datagrams(h)
+      sendTo(h, LARGE)
+    },
+  },
 }
 /** In TypeScript the thread keeps its open file in a change of its own, before the one that puts it on the list. */
 export const SOCKETS_KEEP_FIRST: readonly string[] = [
   "write to a socket that is full, in a thread",
   "read of a socket in a thread that has to wait",
+  "look into a socket in a thread that has to wait",
 ]

@@ -73,6 +73,9 @@ const FILLS_BYTES: Reasons = {
   "create::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::put_in": "room in a pipe that its row does not count yet",
+  "sockets::datagrams::put_down": "the same",
+  "sockets::datagrams::put_word": "the same",
+  "sockets::names::set_name": "the name of a socket that has none until its length says so",
 }
 const OF_GROUND = /^(word|bytes|free|rows|undo|change|lock|tables::\w+)::/
 /** The function that asks for a store, and not the one of `ground` that makes it. */

@@ -58,6 +58,26 @@ impl Span {
     fn is_empty(self) -> bool {
         self.bytes == 0
     }
+    /// How many they are.
+    #[inline(always)]
+    pub fn bytes(self) -> u32 {
+        self.bytes
+    }
+    /// The first `bytes` of them, or all if there are fewer.
+    #[inline(always)]
+    pub fn first(mut self, bytes: u32) -> Span {
+        self.split_off(self.bytes.min(bytes))
+    }
+    /// Puts them onto the stage, at its start. There may not be more than it holds.
+    #[inline(always)]
+    pub fn to_stage(self) {
+        put(0, self);
+    }
+    /// Fills them from the start of the stage.
+    #[inline(always)]
+    pub fn fill_from_stage(self) {
+        take(0, self);
+    }
     /// The address, for something that takes `bytes` bytes from there.
     ///
     /// # Safety-usable invariant
@@ -302,6 +322,14 @@ impl Pieces {
             },
             total,
         ))
+    }
+    /// All bytes of a call that has no list.
+    #[inline(always)]
+    pub fn one(bytes: Span) -> Pieces {
+        Pieces {
+            list: Span::NONE,
+            current: bytes,
+        }
     }
     /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
     /// the memory since `of` looked ends the list.

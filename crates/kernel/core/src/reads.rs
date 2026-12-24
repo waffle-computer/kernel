@@ -46,7 +46,7 @@ fn read_to_stage(
     let file = opened(me, fd, step)?;
     let kind = file.row().kind();
     if kind.is(FileKind::Socket) {
-        return sockets::read(outside, caller, fd, bytes, step).unpack();
+        return sockets::read(outside, caller, fd, bytes, step, 0).unpack();
     }
     if !kind.is(FileKind::Regular) {
         return if kind.is(FileKind::Timer) {

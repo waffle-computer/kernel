@@ -1,0 +1,143 @@
+//! What a program asks of a socket and sets there. The values lie on the stage as the program has them in its memory.
+use super::{Length, with_socket};
+use abi::layout::{
+    Domain, Errno, OptionLevel, Protocol, SocketOption, SocketState, SocketType, socket_wire,
+};
+use abi::{Answer, Numbered, Refusal};
+use ground::lock::Locked;
+use ground::tables::sockets::{Marks, Socket};
+use ground::word::Word;
+
+const WORD: u32 = 4;
+const LINGER_BYTES: u32 = socket_wire::LINGER_BYTES as u32;
+const TIME_BYTES: u32 = socket_wire::TIME_BYTES as u32;
+/// Milliseconds.
+const LONGEST_LIMIT: i64 = i32::MAX as i64;
+
+/// An option, by what is behind it.
+#[derive(Clone, Copy)]
+enum Named {
+    Mark(Marks),
+    /// A time limit.
+    Limit(&'static Word<u32>),
+    Other(SocketOption),
+}
+impl Named {
+    #[inline(always)]
+    fn of(row: &'static Socket, level: i32, name: i32) -> Option<Named> {
+        match OptionLevel::from_number(level)? {
+            OptionLevel::Tcp if name == socket_wire::TCP_NODELAY => {
+                return Some(Named::Mark(Marks::NODELAY));
+            }
+            OptionLevel::Ipv6 if name == socket_wire::IPV6_V6ONLY => {
+                return Some(Named::Mark(Marks::V6ONLY));
+            }
+            OptionLevel::Tcp | OptionLevel::Ipv6 => return None,
+            OptionLevel::Socket => {}
+        }
+        Some(match SocketOption::from_number(name)? {
+            SocketOption::Reuseaddr => Named::Mark(Marks::REUSEADDR),
+            SocketOption::Keepalive => Named::Mark(Marks::KEEPALIVE),
+            SocketOption::Broadcast => Named::Mark(Marks::BROADCAST),
+            SocketOption::Rcvtimeo => Named::Limit(row.receive_limit()),
+            SocketOption::Sndtimeo => Named::Limit(row.send_limit()),
+            other => Named::Other(other),
+        })
+    }
+}
+
+/// Puts the value of an option onto the stage, and answers how many bytes it has.
+#[unsafe(no_mangle)]
+pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer {
+    with_socket(caller, fd, |me, _, socket| {
+        let row = socket.row();
+        let named = Named::of(row, level, name).ok_or(Errno::ENOPROTOOPT)?;
+        let to = me.worker().area().staged(0);
+        let value = match named {
+            Named::Mark(mark) => row.marks().get().has(mark) as i32,
+            Named::Limit(limit) => {
+                let time = limit.get();
+                to.put_long(0, (time / 1000) as u64);
+                to.put_long(8, (time % 1000 * 1000) as u64);
+                return Ok(Length(TIME_BYTES));
+            }
+            Named::Other(SocketOption::Peercred) => {
+                // The process, the user and the group.
+                to.put_word(0, row.peer_pid().get().0 as u32);
+                to.put_long(WORD, 0);
+                return Ok(Length(3 * WORD));
+            }
+            Named::Other(other) => value_of(me, row, other).ok_or(Errno::ENOPROTOOPT)?,
+        };
+        to.put_word(0, value as u32);
+        Ok(Length(WORD))
+    })
+    .into()
+}
+#[inline(always)]
+fn value_of(me: Locked, row: &Socket, option: SocketOption) -> Option<i32> {
+    let is_stream = row.kind().is(SocketType::Stream);
+    Some(match option {
+        SocketOption::Type => row.kind().raw().get(),
+        SocketOption::Domain => row.domain().raw().get(),
+        SocketOption::Error => {
+            let error = row.error().raw().get();
+            if error != 0 {
+                me.set(row.error(), None);
+            }
+            error
+        }
+        SocketOption::Acceptconn => row.state().is(SocketState::Listening) as i32,
+        SocketOption::Protocol if row.domain().is(Domain::Unix) => Protocol::Any as i32,
+        SocketOption::Protocol if is_stream => Protocol::Tcp as i32,
+        SocketOption::Protocol => Protocol::Udp as i32,
+        SocketOption::Sndbuf | SocketOption::Rcvbuf => socket_wire::RING_BYTES,
+        _ => return None,
+    })
+}
+
+/// Sets an option to the value on the stage. The program has given `bytes` bytes, of which the first ones count.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_option(caller: u32, fd: i32, level: i32, name: i32, bytes: u32) -> Answer {
+    with_socket(caller, fd, |me, _, socket| {
+        if bytes < WORD {
+            return Err(Errno::EINVAL.into());
+        }
+        let row = socket.row();
+        let named = Named::of(row, level, name).ok_or(Errno::ENOPROTOOPT)?;
+        change(me, row, named, bytes).map_err(Refusal::from)
+    })
+    .into()
+}
+#[inline(always)]
+fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errno> {
+    let value = me.worker().area().staged(0);
+    let (mark, is_on) = match named {
+        Named::Mark(mark) => (mark, value.word(0) != 0),
+        // Closing never waits here, so the only time that matters is none.
+        Named::Other(SocketOption::Linger) if bytes < LINGER_BYTES => return Err(Errno::EINVAL),
+        Named::Other(SocketOption::Linger) => {
+            (Marks::RESET, value.word(0) != 0 && value.word(WORD) == 0)
+        }
+        Named::Limit(_) if bytes != TIME_BYTES => return Err(Errno::EINVAL),
+        Named::Limit(limit) => {
+            let time = milliseconds(value.long(0) as i64, value.long(8) as i64);
+            me.set(limit, time.ok_or(Errno::EINVAL)?);
+            return Ok(());
+        }
+        Named::Other(SocketOption::Sndbuf | SocketOption::Rcvbuf) => return Ok(()),
+        Named::Other(_) => return Err(Errno::ENOPROTOOPT),
+    };
+    let others = row.marks().get().without(mark);
+    me.set(row.marks(), if is_on { others.and(mark) } else { others });
+    Ok(())
+}
+/// Nothing when it is no time.
+#[inline(always)]
+fn milliseconds(seconds: i64, micros: i64) -> Option<u32> {
+    if seconds < 0 || !(0..1_000_000).contains(&micros) {
+        return None;
+    }
+    let whole = seconds.min(LONGEST_LIMIT) * 1000 + (micros + 999) / 1000;
+    Some(whole.min(LONGEST_LIMIT) as u32)
+}

@@ -10,6 +10,13 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import {
+  BLOCK_BASE,
+  I as Pipe,
+  MOST_BLOCKS,
+  MOST_PIPES,
+  PIPE_BASE,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -54,6 +61,8 @@ import {
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
+import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
+import "./sockets.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -79,13 +88,16 @@ const IMPORTS = {
   mask: [PROC, "signal_mask", "iii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
   poll: [WASI, "poll_oneoff", "iiii"],
+  ...SOCKET_IMPORTS,
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 /** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
-const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(
+  (["close", "open", "pipe", "dup"] as readonly Name[]).concat(NEVER_WAIT),
+)
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -405,8 +417,18 @@ class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    if (this.habits.talks) forgetBlocks(words)
     return tables
   }
+}
+
+/** Rust collects a large datagram in a pipe of its own, so others get other blocks meanwhile. Whether each has one stays. */
+function forgetBlocks(words: Int32Array): void {
+  for (let pipe = 0; pipe < MOST_PIPES; pipe++) {
+    const word = PIPE_BASE + pipe * Pipe.WORDS + Pipe.Block
+    words[word] = Math.min(words[word]!, 0)
+  }
+  words.fill(0, BLOCK_BASE, BLOCK_BASE + MOST_BLOCKS)
 }
 
 // ---- What the programs do ----
@@ -473,11 +495,14 @@ interface Habits {
   readonly hasHandlers: boolean
   /** Epolls watch the pipes. With them more is for TypeScript, such as the end of a process that has one. */
   readonly watches: boolean
+  /** Most of what they do is with sockets. */
+  readonly talks: boolean
 }
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
   watches: seed % 3 === 0,
+  talks: seed % 5 < 2,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
@@ -507,10 +532,10 @@ function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces 
 /** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
 const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
 /** Up to four descriptors, and sometimes a clock that is due at once or never. */
-function questionsFrom(dice: Dice, anyFd: () => number): readonly Asked[] {
+function questionsFrom(dice: Dice): readonly Asked[] {
   const asked: Asked[] = Array.from({ length: 1 + dice.below(4) }, () => ({
     tag: dice.of([Sub.FD_READ, Sub.FD_READ, Sub.FD_WRITE, Sub.FD_STATE]),
-    about: anyFd(),
+    about: anyFd(dice),
   }))
   const seconds = dice.of([undefined, NO_TIME, LONG_TIME])
   if (seconds !== undefined)
@@ -548,6 +573,19 @@ function watchStep(dice: Dice, fd: number, through: Through): Step {
     }
   }
 }
+const anyFd = (dice: Dice): number => (dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9))
+/** `slot` makes a call for sockets. */
+function talkStep(dice: Dice, { habits }: Side, slot: number, index: number): Step {
+  const most = habits.hasHandlers ? PIPE_BUF : Infinity
+  const { name, args, prepare } = socketStep(dice, anyFd(dice), most, index)
+  return {
+    text: `${name}(${args.join()})`,
+    run: (at) => {
+      prepare?.(at.runners.get(slot)!.place.memory!)
+      return at.call(slot, name, args)
+    },
+  }
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -556,8 +594,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     ({ task: { slot: other } }) => other !== 0,
   )
   const pidOf = ({ task }: Runner): number => task.pid
-  const anyFd = (): number => (dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(9))
-  const fd = anyFd()
+  const fd = anyFd(dice)
   const call = (name: Name, ...args: number[]): Step => ({
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
@@ -731,7 +768,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 27:
     case 28:
     case 29: {
-      const asked = questionsFrom(dice, anyFd)
+      const asked = questionsFrom(dice)
       return {
         text: `poll(${asked.map(({ tag, about, ms }) => `${Sub[tag]} ${ms ?? about}`).join(", ")})`,
         run: (at) => {
@@ -783,7 +820,7 @@ function compareSteps(
   }
   if (!tables) return wrong
   return wrong.concat(
-    differences(one.comparable(), two.comparable()),
+    differences(one.comparable(), two.comparable(), one.habits.talks),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
         .concat(eventsOf(first!).epolls.audit())
@@ -848,7 +885,8 @@ async function run(
       said.push(`${i}: everybody waits, so some are killed`)
     } else {
       const slot = dice.of(free)
-      const step = stepOf(dice, typescript, slot, i)
+      const makes = habits.talks && !dice.rarely(3) ? talkStep : stepOf
+      const step = makes(dice, typescript, slot, i)
       const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(
