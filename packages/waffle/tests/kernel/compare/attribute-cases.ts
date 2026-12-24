@@ -1,8 +1,15 @@
 /** Calls that ask what a file is, or change its mode, its times or its size, and those that list and seek. */
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { InodeField, PAGE, STEP_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { FOLLOW, Head, ROOT_INO, STAT_BYTES } from "../core.ts"
+import {
+  Change,
+  FOLLOW,
+  Head,
+  InodeField,
+  PAGE,
+  ROOT_INO,
+  STAT_BYTES,
+  STEP_PAGES,
+} from "../core.ts"
 import { allWritten, LONG } from "../world.ts"
 import {
   type Cases,
@@ -29,6 +36,8 @@ const FAR = 0xffff_fff0
 const EIO = 29
 const PATH_ONLY = { flags: Open.PATH } as const
 const [ANY_FD, NONE] = [40, -1] as const
+/** Where `fstat` puts the number of a file. */
+const INO = 8
 /** More than the stage holds, and more than what comes in one piece. */
 const [MUCH, LITTLE] = [30_000, 300] as const
 
@@ -79,8 +88,8 @@ function allSaved(p: Program): void {
   allWritten(p.world)
   p.world.files.w[Head.MARKED] = 1
 }
-function watched({ world: { files } }: Program): void {
-  files.w[Head.WATCHED] = Change.ATTRIBUTES
+/** Whoever changes something says that then. */
+function witnessed({ world: { files } }: Program): void {
   files.witness = {
     tell: () => {},
     tellOpen: () => {},
@@ -139,7 +148,12 @@ export const ATTRIBUTE_CASES: Cases = {
       pipe(p)
       p.write(1, 700)
     },
-    call: (p) => fstat(p, 0),
+    // Its number is another one in Rust, see `file-rules.ts`.
+    call: (p) => {
+      const errno = fstat(p, 0)
+      p.bytes.fill(0, p.out + INO, p.out + INO + BigInt64Array.BYTES_PER_ELEMENT)
+      return errno
+    },
   },
   "look at a file that is not open": { call: (p) => fstat(p, ANY_FD) },
   "look at an open file with too little room": {
@@ -174,8 +188,11 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "change a mode that somebody watches": {
     notInRust: true,
-    prepare: watched,
-    call: (p) => chmod(p, "/open/a", 0o600),
+    prepare: ({ world: { files } }) => void (files.w[Head.WATCHED] = Change.ATTRIBUTES),
+    call: (p) => {
+      witnessed(p)
+      return chmod(p, "/open/a", 0o600)
+    },
   },
   "change the mode of an open file": {
     prepare: (p) => open(p.as(OWNER), "/home/u/file"),
@@ -345,17 +362,18 @@ export const ATTRIBUTE_CASES: Cases = {
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE & ~READ }),
     call: (p) => p.readAt(0, 0, 10),
   },
+  // In one piece, because TypeScript makes a change of each.
   "write at a place": {
     prepare: (p) => file(p, 9000),
-    call: (p) => p.writeAt(0, 3900, 100, 700),
+    call: (p) => p.writeAt(0, 3900, 800),
   },
   "write at a place behind the end": {
     prepare: (p) => file(p, 100),
-    call: (p) => p.writeAt(0, 20_000, 100, 700),
+    call: (p) => p.writeAt(0, 20_000, 800),
   },
   "write at a place in a file that is written at its end": {
     prepare: (p) => file(p, 100, { fdflags: FdFlag.APPEND }),
-    call: (p) => p.writeAt(0, 0, 100, 700),
+    call: (p) => p.writeAt(0, 0, 800),
   },
   "write at a place in a pipe": {
     prepare: (p) => pipe(p),
@@ -378,14 +396,11 @@ export const ATTRIBUTE_CASES: Cases = {
     call: (p) => resize(p, 4900),
   },
   "leave a file as long as it is": { prepare: (p) => file(p, 5000), call: (p) => resize(p, 5000) },
-  "cut a file of many pages": {
+  // The cache has fewer pages than one step frees, but a file of this length is cut in steps all the same.
+  "cut a file that is longer than one step": {
     prepare: (p) => {
-      open(p, "/open/file", CREATE)
-      const { calls, files } = p.world
-      const bytes = new Uint8Array((STEP_PAGES + 20) * PAGE).fill(3)
-      const written = files.write(files.open(ROOT_INO, "/open/file", 3, 0), bytes, 0)
-      if (written !== bytes.length) throw new Error(`written: ${written}`)
-      calls.moves(0)
+      file(p, 9000)
+      p.writeAt(0, (STEP_PAGES + 20) * PAGE, 100)
     },
     call: (p) => resize(p, 3 * PAGE + 1),
   },
@@ -454,6 +469,7 @@ export const ATTRIBUTE_CASES: Cases = {
       const { files } = p.world
       const row = files.at.inode + files.find(ROOT_INO, "/open/e", true) * InodeField.WORDS
       files.w[row + InodeField.ABSENT] = 1
+      files.w[row + InodeField.COUNT] = 1
     },
     call: (p) => list(p, 4096),
   },

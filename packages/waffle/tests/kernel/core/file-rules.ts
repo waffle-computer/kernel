@@ -6,7 +6,7 @@ import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { InodeField, PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, FOLLOW, Head } from "../core.ts"
+import { Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -344,20 +344,22 @@ const cases: Cases = {
   },
   "no way leads up from a directory that is gone"(f) {
     const h = new Hand(false)
-    const { calls } = h.world
+    const { calls, files } = h.world
+    const rowOf = (path: string): number => files.find(ROOT_INO, path, true)
     const [ABOVE, HERE, MANY] = ["/open/above", "/open/above/here", 100]
     mkdir(h, ABOVE)
     mkdir(h, HERE)
+    const row = rowOf(ABOVE)
     const [{ ino }, own] = [h.look(ABOVE), h.look(HERE).ino]
     f.equal("chdir", calls.chdir(h.task, HERE), 0)
     f.equal("rmdir", rmdir(h, HERE), 0)
     f.equal("up from what is gone", h.look("..").ino, ino)
     f.equal("rmdir above", rmdir(h, ABOVE), 0)
-    // Until one of them has the row that the upper directory had.
+    // Until one of them has the row that the upper directory had. Its number is another one.
     const taken = Array.from({ length: MANY }, (_, i) => `/open/new${i}`).find((path) => {
       mkdir(h, path)
       mkdir(h, `${path}/inside`)
-      return h.look(path).ino === ino
+      return rowOf(path) === row
     })
     f.isTrue("somebody else has its row", taken !== undefined)
     f.equal("up from there", h.look("..").ino, own)

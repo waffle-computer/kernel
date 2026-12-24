@@ -1,13 +1,19 @@
 /** What a case is, and the calls that many of them make. */
 import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
+  DupFlag,
   END,
   FIRST_VOLUME,
+  FOLLOW,
+  freePage,
+  Head,
+  Job,
+  NONE,
   PageField,
   PageState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { DupFlag, FOLLOW, Head, Job, NONE, STAT_BYTES } from "../core.ts"
+  STAT_BYTES,
+  Volumes,
+} from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -93,9 +99,13 @@ export function freezePages({ world: { files } }: Program): void {
   const { w, at } = files
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
-    w[row + PageField.STATE] = PageState.FROZEN
-    page = w[row + PageField.NEXT]!
+    const next = w[row + PageField.NEXT]!
+    // Nobody needs its bytes any more.
+    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) freePage(w, row, page)
+    else w[row + PageField.STATE] = PageState.FROZEN
+    page = next
   }
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
+  w[Head.PAGE_AGAIN] = 0
 }

@@ -961,7 +961,9 @@ const FREES_LATER = [
   "rmdir",
   "rmdir where somebody works",
 ]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER))
+/** TypeScript opens a file for a call that names it, in a change of its own. */
+const OPENS_FIRST = ["utimensat", "truncate"]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, OPENS_FIRST))
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {

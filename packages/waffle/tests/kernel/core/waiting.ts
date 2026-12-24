@@ -167,11 +167,11 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
     // A text becomes a number of whatever type the argument has.
-    const rest = Array.from({ length: call.length }, () => "0")
+    const rest = Array.from({ length: Math.max(call.length - 1, 0) }, () => "0")
     return (most, first = 0) => {
       budget.value = most
       said = []
-      call(...rest.with(0, String(first)))
+      call(String(first), ...rest)
       return said
     }
   }

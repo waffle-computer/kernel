@@ -38,6 +38,7 @@ const PIECE_BYTES = 8
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
+const THREADS = { module: "wasi", name: "thread-spawn" }
 const encoder = new TextEncoder()
 
 class MustWait extends Error {}
@@ -57,7 +58,7 @@ export class Program {
   /** Its children, in the order in which it made them. */
   readonly children: Task[] = []
   /** Where the last call put its first result. */
-  private out = 0
+  out = 0
   private next = START
   private readonly places = new Map<string, Place>()
   constructor(
@@ -204,21 +205,24 @@ export class Program {
     return hasLength ? [at, count] : [at]
   }
   private placeOf(module: string, name: string): Place {
-    const known = this.places.get(name)
+    const { threaded } = this.task
+    const key = threaded ? `${name} in a thread` : name
+    const known = this.places.get(key)
     if (known) return known
     const { calls, kernel } = this.world
     const placement = parkPlacement(calls as Calls<Task>, () => {
       throw new MustWait()
     })
     const place = makePlace(
-      { wanted: [{ module, name }] },
+      // Only a program that has this one has threads, and its calls hold the files that they use.
+      { wanted: [{ module, name }].concat(threaded ? THREADS : []) },
       calls,
       placement,
       kernel.core as RustCore | undefined,
       this.memory,
     )
     place.guest.bind(this.memory)
-    this.places.set(name, place)
+    this.places.set(key, place)
     return place
   }
   /** Nothing of a call that did not return is there for the next one. */

@@ -183,6 +183,8 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
     if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
+    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
+    if (!judge.kernel.core) for (const handle of judge.files.orphansOf(WORKER)) judge.files.close(handle)
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge).concat(look(judge))) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))

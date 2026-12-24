@@ -27,6 +27,7 @@ export {
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
+  COLD_MAP,
   DIRECT_PAGES,
   DentryField,
   END,
@@ -39,9 +40,12 @@ export {
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ModeFlag,
   ONE_TURN,
+  PLACES_LOST_LEAST,
   PageField,
   PageState,
+  STEP_PAGES,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
@@ -49,6 +53,7 @@ export {
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
+export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"

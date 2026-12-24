@@ -20,6 +20,7 @@ import {
   FileKind,
   FOLLOW,
   G,
+  Head,
   Job,
   kernelLayout,
   type Lifecycle,
@@ -43,6 +44,7 @@ import {
   AT_CWD,
   broken,
   clearBehindEnds,
+  clearFreeHandles,
   clock,
   copyOf,
   differences,
@@ -444,6 +446,7 @@ export class Side {
     const { kernel } = this.workers[0]!
     return Array.from({ length: PROCESSES }, (_, slot) => kernel.proc(slot, P.Wake))
   }
+  private changes = 0
   /** As far as both must agree. How often somebody was woken is not part of that, and neither are the bells of the Workers. */
   comparable(): Tables {
     const tables = copyOf(this.tables)
@@ -455,6 +458,11 @@ export class Side {
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     clearBehindEnds(tables)
+    clearFreeHandles(tables)
+    // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
+    const changes = tables.store[Head.CHANGES]!
+    tables.store[Head.CHANGES] = Number(changes !== this.changes)
+    this.changes = changes
     return tables
   }
 }

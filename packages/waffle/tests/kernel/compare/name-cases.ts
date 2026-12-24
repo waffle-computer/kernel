@@ -1,7 +1,5 @@
 /** Calls that change names. */
-import { Head } from "../core.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Change, Head, PAGE } from "../core.ts"
 import { LONG } from "../world.ts"
 import {
   as,
@@ -49,8 +47,10 @@ function fileInMemory(p: Program): void {
   p.write(0, 3 * PAGE)
   close(p, 0)
 }
-function watched({ world: { files } }: Program): void {
-  files.w[Head.WATCHED] = Change.DELETED
+const watched = ({ world: { files } }: Program): void =>
+  void (files.w[Head.WATCHED] = Change.DELETED)
+/** Whoever changes something says that then. */
+function witnessed({ world: { files } }: Program): void {
   files.witness = {
     tell: () => {},
     tellOpen: () => {},
@@ -94,7 +94,10 @@ export const NAME_CASES: Cases = {
   "make a directory that somebody watches": {
     notInRust: true,
     prepare: watched,
-    call: (p) => mkdir(p, "/open/more"),
+    call: (p) => {
+      witnessed(p)
+      return mkdir(p, "/open/more")
+    },
   },
 
   // ---- symlink ----
@@ -260,7 +263,10 @@ export const NAME_CASES: Cases = {
   "remove a file that somebody watches": {
     notInRust: true,
     prepare: watched,
-    call: (p) => unlink(p, "/open/a"),
+    call: (p) => {
+      witnessed(p)
+      return unlink(p, "/open/a")
+    },
   },
   "remove a file and make it again": {
     prepare: (p) => unlink(p, "/open/a"),

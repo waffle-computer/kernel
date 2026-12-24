@@ -1,9 +1,10 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
-import { G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
+import { G, Head, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
 import {
   type Answering,
   answering,
   broken,
+  clearFreeHandles,
   clock,
   copyOf,
   makeWorld,
@@ -32,7 +33,10 @@ const PROCESSES = 32
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 
-/** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
+/**
+ * The tables without what the versions need not have in common: how often somebody was woken, the time of day, what free handles say, and
+ * how many changes the call was. TypeScript frees a file in a change of its own, after the one that takes its last name.
+ */
 export function comparable(live: Tables): Tables {
   const tables = copyOf(live)
   const { kernel: words, at } = tables
@@ -44,6 +48,8 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  clearFreeHandles(tables)
+  tables.store[Head.CHANGES] = 0
   return tables
 }
 
@@ -54,6 +60,7 @@ export class Side {
   /** A Worker that goes on when the other one has ended. */
   private readonly judge: World
   private readonly slept: readonly number[]
+  private readonly changes: number
   constructor(
     readonly version: Version,
     private readonly tried: Case,
@@ -69,6 +76,7 @@ export class Side {
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
+    this.changes = this.live.store[Head.CHANGES]!
     clock.now = NOW
   }
   /** Everybody but the caller lives in the Worker that is not lost. */
@@ -96,11 +104,15 @@ export class Side {
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
     const { files, kernel } = this.judge
-    if (this.tried.isLost) return void (await kernel.recover(WORKER))
     const { lock } = files
-    if (!lock.takeOver(WORKER + 1)) return
-    files.mend()
-    lock.drop()
+    if (this.tried.isLost) {
+      await kernel.recover(WORKER)
+    } else if (lock.takeOver(WORKER + 1)) {
+      files.mend()
+      lock.drop()
+    }
+    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
+    for (const handle of files.orphansOf(WORKER)) files.close(handle)
   }
   broken(): readonly string[] {
     return broken(this.judge)
@@ -115,6 +127,10 @@ export class Side {
       word === this.slept[slot] ? [] : [slot],
     )
     return moved.join() || "nobody"
+  }
+  /** Whether there is something new for the disk since the preparations. */
+  hasChanged(): boolean {
+    return this.live.store[Head.CHANGES] !== this.changes
   }
   /** What is in the pipes. */
   blocks(): Int32Array {

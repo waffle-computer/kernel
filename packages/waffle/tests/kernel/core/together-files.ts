@@ -180,6 +180,9 @@ function through(
   }
 }
 
+/** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
+const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
+  texts.includes("") ? AT_CWD : directory
 /** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
 const mayName = ({ runners }: Side, { slot }: Now, path: string): boolean => {
   const { worker, task } = runners.get(slot)!
@@ -196,15 +199,18 @@ const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boo
   return errno === 0 && found.size === 0
 }
 /**
- * With these flags Rust answers as Linux does, and TypeScript with another error: a directory cannot be new, and a link that is
- * not followed is no directory.
+ * With these flags Rust answers as Linux does, and TypeScript with another error, or later: a directory cannot be new, a link that
+ * is not followed is no directory, and nobody makes a directory in this way, whatever the path says.
  */
-const otherwiseIn = (path: string, follows: boolean): number =>
-  (/(^|\/)\.{0,2}$/.test(path) ? Open.EXCL : 0) | (follows ? 0 : Open.DIRECTORY)
+function otherwiseIn(path: string, follows: boolean, flags: number): number {
+  const isNoFile = !follows || (flags & Open.CREAT) !== 0
+  return (/(^|\/)\.{0,2}$/.test(path) ? Open.EXCL : 0) | (isNoFile ? Open.DIRECTORY : 0)
+}
 const open: Make = (now) => {
   const { dice, directory, path } = now
   const follows = dice.rarely(5) ? 0 : FOLLOW
-  const flags = flagsFrom(dice) & ~otherwiseIn(path, follows !== 0)
+  const some = flagsFrom(dice)
+  const flags = some & ~otherwiseIn(path, follows !== 0, some)
   const rights = dice.of([READS, WRITES, READS | WRITES, READS | WRITES])
   const appends = dice.rarely(5) ? FdFlag.APPEND : 0
   const openWith = (some: number): Step => {
@@ -248,8 +254,8 @@ function moveAt(now: Now, name: "pread" | "pwrite"): Step {
 const withFile =
   (make: Make): Make =>
   (now) => {
-    const step = make(now)
-    return { ...step, run: (at) => (hasFile(at, now) ? step : stat(now)).run(at) }
+    const [step, other] = [make(now), stat(now)]
+    return { ...step, run: (at) => (hasFile(at, now) ? step : other).run(at) }
   }
 const hasFile = ({ runners }: Side, { slot, fd }: Now): boolean => {
   const { worker, task } = runners.get(slot)!
@@ -264,8 +270,8 @@ const seek: Make = (now) => {
 }
 const ftruncate: Make = (now) => call(now, "ftruncate", [now.fd, now.dice.of(PLACES)])
 const truncate: Make = (now) => {
-  const { dice, directory, path } = now
-  const args = [directory, PATH, path.length, dice.of(PLACES)]
+  const { dice, path } = now
+  const args = [directoryFor(now, path), PATH, path.length, dice.of(PLACES)]
   return call(now, "truncate", args, path, putText(path))
 }
 /** From some name on, into some room. */
@@ -282,8 +288,8 @@ const readlink: Make = (now) => {
 }
 /** Rust asks the mode of a file, as Linux does. TypeScript only asks it who may run one. */
 const access: Make = (now) => {
-  const { directory, path } = now
-  const args = [directory, PATH, path.length, 0, FOLLOW]
+  const { path } = now
+  const args = [directoryFor(now, path), PATH, path.length, 0, FOLLOW]
   return call(now, "access", args, path, putText(path))
 }
 const TIMES = [1_234_567_890_123, 9_876_543_210_987] as const
@@ -297,8 +303,9 @@ const timesFrom = (dice: Dice): number =>
   ])
 const futimens: Make = (now) => call(now, "futimens", [now.fd, ...TIMES, timesFrom(now.dice)])
 const utimensat: Make = (now) => {
-  const { dice, directory, path } = now
+  const { dice, path } = now
   const follows = dice.rarely(3) ? 0 : FOLLOW
+  const directory = directoryFor(now, path)
   const args = [directory, follows, PATH, path.length, ...TIMES, timesFrom(dice)]
   return call(now, "utimensat", args, path, putText(path))
 }
@@ -313,9 +320,6 @@ const putTexts =
     ] as const)
       for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
   }
-/** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
-const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
-  texts.includes("") ? AT_CWD : directory
 /** Only a directory has a name with a slash at its end. Rust knows that, and TypeScript looks past the slash. */
 const withoutSlash = (path: string): string => path.replace(/([^/])\/+$/, "$1")
 const withPath =
@@ -345,14 +349,15 @@ const withTwoPaths =
     const args = [[AT_CWD], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     if (name === "rename") return step
-    return { ...step, run: (at) => (mayName(at, now, from) ? step : stat(now)).run(at) }
+    const other = stat(now)
+    return { ...step, run: (at) => (mayName(at, now, from) ? step : other).run(at) }
   }
 const chdir: Make = (now) =>
   through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))
 const MODES = [0o777, 0o666, 0o644, 0o600, 0o400, 0o1777, 0] as const
 const chmod: Make = (now) => {
-  const { dice, directory, path } = now
-  const args = [directory, PATH, path.length, FOLLOW, dice.of(MODES)]
+  const { dice, path } = now
+  const args = [directoryFor(now, path), PATH, path.length, FOLLOW, dice.of(MODES)]
   return call(now, "chmod", args, path, putText(path))
 }
 const fchmod: Make = (now) => call(now, "fchmod", [now.fd, now.dice.of(MODES)])
