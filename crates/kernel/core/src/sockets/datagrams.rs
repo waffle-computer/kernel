@@ -4,7 +4,7 @@
 //! One that is larger than the stage crosses in several steps. On its way out it is put together in a pipe that only this call
 //! has, so whoever reads sees all of it or nothing. On its way in it stays where it is until the last step has brought the rest.
 use super::names::{Address, Form, Purpose, at_port, have_port};
-use super::{socket_of, told, wait};
+use super::{socket_of, told, wait, wake_all};
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_from};
 use crate::files::new_file;
@@ -184,6 +184,7 @@ fn deliver(
     let Some(target) = at_port(port, heard, SocketType::Dgram, Purpose::Talk) else {
         if row.peer_port().is(port) && marks.has(Marks::PEER_IPV4) == is_ipv4 {
             me.set(row.error(), Some(Errno::ECONNREFUSED));
+            wake_all(me, row);
         }
         return Ok(());
     };

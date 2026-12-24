@@ -3,7 +3,12 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Domain, Shut } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import {
+  Domain,
+  NetErrno,
+  Shut,
+  SocketType,
+} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forErrors, toWrite } from "./polling.ts"
@@ -89,4 +94,16 @@ export const socketCases: Cases = {
     f.equal("what poll says", waiter.program.heard, "1 hup")
     f.isWhole(h)
   }),
+  "a datagram that nobody takes ends a receive and a poll of another thread"(f) {
+    const [h, waiter, other] = two(f)
+    const fd = waiter.socket(Domain.INET4, SocketType.DGRAM)
+    f.equal("connect", waiter.connect(fd, HERE), 0)
+    const sends = (): void => f.equal("send", other.send(fd, ONE), 0)
+    onWakes(waiter, sends)
+    f.equal("receive", waiter.receive(fd), NetErrno.CONNREFUSED)
+    onWakes(waiter, sends)
+    f.equal("poll", waiter.program.poll(forErrors(fd)), 0)
+    f.equal("what poll says", waiter.program.heard, "1 err")
+    f.isWhole(h)
+  },
 }
