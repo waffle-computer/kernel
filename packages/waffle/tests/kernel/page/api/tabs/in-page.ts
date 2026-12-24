@@ -48,6 +48,9 @@ export interface Seen {
 const wordOf = ({ role, wait }: WorkspacePresence["state"]): string =>
   wait ? `${role} ${wait}` : role
 
+/** A browser may take long to say that a site's storage is broken. */
+const START_MS = 45_000
+
 let look: Look | undefined
 let presence: WorkspacePresence | undefined
 let runtime: Runtime | undefined
@@ -75,16 +78,21 @@ const startIn =
 /** A tab leads as soon as it has the volume, and its runtime comes a moment later. */
 async function live(): Promise<Runtime> {
   await until(() => runtime !== undefined)
-  if (!runtime) throw new Error("this tab has no runtime")
+  if (!runtime) throw new Error(`this tab has no runtime: ${JSON.stringify(inPage.seen())}`)
   return runtime
 }
 const joined = (): WorkspacePresence => {
   if (!presence) throw new Error("this tab has not joined")
   return presence
 }
-/** For so long the page hears nothing, and no timer of it runs. */
-function standStill(ms: number): void {
-  for (const end = performance.now() + ms; performance.now() < end;);
+/**
+ * The page hears nothing and runs no timer until another tab has set a cookie with this name, which a page can look for without a
+ * pause. Answers whether it saw that within `limitMs`.
+ */
+function standStill(word: string, limitMs: number): boolean {
+  for (const end = performance.now() + limitMs; performance.now() < end;)
+    if (document.cookie.includes(word)) return true
+  return false
 }
 
 const inPage = {
@@ -121,9 +129,15 @@ const inPage = {
   hide: (): void => look!.see(Sight.Hidden),
   show: (): void => look!.see(Sight.Visible),
   standStill,
-  hideAndStandStill(ms: number): void {
+  hideAndStandStill(word: string, limitMs: number): boolean {
     look!.see(Sight.Hidden)
-    standStill(ms)
+    return standStill(word, limitMs)
+  },
+  wake: (word: string): void => void (document.cookie = `${word}=1`),
+  /** Waits until its runtime is there or it has ended. */
+  async settled(): Promise<Seen> {
+    await until(() => runtime !== undefined || joined().state.role === "ended", START_MS)
+    return inPage.seen()
   },
   /** Whoever has the locks of the whole site, or waits for one. */
   async locks(): Promise<string[]> {

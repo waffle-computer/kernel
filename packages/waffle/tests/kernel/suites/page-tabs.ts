@@ -13,14 +13,15 @@ import type { TestRun } from "../runner/test-run.ts"
 const READY = "shared"
 const LIMIT_MS = MINUTE_MS
 const STATE_MS = 30_000
-/** Long enough for another tab to lead, write and close meanwhile. */
-const STILL_MS = 5000
-/** Longer than another tab waits before it says that nobody answers. */
-const SILENT_MS = 8000
+/** For so long a page stands still that another tab can't wake. Longer than that one waits before it says that nobody answers. */
+const STILL_MS = 8000
 /** A tab that should do nothing gets so long to do something. */
 const NOTHING_MS = 500
 /** In Chromium before this one, a clear while two tabs have files open often breaks the site's storage until the browser is started again. */
 const REPAIRED_CHROMIUM = 161
+const isOldChromium = ({ plan, version }: TestRun): boolean =>
+  plan.engine === Engine.Chromium && Number.parseInt(version, 10) < REPAIRED_CHROMIUM
+const RESTART = "STORAGE_RESTART_REQUIRED"
 const NETWORK_PROCESS = /NetworkProcess/
 
 type Op = keyof SharedTab
@@ -87,6 +88,16 @@ class Bench {
     const page = await this.site.context.newPage()
     await navigateTestPage(page, this.site.url + CLEAR)
     await page.close()
+  }
+  /** The older Chromium can break the site's storage in a clear while somebody has files open. Another clear repairs that. */
+  async leaderAfterClear(name: string): Promise<Tab> {
+    const tab = await this.open(name)
+    const { error } = await tab.call("settled")
+    if (error !== RESTART || !isOldChromium(this.run)) return tab
+    this.run.note(`${this.run.version} lost the site's storage in a clear`)
+    await tab.close()
+    await this.clear()
+    return this.leader(name)
   }
   async networkProcesses(): Promise<number[]> {
     const pids = await processesOf(this.site.profile)
@@ -233,21 +244,23 @@ const CASES: readonly TabsCase[] = [
       await a.sh("echo a >/work/file")
       const b = await bench.open("b")
       await b.until("follower")
-      const from = performance.now()
-      const standing = a.call("hideAndStandStill", STILL_MS)
+      const { engine } = bench.run.plan
+      const word = `awake-${bench.volume}`
+      const limitMs = engine === Engine.Chromium ? STATE_MS : STILL_MS
+      const standing = a.call("hideAndStandStill", word, limitMs)
       await b.until("leader")
       await b.sh("echo b >>/work/file")
+      await b.call("wake", word)
       await b.close()
-      const usedMs = performance.now() - from
-      await standing
+      const wasWoken = await standing
       await a.call("show")
       await untilObserved(async () => {
         const { now, starts } = await a.seen()
         return now === "leader" && starts === 2
       }, "a leads anew")
-      // Firefox may run both tabs in one thread. Then the other one stood still too.
-      if (usedMs > STILL_MS && bench.run.plan.engine !== Engine.Firefox)
-        return `the other tab needed ${usedMs} ms, so the page didn't stand still any more`
+      // WebKit asks the page before its Worker can close a file, and Firefox may run both tabs in one thread. So there the other
+      // tab gets the files only when this one goes on.
+      if (!wasWoken && engine === Engine.Chromium) return "the other tab waited for this page"
       return unlike(await a.sh("cat /work/file"), "a\nb\n")
     },
   },
@@ -270,15 +283,17 @@ const CASES: readonly TabsCase[] = [
     async work(bench) {
       const a = await bench.leader("a")
       const b = await bench.bare("b")
-      const standing = a.call("standStill", SILENT_MS)
+      const isFirefox = bench.run.plan.engine === Engine.Firefox
+      const word = `awake-${bench.volume}`
+      const standing = a.call("standStill", word, isFirefox ? STILL_MS : STATE_MS)
       await b.call("join", bench.volume, false)
-      const { starts } = await b.until("follower")
+      const { now } = await b.until("starting suspended-leader", "follower")
+      await b.call("wake", word)
       await standing
-      const { story } = await b.seen()
-      const told = story.includes("starting suspended-leader")
+      const { starts } = await b.until("follower")
       // Firefox may run both tabs in one thread. Then this one stood still too, and heard the answer first.
-      if (!told && bench.run.plan.engine !== Engine.Firefox) return JSON.stringify(story)
-      return unlike([starts, (await a.seen()).starts], [told ? 1 : 0, 1])
+      if (now === "follower" && !isFirefox) return "it followed a tab that could not answer"
+      return unlike([starts, (await a.seen()).starts], [now === "follower" ? 0 : 1, 1])
     },
   },
   {
@@ -305,7 +320,7 @@ const CASES: readonly TabsCase[] = [
       await a.call("begin", "while :; do echo more >>/work/more; done")
       await bench.clear()
       const { error } = await a.until("ended")
-      const b = await bench.leader("b")
+      const b = await bench.leaderAfterClear("b")
       await b.sh("echo new >/work/file; sync")
       await a.close()
       await b.reload()
@@ -338,8 +353,7 @@ const CLEARED_APART =
   "Chromium often refuses the site's files after it, until the browser is started again"
 
 function canRun({ run }: { readonly run: TestRun }, { name, clearsShared }: TabsCase): boolean {
-  const isOld = Number.parseInt(run.version, 10) < REPAIRED_CHROMIUM
-  if (!clearsShared || run.plan.engine !== Engine.Chromium || !isOld) return true
+  if (!clearsShared || !isOldChromium(run)) return true
   run.note(`"${name}" not run: this ${CLEARED_APART}`)
   return false
 }
