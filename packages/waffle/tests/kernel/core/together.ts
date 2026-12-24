@@ -55,6 +55,7 @@ import {
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
+import { watchStep } from "./watch-step.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 32
@@ -90,6 +91,9 @@ const IMPORTS = {
   epoll: [PROC, "epoll_create1", "i"],
   watch: [PROC, "epoll_ctl", "iiii"],
   news: [PROC, "epoll_pwait", "iiiIii"],
+  inotify: ["runtime_fs", "inotify_init1", "i"],
+  observe: ["runtime_fs", "inotify_add_watch", "iiii"],
+  forget: ["runtime_fs", "inotify_rm_watch", "ii"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
@@ -107,13 +111,16 @@ const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
   "signalfd",
   "epoll",
   "watch",
+  "inotify",
+  "observe",
+  "forget",
 ])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
 
-class Dice {
+export class Dice {
   constructor(private state: number) {}
   below(n: number): number {
     this.state = (Math.imul(this.state, 0x6c078965) + 0x3039) | 0
@@ -458,7 +465,7 @@ class Side {
 /** What a kernel answers at once. A program gets its own answer later. */
 type Answer = number | void
 type Act = (side: Side) => Answer | Promise<Answer>
-interface Step {
+export interface Step {
   readonly text: string
   readonly run: Act
 }
@@ -515,7 +522,7 @@ interface Habits {
   readonly hasThreads: boolean
   /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
   readonly hasHandlers: boolean
-  /** They also have events, timers, signals and epolls. */
+  /** They also have events, timers, signals and epolls, and watch files. */
   readonly watches: boolean
 }
 const habitsOf = (seed: number): Habits => ({
@@ -567,18 +574,18 @@ const someSignals = (dice: Dice): bigint =>
 /** On the clock of the timers: long over, and so far away that nobody gets there. */
 const MOMENTS = [0n, 1n, 1n, BigInt(LONG_TIME)] as const
 /** Makes a call after `put` has written what it gets. */
-type Given = (
+export type Given = (
   name: Name,
   text: string,
   args: readonly number[],
   put?: (view: DataView) => void,
 ) => Step
-/** `eventfd`, `timerfd`, `signalfd` and `epoll`. */
+/** `eventfd`, `timerfd`, `signalfd`, `epoll` and `inotify`. */
 function eventStep(dice: Dice, fd: number, given: Given): Step {
   const MOST_EVENTS = 8
   const flags = dice.of([0, 0, Flag.CLOEXEC, Flag.NONBLOCK])
   const epoll = dice.below(9)
-  switch (dice.below(12)) {
+  switch (dice.below(15)) {
     case 0:
       return given("eventfd", `${flags}`, [dice.below(3), flags | dice.of([0, Flag.SEMAPHORE])])
     case 1:
@@ -620,6 +627,10 @@ function eventStep(dice: Dice, fd: number, given: Given): Step {
         view.setBigUint64(EVENT + 8, BigInt(fd), true)
       })
     }
+    case 9:
+    case 10:
+    case 11:
+      return watchStep(dice, given, PATH)
     default: {
       const time = dice.rarely(2) ? 0 : -1
       return given("news", `${epoll} ${time}`, [
@@ -891,7 +902,7 @@ function compareSteps(
     differences(one.comparable(), two.comparable()),
     sides.flatMap(({ name, workers: [first] }) =>
       broken(first!)
-        .concat(eventsOf(first!).epolls.audit())
+        .concat(eventsOf(first!).epolls.audit(), eventsOf(first!).files.audit())
         .map((text) => `${name}: ${text}`),
     ),
   )
