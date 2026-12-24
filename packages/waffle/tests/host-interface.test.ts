@@ -116,7 +116,7 @@ test("rejects an interface-6 family manifest against the interface-10 runtime", 
   )
   assert.equal(required, 6)
   expect(() => assertExactHostInterface(required, provided, "legacy-family")).toThrow(
-    "legacy-family requires waffleHostInterface 6, runtime provides 10",
+    "legacy-family requires waffleHostInterface 6, runtime provides 11",
   )
 })
 
