@@ -6,7 +6,7 @@ import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})
-const { filesystem, mounts } = runtime
+const { mounts } = runtime
 afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
@@ -14,9 +14,10 @@ const later: Record<string, () => unknown> = {
   boot: () => runtime.boot("/sbin/init"),
   display: () => runtime.display(),
   media: () => runtime.media(),
-  network: () => runtime.network(),
+  "network.lookup": async () => (await runtime.network()).lookup("localhost"),
+  "network.getListenerSnapshot": async () => (await runtime.network()).getListenerSnapshot(),
+  "network.subscribeListeners": async () => (await runtime.network()).subscribeListeners(() => {}),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
-  "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
