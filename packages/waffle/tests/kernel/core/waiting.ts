@@ -670,6 +670,27 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("rests before it came back", rests, 1)
     f.isWhole(h)
   },
+  "a stop that comes between two calls holds before the next one comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { calls, kernel } = h.world
+    const child = childOf(h, h.task, WORKER)
+    program.by = child
+    let rests = 0
+    calls.spent = () => {
+      if (!kernel.isStopped(child.slot)) return false
+      rests++
+      kernel.kill(child.pid, Signal.CONT)
+      return false
+    }
+    f.equal("a call", program.pipe(), 0)
+    f.equal("rests in it", rests, 0)
+    kernel.kill(child.pid, Signal.STOP)
+    f.equal("the next call", program.pipe(), 0)
+    f.equal("rests before it came back", rests, 1)
+    f.isWhole(h)
+    isInRust(f, h, "pipe2")
+  },
   "a wait without a mask has the one of the thread"(f) {
     const h = new Hand(false)
     const program = new Program(h)

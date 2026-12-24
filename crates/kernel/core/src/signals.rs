@@ -264,7 +264,8 @@ pub fn stands_still(me: Locked, home: Slot) {
     let Some(signal) = row.stopped().get() else {
         return;
     };
-    if !row.news().is(ChildNews::Stopping) {
+    // Of one that ends meanwhile, the parent hears only that.
+    if !row.news().is(ChildNews::Stopping) || is_over(row) {
         return;
     }
     if !threads_of(me.quiet(), home).any(|slot| slot.row().active().load()) {

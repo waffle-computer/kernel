@@ -535,6 +535,8 @@ export interface Step {
 type Through = (text: string, act: (world: World, task: Task) => Answer) => Step
 /** No process ever has this number. */
 const NOBODY = 31_999
+/** SIGTSTP. */
+const STOP_FROM_KEYS = 20
 const SIGNALS = [
   1,
   2,
@@ -544,12 +546,13 @@ const SIGNALS = [
   Signal.CHLD,
   Signal.CONT,
   Signal.STOP,
-  20,
+  STOP_FROM_KEYS,
   3,
 ] as const
 const NO_SIGNAL = 0
 /** Those that end a process which doesn't handle them. SIGKILL does it also while the process is stopped. */
 const ENDS: ReadonlySet<number> = new Set([1, 2, 3, 10, Signal.TERM])
+const STOPS: ReadonlySet<number> = new Set([Signal.STOP, STOP_FROM_KEYS])
 const LENGTHS = [
   0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
@@ -692,17 +695,19 @@ class Repairs {
   private home(slot: number, field: P): number {
     return this.kernel.proc(this.kernel.homeOf(slot), field)
   }
-  /** Whether a signal for whom the field says would end a process that is stopped, or wait there beside one of the thread's own. */
+  /** Whether a signal for whom the field says would act on a process that is stopped, or wait there beside one of the thread's own. */
   isAtKill(field: P.Pid | P.Group, id: number, signal: number): boolean {
     return Array.from(this.side.runners.keys()).some(
       (slot) =>
         this.home(slot, field) === id &&
-        (this.endsStopped(slot, signal) || this.isSecond(slot, signal)),
+        (this.actsOnStopped(slot, signal) || this.isSecond(slot, signal)),
     )
   }
-  private endsStopped(slot: number, signal: number): boolean {
+  /** In Rust a signal waits until the process goes on. In TypeScript it ends it, and a second stop is forgotten. */
+  private actsOnStopped(slot: number, signal: number): boolean {
     const isKept = (this.home(slot, P.Caught) | this.home(slot, P.Ignored)) & (1 << signal)
-    return this.home(slot, P.Stopped) !== 0 && isKept === 0 && ENDS.has(signal)
+    const acts = ENDS.has(signal) || STOPS.has(signal)
+    return this.home(slot, P.Stopped) !== 0 && isKept === 0 && acts
   }
   /** Whether the only thread has this signal waiting. */
   isSecond(slot: number, signal: number): boolean {
