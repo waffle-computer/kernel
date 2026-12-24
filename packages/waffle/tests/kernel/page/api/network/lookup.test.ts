@@ -250,6 +250,15 @@ test("addresses that a program could reach come first", async () => {
   expect(await network.lookup("mix.test", { egress: { datagram } })).toEqual([here, far, near])
   expect(await network.lookup("mix.test", { family: 4 })).toEqual([far])
 })
+test("of the addresses of this computer, those that a socket has itself come first", async () => {
+  const hosts =
+    "::ffff:127.0.0.2 here.test\n127.0.0.2 here.test\n127.0.0.1 here.test\n::1 here.test\n"
+  const { network } = await world(hosts)
+  const found = await network.lookup("here.test")
+  // A program gets them like this too: its socket of IPv6 has the address ::1, also when it talks to the mapped one.
+  const right = [v6("::1"), v4("127.0.0.1"), v4("127.0.0.2"), v6("::ffff:127.0.0.2")]
+  expect(found).toEqual(right)
+})
 
 test(
   "a failure says what getaddrinfo would",
