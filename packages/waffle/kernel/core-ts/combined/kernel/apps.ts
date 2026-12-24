@@ -60,8 +60,6 @@ function startInRust(kernel: Kernel, page: number, request: Uint8Array): number 
   if (!core || request.length <= START_BYTES) return undefined
   const head = new Int32Array(request.slice(0, START_BYTES).buffer)
   const [uid, gid, terminal, input, output, errors] = head as unknown as [number, number, number, number, number, number]
-  // The terminals are here still.
-  if (terminal !== NONE) return undefined
   const bytes = request.length - START_BYTES
   const block = core.reserve(page, bytes)
   if (block === NONE) return -Errno.NOMEM

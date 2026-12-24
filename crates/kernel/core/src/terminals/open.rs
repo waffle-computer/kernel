@@ -81,11 +81,9 @@ pub fn open_named(
         if device == pty::PTMX {
             return Ok(make(locked, me, how)?);
         }
-        let number = device.wrapping_sub(pty::PTY_MAJOR) as u32;
-        if number >= TerminalId::MOST {
-            return Err(Refusal::NotHere);
-        }
-        Ok(open_slave(locked, me, TerminalId::at(number), how)?)
+        let number = device.wrapping_sub(pty::PTY_MAJOR);
+        let terminal = TerminalId::from_number(number).ok_or(Refusal::NotHere)?;
+        Ok(open_slave(locked, me, terminal, how)?)
     })
 }
 /// `posix_openpt`: a new terminal, and its master.

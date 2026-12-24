@@ -1,7 +1,8 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { packStart } from "../../../kernel/worker/start-request.ts"
+import { Master } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
+import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import {
@@ -21,6 +22,7 @@ import {
 import { OTHER } from "../world.ts"
 import { joinApp, pipe } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
+import { terminalsOf } from "./with-terminals.ts"
 
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
@@ -92,7 +94,7 @@ function theChild({ task, world: { kernel, at } }: Hand): number {
   if (child === undefined) throw new Error("no child")
   return child
 }
-const REQUEST = packStart({
+const PROGRAM: StartRequest = {
   path: "/bin/tool",
   argv: ["tool"],
   env: {},
@@ -100,7 +102,9 @@ const REQUEST = packStart({
   uid: 1000,
   gid: 100,
   descriptors: [0, NONE, NONE],
-})
+}
+const REQUEST = packStart(PROGRAM)
+const WITH_TERMINAL = packStart({ ...PROGRAM, terminal: 0 })
 const system = (h: Hand): void => {
   h.world.kernel.beFirst(h.task.slot)
   childOf(h, h.task, OTHER)
@@ -127,6 +131,15 @@ const PAGES: Readonly<Record<string, Stop>> = {
   "start a program of the page": {
     prepare: (h) => void pipe(h),
     call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST),
+    several: true,
+  },
+  "start a program of the page with a terminal": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      pipe(h)
+      kernel.update(() => terminalsOf(kernel).create(Master.PAGE, 24, 80))
+    },
+    call: (h) => startFor(h.world.kernel, h.task.slot, WITH_TERMINAL),
     several: true,
   },
   "signal an app": {

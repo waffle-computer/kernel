@@ -62,6 +62,15 @@ row! {
     }
 }
 impl TerminalId {
+    /// Nothing when there can be none with this number.
+    #[inline(always)]
+    pub fn from_number(number: i32) -> Option<TerminalId> {
+        if (number as u32) < TerminalId::MOST {
+            Some(TerminalId::at(number as u32))
+        } else {
+            None
+        }
+    }
     #[inline(always)]
     pub fn row(self) -> &'static Terminal {
         // SAFETY: every memory has `MAX_TERMINALS` rows there, and the number of a terminal is below that.

@@ -10,6 +10,7 @@ use crate::jobs::{Request, place, set_job};
 use crate::kill::Sent;
 use crate::processes::{be_born, begin_leader, free_slot, is_at_limit, refer};
 use crate::signals::send;
+use crate::terminals;
 use abi::layout::{Errno, Job, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal, Small};
@@ -28,7 +29,7 @@ const ROOT_FD: u32 = 3;
 ///
 /// What it runs is in blocks that the caller has reserved, and they are the caller's still when this fails. `input`, `output` and
 /// `errors` are the caller's descriptors that the program gets as 0, 1 and 2, or -1 for one that is closed. A `terminal` belongs to
-/// its session then, or -1 for none, and that is for TypeScript.
+/// its session then, or -1 for none.
 #[unsafe(no_mangle)]
 pub extern "C" fn start_for(
     caller: u32,
@@ -44,9 +45,6 @@ pub extern "C" fn start_for(
 ) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        if terminal != kernel::NONE {
-            return Err(Refusal::NotHere);
-        }
         let standard = [given(me, input)?, given(me, output)?, given(me, errors)?];
         let quiet = locked.quiet();
         let app = AppId::first(AppId::MOST).find(|app| app.row().first().is(NOBODY));
@@ -55,6 +53,10 @@ pub extern "C" fn start_for(
         if is_at_limit(quiet) {
             return Err(Errno::EAGAIN.into());
         }
+        let terminal = match terminal {
+            kernel::NONE => None,
+            number => Some(terminals::for_new_session(quiet, number)?),
+        };
         // It leads a session of its own, so it gets no signals that are meant for others, and nobody has to continue it.
         let slot = begin_leader(locked, new, Some(me.slot));
         locked.fill(new.field(Process::uid), Uid(uid));
@@ -69,6 +71,9 @@ pub extern "C" fn start_for(
         let root = me.process.fds().at(ROOT_FD).get();
         give(locked, new, ROOT_FD, root.filter(|root| root.is_of_host()));
         open(locked, app, me.slot, slot);
+        if let Some(terminal) = terminal {
+            terminals::control(locked, slot.row(), terminal);
+        }
         be_born(None, slot, now.0);
         let job = Request {
             kind: Job::Begin,

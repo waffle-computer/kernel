@@ -18,7 +18,7 @@ mod slave;
 pub use line::has_input;
 pub use master::{has_output, is_left, takes_keys};
 pub use open::{close_slave, open_named};
-pub use sessions::{hang_up as close_master, leader_ends, leads};
+pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends, leads};
 pub use slave::{can_print, end_call, is_hung_up, wait_to_print};
 
 use crate::calls::{Caller, begin};

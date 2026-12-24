@@ -129,7 +129,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   stood_still: ["the last thread of a stopped program stands still"],
   create_host: ["a process of the page"],
   signal_group: ["the page signals a group"],
-  start_for: ["start a program of the page"],
+  start_for: ["start a program of the page", "start a program of the page with a terminal"],
   end_app: ["signal an app"],
   has_begun: ["a program of the page has begun"],
   be_first: ["be the first process"],

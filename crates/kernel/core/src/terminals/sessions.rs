@@ -30,6 +30,17 @@ pub fn own(process: &Process) -> Option<TerminalId> {
         Controls::Nothing | Controls::Lost(_) => None,
     }
 }
+/// The terminal with this number, for a session that begins. It has to be there, and to be nobody's.
+#[inline(always)]
+pub fn for_new_session(_: Quiet, number: i32) -> Result<TerminalId, Errno> {
+    let terminal =
+        TerminalId::from_number(number).filter(|terminal| terminal.row().is_used().get());
+    let terminal = terminal.ok_or(Errno::ENOTTY)?;
+    if !terminal.row().session().is(NOBODY) {
+        return Err(Errno::EPERM);
+    }
+    Ok(terminal)
+}
 /// Makes it the terminal of the session that `leader` leads.
 #[inline(always)]
 pub fn control(locked: Locked, leader: &Process, terminal: TerminalId) {
