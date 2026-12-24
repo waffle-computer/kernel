@@ -11,6 +11,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
+import { mapBlocksFor } from "../../../store/disk/space-map.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"
 
@@ -29,11 +30,11 @@ function limited(mib: number): MemoryFile {
 function open(store: SharedStore, path: string): number {
   return store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
 }
-/** Blocks that contents could still get, beside those that must stay free for unsaved pages and the next tree. */
+/** Blocks that contents could still get, beside those that must stay free for unsaved pages and the next tree with its map. */
 function roomLeft({ volume }: SharedDisk): number {
   const { segments, contents } = volume.space
   const blocks = (segments - FOR_LOG) * SEGMENT_BLOCKS - contents
-  return blocks - SIZES.pages - volume.index.tree.nodes
+  return blocks - SIZES.pages - volume.index.tree.nodes - mapBlocksFor(segments)
 }
 
 /** Add a page to one file and sync, again and again, until that is refused. The number of pages. */
