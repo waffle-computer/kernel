@@ -271,11 +271,12 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it did not wait", waits > 0)
     f.equal("its count", program.moved, TIMER_BYTES)
     f.equal("how often it was due", ticksOf(program), 1)
-    onFirstWait(program, () => {
+    const waitsAgain = onFirstWait(program, () => {
       f.equal("a timer that is off: until when it waits", h.task.deadline, Infinity)
       timing.set(timer, -1)
     })
     f.equal("read once it is set again", readsTimer(program, timer), 0)
+    f.equal("waits until it is set again", waitsAgain(), 1)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
@@ -302,6 +303,30 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
+  "a read takes what another one waits for, and tells it that the timer was due"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [program, waiter, timing] = [new Program(h), new Program(h), new Timing(h)]
+    const other = (waiter.by = secondThread(h))
+    const timer = timing.create()
+    const begin = performance.now()
+    timing.set(timer, SHORT_SLEEP_MS)
+    const deadlines: number[] = []
+    waiter.onPark = () => {
+      deadlines.push(other.deadline)
+      if (deadlines.length > 1) throw new Asleep("it waits again")
+      while (performance.now() - begin <= SHORT_SLEEP_MS);
+      const wakes = kernel.proc(other.slot, P.Wake)
+      f.equal("the read that comes by", readsTimer(program, timer), 0)
+      f.equal("how often it was due", ticksOf(program), 1)
+      f.isTrue("nobody woke the other one", kernel.proc(other.slot, P.Wake) !== wakes)
+    }
+    f.equal("the read that waited", readsTimer(waiter, timer), undefined)
+    f.equal("waits", deadlines.length, 2)
+    f.equal("until when it waits now that the timer is off", deadlines[1], Infinity)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
   "a timer with a period counts what nobody has read"(f) {
     const h = new Hand(false)
     const [program, timing] = [new Program(h), new Timing(h)]
@@ -312,11 +337,12 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its count", program.moved, TIMER_BYTES)
     f.equal("how often it was due", ticksOf(program), 4)
     let sleeps = 0
-    onFirstWait(program, () => {
+    const waits = onFirstWait(program, () => {
       sleeps = sleepsFor(h.task)
-      timing.set(timer, 0)
+      timing.set(timer, -1)
     })
     f.equal("the next read", readsTimer(program, timer), 0)
+    f.equal("waits", waits(), 1)
     f.isTrue(`it sleeps for ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS / 2))
     f.equal("too little room", readsTimer(program, timer, TIMER_BYTES - 1), Errno.INVAL)
     const other = timing.create(true)
