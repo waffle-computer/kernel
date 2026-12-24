@@ -130,8 +130,8 @@ export class Program {
     return new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT)).written
   }
   /** The descriptor that an `open` gives is in `opened` then. */
-  open(path: string, rights: number, fdFlags = 0): number | undefined {
-    const how = [0, BigInt(rights), 0n, fdFlags, 0] as const
+  open(path: string, rights: number, fdFlags = 0, flags = 0): number | undefined {
+    const how = [flags, BigInt(rights), 0n, fdFlags, 0] as const
     return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, PATH, this.path(path), ...how, OUT)
   }
   /** `undefined` when the last `open` did not say. */

@@ -3,7 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, EFAULT, ENXIO, EPIPE, FdFlag, Whence } from "../../../kernel/abi/wire.ts"
+import { Clock, EFAULT, ENXIO, EPIPE, FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -42,6 +42,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "another thread closes the descriptor of an open that waits",
   // What Linux does, and the TypeScript core never did.
   "pipes, FIFOs and whatever else is open can be locked",
+  "a descriptor that is only a name can't be locked",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
@@ -813,6 +814,17 @@ const cases: Readonly<Record<string, Case>> = {
     })
     f.equal("the first gets on", waitFor(one, 1), 0)
     f.equal("the third would close the circle", last, LockErrno.DEADLK)
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
+  },
+  "a descriptor that is only a name can't be locked"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    f.equal("open", program.open(LOCKED, Rights.BOTH, 0, Open.PATH), 0)
+    f.equal("flock", program.flock(0, Flock.SHARED), Errno.BADF)
+    f.equal("a lock on bytes", program.lock(0, Command.SET, READ), Errno.BADF)
+    f.equal("no lock on bytes", program.lock(0, Command.SET, NONE_THERE), Errno.BADF)
+    f.equal("asking", program.lock(0, Command.GET, READ), Errno.BADF)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
   },

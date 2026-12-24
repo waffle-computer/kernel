@@ -172,13 +172,17 @@ pub extern "C" fn lock(
     .and_then(|changed| changed.map_err(Stop::from))
     .into()
 }
-/// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open.
+/// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open. A mere name can't be locked.
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     if me.thread.uses().is(None) && me.descriptor(fd).is_none() {
         return Err(Errno::EBADF.into());
     }
-    opened(me, fd, step)
+    let file = opened(me, fd, step)?;
+    if file.row().flags().get().is_path_only() {
+        return Err(Errno::EBADF.into());
+    }
+    Ok(file)
 }
 /// How many locks are in the way: none, or the first of them.
 #[inline(always)]
