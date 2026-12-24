@@ -339,25 +339,36 @@ async function packedConsumerSuite(
   )
 }
 
-/** Uses a runtime from the installed files, and ends by itself. Its program is the smallest there is: a `_start` that returns. */
+/** The smallest program there is: a `_start` that returns. */
+const SMALLEST =
+  "0061736d01000000010401600000030201000503010001071302066d656d6f72790200065f737461727400000a040102000b"
+/** Uses a runtime from the installed files, and ends by itself. */
 const hostRuntimeScript = `
   import { createRuntime } from "@waffle-os/runtime";
   import { installPrograms } from "@waffle-os/runtime/programs";
-  const HEX = "0061736d0100000001040160000003020100050301000107130206" + "6d656d6f72790200065f737461727400000a040102000b";
   const runtime = createRuntime();
-  const program = { path: "/usr/bin/smallest", source: async () => Uint8Array.from(Buffer.from(HEX, "hex")) };
+  const program = { path: "/usr/bin/smallest", source: async () => Uint8Array.from(Buffer.from("${SMALLEST}", "hex")) };
   await installPrograms(runtime, [{ name: "smallest", programs: [program] }]);
   await runtime.filesystem.writeFile("/work/file", "kept");
   const text = await runtime.filesystem.readText("/work/file");
   const { exit } = await runtime.run(program.path);
   await runtime.dispose();
-  if (text !== "kept" || exit?.status !== 0) throw new Error("runtime without a page: " + JSON.stringify({ text, exit }));
+  console.log(text, exit?.status);
 `
+const HOST_SAYS = "kept 0\n"
+/** Threads get the flags of their process. They must not run its script again. */
+const HOST_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  node: ["--input-type=module", "--eval"],
+  bun: ["--eval"],
+}
 async function hostConsumer(directory: string, signal: AbortSignal): Promise<void> {
-  await writeFile(join(directory, "host-runtime.mjs"), hostRuntimeScript)
-  await Promise.all(
-    ["node", "bun"].map((host) => consumerCommand(directory, host, ["host-runtime.mjs"], signal)),
+  const outputs = await Promise.all(
+    Object.entries(HOST_FLAGS).map(([host, flags]) =>
+      consumerCommand(directory, host, flags.concat(hostRuntimeScript), signal),
+    ),
   )
+  for (const output of outputs)
+    if (output !== HOST_SAYS) throw new Error(`a runtime without a page printed ${output}`)
 }
 
 function consumerCommand(
