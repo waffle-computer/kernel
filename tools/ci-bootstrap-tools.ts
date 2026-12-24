@@ -2,37 +2,11 @@ import { execFileSync } from "node:child_process"
 import { appendFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import {
-  askAgain,
-  isBrokenConnection,
-  releaseDownload,
-  saveReleaseResponse,
-} from "./ci-release-download.ts"
+import { releaseDownload, saveReleaseResponse } from "./ci-release-download.ts"
 
 const nodeManifest =
   "https://raw.githubusercontent.com/actions/node-versions/main/versions-manifest.json"
 type NodeRelease = { version: string; url: string }
-type Transport = {
-  download?: (url: string) => Promise<Response>
-  sleep?: (milliseconds: number) => Promise<void>
-}
-
-/** `read` is part of what is tried again, because a connection can also break while the body comes. */
-const downloaded = <T>(
-  url: string,
-  what: string,
-  read: (response: Response) => Promise<T>,
-  { download = releaseDownload, sleep }: Transport,
-): Promise<T> =>
-  askAgain(
-    () => download(url),
-    (response) => {
-      if (!response.ok) throw new Error(`${what} failed: HTTP ${response.status}`)
-      return read(response)
-    },
-    isBrokenConnection,
-    sleep,
-  )
 
 export function selectNodeRelease(value: unknown, selector: string): NodeRelease {
   if (!/^\d+(?:\.\d+\.\d+)?$/.test(selector))
@@ -77,14 +51,15 @@ async function installArchive(
   url: string,
   destination: string,
   kind: "node" | "bun",
-  transport: Transport,
+  download: typeof releaseDownload,
 ): Promise<string> {
   await mkdir(destination, { recursive: true })
   const stage = await mkdtemp(join(destination, ".download-"))
   try {
     const archive = join(stage, "archive")
-    const save = (response: Response): Promise<void> => saveReleaseResponse(archive, response)
-    await downloaded(url, `${kind} download`, save, transport)
+    const response = await download(url)
+    if (!response.ok) throw new Error(`${kind} download failed: HTTP ${response.status}`)
+    await saveReleaseResponse(archive, response)
     if (kind === "node")
       execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", destination])
     else execFileSync("unzip", ["-qo", archive, "-d", destination])
@@ -94,21 +69,21 @@ async function installArchive(
   }
 }
 
-export async function setupTools(
+async function setupTools(
   root: string,
   bunVersion: string,
   nodeVersion?: string,
-  transport: Transport = {},
+  download = releaseDownload,
 ): Promise<string[]> {
   if (process.platform !== "linux" || process.arch !== "x64")
     throw new Error("CI bootstrap requires Linux x64")
   if (!/^\d+\.\d+\.\d+$/.test(bunVersion)) throw new Error("Bun version must be exact")
   const paths: string[] = []
   if (nodeVersion) {
-    const readJson = (response: Response): Promise<unknown> => response.json()
-    const manifest = await downloaded(nodeManifest, "Node manifest", readJson, transport)
-    const pin = selectNodeRelease(manifest, nodeVersion)
-    const bin = await installArchive(pin.url, join(root, `node-${pin.version}`), "node", transport)
+    const response = await download(nodeManifest)
+    if (!response.ok) throw new Error(`Node manifest failed: HTTP ${response.status}`)
+    const pin = selectNodeRelease(await response.json(), nodeVersion)
+    const bin = await installArchive(pin.url, join(root, `node-${pin.version}`), "node", download)
     if (
       execFileSync(join(bin, "node"), ["--version"], { encoding: "utf8" }).trim() !==
       `v${pin.version}`
@@ -120,7 +95,7 @@ export async function setupTools(
     `https://github.com/oven-sh/bun/releases/download/bun-v${bunVersion}/bun-linux-x64.zip`,
     join(root, `bun-${bunVersion}`),
     "bun",
-    transport,
+    download,
   )
   if (execFileSync(join(bin, "bun"), ["--version"], { encoding: "utf8" }).trim() !== bunVersion)
     throw new Error("Bun version mismatch")
