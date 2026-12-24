@@ -301,27 +301,47 @@ const truncateTo =
     -truncate(h, path, size)
 const emptied: Cut = (h, path) => h.open(path, { flags: Open.TRUNC, write: true })
 
+/** Runs `act` when a call takes the lock for the time `when`. Afterwards this ends the watch and says whether it ran. */
+function atLock({ world: { files } }: Hand, when: number, act: () => void): () => boolean {
+  let locks = 0
+  const come = (): void => {
+    files.meanwhile = come
+    if (++locks === when) act()
+  }
+  files.meanwhile = come
+  return () => {
+    files.meanwhile = undefined
+    return locks >= when
+  }
+}
 /** `cut` leaves `size` bytes, and when it takes the lock for the time `when` another file gets the name. Only one is cut. */
 function renamedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void {
   const h = new Hand(false)
-  const { calls, files } = h.world
+  const { calls } = h.world
   const [own, other] = ["/open/own", "/open/other"]
   const kept = longFile(f, h, own)
   const long = h.look(own).size
   fill(h, h.open(other, { flags: Open.CREAT, write: true }), LONG)
-  let locks = 0
-  const come = (): void => {
-    files.meanwhile = come
-    if (++locks === when) h.rename(other, own)
-  }
-  files.meanwhile = come
+  const isRenamed = atLock(h, when, () => h.rename(other, own))
   f.isTrue(`it works, renamed at lock ${when}`, cut(h, own) >= 0)
-  files.meanwhile = undefined
-  if (locks < when) h.rename(other, own)
+  if (!isRenamed()) h.rename(other, own)
   const sizes = `${calls.seek(h.task, kept, 0, Whence.END)} and ${h.look(own).size}`
   const isOneCut = sizes === `${long} and ${size}` || sizes === `${size} and ${LONG}`
   f.isTrue(`one of the two is cut, not ${sizes}`, isOneCut)
   f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+  f.isWhole(h)
+}
+
+/** The same, but the file moves away and nothing takes its name. It is cut, or it is whole and the call says that it is gone. */
+function movedMeanwhile(f: Findings, when: number, size: number, cut: Cut): void {
+  const h = new Hand(false)
+  h.world.five.close(longFile(f, h, "/open/own"))
+  const long = h.look("/open/own").size
+  const isMoved = atLock(h, when, () => h.rename("/open/own", "/open/moved"))
+  const answer = cut(h, "/open/own")
+  const left = h.look(isMoved() ? "/open/moved" : "/open/own").size
+  const said = `${left} bytes and the answer ${answer}`
+  f.isTrue(`renamed at lock ${when}: ${said}`, left === (answer < 0 ? long : size))
   f.isWhole(h)
 }
 
@@ -945,6 +965,13 @@ const cases: Readonly<Record<string, Case>> = {
   "another file gets the name of the one that open empties in several steps"(f) {
     for (let when = 1; when <= 4; when++) renamedMeanwhile(f, when, 0, emptied)
   },
+  "a file that is cut in several steps gets another name"(f) {
+    for (const [cut, size] of [
+      [truncateTo(1), 1],
+      [emptied, 0],
+    ] as const)
+      for (let when = 1; when <= 4; when++) movedMeanwhile(f, when, size, cut)
+  },
   "another thread puts a file in the place of the one that open empties in several steps"(f) {
     const h = new Hand(false)
     const sizeOf = (path: string): number => h.look(path).size
@@ -970,14 +997,9 @@ const cases: Readonly<Record<string, Case>> = {
       const { files, five } = h.world
       five.close(longFile(f, h, "/open/own"))
       const source = files.at.inode + h.look("/open/own").ino * InodeField.WORDS + InodeField.AUX
-      let locks = 0
-      const come = (): void => {
-        files.meanwhile = come
-        if (++locks === when) files.w[source] = 1
-      }
-      files.meanwhile = come
+      const hasCome = atLock(h, when, () => (files.w[source] = 1))
       f.isTrue("it works", cut(h, "/open/own") >= 0)
-      files.meanwhile = undefined
+      f.isTrue("the contents came in the middle", hasCome())
       f.equal("the contents are those of the page", files.w[source], 1)
       files.w[source] = 0
       f.isTrue("and nothing has cut them", h.look("/open/own").size > 0)
@@ -1310,6 +1332,7 @@ const cases: Readonly<Record<string, Case>> = {
 /** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
 const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "another file gets the name of the one that open empties in several steps",
+  "a file that is cut in several steps gets another name",
   "waitid that does not ask for ended children",
   "a list of which the pipe has room for a part",
   "the end of a long write goes into less room than it needs",
