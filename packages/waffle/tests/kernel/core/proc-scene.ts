@@ -87,6 +87,9 @@ export class Scene {
       for (const field of [P.Uid, P.Gid])
         kernel.setProc(row, field, dice.rarely(5) ? -dice.number() : dice.number())
       kernel.setProc(row, P.Active, dice.below(2))
+      // One in three was woken and hasn't gone on yet.
+      if (dice.rarely(2))
+        kernel.fallsAsleep(row, kernel.proc(row, P.Wake) - (dice.rarely(3) ? 1 : 0))
       kernel.setProc(row, P.Terminal, dice.below(3) * (1 + dice.below(MAX_TERMINALS)))
       if (kernel.proc(row, P.Terminal) > MAX_TERMINALS) kernel.setProc(row, P.Terminal, -NOBODY)
       this.command(row)

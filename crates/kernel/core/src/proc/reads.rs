@@ -55,7 +55,7 @@ fn read_text(
         let count = match kept_text(file.row(), handle, from) {
             KeptText::Nothing => {
                 let all = Text::begin(me.worker);
-                contents(locked, me, subject, all, now)?;
+                contents(locked, subject, all, now)?;
                 first_part(locked, me, file, from, bytes)?
             }
             KeptText::Over => 0,
@@ -157,7 +157,6 @@ fn went_to(locked: Locked, file: FileId, kept: KeptText, end: u32) {
 #[inline(always)]
 fn contents(
     locked: Locked,
-    me: Caller,
     subject: Subject,
     all: Text,
     now: abi::times::Moment,
@@ -168,13 +167,7 @@ fn contents(
     }
     let row = subject.row(locked.quiet()).ok_or(Errno::ESRCH)?;
     if subject.is_left(row.row().home().get()) {
-        text::say_process(
-            locked.quiet(),
-            all,
-            subject.entry(),
-            row,
-            me.thread.home().get(),
-        );
+        text::say_process(locked.quiet(), all, subject.entry(), row);
     }
     Ok(())
 }

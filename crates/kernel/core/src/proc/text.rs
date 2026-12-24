@@ -36,9 +36,9 @@ fn booted() -> f64 {
 
 // A process, or one of its threads
 
-/// Writes what `entry` says about the process or thread `row`. `looks` is the process that reads it.
+/// Writes what `entry` says about the process or thread `row`.
 #[inline(never)]
-pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks: Slot) {
+pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot) {
     let home = row.row().home().get();
     match entry {
         ProcEntry::Cmdline => say_arguments(text, home),
@@ -46,8 +46,8 @@ pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks:
             say_name(text, name_of(text.area(), home), false);
             say!(text, "\n");
         }
-        ProcEntry::Stat => say_stat(quiet, text, row, true, looks),
-        ProcEntry::TaskStat => say_stat(quiet, text, row, false, looks),
+        ProcEntry::Stat => say_stat(quiet, text, row, true),
+        ProcEntry::TaskStat => say_stat(quiet, text, row, false),
         ProcEntry::Statm => {
             let pages = pages_of(home);
             text.number(pages);
@@ -55,7 +55,7 @@ pub fn say_process(quiet: Quiet, text: Text, entry: ProcEntry, row: Slot, looks:
             text.number(pages);
             say!(text, " 0 0 0 0 0\n");
         }
-        ProcEntry::Status | ProcEntry::TaskStatus => say_status(text, row, looks),
+        ProcEntry::Status | ProcEntry::TaskStatus => say_status(text, row),
         // Those of the machine, the directories and the links.
         ProcEntry::Top
         | ProcEntry::Own
@@ -129,10 +129,9 @@ enum State {
     Stopped = b'T',
     Zombie = b'Z',
 }
-/// One of several threads says in the tables whether it runs. A process with one thread doesn't, so of those only the one that
-/// looks is known to run.
+/// Whoever runs or waits for its turn is running, as on Linux. The page's own process only waits for its programs.
 #[inline(always)]
-fn state_of(row: &Process, looks: Slot) -> State {
+fn state_of(row: &Process) -> State {
     let home = row.home().get();
     let process = home.row();
     if has_ended(home) {
@@ -141,15 +140,10 @@ fn state_of(row: &Process, looks: Slot) -> State {
     if process.stopped().get().is_some() {
         return State::Stopped;
     }
-    let runs = if process.threads().is(0) {
-        home == looks
-    } else {
-        row.active().get()
-    };
-    if runs {
-        State::Running
-    } else {
+    if row.sleeps() || process.is_page().get() {
         State::Sleeping
+    } else {
+        State::Running
     }
 }
 /// As `getppid` says it.
@@ -165,13 +159,13 @@ fn parent_of(home: Slot) -> Pid {
 }
 
 #[inline(always)]
-fn say_status(text: Text, row: Slot, looks: Slot) {
+fn say_status(text: Text, row: Slot) {
     let home = row.row().home().get();
     let process = home.row();
     say!(text, "Name:\t");
     say_name(text, name_of(text.area(), home), true);
     say!(text, "\nState:\t");
-    match state_of(row.row(), looks) {
+    match state_of(row.row()) {
         State::Running => say!(text, "R (running)"),
         State::Sleeping => say!(text, "S (sleeping)"),
         State::Stopped => say!(text, "T (stopped)"),
@@ -211,10 +205,10 @@ fn column(text: Text, value: u64) {
 }
 /// 52 numbers. Where nothing is known Linux prints 0 too. `is_whole` is about all threads, and otherwise it is about one.
 #[inline(always)]
-fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool, looks: Slot) {
+fn say_stat(quiet: Quiet, text: Text, row: Slot, is_whole: bool) {
     let home = row.row().home().get();
     let process = home.row();
-    let state = state_of(row.row(), looks);
+    let state = state_of(row.row());
     text.signed(row.row().pid().get().0);
     say!(text, " (");
     say_name(text, name_of(text.area(), home), false);

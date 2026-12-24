@@ -72,6 +72,8 @@ row! {
         exit: Word<OneMore<Status>> = EXIT;
         first_left: Word<bool> = FIRST_LEFT;
         active: Word<bool> = ACTIVE;
+        /// The wake word with which it went to sleep, see `Process::sleeps`.
+        asleep: Word<i32> = ASLEEP;
         /// Somebody waits until no thread runs.
         still: Word<bool> = STILL;
         memory: Word<OrZero<MemoryId>> = MEMORY;
@@ -115,6 +117,11 @@ impl Process {
     #[inline(always)]
     pub(crate) fn before_wake(&self) -> &Bytes {
         piece(self, WORD, proc::WAKE - WORD)
+    }
+    /// Whether it waits, and nobody has woken it yet. While it waits for its turn it doesn't. TypeScript has this as `asleepAt`.
+    #[inline(always)]
+    pub fn sleeps(&self) -> bool {
+        self.asleep().is(self.wake().get() << 1 | 1)
     }
     #[inline(always)]
     pub(crate) fn after_wake(&self, fds: u32) -> &Bytes {

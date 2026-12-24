@@ -549,6 +549,7 @@ export abstract class Host implements Lifecycle {
     return this.kernel.timeOf(p.slot, all) / TIME_UNITS
   }
   protected startClock(p: Task): void {
+    this.kernel.wakesUp(p.slot)
     p.since = performance.now()
   }
   protected stopClock(p: Task): void {

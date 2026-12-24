@@ -12,6 +12,7 @@ import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
 import {
   Access,
+  asleepAt,
   BLOCK_BASE,
   BLOCK_BYTES,
   ChildNews,
@@ -2057,6 +2058,13 @@ export class Kernel {
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
+  }
+  /** It sleeps from now on until its wake word is another than `seen`. No lock: only its own Worker writes it. */
+  fallsAsleep(slot: number, seen: number): void {
+    this.words[rowOf(slot) + P.Asleep] = asleepAt(seen)
+  }
+  wakesUp(slot: number): void {
+    this.words[rowOf(slot) + P.Asleep] = 0
   }
   /** Whether the threads of this process may not go on. */
   mustHold(home: number): boolean {

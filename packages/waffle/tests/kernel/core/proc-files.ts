@@ -4,6 +4,7 @@
  */
 import { ENTRIES, Entry, Proc } from "../../../kernel/core-ts/late/proc.ts"
 import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { asleepAt } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { F, FILE_BASE, G, HandleField as H, P } from "../core.ts"
 import { clock, copyOf, differences, restore, stopClock, tablesOf } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
@@ -28,6 +29,23 @@ const OF_MACHINE = [
 const OF_PROCESS = [Entry.CMDLINE, Entry.COMM, Entry.STAT, Entry.STATM, Entry.STATUS] as const
 const OF_THREAD = [Entry.TASK_COMM, Entry.TASK_STAT, Entry.TASK_STATUS] as const
 
+/** Where TypeScript didn't say what Linux says. `last` is the number that a process got last. */
+const REPAIRED: Readonly<Record<number, (text: string, last: number) => string>> = {
+  [Entry.LOADAVG]: (text, last) => text.replace(/\d+\n$/, `${last}\n`),
+  [Entry.MACHINE_STAT]: (text, last) => text.replace(/^processes \d+$/m, `processes ${last}`),
+}
+
+/** TypeScript took everybody for asleep that wasn't the one who looks. */
+function saysState(entry: number, text: string, sleeps: boolean): string {
+  const [letter, word] = sleeps ? ["S", "sleeping"] : ["R", "running"]
+  if (entry === Entry.STATUS || entry === Entry.TASK_STATUS)
+    return text.replace(/^State:\t[RS] \(\w+\)$/m, `State:\t${letter} (${word})`)
+  if (entry !== Entry.STAT && entry !== Entry.TASK_STAT) return text
+  // Behind the last bracket, as a name may have some too, and much later once more as a number.
+  const parts = /^(.*\) )[RS]( .* 18446744073709551615(?: 0){9} )[01]( .*)$/s.exec(text)
+  return parts ? `${parts[1]}${letter}${parts[2]}${sleeps ? 1 : 0}${parts[3]}` : text
+}
+
 const wrong: string[] = []
 let [reads, pieces, writes] = [0, 0, 0]
 
@@ -39,6 +57,8 @@ class Files extends Scene {
     super(dice)
     const { h } = this
     this.program = new Program(h)
+    // TypeScript knows no load, see `proc-linux.ts`. Nothing has to be counted before this moment.
+    h.world.words[G.LoadAt] = -1
     this.fd = h.open("/proc/self/comm", { write: true })
     this.handle = h.row(this.fd, F.Target)
   }
@@ -72,17 +92,36 @@ class Files extends Scene {
       ? core.tally.calls.fd_read!.missed + core.tally.calls.fd_write!.missed
       : 0
   }
+  /** All that a file says in TypeScript, as Linux would say it, or -errno. */
+  private whole(pid: number, entry: number): Uint8Array | number {
+    const { h } = this
+    const { kernel, files, words } = h.world
+    this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
+    h.world.calls.actFor(h.task.slot)
+    const into = new Uint8Array(MOST_BYTES)
+    const count = new Proc(kernel, files).read(this.handle, into)
+    if (count < 0) return count
+    const said = asText(into.subarray(0, count))
+    const row = this.rows().find((row) => kernel.proc(row, P.Pid) === pid) ?? -1
+    const text =
+      row < 0
+        ? REPAIRED[entry]?.(said, words[G.NextPid]! - 1)
+        : saysState(entry, said, kernel.proc(row, P.Asleep) === asleepAt(kernel.proc(row, P.Wake)))
+    return text === undefined
+      ? into.subarray(0, count)
+      : Uint8Array.from(text, (char) => char.charCodeAt(0))
+  }
   read(pid: number, entry: number, position: number, bytes: number): void {
     const { program, h } = this
-    const { kernel, files, words } = h.world
+    const { words } = h.world
     const what = `${Entry[entry]} of ${pid}, ${bytes} bytes from ${position}`
     const node = COMPUTED + pid * ENTRIES + entry
     const idle = words[G.Idle]!
-    this.goTo(node, position)
-    h.world.calls.actFor(h.task.slot)
-    const into = new Uint8Array(bytes)
-    const count = new Proc(kernel, files).read(this.handle, into)
-    const [wantedPosition, wantedIdle] = [this.position, words[G.Idle]!]
+    const whole = this.whole(pid, entry)
+    const count =
+      typeof whole === "number" ? whole : whole.subarray(position).subarray(0, bytes).length
+    const into = typeof whole === "number" ? new Uint8Array(0) : whole.subarray(position)
+    const [wantedPosition, wantedIdle] = [position + Math.max(0, count), words[G.Idle]!]
 
     words[G.Idle] = idle
     this.goTo(node, position)
@@ -101,13 +140,10 @@ class Files extends Scene {
   /** The numbers that a file tells of change between two pieces, and the text goes on as it began. */
   readInPieces(pid: number, entry: number): void {
     const { program, h, dice } = this
-    const { kernel, files, words } = h.world
+    const { kernel, words } = h.world
     const what = `${Entry[entry]} of ${pid} in pieces`
-    this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
-    h.world.calls.actFor(h.task.slot)
-    const into = new Uint8Array(MOST_BYTES)
-    const size = new Proc(kernel, files).read(this.handle, into)
-    const whole = asText(into.subarray(0, Math.max(size, 0)))
+    const said = this.whole(pid, entry)
+    const [size, whole] = typeof said === "number" ? [said, ""] : [said.length, asText(said)]
     this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
     const { missed } = this
     const blocks = words[G.Blocks]!
@@ -168,20 +204,31 @@ class Files extends Scene {
     const { dice } = this
     const { kernel } = this.h.world
     const pids = this.rows().map((row) => kernel.proc(row, P.Pid))
+    // In TypeScript a thread has files only below its process, see `proc-linux.ts`.
+    const others = new Set(
+      this.rows()
+        .filter((row) => kernel.proc(row, P.Home) !== row)
+        .map((row) => kernel.proc(row, P.Pid)),
+    )
     const some = (): [number, number] => [
       dice.rarely(2) ? 0 : dice.number() % 700,
       dice.rarely(2) ? MOST_BYTES : 1 + dice.below(200),
     ]
     for (const entry of OF_MACHINE) this.read(0, entry, ...some())
     for (const pid of pids.concat(NOBODY))
-      for (const entry of [...OF_PROCESS, ...OF_THREAD]) this.read(pid, entry, ...some())
+      for (const entry of others.has(pid) ? OF_THREAD : [...OF_PROCESS, ...OF_THREAD])
+        this.read(pid, entry, ...some())
     this.closeInTheMiddle()
     // Those that ended have fewer files.
     const { pid: own } = this.h.task
     for (const entry of OF_MACHINE) this.readInPieces(0, entry)
     for (const entry of [...OF_PROCESS, ...OF_THREAD]) this.readInPieces(own, entry)
     for (const pid of [...pids, this.h.task.pid, this.h.task.pid, NOBODY])
-      this.write(pid, dice.of([Entry.COMM, Entry.TASK_COMM]), dice.bytes(NAME_ROOM + 4))
+      this.write(
+        pid,
+        others.has(pid) ? Entry.TASK_COMM : dice.of([Entry.COMM, Entry.TASK_COMM]),
+        dice.bytes(NAME_ROOM + 4),
+      )
   }
 }
 

@@ -227,10 +227,14 @@ export enum P {
   Pages = 66,
   /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
   AfterMask = 67,
+  /** The wake word with which it went to sleep, see `asleepAt`, or 0 while it runs or waits for its turn. Only `/proc` asks. */
+  Asleep = 72,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,
 }
+/** What `P.Asleep` says when it went to sleep at this wake word. Whoever wakes it changes that word, and then this is wrong. */
+export const asleepAt = (wake: number): number => (wake << 1) | 1
 /** The number of a process's first thread. */
 export const MAIN_THREAD = 1
 /** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */

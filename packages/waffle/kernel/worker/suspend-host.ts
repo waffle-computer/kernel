@@ -254,6 +254,7 @@ export class SuspendHost extends Host {
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
+      this.kernel.fallsAsleep(p.slot, seen)
       if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
       if (p.until !== Infinity)

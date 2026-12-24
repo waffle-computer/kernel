@@ -4,7 +4,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Errno, G, P, type Task, W, WORKER_BASE } from "../core.ts"
+import { Errno, G, P, Signal, type Task, W, WORKER_BASE } from "../core.ts"
 import { clock, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -143,6 +143,29 @@ const cases: Readonly<Record<string, Case>> = {
     look.collect(child)
     f.equal("when it is collected", newest(), child.pid)
     f.equal("how many began", begun(), count)
+  },
+  "whoever runs or waits for its turn is running"(f) {
+    const look = new Look(f)
+    const { kernel } = look.h.world
+    const child = look.child()
+    const row = thread(look.h, child, true)
+    const paths = [`${child.pid}/stat`, `${child.pid}/task/${kernel.proc(row, P.Pid)}/stat`]
+    const states = (): string =>
+      paths.map((path) => /\) (\w) /.exec(look.text(`/proc/${path}`))![1]).join("")
+    const rows = [child.slot, row] as const
+    f.equal("they run", states(), "RR")
+    for (const [index, slot] of rows.entries()) {
+      kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
+      f.equal("one sleeps", states(), ["SR", "RS"][index])
+      kernel.wakeProcess(slot)
+      f.equal("somebody has woken it", states(), "RR")
+      kernel.wakesUp(slot)
+      f.equal("it goes on", states(), "RR")
+    }
+    const status = look.text(`/proc/${child.pid}/status`)
+    f.isTrue(`its status: ${status}`, status.includes("\nState:\tR (running)\n"))
+    look.h.world.kernel.kill(child.pid, Signal.STOP)
+    f.equal("they are stopped", states(), "TT")
   },
   "the load is that of Linux"(f) {
     const look = new Look(f)
