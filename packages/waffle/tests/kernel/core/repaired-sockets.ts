@@ -148,6 +148,16 @@ export const socketCases: Cases = {
     f.equal("what poll says", writer.program.heard, "1 hup")
     f.isWhole(h)
   },
+  "a poll for room of a local socket that has shut down hears when the other side reads"(f) {
+    const [h, writer, other] = two(f)
+    const [one, there] = ends(writer, Domain.UNIX)
+    fill(writer, one)
+    writer.must("shutdown", one, Shut.WRITE)
+    onWakes(writer, () => f.equal("receive", other.receive(there, TOO_MUCH), 0))
+    f.equal("poll", writer.program.poll(toWrite(one)), 0)
+    f.equal("what poll says", writer.program.heard, "1 out")
+    f.isWhole(h)
+  },
   "a datagram that nobody takes ends a receive and a poll of another thread"(f) {
     const [h, waiter, other] = two(f)
     const fd = waiter.socket(Domain.INET4, SocketType.DGRAM)

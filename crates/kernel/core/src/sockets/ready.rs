@@ -3,7 +3,7 @@ use crate::pipes::{has_bytes, has_room, is_over, wait_for_room};
 use crate::ready::Lists;
 use abi::layout::{Domain, SocketState, SocketType};
 use abi::questions::{Ready, Want};
-use ground::ids::SocketId;
+use ground::ids::{PipeId, SocketId};
 use ground::lock::Locked;
 use ground::tables::sockets::{Shut, Socket};
 
@@ -47,11 +47,12 @@ fn takes_more(me: Locked, row: &Socket, is_mute: bool) -> bool {
     if is_mute && !row.domain().is(Domain::Unix) {
         return true;
     }
-    let there = row
-        .peer()
-        .get()
-        .and_then(|peer| peer.row().incoming().get());
-    there.is_none_or(|pipe| has_room(me, pipe))
+    way_out(row).is_none_or(|pipe| has_room(me, pipe))
+}
+/// The pipe that the other side reads from. One that has shut down still hears of room in it.
+#[inline(always)]
+fn way_out(row: &Socket) -> Option<PipeId> {
+    row.peer().get()?.row().incoming().get()
 }
 /// The lists that are woken when that may have changed. One without a pipe has a list of its own.
 #[inline(always)]
@@ -60,7 +61,7 @@ pub fn lists_of(me: Locked, socket: SocketId, want: Want) -> Lists {
     let Some(from) = row.incoming().get() else {
         return [Some(row.wait()), None];
     };
-    let to = row.outgoing().get().filter(|_| want.writes());
+    let to = way_out(row).filter(|_| want.writes());
     [
         Some(from.row().read_wait()),
         to.map(|pipe| wait_for_room(me, pipe)),
