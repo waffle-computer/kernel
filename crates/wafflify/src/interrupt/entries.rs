@@ -14,9 +14,13 @@ use super::calls::Calls;
 use alloc::vec;
 use alloc::vec::Vec;
 
-/// The calls that one call of a function without a check may make in all, itself included. At
-/// [`INTERVAL`](super::INTERVAL) checks to a host call that is a quarter of a million calls, which
-/// take a few milliseconds.
+/// The calls that one call of a function without a check may make in all, itself included.
+///
+/// Nothing limits the calls of a function that has a check: it can call any number of functions
+/// without one, and each of them can make this many. So the time to the next host call, which is
+/// [`INTERVAL`](super::INTERVAL) checks away, always ends but grows with the size of a function.
+/// One with 4,000 calls, made for it in 8 KB, took a second. The longest way between two checks of
+/// a released program has 33,130 calls.
 const MOST_CALLS: u32 = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

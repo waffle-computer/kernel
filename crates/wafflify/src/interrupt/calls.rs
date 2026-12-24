@@ -2,7 +2,8 @@
 //!
 //! A call through a table counts as a call to every function of the call's type that a table can
 //! hold: every function that an element segment or a `ref.func` names, and every exported one when
-//! the host can reach a table, since it can put those in. Types match by structure, as the engine
+//! the host can put those in. It can when it reaches a table, or when a function reference is among
+//! the values that it and the program hand to each other. Types match by structure, as the engine
 //! compares them.
 
 use super::InterruptError;
@@ -26,7 +27,9 @@ pub(super) struct Calls {
 
 impl Calls {
     /// With `finished`, the module is one that the pass has added the fork transform's tables to.
-    /// Calls through those only reach copies of functions, which all have a check.
+    /// Calls through those only reach copies of functions. Copies in a companion all have a check.
+    /// Those in the program itself have none, but each such call uses up a saved frame, so they
+    /// make no circle.
     pub fn read(bytes: &[u8], finished: bool) -> Result<Calls, InterruptError> {
         let mut scan = Scan {
             finished,
@@ -54,18 +57,29 @@ impl Calls {
     }
 }
 
+/// Whether a function can hide in a value of this type. An exception can carry one.
+fn can_be_function(value: ValType) -> bool {
+    matches!(value, ValType::Ref(reference) if !reference.is_extern_ref())
+}
+
 #[derive(Default)]
 struct Scan {
     /// The number of each type: the same one for types that are equal.
     types: Vec<u32>,
     numbers: BTreeMap<(Vec<ValType>, usize), u32>,
+    /// Whether a value of each type, by its number, can be a function.
+    carriers: Vec<bool>,
     /// The type number of each function.
     function_types: Vec<u32>,
     imported: u32,
+    /// The type number of each tag.
+    tag_types: Vec<u32>,
+    /// Whether each global can hold a function.
+    holders: Vec<bool>,
     /// Functions that something other than a call or an export names.
     named: Vec<u32>,
     exported: Vec<u32>,
-    /// Whether the host can reach a table of the program.
+    /// Whether the host can put a function into a table of the program.
     open: bool,
     finished: bool,
     /// The tables of the fork transform.
@@ -99,9 +113,16 @@ impl Scan {
                     }
                 }
             }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    self.tag_types.push(self.types[tag?.func_type_idx as usize]);
+                }
+            }
             Payload::GlobalSection(reader) => {
                 for global in reader {
-                    self.expression(&global?.init_expr)?;
+                    let global = global?;
+                    self.holders.push(can_be_function(global.ty.content_type));
+                    self.expression(&global.init_expr)?;
                 }
             }
             Payload::ExportSection(reader) => {
@@ -130,9 +151,14 @@ impl Scan {
             };
             let mut values = function.params().to_vec();
             values.extend_from_slice(function.results());
+            let carries = values.iter().copied().any(can_be_function);
             let next = self.numbers.len() as u32;
             let key = (values, function.params().len());
-            self.types.push(*self.numbers.entry(key).or_insert(next));
+            let number = *self.numbers.entry(key).or_insert(next);
+            self.types.push(number);
+            if number == next {
+                self.carriers.push(carries);
+            }
         }
     }
 
@@ -141,10 +167,24 @@ impl Scan {
             TypeRef::Func(ty) | TypeRef::FuncExact(ty) => {
                 self.function(ty);
                 self.imported += 1;
+                self.open |= self.carries(ty);
             }
             TypeRef::Table(_) => self.open = true,
-            _ => {}
+            TypeRef::Global(global) => {
+                let holds = can_be_function(global.content_type);
+                self.holders.push(holds);
+                self.open |= holds;
+            }
+            TypeRef::Tag(tag) => {
+                self.tag_types.push(self.types[tag.func_type_idx as usize]);
+                self.open |= self.carries(tag.func_type_idx);
+            }
+            TypeRef::Memory(_) => {}
         }
+    }
+
+    fn carries(&self, ty: u32) -> bool {
+        self.carriers[self.types[ty as usize] as usize]
     }
 
     fn function(&mut self, ty: u32) {
@@ -153,9 +193,18 @@ impl Scan {
 
     fn export(&mut self, name: &str, kind: ExternalKind, index: u32) {
         match kind {
-            ExternalKind::Func | ExternalKind::FuncExact => self.exported.push(index),
+            ExternalKind::Func | ExternalKind::FuncExact => {
+                self.exported.push(index);
+                let ty = self.function_types[index as usize];
+                self.open |= self.carriers[ty as usize];
+            }
             ExternalKind::Table => self.export_table(name, index),
-            _ => {}
+            ExternalKind::Global => self.open |= self.holders[index as usize],
+            ExternalKind::Tag => {
+                let ty = self.tag_types[index as usize];
+                self.open |= self.carriers[ty as usize];
+            }
+            ExternalKind::Memory => {}
         }
     }
 

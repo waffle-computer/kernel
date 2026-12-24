@@ -41,6 +41,11 @@ fn start(bytes: &[u8], most: u64) -> (Store<Host>, Instance) {
             },
         )
         .unwrap();
+    linker
+        .func_wrap("env", "main", |mut caller: Caller<'_, Host>| {
+            caller.get_export("main").and_then(|main| main.into_func())
+        })
+        .unwrap();
     let instance = linker
         .instantiate(&mut store, &module)
         .expect("instantiate");
@@ -128,6 +133,56 @@ fn an_exported_table_can_hold_every_exported_function() {
     assert_eq!(entries(&module("")), 0);
     assert_eq!(entries(&module(r#"(export "table")"#)), 1);
     assert_eq!(entries(&module(r#"(import "env" "table")"#)), 1);
+}
+
+/// The host can hand the program a function that the program exports, in every value that can be
+/// one. The program can then put it into a table that the host doesn't reach.
+#[test]
+fn a_function_from_the_host_can_be_every_exported_one() {
+    let module = |handed: &str, function: &str| {
+        format!(
+            r#"(module
+                (type $t (func))
+                {handed}
+                (table 1 funcref)
+                (func (export "main")
+                  (table.set (i32.const 0) {function})
+                  (return_call_indirect (type $t) (i32.const 0))))"#
+        )
+    };
+    let answered = module(
+        r#"(import "env" "main" (func $main (result funcref)))"#,
+        "(call $main)",
+    );
+    assert_eq!(entries(&answered), 1);
+    is_stopped(&answered);
+
+    let none = "(ref.null func)";
+    for (handed, function) in [
+        (
+            r#"(import "env" "held" (global $held funcref))"#,
+            "(global.get $held)",
+        ),
+        (
+            r#"(global $held (export "held") (mut funcref) (ref.null func))"#,
+            "(global.get $held)",
+        ),
+        (
+            r#"(func (export "take") (param funcref) (table.set (i32.const 0) (local.get 0)))"#,
+            none,
+        ),
+        (r#"(import "env" "thrown" (tag (param funcref)))"#, none),
+        (r#"(tag (export "thrown") (param funcref))"#, none),
+    ] {
+        assert_eq!(entries(&module(handed, function)), 1, "{handed}");
+    }
+    for handed in [
+        r#"(import "env" "other" (func (param externref) (result externref)))"#,
+        r#"(global (export "count") (mut i32) (i32.const 0))"#,
+        "(func (param funcref))",
+    ] {
+        assert_eq!(entries(&module(handed, none)), 0, "{handed}");
+    }
 }
 
 /// Every circle has a check when they share functions, and one check may do for several.
