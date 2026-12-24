@@ -11,7 +11,7 @@ import { modules } from "../modules.ts"
 import { passAlarmOn } from "./alarms.ts"
 import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
-import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
+import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
@@ -86,7 +86,7 @@ import {
   WOULD_BLOCK,
 } from "./layout.ts"
 import { beganIn, type KernelLayout } from "./memory.ts"
-import type { HostCalls } from "../../../core/host-calls.ts"
+import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
@@ -274,8 +274,16 @@ export class Kernel {
   onAway: ((slot: number) => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
-  /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. */
-  core: HostCalls | undefined
+  /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. The page has it only from call to call. */
+  get core(): HostCalls | undefined {
+    return this.ownCore ?? this.pageCore?.ready
+  }
+  set core(core: HostCalls | undefined) {
+    this.ownCore = core
+  }
+  private ownCore: HostCalls | undefined
+  /** In the page: what makes its core with the first call, and has none while the page has the lock. */
+  pageCore: { readonly ready: HostCalls | undefined } | undefined
   /** Gives the leader of a session this terminal, or says why not. The lock is held. */
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -348,6 +356,12 @@ export class Kernel {
       this.take()
       return this.whole(change)
     }, limitMs, isPointless)
+  }
+  /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
+  whenFree<T>(change: UnderLock<T>): Promise<T>
+  whenFree<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined>
+  whenFree<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined> {
+    return this.mutex.whenFree(change, limitMs, isPointless)
   }
   /** The lock is ours. */
   private whole<T>(change: () => T): T {
@@ -616,7 +630,9 @@ export class Kernel {
   /** It has counted what it put back. */
   private async recoverWith(core: HostCalls, worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
     const undone = core.takeOver(worker)
-    if (!core.bury(worker)) {
+    // Only the page can find the lock taken here. Then it may give up before the Worker is buried.
+    const isLeft = await this.whenFree(() => !core.bury(worker), Infinity, isPointless)
+    if (isLeft) {
       await this.whenTaken(() => this.clearAfter(worker, 0), Infinity, isPointless)
       this.wakeEveryone()
     }
@@ -677,17 +693,19 @@ export class Kernel {
    * else: it may have taken some from the list and ended before it woke them.
    */
   async endDiskWaits(isPointless?: () => boolean): Promise<void> {
-    if (this.core?.endDiskWaits()) return
+    if (await this.whenFree(() => this.core?.endDiskWaits(), Infinity, isPointless)) return
     await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
 
   /**
    * For a page that gives up the whole system. Every Worker is marked and woken, so that none sleeps
-   * when terminate() comes: Chromium would keep a sleeping one for two seconds. Called with the lock,
-   * so no change is under way, and nobody uses the tables afterwards.
+   * when terminate() comes: Chromium would keep a sleeping one for two seconds. Nobody uses the tables afterwards.
    */
   dismissAll(): void {
+    if (!this.core?.dismissAll()) this.change(this, this.dismissAllLocked)
+  }
+  private dismissAllLocked(): void {
     for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)
     this.wakeEveryone()
   }
@@ -931,16 +949,19 @@ export class Kernel {
   }
 
   /** The agent that starts the first program and reads its output, or an errno. */
-  createHost(worker: number): number {
-    return this.core?.createHost() ?? this.change(this, this.createHostLocked, worker)
+  createHost(worker: number, uid = 0, gid = 0): number {
+    return this.core?.createHost(uid, gid) ?? this.change(this, this.createHostLocked, worker, uid, gid)
   }
-  private createHostLocked(worker: number): number {
+  private createHostLocked(worker: number, uid: number, gid: number): number {
     const slot = this.freeSlot(true)
     if (slot === NONE) return -Errno.AGAIN
     this.claim(slot, NONE, 0, ProcState.Running)
     this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
     this.commands.born(NONE, slot)
+    // Nobody reads the row of a new process yet.
     this.words[rowOf(slot) + P.IsPage] = 1
+    this.words[rowOf(slot) + P.Uid] = uid
+    this.words[rowOf(slot) + P.Gid] = gid
     return slot
   }
 
@@ -1295,13 +1316,14 @@ export class Kernel {
   }
   /**
    * The page: give `worker` nothing any more, if it has still not had anything to do since `stamp` and no process lives there,
-   * such as one without a program that holds connections. The page has the lock, and this drops it.
+   * such as one without a program that holds connections.
    */
   retire(worker: number, stamp: number): boolean {
-    this.take()
+    return this.core?.endResting(worker, stamp) ?? this.change(this, this.retireLocked, worker, stamp)
+  }
+  private retireLocked(worker: number, stamp: number): boolean {
     const rests = this.restingSince(worker) === stamp && !this.hasProcesses(worker)
     if (rests) this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
-    this.commit()
     return rests
   }
   /** Whether processes live in `worker`, with a program or without. */
@@ -1705,6 +1727,14 @@ export class Kernel {
   }
   reboot(command: number): number {
     return this.core?.reboot(command) ?? this.change(this, reboot, this, command)
+  }
+  /** For the page, see `first.ts`. */
+  forceStop(): void {
+    if (this.core?.forceStop() === undefined) this.change(this, forceStop, this)
+  }
+  /** Kills all programs, whoever has started them. */
+  endEverybody(): void {
+    if (this.core?.endEverybody() === undefined) this.change(this, endEverybody, this)
   }
   setsid(slot: number): number {
     return this.change(this, this.setsidLocked, slot)
@@ -2786,6 +2816,23 @@ export class Kernel {
     this.undoAll()
     return write
   }
+  /**
+   * So many pipes for the page, all or none. If a command took them one by one, many at once could each get a first one, and then
+   * nobody would find the rest.
+   */
+  pipes(slot: number, count: number): readonly PipePair[] | number {
+    return this.core?.pipes(slot, count) ?? this.change(this, this.pipesLocked, slot, count)
+  }
+  private pipesLocked(slot: number, count: number): readonly PipePair[] | number {
+    const made: PipePair[] = []
+    while (made.length < count) {
+      const pair = this.pipeLocked(slot, true)
+      // It has taken back those before it too.
+      if (typeof pair === "number") return pair
+      made.push(pair)
+    }
+    return made
+  }
   /** A ring with a reader and a writer, which whoever asked for it closes one by one with `closeEnd`. `slot` as for `newFile`. */
   newPipe(slot = NONE): number {
     const { words } = this
@@ -3091,8 +3138,8 @@ export class Kernel {
 
   /** Makes a dead Worker's number usable again. */
   async revive(worker: number, isPointless?: () => boolean): Promise<void> {
-    if (this.core?.revive(worker)) return
-    return this.whenTaken(() => {
+    if (await this.whenFree(() => this.core?.revive(worker), Infinity, isPointless)) return
+    await this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)
       for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)

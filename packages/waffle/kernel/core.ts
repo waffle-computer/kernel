@@ -17,6 +17,7 @@ export {
 } from "./core-ts/combined/kernel/alarms.ts"
 export {
   Start,
+  Starting,
   appCount,
   endApp,
   hasBegun,
@@ -29,7 +30,7 @@ export {
   startErrnoOf,
   valueOf,
 } from "./core-ts/combined/kernel/child-status.ts"
-export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
+export { Over, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,
   Condemned,
@@ -157,6 +158,8 @@ export { type Around, type Beside, type CoreModules, RustCore } from "./core/cor
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { PageCore } from "./core/page.ts"
 export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export { PipesInRust } from "./core/pipes-in-rust.ts"
+export type { PipePair } from "./core/host-calls.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"

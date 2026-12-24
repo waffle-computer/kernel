@@ -242,6 +242,7 @@ export class System {
     })
     const lastCalls = options.lastCalls ?? new LastCalls(SAVE_LIMIT_MS)
     this.core = core && new PageCore(this.kernel, core, onError)
+    this.kernel.pageCore = this.core
     this.files = new PageFiles(memory, at, lastCalls, this.core && new FilesInRust(this.core))
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
@@ -649,7 +650,7 @@ export class System {
     const { number, rest } = remote
     remote.rest = NEVER_RESTED
     const isThere = (): boolean => this.remotes.get(number) === remote
-    const isRetired = await this.kernel.whenTaken(
+    const isRetired = await this.kernel.whenFree(
       () => isThere() && this.kernel.retire(number, rest.stamp),
       LOOK_MS,
     )
@@ -754,7 +755,7 @@ export class System {
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
     let isWhole = false
     try {
-      isWhole = (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
+      isWhole = (await kernel.whenFree(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
       this.isCutShort = !isWhole

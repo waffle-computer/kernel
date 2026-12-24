@@ -5,7 +5,6 @@
 import { FdFlag, Open, Resource, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import {
   FILE_ACCESS,
   LAST_PID,
@@ -1416,7 +1415,7 @@ async function tryEnd(
     if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
-    for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
+    for (let time = 0; time < times; time++) judge.kernel.endEverybody()
     return comparable(live)
   }
   restore(live, before)

@@ -32,6 +32,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "spawn a child with a group, a mask and no handlers",
   ],
   pipe: ["pipe"],
+  pipes: ["several pipes of the page"],
+  end_resting: ["end a Worker that rests"],
   read: [
     "read a part",
     "read everything",
@@ -197,6 +199,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
   reserve_memory: "the same word",
   set_memory_pages: "one word, which only the programs in the memory use",

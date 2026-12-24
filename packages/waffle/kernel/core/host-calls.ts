@@ -6,7 +6,15 @@ import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller, Claimed, OpenHow, SpawnHow, TakenOver } from "./shared-numbers.ts"
+import {
+  Answer,
+  Caller,
+  Claimed,
+  OpenHow,
+  PipeEnds,
+  SpawnHow,
+  TakenOver,
+} from "./shared-numbers.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -42,6 +50,8 @@ export interface Opens {
   readonly fdFlags: number
   readonly mode: number
 }
+/** Two descriptors: the one to read from, and the one to write to. */
+export type PipePair = readonly [read: number, write: number]
 /** What `wait` said: a number of `Answer` or a negative errno, then the child, or the wake word to wait for, and its status. */
 export interface Waited {
   readonly answer: number
@@ -68,6 +78,7 @@ export interface KernelExports {
   let_go(caller: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  pipes(caller: number, count: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
@@ -104,6 +115,8 @@ export interface KernelExports {
   bury(caller: number, gone: number, now: number): number
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
+  end_resting(caller: number, worker: number, stamp: number): number
+  dismiss_all(caller: number): number
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
@@ -193,6 +206,13 @@ export abstract class HostCalls {
   endDiskWaits(): true | undefined {
     return this.call("end_disk_waits", this.caller(0)) === undefined ? undefined : true
   }
+  /** Whether the page has ended the Worker `resting`, because it has had nothing to do since `stamp`. */
+  endResting(resting: number, stamp: number): boolean {
+    return this.ask("end_resting", this.caller(0), resting, stamp) !== 0
+  }
+  dismissAll(): true {
+    return this.do("dismiss_all", this.caller(0))
+  }
   /** `undefined` when TypeScript has to do it. */
   prepareExec(slot: number): true | undefined {
     return this.call("prepare_exec", this.caller(slot)) === undefined ? undefined : true
@@ -228,6 +248,16 @@ export abstract class HostCalls {
   dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
     return this.call("dup", this.caller(slot), fd, target, ...how)
+  }
+
+  /** So many pipes at once, or a negative errno and none. */
+  pipes(slot: number, count: number): readonly PipePair[] | number {
+    const at = this.ask("pipes", this.caller(slot), count)
+    if (at < 0) return at
+    return Array.from({ length: count }, (_, index): PipePair => {
+      const ends = this.words[at / WORD_BYTES + index]!
+      return [ends & PipeEnds.READS, ends >>> PipeEnds.WRITES_SHIFT]
+    })
   }
 
   /** A call that is all in Rust. */

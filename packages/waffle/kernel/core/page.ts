@@ -41,6 +41,10 @@ export interface PageCalls {
       outBytes: number,
     ): number
   }
+  readonly wasi_snapshot_preview1: {
+    fd_read(fd: number, pieces: number, count: number, out: number): number
+    fd_write(fd: number, pieces: number, count: number, out: number): number
+  }
 }
 /** What is behind a call that is not in Rust, or not for this case. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
@@ -166,11 +170,26 @@ export class PageCore {
    * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
    */
   make(slot: number, call: (calls: PageCalls) => number): number | undefined {
-    if (this.kernel.mutex.held()) return undefined
-    const instance = this.instance ?? this.start()
+    const instance = this.current()
     if (!instance) return undefined
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     return process === undefined ? undefined : this.run(instance, process, call)
+  }
+  /**
+   * The same for what the module offers to whoever is around it, and to no program: `call` says itself for whom. It may wait for
+   * nothing but the lock.
+   */
+  ask<T>(call: (core: RustCore) => T | undefined): T | undefined {
+    const { ready } = this
+    return ready && call(ready)
+  }
+  /** For the page's `Kernel`, whose calls ask for it each time. */
+  get ready(): RustCore | undefined {
+    return this.current()?.core
+  }
+  private current(): Instance | undefined {
+    if (this.kernel.mutex.held()) return undefined
+    return this.instance ?? this.start()
   }
   private run(
     { core, calls, enter }: Instance,

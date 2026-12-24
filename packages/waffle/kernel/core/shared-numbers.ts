@@ -58,6 +58,9 @@ export const JobFor = {
 /** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
 export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
 
+/** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
+export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
+
 /** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
 export const WaitHow = {
   /** It does not wait when there is nothing to tell. */

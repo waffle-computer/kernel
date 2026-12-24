@@ -1,6 +1,6 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { FileWatches, Kernel } from "../../core.ts"
+import type { FileWatches, Kernel, PageCore } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
 import type { Directories } from "../own/directories.ts"
@@ -20,6 +20,8 @@ import type { Stages } from "./life/stages.ts"
 export interface Machine {
   readonly kernel: Kernel
   readonly files: PageFiles
+  /** The page's calls in Rust. Nothing in a system whose core is in TypeScript. */
+  readonly core?: PageCore | undefined
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */

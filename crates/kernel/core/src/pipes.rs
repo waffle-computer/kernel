@@ -5,13 +5,14 @@ use crate::calls::{Caller, begin};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel};
+use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends};
 use abi::{Answer, Refusal, Small, Stop};
+use ground::Cut;
 use ground::bytes::Bytes;
 use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
-use ground::tables::area::STAGE_BYTES;
+use ground::tables::area::{Loaded, STAGE_BYTES};
 use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe};
 use ground::tables::global;
 
@@ -245,6 +246,23 @@ pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     })
     .into()
 }
+/// So many pipes for the page, all or none. If a command took them one by one, many at once could each get a first one, and then
+/// nobody would find the rest. Their descriptors close with `exec`. Each pipe has one word of the reply, as `pipe` answers it.
+#[unsafe(no_mangle)]
+pub extern "C" fn pipes(caller: u32, count: u32) -> Loaded {
+    let (me, mut outside) = begin(caller);
+    let reply = me.area().reply();
+    let made = lock::with(&mut outside, me.worker, |locked| {
+        if count > reply.len() as u32 {
+            return Err(Errno::EINVAL.into());
+        }
+        for at in 0..count {
+            reply.at(at).put(make(locked, me, true)?.small() as i32);
+        }
+        Ok::<_, Refusal>(())
+    });
+    made.map(|()| reply).into()
+}
 /// The descriptors of a new pipe.
 struct Ends {
     reads: Fd,
@@ -253,7 +271,7 @@ struct Ends {
 impl Small for Ends {
     #[inline(always)]
     fn small(self) -> u32 {
-        self.reads.index() | self.writes.index() << 16
+        self.reads.index() | self.writes.index() << pipe_ends::WRITES_SHIFT
     }
 }
 #[inline(always)]

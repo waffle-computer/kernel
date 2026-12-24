@@ -236,11 +236,11 @@ impl From<&'static [Own<i32>; 4]> for Loaded {
         Loaded(reply.as_ptr() as i32)
     }
 }
-impl<T: Stored> From<Result<&'static [Own<T>; 2], Refusal>> for Loaded {
+impl<T: Stored, const N: usize> From<Result<&'static [Own<T>; N], Refusal>> for Loaded {
     #[inline(always)]
-    fn from(result: Result<&'static [Own<T>; 2], Refusal>) -> Loaded {
+    fn from(result: Result<&'static [Own<T>; N], Refusal>) -> Loaded {
         match result {
-            Ok(pair) => Loaded(pair.as_ptr() as i32),
+            Ok(words) => Loaded(words.as_ptr() as i32),
             Err(refusal) => Loaded(Answer::from(refusal).number()),
         }
     }

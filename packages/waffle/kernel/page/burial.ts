@@ -50,7 +50,7 @@ export class Undertaker {
     const started = performance.now()
     let gone = false
     void target.gone.then(() => (gone = true))
-    const overMs = await kernel.whenTaken(
+    const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
       () => gone || this.isOver,

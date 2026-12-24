@@ -9,8 +9,6 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import {
   Disposition,
   endApp,
-  endEverybody,
-  forceStop,
   hasBegun,
   LibcOpen,
   MaskChange,
@@ -21,11 +19,16 @@ import {
   setAlarm,
   Signal,
   startFor,
+  W,
+  WORKER_BASE,
+  WorkerState,
 } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 
+/** A Worker that nobody plays. */
+const RESTING = 20
 const [HELD, OTHERS] = [1 << Signal.INT, 1 << Signal.PIPE] as const
 
 /** The caller handles SIGINT, and one has come. */
@@ -172,6 +175,16 @@ const ALARMS: Readonly<Record<string, Stop>> = {
 }
 const PAGES: Readonly<Record<string, Stop>> = {
   "a process of the page": { call: (h) => h.world.kernel.createHost(OTHER) },
+  "several pipes of the page": {
+    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.IsPage, 1),
+    call: (h) => h.world.kernel.pipes(h.task.slot, 3),
+  },
+  "end a Worker that rests": {
+    prepare: ({ world: { words } }) => {
+      words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
+    },
+    call: ({ world: { kernel } }) => kernel.retire(RESTING, kernel.restingSince(RESTING)),
+  },
   "the page signals a group": {
     prepare: (h) => {
       const { slot, pid } = childOf(h, h.task, OTHER)
@@ -204,18 +217,15 @@ const PAGES: Readonly<Record<string, Stop>> = {
     several: true,
     wakes: true,
   },
-  // In TypeScript the page has the lock when it calls these two. In Rust they take it by themselves.
   "stop a system": {
     prepare: system,
-    call: ({ world: { kernel } }) =>
-      kernel.core?.forceStop() ?? kernel.update(() => forceStop(kernel)),
+    call: (h) => h.world.kernel.forceStop(),
     several: true,
     wakes: true,
   },
   "end all programs": {
     prepare: system,
-    call: ({ world: { kernel } }) =>
-      kernel.core?.endEverybody() ?? kernel.update(() => endEverybody(kernel)),
+    call: (h) => h.world.kernel.endEverybody(),
     several: true,
     wakes: true,
   },
