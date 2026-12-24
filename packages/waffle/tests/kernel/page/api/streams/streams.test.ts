@@ -1,9 +1,9 @@
 /** The streams of a command on real pipes. The test is the program at their other ends. */
-import { afterEach, beforeEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { nextTurn } from "../../../core.ts"
+import { Kernel, nextTurn } from "../../../core.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 
 const PIPE_BYTES = 65_536
@@ -288,22 +288,46 @@ test("a source may send a chunk away that is in the pipe already", async () => {
 })
 test("a source may do with its chunk what it likes once nobody reads any more", async () => {
   const chunk = new Uint8Array(BIG)
-  let cancels = 0
-  const stdin = new ReadableStream<Uint8Array>({
-    start: (controller) => controller.enqueue(chunk),
-    cancel() {
-      cancels++
-    },
-  })
-  const { carried, streams, end } = await play({ stdin })
+  const { stream, seen } = scripted([chunk], false)
+  const { carried, streams, fds, end } = await play({ stdin: stream })
+  let failure: unknown
+  carried.catch((error: unknown) => (failure = error))
   await Bun.sleep(10)
-  // In the same step, so the page finds both at once.
-  const closing = end()
+  // In the same step, so the page finds both at once. The program goes on without its input.
+  const closing = process.close(fds[0])
   send(chunk)
   await closing
+  while (seen.cancels === 0) await Bun.sleep(1)
+  await Bun.sleep(5)
+  expect(failure).toBeUndefined()
+  await end()
   await carried
   await streams.close()
-  expect(cancels).toBe(1)
+  expect(seen.cancels).toBe(1)
+})
+test("a slow source is watched only until its chunk is there", async () => {
+  const CHUNKS = 30
+  let left = CHUNKS
+  const stdin = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      await Bun.sleep(10)
+      if (left-- === 0) return controller.close()
+      controller.enqueue(encoder.encode("x"))
+    },
+  })
+  const looks = spyOn(Kernel.prototype, "poll")
+  try {
+    const { fds, carried, streams, end } = await play({ stdin })
+    while (await process.take(fds[0], PIPE_BYTES));
+    // If each chunk left one behind that goes on looking, these would be hundreds.
+    expect(looks.mock.calls.length).toBeGreaterThan(0)
+    expect(looks.mock.calls.length).toBeLessThan(5 * CHUNKS)
+    await end()
+    await carried
+    await streams.close()
+  } finally {
+    looks.mockRestore()
+  }
 })
 
 // Output
