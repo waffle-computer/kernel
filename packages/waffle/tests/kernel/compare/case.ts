@@ -37,7 +37,8 @@ export interface Case {
   readonly notInRust?: true
   /**
    * Rust makes several changes where TypeScript makes one, so a stop between them leaves what TypeScript never does. Then only
-   * the rules of the tables hold after a stop. Say why nobody minds.
+   * the rules of the tables hold after a stop. Say why nobody minds. Of a descriptor that closes, the row of the process says
+   * what is still to be done, and `ends` in `core/stopped.ts` shows that somebody does it.
    */
   readonly isInPieces?: true
   /** Only a program whose threads share its memory makes this call. */

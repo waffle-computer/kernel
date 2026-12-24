@@ -1,13 +1,6 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import {
-  LockKind,
-  LockMode,
-  Locks,
-  NO_END,
-} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { F, FD_PREOPEN, P, PROC_BASE } from "../core.ts"
+import { DupFlag, F, FD_PREOPEN, LockKind, LockMode, Locks, NO_END, P, PROC_BASE } from "../core.ts"
 import {
   as,
   type Cases,
@@ -114,14 +107,17 @@ const FLAGS: Cases = {
 
 const RENUMBER: Cases = {
   "move one to the number of another": {
+    isInPieces: true,
     prepare: (p) => [closing(p), open(p, "/open/a")],
     call: (p) => p.call("fd_renumber", 0, 1),
   },
   "move one to another of the same file": {
+    isInPieces: true,
     prepare: (p) => [open(p, "/etc"), dup2(p, 0, 1)],
     call: (p) => p.call("fd_renumber", 0, 1),
   },
   "move one to where the last of an unlinked file is": {
+    isInPieces: true,
     prepare: (p) => {
       open(p, "/etc")
       open(p, "/open/new", CREATE)
@@ -165,26 +161,32 @@ function somebodyLocks(p: Program): void {
 }
 const ENDS: Cases = {
   "close the end of a pipe that somebody waits for": {
+    isInPieces: true,
     prepare: awaited,
     call: (p) => close(p, 1),
   },
   "copy a file onto the end of a pipe that somebody waits for": {
+    isInPieces: true,
     prepare: (p) => [awaited(p), open(p, "/etc")],
     call: (p) => dup2(p, 2, 1),
   },
   "copy a file onto the end of a pipe, for this program only": {
+    isInPieces: true,
     prepare: (p) => [pipe(p), open(p, "/etc")],
     call: (p) => copy(p, 2, 1, DupFlag.EXACT | DupFlag.CLOEXEC),
   },
   "copy one end of a pipe onto the other": {
+    isInPieces: true,
     prepare: (p) => [pipe(p), p.write(1, 5000)],
     call: (p) => dup2(p, 1, 0),
   },
   "move a file to the last end of a pipe": {
+    isInPieces: true,
     prepare: (p) => [awaited(p), open(p, "/etc")],
     call: (p) => p.call("fd_renumber", 2, 1),
   },
   "begin a program that a pipe is closed for": {
+    isInPieces: true,
     prepare: (p) => [awaited(p), cloexec(p, 1, CLOSES)],
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },

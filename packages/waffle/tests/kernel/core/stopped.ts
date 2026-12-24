@@ -14,8 +14,15 @@ import {
   PAGE_WORDS,
   STEP_LOOKS,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FileType, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import {
+  LockKind,
+  LockMode,
+  Locks,
+  NO_END,
+} from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -81,6 +88,7 @@ import {
   write,
 } from "./programs.ts"
 import { HOST_STOPS } from "./stopped-hosts.ts"
+import { addFifos } from "./fifos.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -116,6 +124,21 @@ function thread(h: Hand, runs: boolean): number {
   if (at === NONE) throw new Error("nobody took the thread")
   kernel.finishJob(at)
   return at
+}
+/** With a lock of the process, and with one of the file. */
+function locksAll(h: Hand, fd: number): void {
+  const { files, kernel, seat } = h.world
+  const { slot } = seat.proc
+  const file = kernel.file(slot, fd)
+  const inode = files.inoOf(kernel.handleOf(file))
+  for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
+    const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+    if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
+  }
+}
+function as(h: Hand, task: Task): Hand {
+  h.world.seat.proc = task
+  return h
 }
 function going(h: Hand, act: (task: Task) => void, task: Task): void {
   const { proc } = h.world.seat
@@ -691,6 +714,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: readsInVain,
     call: (h) => h.world.five.close(1),
     wakes: true,
+    several: true,
   },
   "copy a file onto the end of a pipe that a thread waits for": {
     prepare: (h) => {
@@ -699,10 +723,12 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
     wakes: true,
+    several: true,
   },
   "copy one end of a pipe onto the other": {
     prepare: (h) => void pipe(h),
     call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+    several: true,
   },
   "begin a program that a pipe is closed for": {
     prepare: (h) => void pipe(h, 1),
@@ -834,6 +860,8 @@ const single: Readonly<Record<string, Stop>> = {
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
 interface End {
   prepare?(h: Hand): void
+  /** The Worker is lost in this call, and not in the one that ends the process. */
+  call?(h: Hand): unknown
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
@@ -863,6 +891,32 @@ function goesOn(h: Hand, task: Task): void {
 }
 const ends: Readonly<Record<string, End>> = {
   exit: {},
+  "copy a file onto the last end of a pipe, and be lost": {
+    prepare: (h) => {
+      pipe(h)
+      h.open("/etc")
+      const reader = child(h)
+      for (const fd of [1, 2]) h.world.kernel.close(reader.slot, fd)
+      h.world.kernel.close(h.task.slot, 0)
+    },
+    call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
+  },
+  // Of all files with a name only a FIFO can be watched.
+  "copy a file onto a FIFO that has locks and a watch, and be lost": {
+    prepare: (h) => {
+      const { files } = h.world
+      addFifos(h.world)
+      files.waited(files.node(ROOT_INO, "/open/fifo", FileType.FIFO, 0o666, () => 0))
+      h.open("/open/fifo", { write: true })
+      h.open("/etc")
+      locksAll(h, 0)
+      const watching = new Watching(h)
+      watching.control(watching.create(), Ctl.ADD, 0)
+      // It keeps the epoll, and not the file that is watched.
+      h.world.kernel.close(child(h).slot, 0)
+    },
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+  },
   "exit of the last that has a pipe": {
     prepare: (h) => {
       pipe(h)
@@ -1043,7 +1097,7 @@ function comparable(live: Tables): Tables {
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, slot = (h) => h.task.slot, status = STATUS }: End,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -1064,6 +1118,8 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
+  addFifos(judge)
+  epollsOf(judge.kernel)
   let left = Infinity
   const relics: Tables[] = []
   const step = (): void => {
@@ -1076,9 +1132,12 @@ async function tryEnd(
     left = Infinity
     relics.length = 0
     const doomed = newWorker(memory, at, WORKER, tasks, step)
+    addFifos(doomed)
+    epollsOf(doomed.kernel)
     left = steps
     try {
-      doomed.kernel.end(leaving, status)
+      if (call) call(as(hand.with(doomed), me))
+      else doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
       const [relic] = relics
