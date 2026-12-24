@@ -80,17 +80,24 @@ export const bootEndCases: readonly PageCase[] = [
     },
   },
   {
-    name: "the console counts among the terminals",
-    right: [MOST_TERMINALS, "refused", STOPPED],
+    name: "the console counts among the terminals, and one that was closed makes room for another",
+    right: [MOST_TERMINALS, "refused", "another", STOPPED],
     async got({ runtime }) {
       const system = await booted(runtime, "stay")
       const paths = new Set([(await system.console.ready).slavePath])
-      while (paths.size < MOST_TERMINALS) paths.add((await system.openTerminal().ready).slavePath)
-      const more = await system.openTerminal().ready.then(
-        ({ slavePath }) => slavePath,
-        () => "refused",
-      )
-      return [paths.size, more, await system.forceStop()]
+      let last = system.console
+      while (paths.size < MOST_TERMINALS) {
+        last = system.openTerminal()
+        paths.add((await last.ready).slavePath)
+      }
+      const more = (): Promise<string> =>
+        system.openTerminal().ready.then(
+          () => "another",
+          () => "refused",
+        )
+      const oneTooMany = await more()
+      await last.closeAndDrain()
+      return [paths.size, oneTooMany, await more(), await system.forceStop()]
     },
   },
 ]

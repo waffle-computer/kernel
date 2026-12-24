@@ -51,10 +51,13 @@ async function runtimeWithLock(options: RuntimeOptions = {}) {
   await made.runtime.filesystem.ready()
   return made
 }
+/** An end that failed in several steps has an error of each. */
+const whyOf = (error: unknown): string =>
+  error instanceof AggregateError ? error.errors.map(String).join("\n") : String(error)
 async function endsInVain({ runtime, lock }: Awaited<ReturnType<typeof runtimeWithLock>>) {
   expect(await lock.isAskedFor()).toBe(true)
   // Not `rejects`: that holds up the whole run when the end never comes.
-  expect(await runtime.dispose().catch(String)).toContain(KEPT)
+  expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
   await Bun.sleep(LAST_TRY_MS)
   expect(await lock.isAskedFor()).toBe(false)
 }

@@ -54,10 +54,10 @@ test("a terminal whose drain failed says so to all who asked, and is closed", as
     read: never,
     drain: () => Promise.reject(new Error("drain failed")),
   })
-  const read = terminal.output.getReader().read()
+  const read = terminal.output.getReader().read().catch(String)
   await terminal.ready
   await expect(terminal.closeAndDrain()).rejects.toThrow("drain failed")
   await expect(terminal.closeAndDrain()).rejects.toThrow("drain failed")
-  await expect(read).rejects.toThrow("drain failed")
+  expect(await read).toBe("Error: drain failed")
   expect(counted.closed).toBe(1)
 })

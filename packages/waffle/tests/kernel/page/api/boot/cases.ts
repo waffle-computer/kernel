@@ -1,9 +1,8 @@
 /** A system with a process number 1: what it is, what is left of its output, and how it ends. */
 import type { BootedSystem } from "../../../../../kernel/page/types/boot.ts"
-import { addDevices } from "../../../../../../../lab/terminals/devices.ts"
 import { DASH, ENV, type PageCase, type Place, sleep } from "../case.ts"
 import { Looking, messageOf, type } from "../terminals/looking.ts"
-import { FIRST, hasPrinted, LETTERS, NOTE, STOPPED, outputOf } from "./tools.ts"
+import { FIRST, hasPrinted, LETTERS, nameTerminal, NOTE, STOPPED, outputOf } from "./tools.ts"
 
 /** As much as a terminal keeps for its reader. */
 const QUEUE = 32_768
@@ -64,12 +63,9 @@ export const bootCases: readonly PageCase[] = [
       "/dev/pts/1",
       exited(EXITS_WITH),
     ],
-    async got(place) {
-      const { runtime } = place
-      await runtime.filesystem.ready()
-      await addDevices(place.files)
+    async got({ runtime }) {
       const system = await runtime.boot(FIRST, { args: ["console"] })
-      await hasPrinted(place.runtime)
+      await hasPrinted(runtime)
       await system.console.closeAndDrain()
       const { slavePath } = await system.openTerminal().ready
       await runtime.filesystem.writeFile("/tmp/go", "")
@@ -105,7 +101,7 @@ export const bootCases: readonly PageCase[] = [
     ],
     async got(place) {
       await place.runtime.filesystem.ready()
-      await addDevices(place.files)
+      await nameTerminal(place, 1)
       // The second one has to be there before the program looks for it.
       const system = await place.runtime.boot(DASH, {
         args: [
@@ -152,7 +148,7 @@ export const bootCases: readonly PageCase[] = [
     right: ["abc", "ended", "Terminal is closed", "stopped"],
     async got(place) {
       await place.runtime.filesystem.ready()
-      await addDevices(place.files)
+      await nameTerminal(place, 1)
       const system = await place.runtime.boot(DASH, {
         args: [
           "-c",
