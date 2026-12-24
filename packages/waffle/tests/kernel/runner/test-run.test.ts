@@ -1,0 +1,119 @@
+/** What the runner writes down when the page says that the kernel's lock was misused, which it says in an error that nobody waits for. */
+import { afterAll, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { LOCK_MISUSED } from "../core.ts"
+import { scratchTemplate } from "../../../testing/browser-tmpdir.ts"
+import type { Plan } from "./plan.ts"
+import { readRows } from "./report.ts"
+import { TestRun } from "./test-run.ts"
+
+const root = await mkdtemp(scratchTemplate("test-run-"))
+afterAll(() => rm(root, { recursive: true, force: true }))
+
+const MISUSE = `console: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`
+/** More than what is shown of all that a page says. */
+const MANY_LINES = 50
+let runs = 0
+
+function newRun() {
+  const at = join(root, String(runs++))
+  const plan = { rows: `${at}.jsonl`, log: `${at}.log`, wanted: [], done: [] }
+  const run = new TestRun(plan as unknown as Plan, undefined as never)
+  return { run, read: () => readRows(plan.rows) }
+}
+/** The page says it, and then much else. */
+function misuse(run: TestRun): void {
+  run.log(MISUSE)
+  for (let line = 0; line < MANY_LINES; line++) run.log(`console: line ${line}`)
+}
+const right = async (): Promise<void> => {}
+
+test("a case that is wrong for another reason names the misuse too", async () => {
+  const { run, read } = newRun()
+  const isRight = await run.test("case", async () => {
+    misuse(run)
+    return "expected 1, got 2"
+  })
+  expect(isRight).toBe(false)
+  const [result] = read().results
+  expect(result!.problem).toStartWith(`expected 1, got 2\n${MISUSE}\n`)
+})
+
+test("a case that is known to fail doesn't hide a misuse", async () => {
+  const { run, read } = newRun()
+  const work = async (): Promise<string> => {
+    misuse(run)
+    return "as always"
+  }
+  await run.test("case", work, { known: "nobody knows" })
+  const [result] = read().results
+  expect(result!.problem).toContain(MISUSE)
+  expect(result!.known).toBeUndefined()
+})
+
+test("a case that is known to fail doesn't hide a misuse that a Worker answers a call with, and names it once", async () => {
+  const { run, read } = newRun()
+  const work = async (): Promise<void> => {
+    run.log(MISUSE)
+    throw new Error(`evaluate: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`)
+  }
+  await run.test("only answered", async () => Promise.reject(new Error(LOCK_MISUSED)), {
+    known: "nobody knows",
+  })
+  await run.test("answered and said", work, { known: "nobody knows" })
+  const { results } = read()
+  expect(results.map(({ known }) => known)).toEqual([undefined, undefined])
+  expect(results[0]!.problem).toBe(`Error: ${LOCK_MISUSED}`)
+  expect(results[1]!.problem!.split("\n").slice(0, 2)).toEqual([
+    `Error: evaluate: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`,
+    "The page said:",
+  ])
+})
+
+test("a misuse in a case is written down at once, for a case that never comes to its end", async () => {
+  const { run, read } = newRun()
+  await run.test("case", async () => {
+    misuse(run)
+    expect(read().misuses).toEqual([`in "case": ${MISUSE}`])
+  })
+  const { misuses, results } = read()
+  expect(misuses).toEqual([])
+  expect(results[0]!.problem).toStartWith(MISUSE)
+})
+
+test("a misuse while no case runs is written down at once, with its place", async () => {
+  const { run, read } = newRun()
+  misuse(run)
+  expect(read().misuses).toEqual([`before the first case: ${MISUSE}`])
+  await run.test("one", right)
+  await run.test("two", right)
+  run.log("console: what came before")
+  misuse(run)
+  run.over()
+  const { misuses, results, isOver } = read()
+  expect(misuses).toHaveLength(2)
+  expect(misuses[1]).toStartWith(`after "two": ${MISUSE}\n`)
+  expect(misuses[1]).toContain("what came before")
+  expect(results.map(({ problem }) => problem)).toEqual([undefined, undefined])
+  expect(isOver).toBe(true)
+})
+
+test("many misuses in a row are written down once for each time between two cases", async () => {
+  const { run, read } = newRun()
+  misuse(run)
+  misuse(run)
+  await run.test("one", right)
+  misuse(run)
+  misuse(run)
+  expect(read().misuses).toHaveLength(2)
+})
+
+test("a misuse in a case counts for that case alone", async () => {
+  const { run, read } = newRun()
+  await run.test("one", async () => misuse(run))
+  await run.test("two", right)
+  const { misuses, results } = read()
+  expect(misuses).toEqual([])
+  expect(results.map(({ problem }) => problem?.split("\n")[0])).toEqual([MISUSE, undefined])
+})
