@@ -1,7 +1,6 @@
 /** Random programs that share FIFOs, and files with locks on them, for `together.ts`. */
 import { FdFlag, Whence } from "../../../kernel/abi/wire.ts"
 import { F, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { FOLLOW } from "../core.ts"
 import { AT_CWD } from "../world.ts"
@@ -42,6 +41,7 @@ const COMMANDS = [
   Command.SET_FILE,
   Command.SET_WAIT_FILE,
 ] as const
+const PERMISSIONS = [0o666, 0o666, 0o600, 0o7777, -1] as const
 /** What no program should ask for. */
 const [WRONG_OPERATIONS, WRONG_NUMBERS] = [
   [0, 3, 12, 16, -1],
@@ -53,25 +53,22 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
-  const open = (path: string, rights: number, fdFlags: number): Step => ({
-    text: `open(${path}, ${rights}, ${fdFlags})`,
+  /** A call with a path, after some arguments and before the others. */
+  const withPath = (
+    name: Name,
+    path: string,
+    before: readonly number[],
+    after: readonly number[],
+  ): Step => ({
+    text: `${name}(${path}, ${after.join()})`,
     run: (at) => {
       const bytes = new Uint8Array(at.runners.get(slot)!.place.memory!.buffer)
       const { written } = new TextEncoder().encodeInto(path, bytes.subarray(PATH))
-      return at.call(slot, "open", [
-        AT_CWD,
-        FOLLOW,
-        PATH,
-        written,
-        0,
-        rights,
-        0,
-        fdFlags,
-        0,
-        OPENED,
-      ])
+      return at.call(slot, name, before.concat(PATH, written, after))
     },
   })
+  const open = (path: string, rights: number, fdFlags: number): Step =>
+    withPath("open", path, [AT_CWD, FOLLOW], [0, rights, 0, fdFlags, 0, OPENED])
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(6)
   /** Rust also locks what isn't in the store, as Linux does. */
   const canLock = (): boolean => {
@@ -92,21 +89,8 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
       return open(dice.of(LOCKED), dice.of([Rights.READ, Rights.BOTH, Rights.BOTH]), 0)
     case 5:
       return dice.rarely(2)
-        ? {
-            text: `unlink(${MADE})`,
-            run: (at) => {
-              const { worker, task } = at.runners.get(slot)!
-              return worker.calls.unlink(task, AT_CWD, MADE)
-            },
-          }
-        : {
-            text: `mkfifo(${MADE})`,
-            run: (at) => {
-              const { worker, task } = at.runners.get(slot)!
-              const directory = worker.calls.base(task, AT_CWD, MADE)
-              return Math.sign(worker.files.node(directory, MADE, FileType.FIFO, 0o666, () => 0))
-            },
-          }
+        ? withPath("unlink", MADE, [AT_CWD], [])
+        : withPath("mkfifo", MADE, [AT_CWD], [dice.of(PERMISSIONS)])
     case 6:
     case 7:
     case 8: {

@@ -27,6 +27,7 @@ export const CALLS = [
   "path_unlink_file",
   "fd_flock",
   "fd_lock",
+  "path_mkfifo",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

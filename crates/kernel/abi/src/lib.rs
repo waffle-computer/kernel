@@ -210,6 +210,8 @@ impl<T: Small> From<Result<T, Refusal>> for Answer {
 /// `open` adds this to the descriptor of a FIFO, which nobody may hear of before `finish_open` has said so. No descriptor is as large.
 pub const HALF_OPEN: u32 = 1 << 16;
 const _: () = assert!(HALF_OPEN >= layout::kernel::MAX_FDS as u32);
+/// `mknod` finds this in the mode when it is to make a FIFO and not a directory. No permission has this bit.
+pub const MAKE_FIFO: u32 = 1 << 16;
 
 /// A result that fits beside the errors: a number below 2³¹, or none.
 pub trait Small {

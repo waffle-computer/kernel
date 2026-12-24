@@ -85,6 +85,7 @@ const IMPORTS = {
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
   mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  mkfifo: ["runtime_fs", "path_mkfifo", "iiii"],
   rmdir: [WASI, "path_remove_directory", "iii"],
   unlink: [WASI, "path_unlink_file", "iii"],
   symlink: [WASI, "path_symlink", "iiiii"],

@@ -66,7 +66,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "write of several steps in a thread",
     "a handler ends a wait for bytes",
   ],
-  mkdir: ["mkdir", "mkdir with a long name, where others were"],
+  mknod: ["mkdir", "mkdir with a long name, where others were", "mkfifo"],
   symlink: ["symlink", "symlink with a long text"],
   link: ["link", "link into an empty directory"],
   rename: [

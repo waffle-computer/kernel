@@ -29,6 +29,7 @@ const WANTED = [
   [FS, "path_open_mode"],
   [FS, "fd_flock"],
   [FS, "fd_lock"],
+  [FS, "path_mkfifo"],
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "path_create_directory"],
@@ -172,6 +173,9 @@ const withPath =
     made(h, WASI, name, AT_CWD, ...text(h, 0, path))
 export const mkdir = withPath("path_create_directory")
 export const rmdir = withPath("path_remove_directory")
+/** The mode has more bits than a FIFO keeps. */
+export const mkfifo = (h: Hand, path: string): number =>
+  made(h, FS, "path_mkfifo", AT_CWD, ...text(h, 0, path), 0o7666)
 export const unlink = withPath("path_unlink_file")
 export const symlink = (h: Hand, target: string, path: string): number =>
   made(h, WASI, "path_symlink", ...text(h, 1, target), AT_CWD, ...text(h, 0, path))

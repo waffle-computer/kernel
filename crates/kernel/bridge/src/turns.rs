@@ -156,6 +156,7 @@ pub enum Call {
     Unlink = 18,
     Flock = 19,
     Lock = 20,
+    MakeFifo = 21,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

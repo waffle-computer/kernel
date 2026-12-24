@@ -52,7 +52,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
-import { joinApp, link, mkdir, rename, rmdir, symlink, unlink } from "./programs.ts"
+import { joinApp, link, mkdir, mkfifo, rename, rmdir, symlink, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -869,6 +869,8 @@ const cases: Readonly<Record<string, Case>> = {
       ["link of a file to such a name", link(h, "/open/a", "/open/c/"), NOENT],
       ["link of what a link leads to", link(h, "/open/way/", "/open/c"), PERM],
       ["mkdir where a file is", mkdir(h, "/open/a/"), EXIST],
+      ["mkfifo", mkfifo(h, "/open/c/"), NOENT],
+      ["mkfifo where a file is", mkfifo(h, "/open/a/"), EXIST],
     ] as const)
       f.equal(what, got, want)
     const changes = differences(tables, tablesOf(h.world), true)
