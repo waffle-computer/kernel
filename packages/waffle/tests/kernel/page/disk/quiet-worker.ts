@@ -34,6 +34,7 @@ export function startQuiet(
       throw error
     },
     signal: undefined,
+    whenGone: () => new Promise(() => {}),
     ...hooks,
   })
 }

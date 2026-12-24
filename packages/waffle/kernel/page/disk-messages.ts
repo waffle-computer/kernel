@@ -35,6 +35,11 @@ export interface OwnDiskSetup extends DiskSetup {
   readonly patience: Patience
 }
 
+/** What the page answers to `here`. A page that has given this Worker up doesn't, and may have started another one. */
+export interface GoAhead {
+  readonly goAhead: true
+}
+
 /** Why there is no volume, or why it is gone. An error's class would not arrive. */
 export interface DiskTrouble {
   readonly code: VfsErrorCode
@@ -45,6 +50,8 @@ export type TellStage = (stage: RuntimeStartupStage, detail?: StorageErrorDetail
 
 /** To the page. */
 export type FromDisk =
+  /** It holds its Web Lock, which tells its end from now on. It has not touched the store yet. */
+  | { readonly here: true }
   | { readonly stage: RuntimeStartupStage; readonly detail?: StorageErrorDetail | undefined }
   /** `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
   | { readonly ready: number; readonly lostSince: number | undefined }

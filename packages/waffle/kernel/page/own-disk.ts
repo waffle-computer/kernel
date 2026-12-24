@@ -6,7 +6,8 @@ import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "./sources.ts"
-import type { DiskTrouble, FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import type { DiskTrouble, FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { type StartLimit, within } from "./start-limit.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
@@ -17,7 +18,12 @@ export interface DiskHooks {
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
+  /** For its first word. The volume may be taken for much longer. */
+  readonly startLimit?: StartLimit
+  /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
+  readonly whenGone: (over: AbortSignal) => Promise<void>
 }
+export const DISK_ENDED = "the disk Worker has ended"
 /** Says that this page can't tell whether the Worker lives. */
 export const OTHER_LOCKS = Symbol("other locks")
 
@@ -26,6 +32,7 @@ export class OwnDisk {
   trouble: DiskTrouble | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
+  private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
 
   private constructor(
@@ -41,10 +48,15 @@ export class OwnDisk {
     const { signal } = hooks
     signal?.throwIfAborted()
     const disk = new OwnDisk(createModuleWorker(hooks.source), hooks)
+    const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {
       disk.worker.postMessage(setup)
+      const speaking = Promise.race([disk.here.promise, disk.opened.promise])
+      await within(speaking, "the disk Worker", hooks.startLimit)
+      disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
+      void disk.watch(over.signal)
       await disk.opened.promise
       return disk
     } catch (error) {
@@ -52,10 +64,21 @@ export class OwnDisk {
       throw error
     } finally {
       signal?.removeEventListener("abort", stop)
+      over.abort()
+    }
+  }
+  /** The browser may end it while it waits for the volume or mounts it. */
+  private async watch(over: AbortSignal): Promise<void> {
+    try {
+      await this.hooks.whenGone(over)
+      this.opened.reject(new Error(DISK_ENDED))
+    } catch (error) {
+      this.opened.reject(error)
     }
   }
   private hear(data: FromDisk): void {
-    if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
+    if ("here" in data) this.here.resolve()
+    else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)
     else if ("moved" in data) this.movedAt = performance.now()
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
