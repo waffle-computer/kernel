@@ -14,6 +14,7 @@ import { Supplies } from "../../own/supplies.ts"
 import { loading } from "../../runtime-files.ts"
 import type { StartLimit } from "../../start-limit.ts"
 import { vouchForAll } from "../catalog/receipts.ts"
+import { sharedDirectories } from "../mounts/directories.ts"
 import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import { Use } from "../use.ts"
 import type { LifePlan } from "./options.ts"
@@ -70,7 +71,17 @@ export function live(
     life.memory.endUnused()
   })
   const use = new Use()
-  const page: Page = { options, ending, started, life, supplies, use, installed: started }
+  const directories = sharedDirectories(started, ending)
+  const page: Page = {
+    options,
+    ending,
+    started,
+    life,
+    supplies,
+    use,
+    directories,
+    installed: started,
+  }
   return { page, api: apiOf(page, leavePage, parking) }
 }
 
