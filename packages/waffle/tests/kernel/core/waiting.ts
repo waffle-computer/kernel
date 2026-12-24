@@ -44,6 +44,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
   "another thread closes the descriptor while a lock on bytes waits",
+  "a circle of processes in which a second thread waits",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
@@ -815,6 +816,23 @@ const cases: Readonly<Record<string, Case>> = {
     })
     f.equal("the first gets on", waitFor(one, 1), 0)
     f.equal("the third would close the circle", last, LockErrno.DEADLK)
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
+  },
+  "a circle of processes in which a second thread waits"(f) {
+    const h = new Hand(false)
+    const [one, two] = lockers(h, 2) as [Program, Program]
+    f.equal("a byte of the first", one.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of the other", two.lock(0, Command.SET, WRITE, 1, 1), 0)
+    const second = new Program(h)
+    second.by = secondThread(h)
+    let last: number | undefined
+    onFirstWait(second, () => {
+      last = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
+      f.equal("unlock", two.lock(0, Command.SET, NONE_THERE), 0)
+    })
+    f.equal("the second thread gets on", second.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
+    f.equal("the other process would close the circle", last, LockErrno.DEADLK)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
   },

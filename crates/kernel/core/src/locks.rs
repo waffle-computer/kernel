@@ -9,7 +9,6 @@
 //! file with the last one that anybody has. [`descriptor_closed`] and [`reference_dropped`] are for that.
 use crate::calls::{Caller, begin, is_stored};
 use crate::held::{Step, opened};
-use crate::signals::rows_in_use;
 use crate::waits::{wait_in, wake_waiters};
 use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
@@ -506,28 +505,20 @@ fn wake(me: Locked, place: LockPlace) {
     }
     wake_waiters(me, list);
 }
-/// Whether `pid` waits, by way of any number of others, for `owner`.
+/// Whether `pid` waits, by way of any number of others, for `owner`. As on Linux, one thread that waits is enough for that, and
+/// of several in a process only one counts.
 #[inline(always)]
-fn waits_for(quiet: Quiet, pid: Pid, owner: Pid) -> bool {
+fn waits_for(_: Quiet, pid: Pid, owner: Pid) -> bool {
     let mut next = pid;
     for _ in 0..Slot::count() {
         if next == owner {
             return true;
         }
-        let Some(wait) = process_of(quiet, next).map(Slot::lock_wait) else {
+        let mut waits = Slot::first(Slot::count()).map(Slot::lock_wait);
+        let Some(wait) = waits.find(|wait| wait.pid().is(Some(next))) else {
             return false;
         };
-        if !wait.pid().is(Some(next)) {
-            return false;
-        }
         next = wait.blocker().get();
     }
     false
-}
-#[inline(always)]
-fn process_of(quiet: Quiet, pid: Pid) -> Option<Slot> {
-    rows_in_use(quiet).find(|&slot| {
-        let row = slot.row();
-        !row.state().is(ProcessState::Free) && row.pid().is(pid) && row.home().is(slot)
-    })
 }
