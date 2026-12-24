@@ -1,6 +1,6 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
-use crate::calls::{Behind, Caller, begin};
-use crate::files::{Dropped, is_leaving, is_watched};
+use crate::calls::{Behind, Caller, begin, is_stored};
+use crate::files::{Dropped, fd_limit, is_leaving, is_watched};
 use crate::pipes::close_end;
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, stands_still, status_of, threads_of,
@@ -13,7 +13,7 @@ use abi::layout::{
 };
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, Slot};
+use ground::ids::{BlockId, Fd, FileId, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
@@ -133,6 +133,58 @@ pub fn drop_file(me: Locked, file: FileId) {
         | Behind::Epoll
         | Behind::Elsewhere => ground::trap(),
     }
+}
+/// A descriptor that may be the last one of something that others wait for. `close` of `files.rs` has every other case, and has
+/// left files of the store alone for reasons that hold here too.
+#[inline(never)]
+pub fn close_last(outside: &mut Outside, caller: u32, fd: i32) -> Result<(), Refusal> {
+    let me = Caller::of(caller);
+    let place = me.place(Fd::from_program(fd).ok_or(Errno::EBADF)?);
+    lock::with(outside, me.worker, |locked| {
+        let file = place.get().ok_or(Errno::EBADF)?.file();
+        if !can_close_last(locked, file) {
+            return Err(Refusal::NotHere);
+        }
+        locked.set(place, None);
+        drop_file(locked, file);
+        Ok(())
+    })
+}
+/// The same for a copy that takes the place of such a descriptor. `dup` of `files.rs` has every other case.
+#[inline(never)]
+pub fn dup_onto_last(
+    outside: &mut Outside,
+    caller: u32,
+    fd: i32,
+    target: i32,
+    closes_with_exec: bool,
+) -> Answer {
+    let me = Caller::of(caller);
+    lock::with(outside, me.worker, |locked| {
+        let file = me.descriptor(fd).ok_or(Refusal::NotHere)?.file();
+        let target = Fd::from_program(target)
+            .filter(|target| target.index() < fd_limit(me) && target.index() as i32 != fd)
+            .ok_or(Refusal::NotHere)?;
+        let place = me.place(target);
+        let old = place.get().ok_or(Refusal::NotHere)?.file();
+        if !can_close_last(locked, old) {
+            return Err(Refusal::NotHere);
+        }
+        locked.set(place, None);
+        drop_file(locked, old);
+        // Not before the old one is closed. That may take several savepoints, and after a Worker that ends between two of them a
+        // file with one holder too many would stay open for ever.
+        locked.add(file.row().refs(), 1);
+        locked.set(place, Some(Descriptor::new(file, closes_with_exec)));
+        Ok(target)
+    })
+    .into()
+}
+#[inline(always)]
+fn can_close_last(locked: Locked, file: FileId) -> bool {
+    !is_stored(file.row().kind().get())
+        && !global::locks().get()
+        && can_drop(locked.quiet(), Some(file))
 }
 /// As `close` does it. The words written down before it stay so.
 #[inline(always)]

@@ -1,5 +1,6 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
+use crate::ends;
 use crate::files::{self, Wanted};
 use crate::path::{SLASH, Who};
 use crate::pipes::End;
@@ -305,12 +306,20 @@ pub extern "C" fn open(
 #[unsafe(no_mangle)]
 pub extern "C" fn close(caller: u32, fd: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    files::close(&mut outside, me, fd).into()
+    let closed = files::close(&mut outside, me, fd);
+    if closed == Err(Refusal::NotHere) {
+        return ends::close_last(&mut outside, caller, fd).into();
+    }
+    closed.into()
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer {
     let (me, mut outside) = begin(caller);
-    files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
+    let copied = files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0);
+    if copied == Err(Refusal::NotHere) && exact != 0 {
+        return ends::dup_onto_last(&mut outside, caller, fd, target, cloexec != 0);
+    }
+    copied.into()
 }
 
 // Signals, and the mask of a thread
