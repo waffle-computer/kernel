@@ -255,11 +255,12 @@ impl Opening {
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
-        marked.fill(global::file_hint(), to.next());
         let is_half = kind == Some(FileType::Fifo) && !wanted.has(flag::PATH);
         if is_half {
             fifos::attach(*edit, me.process, to)?;
         }
+        // Last, because nothing takes it back when a FIFO can't be opened.
+        edit.fill(global::file_hint(), to.next());
         Ok(Opened { fd, is_half })
     }
 }
