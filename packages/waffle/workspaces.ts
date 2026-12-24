@@ -23,5 +23,5 @@ export {
 } from "./kernel/page/types/tabs.js"
 export type { OperationId, OperationReceipt } from "./kernel/page/types/rooted.js"
 export type { ResolvedEntry } from "./kernel/page/types/files.js"
-export { UnsupportedFormatError, VfsError } from "./vfs/runtime-error.js"
+export { StorageUnavailableError, UnsupportedFormatError, VfsError } from "./vfs/runtime-error.js"
 export { Errno, VfsErrnoError, type ErrnoCode } from "./vfs/errno.js"

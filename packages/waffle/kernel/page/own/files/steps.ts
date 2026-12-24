@@ -6,7 +6,6 @@
 import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import {
-  type Files,
   FileType,
   newStat,
   OpenFlag,
@@ -15,11 +14,10 @@ import {
   type StoreStat,
   USER,
 } from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
+import { canceled } from "../last-calls.ts"
 import { fromStore } from "./paths.ts"
 import { Rights, ROOT } from "./rights.ts"
-
-/** The runtime ends without calls that take longer than this. Only a disk that no longer answers does that. */
-const LAST_CALLS_MS = 5_000
 
 const FAILURES: ReadonlyMap<number, readonly [ErrnoCode, string]> = new Map([
   [StoreErrno.ACCES, [Errno.EACCES, "Permission denied"]],
@@ -65,7 +63,6 @@ export async function orMissing<T>(work: Promise<T>): Promise<T | undefined> {
     throw error
   }
 }
-const ended = (): VfsErrnoError => new VfsErrnoError(Errno.ECANCELED, "Runtime is disposed")
 
 /** A file or directory, and where it leads when it is a link. */
 export interface Found {
@@ -76,17 +73,16 @@ export interface Found {
 export class Steps {
   private readonly running = new Set<Promise<unknown>>()
   private isOver = false
-  private isCut = false
 
   readonly rights: Rights
 
-  constructor(readonly files: Files) {
+  constructor(readonly files: PageFiles) {
     this.rights = new Rights(files)
   }
 
   /** A call of the page, which the end of the runtime waits for. */
   async admit<T>(call: () => Promise<T>): Promise<T> {
-    if (this.isOver) throw ended()
+    if (this.isOver) throw canceled()
     const work = call()
     this.running.add(work)
     try {
@@ -95,23 +91,16 @@ export class Steps {
       this.running.delete(work)
     }
   }
-  /** No more calls from here on. Settled when none runs any more, so none has a file open. Those that take too long fail. */
-  async end(limitMs = LAST_CALLS_MS): Promise<void> {
+  /** No more calls from here on. Settled when none runs any more, so none has a file open. `LastCalls` ends those that take too long. */
+  async end(): Promise<void> {
     this.isOver = true
-    const cut = setTimeout(() => (this.isCut = true), limitMs)
     while (this.running.size > 0) await Promise.allSettled(this.running)
-    clearTimeout(cut)
-  }
-  /** For a call that waits for something else than the store. */
-  mustGoOn(): void {
-    if (this.isCut) throw ended()
   }
 
   /** What `work` answers, once it need not wait. Below zero that is an errno of the store. */
   attempt(work: () => number, user = ROOT): Promise<number> {
     const { files } = this
     return files.patient(() => {
-      this.mustGoOn()
       files.actFor(user, user)
       return work()
     })
