@@ -48,16 +48,16 @@ type Here<T> = Option<Result<T, Failure>>;
 
 /// Makes a call of the kernel, and again for as long as it cannot get the lock, or until the disk has brought what it needs.
 #[inline(always)]
-fn once_free(call: impl Fn() -> Answer) -> Here<u32> {
+fn once_free(mut call: impl FnMut() -> Answer) -> Here<u32> {
     until_free(|| call().result())
 }
 /// The same for one with a [`LongAnswer`].
 #[inline(always)]
-fn once_free_long(call: impl Fn() -> LongAnswer) -> Here<u64> {
+fn once_free_long(mut call: impl FnMut() -> LongAnswer) -> Here<u64> {
     until_free(|| call().result())
 }
 #[inline(always)]
-fn until_free<T>(call: impl Fn() -> Result<T, RefusalOf<Failure>>) -> Here<T> {
+fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Here<T> {
     let mut asked = 0;
     loop {
         match call() {
