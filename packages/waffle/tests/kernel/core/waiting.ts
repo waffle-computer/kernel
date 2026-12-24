@@ -61,6 +61,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "another thread closes the descriptor while a lock on bytes waits",
   "a circle of processes in which a second thread waits",
   "a circle with the lock of an open file in it",
+  "flock looks at the operation before the descriptor",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
@@ -1257,6 +1258,15 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("nothing is left", h.world.words[G.Locks], 0)
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
+  },
+  "flock looks at the operation before the descriptor"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    f.equal("a wrong operation", program.flock(0, Flock.SHARED | Flock.EXCLUSIVE), Errno.INVAL)
+    f.equal("a right one", program.flock(0, Flock.SHARED), Errno.BADF)
+    f.equal("a wrong command", program.lock(0, 9, WRITE), Errno.BADF)
+    f.isWhole(h)
+    isInRust(f, h, "fd_flock")
   },
   "a descriptor that is only a name can't be locked"(f) {
     const h = new Hand(false)

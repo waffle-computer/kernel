@@ -48,6 +48,12 @@ const [WRONG_OPERATIONS, WRONG_NUMBERS] = [
   [-1, 3, 6, 9, 100],
 ] as const
 
+/** Below 0 when the descriptor isn't open. */
+function fileOf(side: Side, slot: number, fd: number): number {
+  const { kernel } = side.workers[0]!
+  return kernel.file(kernel.homeOf(slot), fd)
+}
+
 function choose(dice: Dice, side: Side, slot: number, index: number): Step {
   const call = (name: Name, ...args: readonly number[]): Step => ({
     text: `${name}(${args.join()})`,
@@ -72,10 +78,8 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(6)
   /** Rust also locks what isn't in the store, as Linux does. */
   const canLock = (): boolean => {
-    const { task, worker } = side.runners.get(slot)!
-    const { kernel } = worker
-    const file = kernel.file(kernel.homeOf(task.slot), fd)
-    return file < 0 || isStored(kernel.fileWord(file, F.Kind))
+    const file = fileOf(side, slot, fd)
+    return file < 0 || isStored(side.workers[0]!.kernel.fileWord(file, F.Kind))
   }
   switch (dice.below(20)) {
     case 0:
@@ -99,7 +103,9 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     case 7:
     case 8: {
       if (!canLock()) return call("close", fd)
-      const operation = dice.rarely(20) ? dice.of(WRONG_OPERATIONS) : dice.of(OPERATIONS)
+      // For a descriptor that isn't open too, Rust and Linux look at the operation first.
+      const isWrong = fileOf(side, slot, fd) >= 0 && dice.rarely(20)
+      const operation = isWrong ? dice.of(WRONG_OPERATIONS) : dice.of(OPERATIONS)
       return call("flock", fd, operation | (dice.rarely(2) ? Flock.NONBLOCK : 0))
     }
     case 9:

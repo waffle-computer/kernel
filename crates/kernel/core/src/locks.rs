@@ -154,6 +154,10 @@ pub extern "C" fn lock(
         length,
     };
     lock::with(&mut outside, me.worker, |locked| {
+        // Linux looks at the operation of a `flock` before the descriptor, and at the numbers of an `fcntl` after it.
+        if asked.kind == Some(LockKind::Flock) && asked.mode.is_none() {
+            return Err(Errno::EINVAL.into());
+        }
         let file = file_of(me, fd, Step(how))?;
         let (ask, wanted) = asked.on(me, file)?;
         if ask != LockAsk::Get {
