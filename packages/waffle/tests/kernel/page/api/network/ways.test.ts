@@ -83,11 +83,12 @@ async function asked(kernel: Kernel, { slot, argv }: FakeProgram): Promise<strin
   try {
     const errno = await later(isUnderWay, () => sockets.connect(slot, file, to, true))
     if (errno < 0) return `errno ${-errno}`
-    sockets.write(slot, file, false, encoder.encode(argv[2]))
+    const sent = sockets.write(slot, file, false, encoder.encode(argv[2]))
+    if (sent < 0) return `errno ${-sent}`
     sockets.shutdown(file, Shut.WRITE)
     const empty = new Set([-Errno.AGAIN])
     const count = await later(empty, () => sockets.read(slot, file, false, into, false))
-    return decoder.decode(into.slice(0, count))
+    return count < 0 ? `errno ${-count}` : decoder.decode(into.slice(0, count))
   } finally {
     kernel.close(slot, fd)
   }
@@ -129,6 +130,25 @@ test("a program hears why it can't be reached", async () => {
   const connect: NetConnect = () => Promise.reject(new NetConnectError("ECONNREFUSED", "not here"))
   const result = await runtime.run(REACH, ["1", "x"], { networkEgress: { connect } })
   expect(said(result)).toEqual([`errno ${NetErrno.CONNREFUSED}`, STARTED])
+})
+test("a way that throws or answers something else is a reset for the program, and the next connection works", async () => {
+  const { runtime } = world()
+  const { connect } = new Far("far")
+  const wrong: (() => unknown)[] = [
+    () => {
+      throw new Error("a fault in the page")
+    },
+    () => Promise.reject(new Error("another one")),
+    () => undefined,
+    () => ({}),
+  ]
+  for (const answer of wrong) {
+    const networkEgress = { connect: answer as NetConnect }
+    const result = await runtime.run(REACH, ["1", "x"], { networkEgress })
+    expect(said(result)).toEqual([`errno ${NetErrno.CONNRESET}`, STARTED])
+  }
+  const result = await runtime.run(REACH, ["1", "x"], { networkEgress: { connect } })
+  expect(said(result)).toEqual(["far X", STARTED])
 })
 test("the way is as it was when the command was made, and what isn't one is refused", async () => {
   const { runtime, started } = world()
