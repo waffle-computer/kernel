@@ -1626,8 +1626,9 @@ it is separate from guest WaitResult kind 2. These are the nine produced errors:
 A start opens the file that the program's name leads to, once. Permissions, the interpreter line and
 the program itself all come from that open file, so what somebody does to a link or a name
 meanwhile doesn't change what starts. Linux refuses to start a file that is open for writing. Here
-only a write during the read counts, and that start fails with ETXTBSY. Once the whole file is
-read, a later write or removal doesn't change what runs.
+only a write during the read counts, and that start fails with ETXTBSY. When another Worker reads
+the file, as for a program with threads, the old program has ended before that, and the process ends
+with SIGKILL. Once the whole file is read, a later write or removal doesn't change what runs.
 
 Executing a directory or non-regular file uses EACCES, not EISDIR. Symlink loops during executable
 lookup map to ELOOP. Loader, network, digest and arbitrary adapter exceptions are not evidence of an
