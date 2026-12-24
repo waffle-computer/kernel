@@ -4,10 +4,10 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/inotify.h>
 #include <sys/stat.h>
-#include <sys/vfs.h>
+#include <sys/statfs.h>
 #include <unistd.h>
+#include "../../../guests/terminals/inotify.h"
 
 static const char TOKYO[] = "/usr/share/zoneinfo/Asia/Tokyo";
 static const char LOCALTIME[] = "/etc/localtime";

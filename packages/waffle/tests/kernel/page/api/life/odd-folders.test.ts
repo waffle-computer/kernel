@@ -80,7 +80,7 @@ test("what has no place in a volume keeps nothing else out of it", async () => {
     if (taken === ZONES) files.putNow(ZONES, new Uint8Array(1))
     else files.makeDirs(taken)
     expect([taken, await furnishAll(files)]).toEqual([taken, 1])
-    expect([taken, others.filter((path) => isThere(files, path))]).toEqual([taken, others])
+    expect([taken, others.filter((path) => !isThere(files, path))]).toEqual([taken, []])
   }
 })
 test("a start ends on every volume whose /usr and /etc lead into each other", async () => {
@@ -91,8 +91,9 @@ test("a start ends on every volume whose /usr and /etc lead into each other", as
       expect(files.rmdir(ROOT_INO, "/etc")).toBe(0)
       files.symlink(usr, ROOT_INO, "/usr")
       files.symlink(etc, ROOT_INO, "/etc")
+      const before = files.namesIn("/")
       // Each of the two leads nowhere or round in a circle, so nothing has a place.
       expect([usr, etc, await furnishAll(files)]).toEqual([usr, etc, 3])
-      expect(files.namesIn("/").toSorted()).toEqual([".", "..", "bin", "dev", "etc", "tmp", "usr"])
+      expect(files.namesIn("/")).toEqual(before)
     }
 })
