@@ -187,7 +187,7 @@ fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), Lives::In(me.worker()));
-    // What follows closes files, and that can send the process a signal. It must not end once more in the middle of this.
+    // Closing its files can send it a signal, and that must not end it once more in the middle of this.
     me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));
 }
