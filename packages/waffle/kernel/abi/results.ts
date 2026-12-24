@@ -1,6 +1,6 @@
 /** Results as programs expect them. The kernel's core uses these too. */
 import { BLOCK, type Calls, type FdStat, type Stat } from "./calls.ts"
-import { Access, EBADF, type LentView, writeTimes, writeU64 } from "./wire.ts"
+import { type Access, EBADF, type LentView, writeTimes, writeU64 } from "./wire.ts"
 
 /** After so many bytes a call asks whether the turn is over. */
 export const MOST_AT_ONCE = 1 << 20
