@@ -160,6 +160,16 @@ function somebodyLocks(p: Program): void {
   if (new Locks(kernel).change(child.slot, file, all, false) !== 0) throw new Error("no lock")
 }
 const ENDS: Cases = {
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (p) => {
+      awaited(p)
+      open(p, "/etc")
+      for (const fd of [1, 2]) p.kernel.useFile(p.task.slot, fd)
+      for (const fd of [1, 2]) close(p, fd)
+    },
+    call: (p) => p.kernel.releaseFiles(p.task.slot),
+  },
   "close the end of a pipe that somebody waits for": {
     isInPieces: true,
     prepare: awaited,

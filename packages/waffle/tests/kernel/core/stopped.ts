@@ -50,6 +50,7 @@ import {
   clock,
   copyOf,
   differences,
+  GONE,
   LONG,
   newWorker,
   OTHER,
@@ -914,8 +915,6 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
-/** The page has given up this Worker. */
-const GONE = OTHER + 1
 /** It has a program with two threads and a memory, for whose bytes the caller waits. */
 function hasAnother(h: Hand): void {
   const { kernel } = h.world

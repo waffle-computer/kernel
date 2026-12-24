@@ -57,6 +57,8 @@ export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
 export const OTHER = 2
+/** A Worker that the page gives up. */
+export const GONE = 3
 export interface User {
   readonly uid: number
   readonly gid: number

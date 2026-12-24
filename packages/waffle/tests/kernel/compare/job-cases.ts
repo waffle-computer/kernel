@@ -13,6 +13,7 @@ import {
   NONE,
   P,
   QUEUE_BASE,
+  ROOT_INO,
   Task,
   THREAD_OVER,
   W,
@@ -409,6 +410,16 @@ const EXEC: Cases = {
       p.kernel.setProc(slot, P.Cpu, 11)
     },
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), 0),
+  },
+  "close the program that was read": {
+    prepare: (p) => {
+      const { slot } = p.task
+      if (p.world.calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0)
+        throw new Error("no program")
+      p.kernel.setProc(slot, P.Program, p.kernel.proc(slot, P.Uses))
+      p.kernel.setProc(slot, P.Uses, 0)
+    },
+    call: (p) => p.kernel.closeProgram(p.task.slot),
   },
   "one of several threads leaves for the next program": {
     prepare: (p) => {
