@@ -433,9 +433,13 @@ const lose = (p: Program, memory: number, worker: number): void => {
   p.world.words[MEMORY_BASE + memory * M.WORDS + M.Lost + (worker >>> 5)] = 1 << (worker & 31)
 }
 const REST = 300
-/** What a Worker counts and says without the lock. */
+/**
+ * What a Worker counts and says without the lock. A case makes several such calls, and each is right by itself. What a lost Worker
+ * has said goes when somebody buries it.
+ */
 const PAGES: Cases = {
   "count what the programs of a Worker have": {
+    isInPieces: true,
     prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
     call: (p) => {
       p.kernel.countMemory(REST)
@@ -444,6 +448,7 @@ const PAGES: Cases = {
     },
   },
   "reserve pages until there are none left": {
+    isInPieces: true,
     prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
     call: (p) => {
       const most = SOME_PAGES + REST
@@ -454,6 +459,7 @@ const PAGES: Cases = {
     },
   },
   "make a memory larger, up to its end": {
+    isInPieces: true,
     prepare: (p) => p.kernel.addMemory(p.task.slot, SOME_PAGES),
     call: (p) => {
       p.kernel.setMemoryPages(0, 7)
@@ -464,17 +470,19 @@ const PAGES: Cases = {
     },
   },
   "make a memory larger that another thread makes larger too": {
+    isInPieces: true,
     prepare: (p) => p.kernel.addMemory(p.task.slot, SOME_PAGES),
     call: (p) => {
       const asked: number[] = []
       const grown = p.kernel.growMemory(0, 5, (pages) => {
         asked.push(pages)
-        if (asked.length === 1) p.kernel.setMemoryPages(0, 11)
+        if (asked.length === 1) p.world.words[MEMORY_BASE + M.Pages] = 11
       })
       return asked.concat(grown, p.kernel.memoryPages(0)).join()
     },
   },
   "what a Worker says about itself": {
+    isInPieces: true,
     prepare: comes,
     call: ({ kernel, task }) => {
       kernel.begin()
@@ -487,6 +495,7 @@ const PAGES: Cases = {
     },
   },
   "a Worker that has nothing to do, and has": {
+    isInPieces: true,
     call: ({ kernel }) => {
       kernel.begin()
       const rests = [true, false, true, true].map((idle) => {
@@ -497,6 +506,7 @@ const PAGES: Cases = {
     },
   },
   "a Worker that was told to stop is ready for nothing": {
+    isInPieces: true,
     prepare: ({ world: { words }, kernel }) =>
       void (words[WORKER_BASE + kernel.worker * W.WORDS + W.State] = WorkerState.Dead),
     call: ({ kernel }) => {
@@ -506,6 +516,7 @@ const PAGES: Cases = {
     },
   },
   "what the page says about its Workers": {
+    isInPieces: true,
     call: ({ kernel }) => {
       kernel.room = 5
       kernel.allow(OTHER, 77)
@@ -513,6 +524,7 @@ const PAGES: Cases = {
     },
   },
   "ask all Workers for a memory": {
+    isInPieces: true,
     prepare: comes,
     call: (p) => {
       const { kernel } = p
