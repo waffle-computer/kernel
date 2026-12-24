@@ -100,7 +100,12 @@ export class PageWatches {
 
   /** The page never waits here: with the lock taken, it asks for it and comes again. */
   private look(): void {
-    if (this.handOver() || this.isAsking) return
+    try {
+      if (this.handOver() || this.isAsking) return
+    } catch (error) {
+      // Whoever calls this looks again later.
+      return reportLater(error)
+    }
     this.isAsking = true
     const again = this.kernel.mutex.again(() => {
       // Before the work, because that may throw.

@@ -157,19 +157,16 @@ test.each<[what: string, listen: (page: Kernel, files: Files) => Promise<Stop>]>
   while (pageWaits(words)) await Bun.sleep(1)
   await stop()
 })
-test("a page whose watcher has thrown asks for the lock again when it is taken the next time", async () => {
+test("a page that failed to take its file events asks for the lock again when it is taken the next time", async () => {
   const { page, files, words, worker, theirs } = pageStore()
   watchesFor(worker, theirs)
   const thrown = Promise.withResolvers<unknown>()
   const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
-  const watches = new PageWatches(page, files, watchesFor(page, files))
+  const tables = watchesFor(page, files)
+  const watches = new PageWatches(page, files, tables)
   const heard: (string | null)[] = []
-  let isFirst = true
   const onBatch = ({ events }: WatchBatch): void => {
     heard.push(...events.map(({ name }) => name))
-    if (!isFirst) return
-    isFirst = false
-    throw new Error("the watcher's own")
   }
   const leave = await watches.watch("/", { onBatch })
   /** The page finds the lock taken when it looks for this change. */
@@ -178,14 +175,18 @@ test("a page whose watcher has thrown asks for the lock again when it is taken t
     worker.lock()
     while (!pageWaits(words)) await Bun.sleep(1)
     expect(heard).not.toContain(name)
-    worker.commit()
   }
   await change("one")
-  expect(String(await thrown.promise)).toContain("the watcher's own")
+  const take = spyOn(tables, "takeFor").mockImplementationOnce(() => {
+    throw new Error("the tables' own")
+  })
+  worker.commit()
+  expect(String(await thrown.promise)).toContain("the tables' own")
+  take.mockRestore()
   report.mockRestore()
-  expect(heard).toContain("one")
   await change("two")
-  while (!heard.includes("two")) await Bun.sleep(1)
+  worker.commit()
+  while (!["one", "two"].every((name) => heard.includes(name))) await Bun.sleep(1)
   await leave()
   watches.stop()
 })
@@ -201,7 +202,9 @@ test("a watcher that throws while the lock is free keeps nothing from the others
   const hears = (who: string, throws: boolean) => ({
     onBatch: ({ events }: WatchBatch): void => {
       heard.push(...events.map(({ name }) => `${who} ${name}`))
-      if (throws) throw new Error("the watcher's own")
+      if (!throws) return
+      queueMicrotask(() => heard.push(...events.map(({ name }) => `later ${name}`)))
+      throw new Error("the watcher's own")
     },
   })
   const leaves = [
@@ -210,8 +213,9 @@ test("a watcher that throws while the lock is free keeps nothing from the others
   ]
   for (const name of ["one", "two", "three"]) {
     expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
-    const both = [`first ${name}`, `second ${name}`]
-    while (!both.every((line) => heard.includes(line))) await Bun.sleep(1)
+    while (!heard.includes(`later ${name}`)) await Bun.sleep(1)
+    // The second one hears of it in the same turn as the first.
+    expect(heard.slice(0, heard.indexOf(`later ${name}`))).toContain(`second ${name}`)
   }
   report.mockRestore()
   expect(errors.length).toBeGreaterThanOrEqual(3)
