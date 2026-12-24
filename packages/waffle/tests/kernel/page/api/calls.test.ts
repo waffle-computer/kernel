@@ -20,7 +20,6 @@ const later: Record<string, () => unknown> = {
   "mounts.list": () => mounts.list(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
-  shareTerminal: () => entry.shareTerminal({} as never),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {
   const error = await Promise.resolve()

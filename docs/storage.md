@@ -458,12 +458,10 @@ presence.onChange = () => {
 
 A follower's `presence.view` lists the leader's terminals in `terminals` and reports changes to
 `onTerminalsChange`. Each `RemoteTerminal` has the shape a terminal UI attaches to. Its `output`
-starts with `ESC c` and the recent scrollback, then continues live. The view attaches while the
-leader's runtime is ready and the follower page is visible. It ends when the leader parks, loses its
-workspace, leaves or closes, and when the follower hides. The view keeps its object and attaches
-again with a fresh reset once the leader is back and the page is shown. A lease's views end with the
-lease. Call `serve` again on the new lease after the leader resumes from a park. See
-[runtime views](guides/runtime-views.md) for flow control and the size policy.
+starts with `ESC c` and the recent output, then continues live. While the follower is hidden its
+terminals stand still, and once it is shown they go on where they were. They end when the leader
+parks, loses its workspace, leaves or closes. Call `serve` again on the new lease after the leader
+resumes from a park. See [runtime views](guides/runtime-views.md) for slow tabs and the size policy.
 
 ## Where the files are
 

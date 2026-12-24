@@ -12,6 +12,7 @@ import type {
 import type { Runtime } from "../../../../../runtime.ts"
 import { codeOf, sh } from "../life/in-page.ts"
 import { inVolume, leftBy, until } from "../life/tools.ts"
+import { terminalsIn } from "./terminals/in-page.ts"
 
 /** This page, and somebody who looks away from it when a test says so. No script can really hide a page. */
 class Look implements PageView {
@@ -96,6 +97,7 @@ function standStill(word: string, limitMs: number): boolean {
 }
 
 const inPage = {
+  ...terminalsIn(joined, live),
   /** `isPhone`: the test can hide it, and it then gives its volume to others. */
   join(volume: string, isPhone: boolean): void {
     look = isPhone ? new Look() : undefined
