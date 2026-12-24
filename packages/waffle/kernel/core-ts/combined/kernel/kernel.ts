@@ -245,6 +245,8 @@ export class Kernel {
   onAway: ((slot: number) => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
+  /** The core in Rust: it makes these changes, or answers `undefined` or false when TypeScript has to. */
+  core: { fork(caller: number): number | undefined; end(slot: number, status: number): boolean } | undefined
   /** Gives the leader of a session this terminal, or says why not. The lock is held. */
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -294,8 +296,8 @@ export class Kernel {
   private take(): void {
     if (!this.mutex.take()) return
     // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
+    // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
     this.words[G.WordsUndone]! += Math.abs(this.mend())
-    this.wakes.length = 0
   }
   /** Undoes or finishes what the holder of the lock left half done, and says how many words that were. The lock is ours. */
   private mend(): number {
@@ -379,9 +381,13 @@ export class Kernel {
    * where it lives sleeps on one word for all its processes.
    */
   private flush(): void {
-    const { wakes, words } = this
-    for (let i = 0; i < wakes.length; i++) this.wakeOne(wakes[i]!)
-    wakes.length = 0
+    const { wakes } = this
+    // Whoever is woken here may make another update at once, and wake the next ones with it. Each stays on the list until its wake
+    // is through: a full stack may end it, and then the next update wakes that one again.
+    while (wakes.length > 0) {
+      this.wakeOne(wakes[0]!)
+      wakes.shift()
+    }
     if (!this.unplaced) return
     this.unplaced = false
     this.demandWorker()
@@ -432,6 +438,18 @@ export class Kernel {
     settle(this.words, this.at)
   }
 
+  /**
+   * For a call in Rust that has found the lock taken: waits until it is free, and repairs what an earlier call has left. The call
+   * takes the lock by itself then, and counts its turn when it has given it back.
+   */
+  awaitLock(): void {
+    this.mutex.countsTurns = false
+    try {
+      this.update(() => {})
+    } finally {
+      this.mutex.countsTurns = true
+    }
+  }
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
   update<T>(change: () => T): T {
     return this.change(this, change)
@@ -867,7 +885,7 @@ export class Kernel {
 
   /** The child's table row. It runs in the caller's own Worker until `dispatchJob` moves it. `caller` may be any thread. */
   fork(caller: number): number {
-    return this.change(this, this.forkLocked, caller)
+    return this.core?.fork(caller) ?? this.change(this, this.forkLocked, caller)
   }
   private forkLocked(caller: number): number {
     const { words } = this
@@ -1295,7 +1313,7 @@ export class Kernel {
   /** The program of `slot` is over. With `THREAD_OVER` only a thread is, or else its whole process. */
   end(slot: number, status: number): void {
     if (slot < 0) throw new RangeError(`no process ${slot}`)
-    this.change(this, this.leaveLocked, slot, status)
+    if (!this.core?.end(slot, status)) this.change(this, this.leaveLocked, slot, status)
   }
 
   private endLocked(slot: number, status: number): void {

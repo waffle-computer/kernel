@@ -36,7 +36,7 @@ pages here still describe the release. Install it from npm to use what they show
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                |
 | Files in memory or OPFS                                                 | Sharing a workspace between tabs                                                                           |
 |                                                                         | `runtime.network()`, windows, graphics and sound                                                           |
-|                                                                         | Program catalogs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()` and loading on demand |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups` |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
