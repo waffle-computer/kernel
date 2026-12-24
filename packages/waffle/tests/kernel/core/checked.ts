@@ -42,6 +42,11 @@ export const CALLS = [
   "__waffle_wait32",
   "__waffle_wait64",
   "wake",
+  "fd_cloexec",
+  "fd_fdstat_get",
+  "fd_fdstat_set_flags",
+  "fd_renumber",
+  "umask",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const

@@ -75,6 +75,21 @@ impl FileFlags {
     pub fn is_nonblocking(self) -> bool {
         self.0 & fd_flag::NONBLOCK as u32 != 0
     }
+    /// Of the bits in `layout::fd_flag`.
+    #[inline(always)]
+    pub fn flags(self) -> i32 {
+        self.0 as i32 & kernel::FILE_FLAGS
+    }
+    /// The same open file with other flags.
+    #[inline(always)]
+    pub fn with(self, flags: i32) -> FileFlags {
+        FileFlags(self.0 & !(kernel::FILE_FLAGS as u32) | (flags & kernel::FILE_FLAGS) as u32)
+    }
+    /// Of the bits in `layout::access`. One that is only a name may have some too.
+    #[inline(always)]
+    pub fn access(self) -> i32 {
+        (self.0 >> kernel::FILE_ACCESS) as i32 & (access::READ | access::WRITE)
+    }
 }
 /// What a descriptor says: which open file, and whether `exec` closes it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +108,15 @@ impl Descriptor {
     #[inline(always)]
     pub fn file(self) -> FileId {
         FileId::at((self.0.get() & kernel::FD_FILE as u32).wrapping_sub(1))
+    }
+    #[inline(always)]
+    pub fn closes_with_exec(self) -> bool {
+        self.0.get() & kernel::FD_CLOEXEC as u32 != 0
+    }
+    /// The host has opened it, for paths that start at the root. It stays open with `exec`, whatever the program says.
+    #[inline(always)]
+    pub fn is_of_host(self) -> bool {
+        self.0.get() & kernel::FD_PREOPEN as u32 != 0
     }
 }
 impl Named for Descriptor {

@@ -79,6 +79,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   setsid: ["setsid"],
   dispose: ["handle SIGCHLD", "take the handler from a signal that waits"],
   thread_kill: ["send a thread a signal"],
+  close_with_exec: ["close a file at exec"],
+  set_flags: ["write a file at the end from now on", "a pipe that never waits from now on"],
+  renumber: ["move a file to the number of another"],
+  umask: ["another umask"],
   retire: ["the last call of a thread"],
   enter_wait: ["wait for a word"],
   waited: ["wait for a word until it is late"],
@@ -105,6 +109,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getpgid: "it only reads",
   getsid: "it only reads",
   disposition: "it only reads",
+  closes_with_exec: "it only reads",
+  fdstat: "it only reads",
   thread_id: "it only reads",
 }
 

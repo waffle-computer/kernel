@@ -16,7 +16,7 @@ use ground::tables::files::Descriptor;
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
-const AT_CWD: i32 = -2;
+pub const AT_CWD: i32 = -2;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]

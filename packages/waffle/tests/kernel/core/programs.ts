@@ -21,6 +21,10 @@ const FOR_EVER = -1n
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
+  [WASI, "fd_fdstat_set_flags"],
+  [WASI, "fd_renumber"],
+  ["runtime_fs", "umask"],
+  [PROC, "fd_cloexec"],
   [WASI, "path_create_directory"],
   [WASI, "path_link"],
   [WASI, "path_remove_directory"],
@@ -158,6 +162,12 @@ export const signal = (h: Hand, number: number, mode: SignalMode): number =>
   made(h, PROC, "signal", number, mode)
 export const threadKill = (h: Hand, thread: number, number: number): number =>
   made(h, PROC, "thread_kill", thread, number)
+export const closeAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 1)
+export const setFlags = (h: Hand, fd: number, flags: number): number =>
+  made(h, WASI, "fd_fdstat_set_flags", fd, flags)
+export const renumber = (h: Hand, from: number, to: number): number =>
+  made(h, WASI, "fd_renumber", from, to)
+export const umask = (h: Hand, mask: number): number => made(h, "runtime_fs", "umask", mask, OUT)
 export const threadExit = (h: Hand): number => made(h, PROC, "thread_exit")
 // ---- Names ----
 

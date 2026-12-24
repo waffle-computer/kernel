@@ -2,7 +2,7 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
@@ -50,6 +50,7 @@ import {
   WORKER,
 } from "../world.ts"
 import {
+  closeAtExec,
   fill,
   joinApp,
   kill,
@@ -60,13 +61,16 @@ import {
   pipe,
   read,
   rename,
+  renumber,
   rmdir,
+  setFlags,
   setpgid,
   setsid,
   signal,
   symlink,
   threadExit,
   threadKill,
+  umask,
   unlink,
   wait,
   waitAt,
@@ -648,6 +652,20 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
   },
+  "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
+  "write a file at the end from now on": {
+    prepare: (h) => void h.open("/home/u/file"),
+    call: (h) => setFlags(h, 0, FdFlag.APPEND),
+  },
+  "a pipe that never waits from now on": {
+    prepare: (h) => void pipe(h),
+    call: (h) => setFlags(h, 0, FdFlag.NONBLOCK),
+  },
+  "move a file to the number of another": {
+    prepare: (h) => void [h.open("/etc"), h.open("/open/a")],
+    call: (h) => renumber(h, 0, 1),
+  },
+  "another umask": { call: (h) => umask(h, 0o077) },
   "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
   "wait for a word until it is late": { call: (h) => waitAt(h, WORD, 0n), several: true },
   // The wait ends for a signal that the C library has put off.
