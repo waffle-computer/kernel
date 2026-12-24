@@ -67,10 +67,11 @@ import {
   Ioctl,
   Lflag,
   Oflag,
+  PtyFlag,
   TermiosWord,
 } from "../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, PTY_MAJOR, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
-import { PTMX, PtyFlag } from "../kernel/core-ts/terminals/terminal-calls.ts"
+import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as wire from "../kernel/abi/wire.ts"

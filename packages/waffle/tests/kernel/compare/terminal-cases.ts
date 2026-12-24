@@ -9,10 +9,10 @@ import {
   Ioctl,
   Lflag,
   Oflag,
+  PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
 import { Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
 import { OTHER } from "../world.ts"
@@ -22,6 +22,8 @@ import type { Answer, At, Given, Program } from "./program.ts"
 const [MASTER, SLAVE] = [0, 1] as const
 /** The number of the first terminal that somebody makes. */
 const FIRST = 0
+const LF = 0x0a
+const CR = 0x0d
 const STATUS = 5 << 8
 const OUT_RING = 32_768
 /** Behind the memory of the program. */
@@ -187,6 +189,30 @@ const OPENING: Cases = {
     },
     call: (p) => openPeer(p, MASTER, PtyFlag.NOCTTY | PtyFlag.NONBLOCK),
   },
+  "open the other side only to read": {
+    prepare: (p) => {
+      openMaster(p)
+      ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
+    },
+    call: (p) => ioctl(p, MASTER, Ioctl.TIOCGPTPEER, number(PtyFlag.RDONLY)),
+  },
+  "open the other side only to write": {
+    prepare: (p) => {
+      openMaster(p)
+      ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
+    },
+    call: (p) => openPeer(p, MASTER, PtyFlag.WRONLY),
+  },
+  "open the other side in a way that there is not": {
+    prepare: (p) => {
+      openMaster(p)
+      ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
+    },
+    call: (p) => openPeer(p, MASTER, PtyFlag.WRONLY * 2),
+  },
+  "make a terminal in two ways that exclude each other": {
+    call: (p) => openMaster(p, PtyFlag.RDONLY | PtyFlag.WRONLY),
+  },
   "open the other side without a free descriptor": {
     prepare: (p) => {
       openMaster(p)
@@ -337,6 +363,37 @@ const TYPING: Cases = {
       print(p, "later")
     },
     call: (p) => type(p, "q"),
+  },
+  "type a return when that is the interrupt": {
+    prepare: (p) => {
+      terminal(p)
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      set(p, { keys: { [Cc.INTR]: CR } })
+    },
+    call: (p) => type(p, "half\rline\n"),
+  },
+  "type a return when a new line is the interrupt": {
+    prepare: (p) => {
+      terminal(p)
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      set(p, { keys: { [Cc.INTR]: LF } })
+    },
+    call: (p) => type(p, "line\rhalf"),
+  },
+  "type the key that kills the line": {
+    prepare: (p) => {
+      terminal(p)
+      type(p, "a\tbé\x01")
+    },
+    call: (p) => type(p, "\x15next"),
+  },
+  "type the key that kills the line, and the line stays on the screen": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { local: Lflag.ECHOKE })
+      type(p, "a\tbé\x01")
+    },
+    call: (p) => type(p, "\x15next"),
   },
   "type an interrupt": {
     prepare: (p) => {
@@ -770,6 +827,13 @@ const SETTING: Cases = {
     prepare: terminal,
     call: (p) => ioctl(p, SLAVE, 0x5499 as Ioctl),
   },
+  "ask what a terminal does not know, in the background": {
+    prepare: (p) => {
+      terminal(p)
+      inBackground(p)
+    },
+    call: (p) => ioctl(p, SLAVE, 0x5499 as Ioctl),
+  },
   "ask what is no terminal": {
     prepare: (p) => pipe(p),
     call: (p) => ioctl(p, 0, Ioctl.TCGETS),
@@ -783,6 +847,13 @@ const SETTING: Cases = {
       isOwn(p, Signal.WINCH, SignalMode.HANDLE)
     },
     call: (p) => ioctl(p, MASTER, Ioctl.TIOCSWINSZ, windowOf(50, 132, 800, 600)),
+  },
+  "set the size in the background": {
+    prepare: (p) => {
+      terminal(p)
+      inBackground(p)
+    },
+    call: (p) => ioctl(p, SLAVE, Ioctl.TIOCSWINSZ, windowOf(50, 132, 800, 600)),
   },
   "set the size that it has": {
     prepare: (p) => {
@@ -839,6 +910,14 @@ const SESSIONS: Cases = {
     call: (p) => ioctl(p, MASTER, Ioctl.TIOCGPGRP),
   },
   "ask for the session": { prepare: terminal, call: (p) => ioctl(p, SLAVE, Ioctl.TIOCGSID) },
+  "ask the master for the session": {
+    prepare: terminal,
+    call: (p) => ioctl(p, MASTER, Ioctl.TIOCGSID),
+  },
+  "ask the master for the session when there is none": {
+    prepare: strange,
+    call: (p) => ioctl(p, MASTER, Ioctl.TIOCGSID),
+  },
   "put another group into the foreground": {
     prepare: (p) => {
       terminal(p)
@@ -855,6 +934,28 @@ const SESSIONS: Cases = {
   "put no group into the foreground": {
     prepare: terminal,
     call: (p) => ioctl(p, SLAVE, Ioctl.TIOCSPGRP, wordOf(-1)),
+  },
+  "put the group 0 into the foreground": {
+    prepare: terminal,
+    call: (p) => ioctl(p, SLAVE, Ioctl.TIOCSPGRP, wordOf(0)),
+  },
+  "put a group of another session into the foreground": {
+    prepare: (p) => {
+      terminal(p)
+      as(p, child(p), () => p.call("setsid"))
+    },
+    call: (p) => ioctl(p, SLAVE, Ioctl.TIOCSPGRP, wordOf(p.children[0]!.pid)),
+  },
+  "take the foreground in the background, and nobody looks after the group": {
+    prepare: (p) => {
+      p.as(child(p))
+      terminal(p)
+      inBackground(p)
+      const job = child(p)
+      end(p)
+      p.as(job)
+    },
+    call: (p) => ioctl(p, SLAVE, Ioctl.TIOCSPGRP, wordOf(p.task.pid)),
   },
   "take the foreground in the background": {
     prepare: (p) => {
@@ -926,6 +1027,14 @@ const PAGE: Cases = {
       pageAsks(p, Y.AskedEnd, 1)
     },
     call: (p) => p.writeText(0, "x"),
+  },
+  "throw away what the page has typed just now, with an interrupt in it": {
+    prepare: (p) => {
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      ofPage(p)
+      pageTypes(p, "lost\x03kept?")
+    },
+    call: (p) => ioctl(p, 0, Ioctl.TCFLSH, number(Flush.INPUT)),
   },
   "read what the page has typed just now": {
     prepare: (p) => {

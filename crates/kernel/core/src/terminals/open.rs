@@ -26,17 +26,28 @@ struct How {
 impl How {
     /// As `posix_openpt` and `TIOCGPTPEER` say it, in the bits of `layout::pty_flag`.
     #[inline(always)]
-    fn from_number(flags: i32) -> How {
+    fn from_number(flags: i32) -> Result<How, Errno> {
+        const ONE_WAY: i32 = pty_flag::RDONLY | pty_flag::WRONLY;
+        const OTHERS: i32 = pty_flag::CLOEXEC | pty_flag::NONBLOCK | pty_flag::NOCTTY;
+        if flags & !(ONE_WAY | OTHERS) != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let access = match flags & ONE_WAY {
+            0 => access::READ | access::WRITE,
+            pty_flag::RDONLY => access::READ,
+            pty_flag::WRONLY => access::WRITE,
+            _ => return Err(Errno::EINVAL),
+        };
         let nonblock = if flags & pty_flag::NONBLOCK != 0 {
             fd_flag::NONBLOCK
         } else {
             0
         };
-        How {
-            flags: FileFlags::new(nonblock, access::READ | access::WRITE, false),
+        Ok(How {
+            flags: FileFlags::new(nonblock, access, false),
             closes_with_exec: flags & pty_flag::CLOEXEC != 0,
             takes: flags & pty_flag::NOCTTY == 0,
-        }
+        })
     }
 }
 
@@ -82,7 +93,7 @@ pub fn open_named(
 pub extern "C" fn open_master(caller: u32, flags: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        Ok::<Fd, Refusal>(make(locked, me, How::from_number(flags))?)
+        Ok::<Fd, Refusal>(make(locked, me, How::from_number(flags)?)?)
     })
     .into()
 }
@@ -107,7 +118,7 @@ pub fn open_other_side(
     flags: i32,
 ) -> Result<Fd, Errno> {
     let terminal = master.row().terminal().get();
-    open_slave(locked, me, terminal, How::from_number(flags))
+    open_slave(locked, me, terminal, How::from_number(flags)?)
 }
 
 #[inline(always)]

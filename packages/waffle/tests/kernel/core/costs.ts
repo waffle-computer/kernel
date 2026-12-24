@@ -9,8 +9,7 @@ import { Clock, Open, Signal, WaitId, WaitOption, Whence } from "../../../kernel
 import { RustCore } from "../../../kernel/core/core.ts"
 import { type BytesOf, loadCore, wordsOf } from "../../../kernel/core/load.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
-import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
 import {
   CombinedCalls,

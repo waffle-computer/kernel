@@ -9,11 +9,11 @@ import {
   defaultTermios,
   Flush,
   Ioctl,
+  PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
 import { Disposition, Errno, P, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"

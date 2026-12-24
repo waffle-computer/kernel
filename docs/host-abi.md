@@ -808,7 +808,8 @@ terminal subsystem (`proc/tty/`):
 - `runtime_proc.tty_openpt(flags: i32, out_fd: i32) -> i32`:
   Allocates a new locked pseudoterminal master, writes its descriptor number at `out_fd` (`u32 LE`),
   and returns `0` or `-errno`. Supported `flags` bits are `1` (`O_CLOEXEC`), `2` (`O_NONBLOCK`),
-  and `4` (`O_NOCTTY`); unknown bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
+  `4` (`O_NOCTTY`), and one of `8` (`O_RDONLY`) and `16` (`O_WRONLY`), without which the descriptor
+  reads and writes; other bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
   `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all PTY slots in the root's
   `TtyTable` (`64` for command scopes, `128` for bounded roots, `256` for desktop roots, up to
   `1,024`) are live.
@@ -816,8 +817,8 @@ terminal subsystem (`proc/tty/`):
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
   `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
-  for unknown `flags`. Unless `O_NOCTTY` (bit `4`) is set, a session leader without a controlling
-  terminal acquires the pair as its controlling terminal.
+  for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) is set, a
+  session leader without a controlling terminal acquires the pair as its controlling terminal.
 - `runtime_proc.tty_ioctl(fd: i32, request: i32, arg_ptr: i32) -> i32`:
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),

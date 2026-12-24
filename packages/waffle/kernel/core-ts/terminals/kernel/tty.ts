@@ -10,7 +10,7 @@ import {
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
-import { Cc, defaultTermios, Flush, Ioctl, Lflag, TermiosWord } from "./termios.ts"
+import { Cc, defaultTermios, Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "./termios.ts"
 
 /**
  * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
@@ -63,6 +63,15 @@ export interface ReadState {
 }
 export const newRead = (): ReadState => ({ until: Infinity, arrived: 0, waits: false })
 
+const PTY_FLAGS = PtyFlag.CLOEXEC | PtyFlag.NONBLOCK | PtyFlag.NOCTTY | PtyFlag.RDONLY | PtyFlag.WRONLY
+const NONBLOCK = 4
+/** The flags of a new open file and of its descriptor, as `posix_openpt` and `TIOCGPTPEER` ask for them. Nothing when they ask for something else. */
+export function asAsked(flags: number): { readonly flags: number; readonly fdFlags: number } | undefined {
+  if (flags & ~PTY_FLAGS || (flags & PtyFlag.RDONLY && flags & PtyFlag.WRONLY)) return undefined
+  const read = flags & PtyFlag.WRONLY ? 0 : Access.Read
+  const write = flags & PtyFlag.RDONLY ? 0 : Access.Write
+  return { flags: ((read | write) << FILE_ACCESS) | (flags & PtyFlag.NONBLOCK ? NONBLOCK : 0), fdFlags: flags & PtyFlag.CLOEXEC ? FD_CLOEXEC : 0 }
+}
 /** Requests that only the foreground may make, besides that for another foreground. */
 const CHANGES: ReadonlySet<number> = new Set([Ioctl.TCSETS, Ioctl.TCSETSW, Ioctl.TCSETSF, Ioctl.TCFLSH, Ioctl.TCSBRK, Ioctl.TCXONC])
 /** So many typed bytes go through the rules before others may have the lock. */
@@ -550,7 +559,8 @@ export class Terminals implements FileType {
     return this.settings(slot, terminal, request, arg, view)
   }
   openPeer(slot: number, terminal: number, flags: number): number {
-    return this.open(slot, terminal, ((Access.Read | Access.Write) << FILE_ACCESS) | (flags & 2 ? 4 : 0), flags & 1 ? FD_CLOEXEC : 0, !(flags & 4))
+    const how = asAsked(flags)
+    return how ? this.open(slot, terminal, how.flags, how.fdFlags, !(flags & PtyFlag.NOCTTY)) : -Errno.INVAL
   }
   private slaveIoctl(slot: number, terminal: number, request: number, arg: number, view: DataView): number {
     const home = this.kernel.homeOf(slot)

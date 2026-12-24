@@ -112,3 +112,11 @@ export function defaultTermios(): Int32Array {
   for (const [key, value] of DEFAULT_KEYS) bytes[CC_BYTE + key] = value
   return words
 }
+/** Flags of `tty_openpt` and `tty_open_peer`. With neither of the last two a side is open to read and to write. */
+export enum PtyFlag {
+  CLOEXEC = 1,
+  NONBLOCK = 2,
+  NOCTTY = 4,
+  RDONLY = 8,
+  WRONLY = 16,
+}

@@ -6,10 +6,10 @@ import {
   Flush,
   Ioctl,
   Lflag,
+  PtyFlag,
   TermiosWord,
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
 import { Disposition, P, T, Task, TERMINAL_BASE } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { made, putText, read, waits, wordAt, write } from "./programs.ts"
