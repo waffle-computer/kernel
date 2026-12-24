@@ -1,5 +1,4 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
-import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import { type BellOf, MAX_WORKERS } from "../core.ts"
 import { tellClock } from "../worker/page-clock.ts"
@@ -19,8 +18,8 @@ export class Runners {
   private readonly running = new Map<number, Running>()
   constructor(
     private readonly bell: BellOf,
-    /** Where the Worker for one program comes from. */
-    private readonly source: WorkerSource,
+    /** Makes the Worker for one program. */
+    private readonly make: () => Worker,
     private readonly spare: number,
     private readonly spins?: number,
   ) {}
@@ -38,7 +37,7 @@ export class Runners {
       onLost(number)
     }
     try {
-      const worker = createModuleWorker(this.source)
+      const worker = this.make()
       tellClock(worker)
       worker.onerror = (event) => lose(event.message)
       worker.postMessage(init, [init.port])

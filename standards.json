@@ -313,7 +313,7 @@
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
-          "tests/kernel/hosts/{core,new}-page.ts",
+          "tests/kernel/hosts/{adapter,core-page,new-page}.ts",
           // The core's tests that CI starts by path, or somebody by hand: with other sizes than in the suites, in V8, and to time
           // two builds.
           "tests/kernel/core/{borders-node,hard-tests,listed,readers,thrown,two-builds}.ts",
