@@ -23,11 +23,15 @@ type Call = <Op extends keyof StoreOps>(
 /** A tab with `page.ts` in it. */
 export interface StorePage {
   readonly call: Call
+  /** Leaves the page without a word and loads it anew. */
+  reload(): Promise<void>
   close(): Promise<void>
 }
 export async function openPage(t: Tabs): Promise<StorePage> {
   const { page } = await t.bare()
-  await page.evaluate("import('/store-page.js').then(() => undefined)")
+  const load = (): Promise<unknown> =>
+    page.evaluate("import('/store-page.js').then(() => undefined)")
+  await load()
   const work = ([op, args]: [string, unknown[]]): unknown =>
     (globalThis as unknown as { storePage(op: string, ...args: unknown[]): unknown }).storePage(
       op,
@@ -35,7 +39,11 @@ export async function openPage(t: Tabs): Promise<StorePage> {
     )
   const call = (op: string, ...args: unknown[]) =>
     t.inTime(op, page.evaluate<unknown, [string, unknown[]]>(work, [op, args]))
-  return { call: call as Call, close: () => page.close() }
+  const reload = async (): Promise<void> => {
+    await page.reload()
+    await load()
+  }
+  return { call: call as Call, reload, close: () => page.close() }
 }
 /** A volume with one file in it, and nobody who has it open. */
 export async function withVolume(t: Tabs, volume: string): Promise<StorePage> {
