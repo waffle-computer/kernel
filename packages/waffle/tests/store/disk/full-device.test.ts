@@ -232,6 +232,7 @@ test(
         expect(put(store, `/new${i}`, 50, PIECE)).toBe(0)
         expect(store.sync()).toBe(0)
         if (disk.isTight) disk.growAhead()
+        expect(disk.isTight).toBe(false)
         while (disk.step());
         setAside(disk)
       }

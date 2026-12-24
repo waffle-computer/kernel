@@ -266,12 +266,16 @@ export class Space {
   }
   /** The same without what is set aside. */
   isAhead(blocks: number, written: number): boolean {
-    const aside = Math.min(ASIDE, Math.max(0, this.whole - this.reserve))
-    return this.hasRoom(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS) + aside)
+    return this.hasRoom(blocks, this.besideAside(written))
   }
   /** Grow until that is so, and for some time after. 0, or the errno that kept the file from growing. */
   growAhead(blocks: number, written: number): number {
-    return this.ensure(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS) + AHEAD)
+    return this.ensure(blocks, this.besideAside(written) + AHEAD)
+  }
+  /** Empty segments that have to be there for `written` blocks when those set aside stay as they are. */
+  private besideAside(written: number): number {
+    const aside = Math.min(ASIDE, Math.max(0, this.whole - this.reserve))
+    return SPARE + Math.ceil(written / SEGMENT_BLOCKS) + aside
   }
   /** All that is to be set aside can be, and saves still find `blocks` free ones and what they need beside those. */
   hasRoomAside(blocks: number): boolean {
