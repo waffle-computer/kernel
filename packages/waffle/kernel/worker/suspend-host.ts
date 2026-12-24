@@ -523,7 +523,13 @@ export class SuspendHost extends Host {
     const copy = this.copyApart(image, p, (child) => {
       copyGlobals(image, child, map)
       const enter = this.entrance.dispatch(goOnInHandler(child, map, arena))
-      child.start = () => this.throughForks(child, enter).then(() => this.cannotReturn(child))
+      const leave = (): void => this.cannotLeave(child)
+      child.start = () =>
+        this.throughForks(child, enter).then(leave, (error: unknown) => {
+          // `longjmp` to a function that only its parent is in.
+          if (!(error instanceof WebAssembly.Exception)) throw error
+          leave()
+        })
     })
     if (copy) {
       this.stopClock(p)
@@ -534,9 +540,9 @@ export class SuspendHost extends Host {
     return this.entrance.dispatch(goOnInHandler(image, map, arena))
   }
   /** What the handler has interrupted is only in the parent, see `handler-fork.ts`. */
-  private cannotReturn({ program, place }: Image): void {
+  private cannotLeave({ program, place }: Image): void {
     this.options.diagnostic?.(
-      `${program.name}: a process that was forked in a signal handler cannot return from it\n`,
+      `${program.name}: a process that was forked in a signal handler cannot return or jump out of it\n`,
     )
     place.seat.proc.over ??= signaled(Signal.KILL)
   }

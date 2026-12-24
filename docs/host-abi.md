@@ -316,11 +316,11 @@ cleanup handler or destructor that forked. Explicit `_exit` preserves the reques
 The parent keeps its threads and their ordinary cleanup and join behavior.
 
 A signal handler can fork too. The parent finishes the handler and goes on with whatever the signal
-interrupted. The child goes on in the handler, and can call `exec`, `_exit` and all else that a handler
-can. If its handler returns, the kernel ends it with `SIGKILL` and the page's console says why. On Linux
-it would go on with the interrupted code, but that part of the stack is only in the parent: no engine lets
-the kernel copy the stack of a running program. After `vfork` in a handler the parent doesn't wait. In a
-program linked with `-pthread`, libc refuses a `fork` in a handler with `ENOSYS`.
+interrupted. The child goes on in the handler, and can call `exec`, `_exit` and all else that a handler can.
+If it returns or jumps out of its handler, the kernel ends it with `SIGKILL` and the page's console says
+why. On Linux it would go on with the interrupted code, but that part of the stack is only in the parent: no
+engine lets the kernel copy the stack of a running program. After `vfork` in a handler the parent doesn't
+wait. In a program linked with `-pthread`, libc refuses a `fork` in a handler with `ENOSYS`.
 
 On an ineligible launch both imports return `-ENOSYS` without reserving a child PID. Importing
 the two functions alone does not qualify a command. A module registered with `cooperative: true`

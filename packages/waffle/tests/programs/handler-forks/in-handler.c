@@ -56,9 +56,10 @@ static void forks(int signal) {
     child = vfork();
     if (child == 0) _exit(6);
   } else child = is(what, "deep") ? (pid_t)fork_below(DEEP, 1, 1) : fork();
-  if (child == 0 && is(what, "return")) {
+  if (child == 0 && (is(what, "return") || is(what, "leave"))) {
     is_child = 1;
     handled = TIMES;
+    if (is(what, "leave")) siglongjmp(out, 1);
     return;
   }
   if (child == 0) end_child();

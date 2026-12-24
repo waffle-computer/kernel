@@ -20,9 +20,9 @@ const cases: readonly Case[] = PLACES.map((where) => interrupted(where, "exit", 
   interrupted("read", "deep", 7),
   interrupted("loop", "vfork", 6),
   interrupted("loop", "jump", 7, "the program goes on rightly, after 3 jumps"),
-  {
-    ...interrupted("loop", "return", 8),
+  ["return", "leave"].map((what) => ({
+    ...interrupted("loop", what, 8),
     fails: { new: "what the handler has interrupted is only in the parent" },
-  },
+  })),
 )
 export default cases

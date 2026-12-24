@@ -2,7 +2,7 @@
  * `fork` in a signal handler. The kernel calls a handler while the program is in the middle of something, and a program
  * saves its stack only down to the function that the kernel has called. So what it saves here is the handler's part. The
  * parent still has the rest. The child gets the handler's part in an instance of its own and nothing below it, because no
- * engine lets anybody copy the stack of a running program. It can do all that a handler can, but not return from it.
+ * engine lets anybody copy the stack of a running program. It can do all that a handler can, but not leave it.
  *
  * In a program, a function around `_start` ends the saving and begins the restoring. None is around its handlers, so
  * this does the same from outside. Only the globals take another way: straight from one instance to the other.
