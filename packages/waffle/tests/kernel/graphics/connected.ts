@@ -26,8 +26,7 @@ const { kernel } = makeWorld()
 const slot = kernel.createHost(WORKER)
 let pids = 0
 
-/** Each has a process number of its own, so that no two share a connection. */
-export function connect() {
+function openLink(): Link {
   const link: Link = {
     id: ID,
     control: shared(OPEN_CONTROL_BYTES),
@@ -37,12 +36,25 @@ export function connect() {
     reader: shared(READER_CONTROL_BYTES),
   }
   new Int32Array(link.control)[OpenControl.status] = OpenStatus.open
+  return link
+}
+const commandsOf = ({ commands }: Link): RecordRing => new RecordRing(commands, 8)
+
+/** Each has a process number of its own, so that no two share a connection. */
+export function connect() {
+  const link = openLink()
   const memory = new WebAssembly.Memory({ initial: 1 })
   const guest = new Guest()
   guest.bind(memory)
   const pid = ++pids
   const connection = new Connection(kernel, link)
   known.set(pid, new Map([[ID, connection]]))
+  /** The commands of a new connection of the same process, with the same number. */
+  const reopen = (): RecordRing => {
+    const next = openLink()
+    known.set(pid, new Map([[ID, new Connection(kernel, next)]]))
+    return commandsOf(next)
+  }
   const callerOf = (deadline = NO_DEADLINE): Caller => ({
     seat: { proc: { slot, pid, deadline: Infinity }, deadline },
     guest,
@@ -58,7 +70,8 @@ export function connect() {
     caller: callerOf(),
     /** Another thread of the same process. */
     thread: () => callerOf(),
-    commands: new RecordRing(link.commands, 8),
+    reopen,
+    commands: commandsOf(link),
     replies: new RecordRing(link.replies, 16),
     bytes: new Uint8Array(memory.buffer),
     view: new DataView(memory.buffer),

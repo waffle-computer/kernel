@@ -4,13 +4,14 @@ import { ReaderControl, ReaderLock } from "../../../browser/display/protocol.ts"
 import { completionBytes } from "../../../browser/gpu/codec.ts"
 import { CompletionOwner } from "../../../browser/gpu/completions.ts"
 import { GPU_TERMINAL, ServiceCredit } from "../../../browser/gpu/protocol.ts"
+import { RingResultKind } from "../../../browser/gpu/ring.ts"
 import { GpuConnection } from "../../../browser/gpu/scheduler.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { EBADF, EBUSY, EINVAL, ENOBUFS, ENOMEM, EPIPE } from "../../../kernel/abi/wire.ts"
 import { append, close, completions, payload } from "../../../kernel/graphics/calls.ts"
 import { command, handle } from "../../fixtures/gpu/core-fixture.ts"
 import { serviceAccess } from "../../fixtures/gpu/service-access.ts"
-import { MOST_FREE_FRAMES, overflows } from "../../fixtures/stack-depths.ts"
+import { CallEnd, inSmallSteps } from "../../fixtures/stack-depths.ts"
 import { connect, ID, publish, RING_BYTES } from "./connected.ts"
 
 const OUT = 4
@@ -136,6 +137,23 @@ test("commands wait for room, and go on where they were", async () => {
   expect(read).toBe(count)
 })
 
+test("commands that break while they wait end their connection, and the thread can use the next one", () => {
+  const { caller, commands, reopen, bytes } = connect()
+  const one = command("queue.on_submitted_work_done", { token: 1, receiver: handle(4) })
+  const count = Math.floor((RING_BYTES * 2) / one.byteLength)
+  const length = count * one.byteLength
+  for (let i = 0; i < count; i++) bytes.set(one, AT + i * one.byteLength)
+  mustWait(append(caller, ID, AT, length))
+  while (commands.readInto(new Uint8Array(RING_BYTES)).kind === RingResultKind.record);
+  bytes.fill(0, AT, AT + length)
+  expect(append(caller, ID, AT, length)).toBe(-EINVAL)
+  expect(commands.terminal()?.reason).toBe(GPU_TERMINAL.protocol)
+  const next = reopen()
+  bytes.set(one, AT)
+  expect(append(caller, ID, AT, one.byteLength)).toBe(0)
+  expect(next.readInto(new Uint8Array(RING_BYTES)).kind).toBe(RingResultKind.record)
+})
+
 test("one thread reads at a time, also what is left of an ended connection", () => {
   const { thread, link, replies } = connect()
   publish(replies, closedReply(GPU_TERMINAL.closed))
@@ -184,31 +202,37 @@ const calls: Readonly<Record<string, (connected: ReturnType<typeof connect>) => 
   payload: ({ caller }) => payload(caller, ID, HANDLE, AT, LENGTH),
   close: ({ caller }) => close(caller, ID),
 }
-/** Calls that came back one after the other before the stack counts as deep enough. */
-const ENOUGH = 8
+/** With so many free, each of them returns. */
+const SPARE_FRAMES = 32
+const HANG_MS = 60_000
 for (const [name, call] of Object.entries(calls))
-  test(`${name} never answers for a stack that ended inside it`, () => {
-    const make = () => {
-      const connected = connect()
-      connected.view.setUint32(AT, 1, true)
-      connected.view.setUint32(AT + 4, CLOSED_BYTES, true)
-      return connected
-    }
-    const usual = call(make())
-    const wrong: { free: number; result: number }[] = []
-    let ended = 0
-    let inARow = 0
-    for (let free = 0; free < MOST_FREE_FRAMES && inARow < ENOUGH; free++) {
-      const connected = make()
+  test(
+    `${name} never answers for a stack that ended inside it`,
+    () => {
+      const make = () => {
+        const connected = connect()
+        connected.view.setUint32(AT, 1, true)
+        connected.view.setUint32(AT + 4, CLOSED_BYTES, true)
+        return connected
+      }
+      const usual = call(make())
+      let connected = make()
       let result = usual
-      const out = overflows(free, () => {
-        result = call(connected)
-      })
-      inARow = out ? 0 : inARow + 1
-      if (out) ended++
-      if (result !== usual) wrong.push({ free, result })
-    }
-    expect(wrong).toEqual([])
-    expect(ended).toBeGreaterThan(0)
-    expect(inARow).toBe(ENOUGH)
-  })
+      const ends = new Set<CallEnd>()
+      const wrong: number[] = []
+      const work = (): void => void (result = call(connected))
+      inSmallSteps(
+        work,
+        (end) => {
+          ends.add(end)
+          if (result !== usual) wrong.push(result)
+          connected = make()
+          result = usual
+        },
+        SPARE_FRAMES,
+      )
+      expect(wrong).toEqual([])
+      expect(ends).toEqual(new Set([CallEnd.RETURNED, CallEnd.OVERFLOWED, CallEnd.NOT_STARTED]))
+    },
+    HANG_MS,
+  )

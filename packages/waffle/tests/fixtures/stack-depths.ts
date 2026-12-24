@@ -100,12 +100,16 @@ const NOT_STARTED_ENDS = 4
 /**
  * Call `run` with less and less of the stack left, in steps smaller than a frame, until it cannot
  * start any more. So the stack also ends inside calls that need only a single frame. `onEnd` learns
- * how each call ended.
+ * how each call ended. A larger function needs more `spareFrames` to return at all.
  */
-export function inSmallSteps(run: () => void, onEnd: (end: CallEnd) => void): void {
+export function inSmallSteps(
+  run: () => void,
+  onEnd: (end: CallEnd) => void,
+  spareFrames = SPARE_FRAMES,
+): void {
   const padding: undefined[] = []
   for (let notStarted = 0; notStarted < NOT_STARTED_ENDS;) {
-    const end = callBelow(Math.max(0, framesThatFit() - SPARE_FRAMES), padding, run)
+    const end = callBelow(Math.max(0, framesThatFit() - spareFrames), padding, run)
     if (end === CallEnd.NOT_STARTED) notStarted++
     onEnd(end)
     for (let added = 0; added < STEP_ARGUMENTS; added++) padding.push(undefined)

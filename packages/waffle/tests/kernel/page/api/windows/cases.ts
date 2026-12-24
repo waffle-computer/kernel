@@ -6,13 +6,15 @@ import type {
   GraphicsSession,
   RuntimeDisplay,
 } from "../../../../../browser/display/owner.ts"
-import type { RunningCommand } from "../../../../../kernel/page/types/commands.ts"
+import type { CommandResult, RunningCommand } from "../../../../../kernel/page/types/commands.ts"
 import type { PageCases } from "../browser.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { settled } from "../files/cases.ts"
 import { count, type Counting } from "../files/leftovers.ts"
 
 const CARD = "/usr/bin/card"
+/** The same with a second thread, see card-threads.c. */
+const THREADS = "/usr/bin/card-threads"
 const SIDE = 4
 const REOPENS = 40
 const MET = "met"
@@ -81,7 +83,11 @@ interface Desk {
   /** Its lines, and how it has ended. */
   card(...steps: readonly string[]): Promise<readonly [string[], number | null | undefined]>
   start(...steps: readonly string[]): RunningCommand
+  /** Both of a program with two threads. */
+  readonly threads: Pick<Desk, "card" | "start">
 }
+const resultOf = ({ stdout, exit }: CommandResult) =>
+  [textOf(stdout.bytes).trim().split("\n"), exit?.status] as const
 async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>): Promise<T> {
   await runtime.dispose()
   const place = new Place(CARD_DISPLAY)
@@ -97,15 +103,19 @@ async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>)
       clients.push(client)
       herald?.enqueue(Uint8Array.of(1))
     })
-    const start: Desk["start"] = (...steps) => {
-      const input = steps.includes(MET) ? { stdin: heralds() } : {}
-      return place.runtime.spawn(CARD, steps, { env: ENV, graphics: session, ...input })
+    const startOf =
+      (path: string): Desk["start"] =>
+      (...steps) => {
+        herald = undefined
+        const input = steps.includes(MET) ? { stdin: heralds() } : {}
+        return place.runtime.spawn(path, steps, { env: ENV, graphics: session, ...input })
+      }
+    const both = (path: string): Desk["threads"] => {
+      const start = startOf(path)
+      return { start, card: async (...steps) => resultOf(await start(...steps).result) }
     }
-    const card: Desk["card"] = async (...steps) => {
-      const { stdout, exit } = await start(...steps).result
-      return [textOf(stdout.bytes).trim().split("\n"), exit?.status]
-    }
-    return await work({ place, display, session, clients, heralds, start, card })
+    const threads = both(THREADS)
+    return await work({ place, display, session, clients, heralds, threads, ...both(CARD) })
   } finally {
     await place.runtime.dispose()
   }
@@ -264,6 +274,56 @@ export const windowsCases: readonly PageCase[] = [
       }),
   },
   {
+    name: "all threads share a connection, and it outlives the one that has opened it",
+    right: [
+      ["open 0", "+ask 0", "+nobodys -8", "+close 0", "ask -64", "+open 0", "+end 0", "ask 0"],
+      0,
+    ],
+    got: (place) =>
+      withCard(place, ({ threads }) =>
+        threads.card("open", "+ask", "+nobodys", "+close", "ask", "+open", "+end", "ask"),
+      ),
+  },
+  {
+    name: "a second thread can't read while one waits, and the reply goes to the first",
+    right: [["open 0", "busy -10", "send 0", "join true", "close 0"], 0],
+    got: (place) =>
+      withCard(place, async ({ threads }) => {
+        const [lines, status] = await threads.card("open", "&wait", "busy", "send", "join", "close")
+        // How many bytes came.
+        return [lines.map((line) => line.replace(/^join [1-9]\d*$/, "join true")), status]
+      }),
+  },
+  {
+    name: "of two threads that open the card at once one is too late, and both can use it",
+    right: [["join -33", "open 0"].toSorted(), 0, ["ask 0", "+ask 0"]],
+    got: (place) =>
+      withCard(place, async ({ threads }) => {
+        const [lines, status] = await threads.card("&open", "open", "join", "ask", "+ask")
+        const isMainLate = lines.includes("open -33") && lines.includes("join 0")
+        const opened = isMainLate ? ["join -33", "open 0"] : lines.slice(0, 2).toSorted()
+        return [opened, status, lines.slice(2)]
+      }),
+  },
+  {
+    name: "exec and the end of a program with a thread that waits for the card end its connection",
+    right: [["open 0", "met 0", "ask -8", "open 0", "met 0"], 0, [true, true], true],
+    got: (place) =>
+      withCard(place, async ({ threads, clients }) => {
+        // The memory of a program with threads stays for the next one.
+        await threads.card()
+        const before = counted()
+        const [lines, status] = await threads.card("open", MET, "&wait", "exec", "ask", "open", MET)
+        const program = threads.start("open", "&wait", "busy", "join")
+        const first = clients.length
+        await until(() => clients.length > first)
+        await program.kill()
+        const ended = [clients[0]!, clients.at(-1)!].map(({ signal }) => signal)
+        await until(() => ended.every(({ aborted }) => aborted))
+        return [lines, status, ended.map(({ aborted }) => aborted), await freedTo(before)]
+      }),
+  },
+  {
     name: "a killed program leaves no connection and no memory, and its session goes on",
     right: [true, true, true, ["open 0", "ask 0"]],
     got: (place) =>
@@ -281,10 +341,10 @@ export const windowsCases: readonly PageCase[] = [
   },
   {
     name: "a revoked session wakes a program that waits, and gives no card to the next one",
-    right: [["open 0", "wait -64", "open -64"], 0, "Error: Revoked graphics session"],
+    right: [["open 0", "last -64", "open -64"], 0, "Error: Revoked graphics session"],
     got: (place) =>
       withCard(place, async ({ start, session, clients }) => {
-        const program = start("open", "wait", "open")
+        const program = start("open", "last", "open")
         await until(() => clients.length === 1)
         session.revoke()
         const { stdout, exit } = await program.result
