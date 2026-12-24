@@ -189,6 +189,24 @@ test("a call that was woken gets its result, and the handler of a signal that ca
   expect(signal.handled).toBe(1)
 })
 
+for (const isSeldom of [false, true])
+  test(`others get a turn when a call that ${isSeldom ? "seldom " : ""}waits can't run its handler yet`, async () => {
+    const { seat, calls } = oneSignal({ name: "a" })
+    let [asked, isOver] = [0, false]
+    seat.dispatch = async () => {
+      if (++asked > 9) throw new Error("the others get no turn")
+      return 0
+    }
+    const wait = async (_: Proc, isTurn = false): Promise<void> => void (isOver = isTurn)
+    const placement = jspiPlacement<Proc>(calls, wait, 256)
+    const call = (): number => (isOver ? 5 : BLOCK)
+    const waits = { restart: Restart.NOINTR, interrupted: never }
+    const made = isSeldom
+      ? placement.plain(seat, call as never, "ii", waits)
+      : placement.blocking(seat, { arity: 2, call, ...waits })
+    expect(await run(made)(0, 0)).toBe(5)
+  })
+
 for (const isSpent of [false, true])
   test(`a quiet call leaves the signal for later, ${isSpent ? "after a turn of others" : "at once"}`, async () => {
     const { signal, seat, calls } = oneSignal({ name: "a" }, isSpent)

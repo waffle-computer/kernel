@@ -494,6 +494,11 @@ const cases: readonly Case[] = fatal.concat(everySignal, [
     fails: { new: LATER },
   },
   {
+    name: "a program goes on when a signal comes in the middle of malloc",
+    script: "while-allocating",
+    out: lines("heard all, not allocated: 0"),
+  },
+  {
     name: "a timer's signal has its value",
     script: "timers wait",
     out: lines("14, from a timer 1, with 42, rung too often 0"),
