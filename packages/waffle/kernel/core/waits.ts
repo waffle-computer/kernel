@@ -45,7 +45,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     // Once a part is done, the call ends with that part when a handler has run, whatever SA_RESTART says.
     wait_for_rest: wait(false, Restart.NOHAND),
     wait_for_child: wait(true, Restart.SYS),
-    wait_for_lock: (() => calls.kernel.update(() => {})) as WebAssembly.ImportValue,
+    wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: (() => calls.kernel.releaseFiles(seat.proc.slot)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,

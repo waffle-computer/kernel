@@ -33,6 +33,8 @@ row! {
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
         has_wakes: Own<bool> = ANY_WAKES;
+        /// A call has found the lock taken. Its turn counts when it has given the lock back.
+        has_waited: Own<bool> = HAS_WAITED;
     }
 }
 impl WorkerId {

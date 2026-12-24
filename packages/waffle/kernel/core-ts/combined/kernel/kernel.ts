@@ -438,6 +438,18 @@ export class Kernel {
     settle(this.words, this.at)
   }
 
+  /**
+   * For a call in Rust that has found the lock taken: waits until it is free, and repairs what an earlier call has left. The call
+   * takes the lock by itself then, and counts its turn when it has given it back.
+   */
+  awaitLock(): void {
+    this.mutex.countsTurns = false
+    try {
+      this.update(() => {})
+    } finally {
+      this.mutex.countsTurns = true
+    }
+  }
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
   update<T>(change: () => T): T {
     return this.change(this, change)

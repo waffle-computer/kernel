@@ -196,8 +196,11 @@ export class SharedLock {
     return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen
   }
 
+  /** False while this waits for somebody who takes the lock after it and has a turn then. */
+  countsTurns = true
   /** This one had to wait, and has the lock now. Whoever has stepped aside can go on. */
   private countTurn(): void {
+    if (!this.countsTurns) return
     Atomics.add(this.words, Head.TURNS, ONE_TURN)
     Atomics.notify(this.words, Head.TURNS)
   }

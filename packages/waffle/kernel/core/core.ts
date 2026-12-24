@@ -65,17 +65,16 @@ export interface Around {
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
   /**
-   * Takes the lock as TypeScript does and gives it back: it waits for the lock, undoes what an earlier call of this Worker left
-   * half done, and throws in a Worker that was told to stop.
+   * Waits until the lock is free, undoes what an earlier call of this Worker left half done, and throws in a Worker that was told
+   * to stop. Whoever calls it takes the lock by itself then.
    */
-  update(change: () => void): void
+  awaitLock(): void
 }
 interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number): number
   version(): number
 }
-const nothing = (): void => {}
 
 export class RustCore {
   /** What the module offers. Programs reach only what the part beside them passes on. */
@@ -131,17 +130,13 @@ export class RustCore {
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
   }
-  /** Waits until the lock was free once. */
-  waitForLock(): void {
-    this.around.update(nothing)
-  }
   /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
   private onceFree(call: () => number): number | undefined {
     for (;;) {
       const answer = call()
       if (answer === Answer.NOT_HERE) return undefined
       if (answer !== Answer.BUSY) return answer
-      this.waitForLock()
+      this.around.awaitLock()
     }
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */

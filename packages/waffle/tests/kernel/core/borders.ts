@@ -20,7 +20,9 @@ import {
   G,
   Head,
   I as Pipe,
+  IS_RETIRED,
   Job,
+  ONE_TURN,
   P,
   PIPE_BASE,
   ProcState,
@@ -450,6 +452,37 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits for the lock", waits, 1)
     f.isWhole(h)
   },
+  "a call that had to wait for the lock has its turn before that counts"(f) {
+    const h = new Hand(false)
+    const { kernel, words, at } = h.world
+    const program = new Program(h)
+    program.pipe()
+    program.list([BUFFER, 5])
+    const fromBase = [Head.LOCK, Head.TURNS, Head.RETIRED + OTHER + 1] as const
+    const [lock, turns, retired] = fromBase.map((word) => at.base + word) as [
+      number,
+      number,
+      number,
+    ]
+    // Who has the lock was told to stop. JavaScript finds that out only after it has tried to get the lock like any other.
+    words[lock] = OTHER + 1
+    words[retired]! |= IS_RETIRED
+    const [update, before] = [kernel.update.bind(kernel), words[turns]!]
+    let waits = 0
+    kernel.update = (change) => {
+      const result = update(change)
+      waits++
+      f.equal("turns while it waits", words[turns]! - before, 0)
+      return result
+    }
+    f.equal("write", program.write(1), 0)
+    f.equal("waits for the lock", waits, 1)
+    f.equal("turns after it", words[turns]! - before, ONE_TURN)
+    f.equal("read", program.read(0), 0)
+    f.equal("turns after a call that did not wait", words[turns]! - before, ONE_TURN)
+    words[retired]! &= ~IS_RETIRED
+    f.isWhole(h)
+  },
   "somebody has the lock when a long read goes on"(f) {
     const h = new Hand(false)
     const { files, kernel, words, at } = h.world
@@ -766,6 +799,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "somebody has the lock when a read comes",
+  "a call that had to wait for the lock has its turn before that counts",
   "another thread changes the descriptor between two steps",
 ])
 

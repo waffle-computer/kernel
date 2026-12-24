@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1538426032;
+pub const VERSION: i32 = 1372126232;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1146,6 +1146,7 @@ pub mod area {
     pub const ANY_WAKES: u32 = 90756;
     pub const POSITION: u32 = 90760;
     pub const TEXT_END: u32 = 90768;
+    pub const HAS_WAITED: u32 = 90772;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
