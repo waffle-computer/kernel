@@ -103,23 +103,25 @@ removes it.
 
 ## A first start that stops
 
-The first start of a named root formats its volume. A crash, or storage that is full, can stop that
-halfway. With full storage that start fails with `ENOSPC`, or with `EIO` if there is no room for its
-first record either. The next start formats the volume again, so the site works as soon as there is
-room. Nothing is lost, since the volume never held anything.
+A named root is one file in OPFS. Its first save writes a root record at the start of the file, and two
+such records take turns from then on. A crash, or storage that is full, can stop a start before that. The
+next start begins anew, so the site works as soon as there is room. Nothing is lost, since the volume
+never held anything.
 
-A volume whose format finished is never formatted again, whatever happens to its superblocks. `meta`
-tells the two apart. A format first writes a marker there, and replaces it once the superblock is on
-disk, before the volume takes its first change (see [the volume format](vfs.md)). A start treats the
-volume as new only in these cases:
+After a power cut, the last few saves can be missing from the disk, also those that `fsync` has
+confirmed: some browsers don't say in which order a disk writes them. For a volume that had no more than
+a few saves in its life, those can be the ones with both records. A start without a record looks at the
+rest of the file:
 
-| `meta` holds                                                                         | Extent files |
-| ------------------------------------------------------------------------------------ | ------------ |
-| The whole marker, an empty second slot, and a first slot that is no valid superblock | Any          |
-| Two empty slots, and nothing or only a part of the marker                            | None         |
+| The file has                                         | The start                                                       |
+| ---------------------------------------------------- | --------------------------------------------------------------- |
+| No record, and nothing else                          | Begins anew                                                     |
+| No record, and only the first four saves of a volume | Begins anew, and tells the page that all that was saved is gone |
+| No record, and any save after the first four         | Fails with `CORRUPT_DISK`, and changes nothing                  |
+| Two records of which neither is whole                | Fails with `CORRUPT_DISK`, and changes nothing                  |
 
-In every other case without a valid superblock it fails with `CORRUPT_DISK`. Only a start formats:
-`workspaces.list()`, `open()`, `remove()`, a read-only mount and `eraseCorrupt()` never do.
+So a power cut never leaves a new site that can't start, and a volume that has been in use is never begun
+anew. When only its records are gone, its files are still there for a rescue.
 
 ## Erase a corrupt named root
 
