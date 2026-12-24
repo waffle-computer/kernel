@@ -18,7 +18,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
-import { signal, threadKill } from "./programs.ts"
+import { setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -87,7 +87,7 @@ function onFirstWait(program: Program, act: () => void): () => number {
   return () => waits
 }
 /** A signal in a mask of the program. */
-const bitOf = (signal: Signal): bigint => 1n << BigInt(signal - 1)
+const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 const send = ({ task, world: { kernel } }: Hand): void => void kernel.kill(task.pid, Signal.INT)
 /**
  * A signal is due when the next call begins to wait, so its handler runs before that call sleeps. It may nap itself, and then does
@@ -203,6 +203,8 @@ const MASK = "runtime_proc.signal_mask"
 /** So many changes of the mask, or calls of others, are one turn of a program. */
 const A_TURN = 256
 const FIRST_THREAD = 1
+/** SIGTSTP, which a program can hold back. The list for programs doesn't have it. */
+const STOP_FROM_KEYS = 20
 /** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
@@ -643,6 +645,28 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.equal("the wait", program.suspend(bitOf(Signal.INT)), undefined)
     f.equal("handlers that ran before it slept", atWait, 1)
+  },
+  "a stop holds before the mask that lets it in comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { calls, kernel } = h.world
+    // Such a stop holds only where a parent in another group can let it go on.
+    const child = childOf(h, h.task, WORKER)
+    const { pid, slot } = child
+    setpgid(h, pid, pid)
+    program.by = child
+    program.mask(MaskChange.Block, bitOf(STOP_FROM_KEYS))
+    kernel.kill(pid, STOP_FROM_KEYS)
+    let rests = 0
+    calls.spent = () => {
+      if (!kernel.isStopped(slot)) return false
+      rests++
+      kernel.kill(pid, Signal.CONT)
+      return false
+    }
+    f.equal("the change of the mask", program.mask(MaskChange.Unblock, bitOf(STOP_FROM_KEYS)), 0)
+    f.equal("rests before it came back", rests, 1)
+    f.isWhole(h)
   },
   "a wait without a mask has the one of the thread"(f) {
     const h = new Hand(false)
