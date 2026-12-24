@@ -326,8 +326,6 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     }
     question.lay_out();
     let mut at = question;
-    let mut links = 0;
-    let mut linked = 0;
     loop {
         let leaf = Leaf::of(quiet, at)?;
         let name = match leaf.last {
@@ -354,15 +352,8 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
         if !mode.is(FileType::Link) || !at.follow {
             return Ok(Target::There(inode));
         }
-        links += 1;
-        if links > LOOP_MAX {
-            return Err(Errno::ELOOP.into());
-        }
+        count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
-        linked += at.bytes;
-        if linked > MOST_LINK_TEXT {
-            return Err(Errno::ELOOP.into());
-        }
         lay_out_link(at.area, Side::First, inode, at.bytes);
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             InodeId::ROOT

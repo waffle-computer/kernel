@@ -45,6 +45,8 @@ row! {
         text_end: Own<u32> = TEXT_END;
         /// How much text of links this Worker has read that no program has paid for yet.
         linked: Own<u32> = LINKED;
+        /// How many links the path of a call has led through so far, however often a walk begins for it.
+        links: Own<u32> = LINKS;
         /// The texts that a walk goes on with later, the last one first.
         trail: [Waiting; TRAIL as usize] = TRAIL;
         /// The inodes whose readers wait for the change that this Worker makes, and how many, see `edit`.

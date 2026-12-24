@@ -14,9 +14,7 @@ use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, entry_count};
 
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
-pub const LOOP_MAX: u32 = 40;
-/// What links on the way may say together.
-pub const MOST_LINK_TEXT: u32 = store::MOST_LINK_TEXT as u32;
+const LOOP_MAX: u32 = 40;
 const LONGEST_LINK: u32 = store::PAGE_BYTES as u32;
 pub const LONGEST_NAME: u32 = store::LONGEST_NAME as u32;
 const VECTOR: u32 = 16;
@@ -212,9 +210,6 @@ pub struct Walk {
     text: Option<InodeId>,
     /// How much waits on the trail.
     waiting: u32,
-    /// All links on the way count, not only nested ones: links that name each other branch without end.
-    links: u32,
-    linked: u32,
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
 }
@@ -226,8 +221,6 @@ impl Walk {
             who,
             text: None,
             waiting: 0,
-            links: 0,
-            linked: 0,
             ends_in_link: false,
         }
     }
@@ -312,13 +305,9 @@ impl Walk {
     /// From here on the text of a link is read. What is left from `rest` on waits, if there is any.
     #[inline(always)]
     fn go_through(&mut self, link: InodeId, rest: Option<u32>) -> Result<(), Errno> {
-        self.links += 1;
-        if self.links > LOOP_MAX {
-            return Err(Errno::ELOOP);
-        }
-        self.linked += size_of_link(link).ok_or(Errno::ENOENT)?;
-        if self.linked > MOST_LINK_TEXT {
-            return Err(Errno::ELOOP);
+        count_link(self.area)?;
+        if size_of_link(link).is_none() {
+            return Err(Errno::ENOENT);
         }
         if let Some(rest) = rest {
             const { assert!(LOOP_MAX <= TRAIL) };
@@ -347,6 +336,22 @@ impl Walk {
         let bytes = size_of_link(link).ok_or(Miss::Torn)?;
         lay_out_link(self.area, Side::Second, link, bytes);
         Ok((self.area.path(Side::Second), bytes))
+    }
+}
+/// Another path begins, which may have as many links as the one before.
+#[inline(always)]
+pub fn count_links_anew(area: &Area) {
+    area.links().put(0);
+}
+/// All links on the way count, not only nested ones: links that name each other branch without end.
+#[inline(always)]
+pub fn count_link(area: &Area) -> Result<(), Errno> {
+    let links = area.links().get() + 1;
+    area.links().put(links);
+    if links > LOOP_MAX {
+        Err(Errno::ELOOP)
+    } else {
+        Ok(())
     }
 }
 #[inline(never)]

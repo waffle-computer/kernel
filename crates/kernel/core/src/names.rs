@@ -6,7 +6,7 @@ use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::path::{Name, Who};
+use crate::path::{Name, Who, count_links_anew};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
 use abi::layout::{Errno, FileType, area, may, store};
@@ -325,6 +325,7 @@ impl Aside {
     #[inline(always)]
     fn lay_out(self) {
         self.area.path(Side::First).take(self.text());
+        count_links_anew(self.area);
     }
 }
 

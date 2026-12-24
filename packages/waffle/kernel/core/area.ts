@@ -46,8 +46,10 @@ const TEXT_END = POSITION + 8
 const HAS_WAITED = TEXT_END + 4
 /** How much text of links was read that no program has paid for yet. */
 const LINKED = HAS_WAITED + 4
+/** How many links the path of a call has led through. */
+const LINKS = LINKED + 4
 /** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
-const TRAIL = LINKED + 4
+const TRAIL = Math.ceil((LINKS + 4) / 8) * 8
 const TRAIL_ROOM = 64
 const TRAIL_BYTES = 8
 /** The inodes whose readers wait for a change of this Worker, how many these are, and what the end of the change has to do. */
@@ -84,6 +86,7 @@ export const AREA = {
   TEXT_END,
   HAS_WAITED,
   LINKED,
+  LINKS,
   TRAIL,
   TRAIL_ROOM,
   TRAIL_BYTES,

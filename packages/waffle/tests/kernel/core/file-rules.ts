@@ -248,6 +248,32 @@ const cases: Cases = {
     f.equal("of a directory", link(h, "/open/folder", "/open/c", FOLLOW), PERM)
     f.isWhole(h)
   },
+  // All texts together could have 16 KiB, and an open with `O_CREAT` counted anew behind each link at the end of its path.
+  "a path goes through 40 links and no more, however long their texts are"(f) {
+    const h = new Hand(false)
+    const { LOOP } = Errno
+    const [MOST, DETOUR] = [40, "./".repeat(1990)]
+    for (let i = 1; i <= MOST + 1; i++) symlink(h, `${DETOUR}hop${i - 1}`, `/open/hop${i}`)
+    link(h, "/open/a", "/open/hop0")
+    const [last, beyond] = [`/open/hop${MOST}`, `/open/hop${MOST + 1}`]
+    f.equal("a file behind 40", h.look(last).ino, h.look("/open/a").ino)
+    f.equal("behind 41", h.stat(beyond), -LOOP)
+    const flags = Open.CREAT
+    f.isTrue("an open that could make it", h.open(last, { flags }) >= 0)
+    f.equal("behind 41", h.open(beyond, { flags }), -LOOP)
+    for (let i = 1; i <= 10; i++) symlink(h, i === 1 ? "/open" : `up${i - 1}`, `/open/up${i}`)
+    for (let i = 1; i <= 4; i++) symlink(h, `/open/up10/end${i - 1}`, `/open/end${i}`)
+    f.equal("four times eleven links", h.open("/open/end4", { flags, write: true }), -LOOP)
+    f.equal("nothing is made", h.stat("/open/end0"), -Errno.NOENT)
+    f.isTrue("three times eleven", h.open("/open/end3", { flags, write: true }) >= 0)
+    f.equal("the new file", h.look("/open/end0").size, 0)
+    const [thirty, tooMany] = ["/open/up10/up10/up10", "/open/up10/up10/up10/up10/up1"]
+    f.equal("30 links to each of two names", rename(h, `${thirty}/end0`, `${thirty}/new`), 0)
+    f.equal("the same for a second name", link(h, `${thirty}/new`, `${thirty}/end0`), 0)
+    f.equal("41 to the second", rename(h, "/open/new", `${tooMany}/other`), LOOP)
+    f.equal("41 to the first", rename(h, `${tooMany}/new`, "/open/other"), LOOP)
+    f.isWhole(h)
+  },
   // It changed the file that the link leads to.
   "nobody changes the mode of a link itself"(f) {
     const h = new Hand(false)

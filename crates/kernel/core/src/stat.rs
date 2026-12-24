@@ -1,6 +1,6 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
 use crate::calls::{Caller, Given};
-use crate::path::{Miss, Walk, Who, charge_links};
+use crate::path::{Miss, Walk, Who, charge_links, count_links_anew};
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
@@ -122,6 +122,7 @@ impl Question {
         if self.bytes <= PIECE_BYTES {
             self.path.put(self.area.path(Side::First));
         }
+        count_links_anew(self.area);
     }
 }
 /// A path that led somewhere still does while nothing moved. One that led nowhere may do so once there is a new name, or once

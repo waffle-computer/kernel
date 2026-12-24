@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1791667574;
+pub const VERSION: i32 = 1950654574;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1209,19 +1209,20 @@ pub mod area {
     pub const TEXT_END: u32 = 90448;
     pub const HAS_WAITED: u32 = 90452;
     pub const LINKED: u32 = 90456;
-    pub const TRAIL: u32 = 90460;
+    pub const LINKS: u32 = 90460;
+    pub const TRAIL: u32 = 90464;
     pub const TRAIL_ROOM: u32 = 64;
     pub const TRAIL_BYTES: u32 = 8;
-    pub const OPENED: u32 = 90972;
+    pub const OPENED: u32 = 90976;
     pub const OPENED_ROOM: u32 = 8;
-    pub const OPENED_COUNT: u32 = 91004;
-    pub const AT_END: u32 = 91008;
-    pub const TAKEN: u32 = 91012;
-    pub const TAKEN_SINCE: u32 = 91016;
-    pub const REST: u32 = 91020;
-    pub const HELD_FROM: u32 = 91024;
-    pub const COPIED: u32 = 91028;
-    pub const COPY_TO: u32 = 91032;
+    pub const OPENED_COUNT: u32 = 91008;
+    pub const AT_END: u32 = 91012;
+    pub const TAKEN: u32 = 91016;
+    pub const TAKEN_SINCE: u32 = 91020;
+    pub const REST: u32 = 91024;
+    pub const HELD_FROM: u32 = 91028;
+    pub const COPIED: u32 = 91032;
+    pub const COPY_TO: u32 = 91036;
     pub const LOOK_AT: u32 = 91040;
     pub const LIMIT: u32 = 91048;
     pub const ASIDE: u32 = 91072;
