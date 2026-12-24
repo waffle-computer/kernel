@@ -238,12 +238,12 @@ fail with `ENOSPC` before `f_bavail` is 0, and the counts are smaller after that
 
 Changes are saved 40 ms after the last one, and at the latest 5 seconds after the first. `sync()`,
 `fsync` and writes to a file opened with `O_SYNC` don't wait for that. The browser can refuse to save
-them, usually because the site's quota is used up. Nothing that programs wrote is lost then. It stays
-in memory, and the runtime tries again:
+them, because the site's quota is used up or because the device itself is full. Nothing that programs
+wrote is lost then. It stays in memory, and the runtime tries again:
 
 - Reads return the new data.
-- Every `sync()` and `fsync` tries once more. Until one succeeds they fail with the cause, `ENOSPC` for
-  a full quota.
+- Every `sync()` and `fsync` tries once more. Until one succeeds they fail with the cause, `ENOSPC` when
+  there is no room. WebKit doesn't say that a device is full, and there the cause is `EIO`.
 - A call that adds something fails with the same cause: a write, a new file, or a truncate that makes a
   file longer. Deleting, shortening and `chmod` still work. So does renaming, as long as the tables in
   memory have room for one more name.
@@ -262,10 +262,12 @@ in memory, and the runtime tries again:
 
 A page finds out by calling `runtime.filesystem.sync()` after work that must not get lost. When that
 fails, keep the page open, and tell the person that their last changes are only in this tab until there
-is room. They can delete files of the site or make room on the device. When a later `sync()` returns,
-everything is saved.
+is room. When the quota is used up, they can delete files of the site. When the device is full, that is
+not enough, and they have to make room on the device. When a later `sync()` returns, everything is saved.
 
-A volume keeps a few MiB of its file back, so that a deletion can be saved when nothing else fits. The
+A volume keeps a few MiB of its file back, so that a deletion can be saved when the quota has nothing
+left. A browser gives a file its place on the device only when something is written there. So on a full
+device these MiB may not be there, and then a deletion is saved only after there is room again. The
 blocks of a deleted file are free after the save and four more flushes. Until then a power cut could
 bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
