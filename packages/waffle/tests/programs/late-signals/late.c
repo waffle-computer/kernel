@@ -40,7 +40,10 @@ static void work(void) {
   TEN(TEN(TEN(TEN(value = (value ^ 0x9e3779b97f4a7c15u) / divisor + 1;))))
   number = value | 1;
 }
-static atomic_int is_ready, is_sent, runs, is_stopped;
+static atomic_int is_ready, is_sent, runs;
+/* A stop comes for the process after each signal, or before it. */
+enum { STOPS = 30, STOPPED_US = 5000 };
+static int is_stopped, is_stopped_first;
 static void on_signal(int signal) {
   (void)signal;
   runs++;
@@ -116,7 +119,7 @@ static void *take(void *hold) {
   is_ready = 1;
   while (!is_sent) continue;
   spin(MOMENT);
-  if (is_stopped) work();
+  if (is_stopped) { TEN(work();) }
   ((void (*)(void))(intptr_t)hold)();
   return NULL;
 }
@@ -126,7 +129,7 @@ static int is_late(void (*hold)(void), int is_wait) {
   signal(SIGUSR1, on_signal);
   pthread_create(&thread, NULL, take, (void *)(intptr_t)hold);
   while (!is_ready) sched_yield();
-  kill(getpid(), SIGUSR1);
+  if (!is_stopped_first) kill(getpid(), SIGUSR1);
   is_sent = 1;
   if (is_stopped) kill(getpid(), SIGSTOP);
   int in_time = !is_wait || becomes(&runs, 1);
@@ -141,8 +144,8 @@ static int hold(const char *name) {
   size_t at = 0;
   while (at < sizeof ways / sizeof *ways && strcmp(ways[at].name, name) != 0) at++;
   if (at == sizeof ways / sizeof *ways) return 2;
-  int late = 0;
-  for (int round = 0; round < ROUNDS && !(late && ways[at].is_wait); round++) late += is_late(ways[at].hold, ways[at].is_wait);
+  int late = 0, rounds = is_stopped ? STOPS : ROUNDS;
+  for (int round = 0; round < rounds && !(late && ways[at].is_wait); round++) late += is_late(ways[at].hold, ways[at].is_wait);
   printf("late %d\n", late);
   return 0;
 }
@@ -195,15 +198,16 @@ static int events_inside(void) {
   return 0;
 }
 
-/* `blocks` in another process, which is stopped each time after the signal. This one lets it go on. */
-static int goes_on(char *name) {
+/* `blocks` in another process, which stops itself in each round. This one lets it go on when the thread has long come to its call. */
+static int goes_on(char *name, char *way) {
   extern char **environ;
-  char *words[] = {name, "stopped", NULL};
+  char *words[] = {name, way, NULL};
   pid_t child;
   int status;
   if (posix_spawnp(&child, name, NULL, NULL, words, environ) != 0) return 3;
-  while (waitpid(child, &status, WNOHANG) == 0) {
-    usleep(1000);
+  while (waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status)) {
+    usleep(STOPPED_US);
+    if (strcmp(way, "stopped-first") == 0) kill(child, SIGUSR1);
     kill(child, SIGCONT);
   }
   return WEXITSTATUS(status);
@@ -280,12 +284,14 @@ int main(int count, char **words) {
   if (strcmp(words[1], "first-ends") == 0) return first_ends();
   if (strcmp(words[1], "passes-on-at-end") == 0) return passes_on(0);
   if (strcmp(words[1], "passes-on") == 0) return passes_on(1);
-  if (strcmp(words[1], "is-stopped") == 0) return goes_on(words[0]);
+  if (strcmp(words[1], "stops") == 0) return goes_on(words[0], "stopped");
+  if (strcmp(words[1], "stops-first") == 0) return goes_on(words[0], "stopped-first");
   signal(SIGUSR2, on_end);
   sigset_t set = set_of(SIGUSR1);
   sigaddset(&set, SIGUSR2);
   pthread_sigmask(SIG_BLOCK, &set, NULL);
   if (strcmp(words[1], "events-inside") == 0) return events_inside();
-  is_stopped = strcmp(words[1], "stopped") == 0;
+  is_stopped_first = strcmp(words[1], "stopped-first") == 0;
+  is_stopped = is_stopped_first || strcmp(words[1], "stopped") == 0;
   return hold(is_stopped ? "blocks" : words[1]);
 }

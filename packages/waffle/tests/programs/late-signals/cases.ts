@@ -20,7 +20,12 @@ const cases: readonly Case[] = WAYS.map(({ way, about }): Case => ({
 })).concat([
   {
     name: "a signal has come for a thread that blocks it, and then a stop for the process",
-    script: "late is-stopped",
+    script: "late stops",
+    out: lines("late 0"),
+  },
+  {
+    name: "a stop has come for the process, and then a signal for a thread that blocks it",
+    script: "late stops-first",
     out: lines("late 0"),
   },
   {
