@@ -91,22 +91,23 @@ export class Space {
   private isTreeOnItsWay = false
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
+  /**
+   * Many short runs cost little more than a long one, but each segment with anything in it takes memory. So contents begin one only
+   * when no other has a free block. Else many files that go would leave far more memory in use than there may be contents.
+   */
+  readonly isInMemory: boolean
   /** At first, a run has to have so many blocks, and is not looked for in segments with more in use than `fullest`. */
   private readonly shortRun: number
   private readonly fullest: number
 
   constructor(
     readonly file: DiskFile,
-    /**
-     * With more blocks in use than this, contents get no more, whatever the length of the file. Such a file takes memory for each
-     * segment with anything in it. So contents begin one only when no other has a free block, or many files that go would leave
-     * far more memory in use than there may be contents.
-     */
+    /** With more blocks in use than this, contents get no more, whatever the length of the file. Only a file in memory has one. */
     readonly limit = Infinity,
   ) {
-    const isDense = limit < Infinity
-    this.shortRun = isDense ? 1 : SHORT_RUN
-    this.fullest = SEGMENT_BLOCKS - (isDense ? 1 : WORTH_FILLING)
+    this.isInMemory = limit < Infinity
+    this.shortRun = this.isInMemory ? 1 : SHORT_RUN
+    this.fullest = SEGMENT_BLOCKS - (this.isInMemory ? 1 : WORTH_FILLING)
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)

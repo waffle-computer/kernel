@@ -47,6 +47,10 @@ const GATHERED_WORDS = SEGMENT / 8
 const HELD_MOST = APART * GATHERED_BLOCKS
 /** Wait this long before the file is asked to grow again, or the next tree begins, after that did not work. */
 const PAUSE_MS = 1000
+/** A commit of files in memory looks for questions after so many pages, and not after each short run. */
+const SERVE_PAGES = 64
+/** Of files in memory, one question brings up to so many pages. */
+const LOAD_MOST = 64
 
 /** What a mount found, or made. */
 export interface Volume {
@@ -548,6 +552,9 @@ export class SharedDisk {
     const blocks = new Int32Array(copies.length)
     const list = new PlacedRun(placed)
     let done = 0
+    let served = 0
+    // Each write to a disk takes time, also a short one.
+    const pause = this.space.isInMemory ? SERVE_PAGES : 1
     try {
       // Because a program may need a map of its file made from the tree meanwhile. What was cut off must be gone there.
       if (this.leftovers.length > 0) this.unlogged.unshift(this.leftovers)
@@ -560,6 +567,8 @@ export class SharedDisk {
         this.writeRun(copies, done, run.count, run.block, list)
         done += run.count
         // Whoever needs a page from disk should not have to wait for all of a large commit.
+        if (done - served < pause) continue
+        served = done
         this.serveLoads(false)
       }
     } catch (error) {
@@ -700,7 +709,18 @@ export class SharedDisk {
     return this.cache.loaded
   }
   load(ino: number, first: number, count: number): number {
-    return this.cache.load(ino, first, count)
+    const { cache, space } = this
+    if (!space.isInMemory) return cache.load(ino, first, count)
+    // Each `load` is one run. In memory those after it cost less than another question for each.
+    const most = Math.min(count, LOAD_MOST)
+    for (let done = 0; ;) {
+      const before = cache.loaded
+      const errno = cache.load(ino, first + done, most - done)
+      if (errno !== 0) return done === 0 ? errno : 0
+      const brought = cache.loaded - before
+      done += brought
+      if (brought === 0 || done >= most) return 0
+    }
   }
 
   /** The same for a store in this Worker, as the tests have it. */

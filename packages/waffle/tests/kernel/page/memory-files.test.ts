@@ -151,6 +151,32 @@ test.each([1, 7])(
     }
   },
 )
+test("a file whose pages are far apart comes back whole, with few questions", () => {
+  const { store, keeper, counts, fill } = world(new FileInMemory(), LARGE_LIMIT, MORE)
+  const files = 3200
+  const pathOf = (i: number): string => `/d${i >> 6}/f${i}`
+  for (let i = 0; i < files; i++) {
+    if (i % 64 === 0) expect(store.mkdir(ROOT_INO, `/d${i >> 6}`, 0o755)).toBe(0)
+    expect(fill(pathOf(i), 1).pages).toBe(1)
+  }
+  keeper().commit()
+  for (let i = 0; i < files; i += 2) expect(store.unlink(ROOT_INO, pathOf(i))).toBe(0)
+  keeper().commit()
+  const pages = files / 4
+  expect(fill("/a", pages).pages).toBe(pages)
+  // Pushes it out of shared memory.
+  fill("/b", MORE.pages)
+  const before = counts().asked
+  const handle = store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+  const step = 16
+  const into = new Uint8Array(step * PAGE)
+  for (let first = 0; first < pages; first += step) {
+    expect(store.read(handle, into, first * PAGE)).toBe(into.length)
+    const seen = Array.from({ length: step }, (_, i) => into[i * PAGE])
+    expect(seen).toEqual(Array.from(seen, (_, i) => (first + i) % 251))
+  }
+  expect(counts().asked - before).toBeLessThanOrEqual(pages / step)
+})
 test("files that come and go at random never take much more memory than they may have", () => {
   const { store, keeper, file, fill } = world(new FileInMemory(), LARGE_LIMIT, MORE)
   const below = numbers()
