@@ -34,6 +34,8 @@ import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import { Rounds } from "./rounds.ts"
+// For `sigtimedwait` in TypeScript.
+import "./timers.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
