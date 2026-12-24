@@ -8,10 +8,11 @@ import {
 import { writeStat } from "../abi/imports.ts"
 import { BYTES_PER_CALL, type Note, type Seat } from "../abi/placement.ts"
 import {
-  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, CHANGEABLE_FLAGS, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, SAVING_FLAGS, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
+import { type Room, RoomKind } from "../files/src/shared/disk-state.ts"
 import { TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
@@ -227,16 +228,18 @@ export class CombinedCalls implements Calls<Task>, Beside {
   noteOf(seat: Seat<Task>): Note {
     const clear = ({ proc }: Seat<Task>): void => {
       proc.ticket = 0
+      proc.saves = false
       proc.deadline = Infinity
     }
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, slot } = proc
+        const { ticket, saves, slot } = proc
         const wasWoken = this.kernel.endWaitAt(slot)
         clear(seat)
         return () => {
           proc.ticket = ticket
+          proc.saves = saves
           if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },
@@ -496,6 +499,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
+        p.saves = (kernel.fileWord(file, F.Flags) & SAVING_FLAGS) !== 0
         return files.waited(files.writeNext(object, from))
       }
       case FileKind.PipeWrite:
@@ -608,7 +612,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private setFlagsLocked(file: number, flags: number): void {
     const { kernel, files } = this
     if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Target), (flags & FdFlag.APPEND) !== 0)
-    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
+    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~CHANGEABLE_FLAGS) | flags)
   }
   truncate(p: Task, fd: number, size: number): number {
     const file = this.row(p, fd, Access.WRITE)
@@ -735,6 +739,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
   }
+  /** The write of `p` takes no more bytes than `length`. `BLOCK` until they are on the disk, if it `saves`. */
+  saveWritten(p: Task, length: number): number {
+    if (!p.saves) return 0
+    const result = length > 0 ? this.sync(p) : 0
+    if (result !== BLOCK) p.saves = false
+    return result
+  }
 
   // Paths
 
@@ -744,6 +755,37 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const errno = this.files.waited(result)
     if (errno === 0) return this.fill(out)
     return result === OPEN_FILE ? this.statRow(this.proc.opened.file, out) : errno
+  }
+  /** The room of the volume that a name leads to. */
+  room(p: Task, dirfd: number, path: string, follow: boolean, out: Room): number {
+    const dir = this.base(p, dirfd, path)
+    const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
+    const errno = this.files.waited(result)
+    if (errno === 0) this.files.room(this.found.volume, out)
+    return result === OPEN_FILE ? this.roomOfRow(this.proc.opened.file, out) : errno
+  }
+  /** The same for an open file. */
+  roomOf(p: Task, fd: number, out: Room): number {
+    const file = this.fileOf(p, fd)
+    return file < 0 ? -EBADF : this.roomOfRow(file, out)
+  }
+  private roomOfRow(file: number, out: Room): number {
+    const { kernel, files } = this
+    const handle = kernel.handleOf(file)
+    if (handle === 0) {
+      out.kind = this.placeOf(kernel.fileWord(file, F.Kind))
+      out.blocks = out.free = out.available = 0
+      return 0
+    }
+    const errno = files.fstat(handle, this.found)
+    if (errno === 0) files.room(this.found.volume, out)
+    return errno
+  }
+  private placeOf(kind: FileKind): RoomKind {
+    if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) return RoomKind.PIPES
+    const type = this.added[kind]?.type ?? FT_CHAR
+    if (type === FT_CHAR) return RoomKind.TERMINALS
+    return type === FT_UNKNOWN ? RoomKind.OTHER : RoomKind.SOCKETS
   }
   /** For what the tables alone do not know, see `Fast.stat`. */
   statTo(p: Task, dirfd: number, path: string, follow: boolean, view: DataView, out: number): number {
