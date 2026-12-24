@@ -732,6 +732,14 @@ const ends: Readonly<Record<string, End>> = {
     },
     slot: () => LAST.at,
   },
+  "exit whose parent is told to stop by it, and still runs": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      LAST.at = grandchild(h, Signal.TSTP)
+      kernel.setRunning(kernel.proc(LAST.at, P.Parent), true)
+    },
+    slot: () => LAST.at,
+  },
   "exit whose parent is ended by it": {
     prepare: (h) => {
       LAST.at = grandchild(h, Signal.INT)
@@ -800,6 +808,16 @@ const ends: Readonly<Record<string, End>> = {
       LAST.at = at
     },
     slot: () => LAST.at,
+  },
+  "end of the last thread that runs in a program that has to stop": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      LAST.at = thread(h, true)
+      kernel.setRunning(LAST.at, true)
+      kernel.kill(h.task.pid, Signal.STOP)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
   },
   "end of a thread": {
     prepare: (h) => {
