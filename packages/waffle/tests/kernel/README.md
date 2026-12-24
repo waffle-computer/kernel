@@ -70,7 +70,7 @@ export default cases
 
 - Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
 - Print facts, not times, process numbers or addresses.
-- In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of a C program. For another program, such as Python, say `threads: true`.
+- In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of the C program that a command starts, also behind `command`, `exec`, `env` and `watch`. For another program, such as Python, or one that a program starts, say `threads: true`.
 - One program may check many small things and print a line for each. That is faster than many programs.
 - All fields are in `tests/programs/case.ts`.
 

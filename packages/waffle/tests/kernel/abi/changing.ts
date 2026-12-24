@@ -95,7 +95,7 @@ export class ChangingGuest extends ToldGuest {
   private notedView: DataView | undefined
   private notedBytes: Uint8Array | undefined
 
-  /** Without `change` the memory stays as it is, and only `twice` tells. */
+  /** While `change` is undefined the memory stays as it is, and only `twice` tells. */
   constructor(public change: Change | undefined = flip) {
     super()
   }

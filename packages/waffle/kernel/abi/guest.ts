@@ -16,7 +16,8 @@ const PAGE = 65536
 
 /**
  * A part of a program's memory. A call may write there, or lend it to the kernel, which fills it or reads it once. What is
- * there now does not show: an element is `unknown`, so that nobody computes with it.
+ * there now does not show: an element is `unknown`, so nobody computes with it or hands it on as a number. A comparison
+ * compiles all the same, also in a loop that looks for the end of a string. For that there is `addString`.
  */
 export interface LentBytes {
   readonly length: number

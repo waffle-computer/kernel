@@ -16,6 +16,7 @@ import { waitForPidFile } from "./pid-file.ts"
 import { SUPERVISOR_RETIRE_MS } from "../testing/process-exit.ts"
 import { sourceClosure } from "./helpers/source-graph.ts"
 import { testCap } from "./subprocess-caps.ts"
+import { EXITED_STATES } from "./support/exited-states.ts"
 
 const realTest =
   process.platform === "linux" && process.env.WAFFLE_REAL_BROWSER_CLEANUP === "1" ? test : test.skip
@@ -167,7 +168,7 @@ setInterval(() => {}, 1000);
       .filter(Number.isFinite)
       .filter((pid) => {
         const info = parentAndGroup(pid)
-        return info !== undefined && info.group === group && info.state !== "Z"
+        return info !== undefined && info.group === group && !EXITED_STATES.has(info.state)
       })
     const outcome = await retired
     if ("error" in outcome) throw outcome.error
