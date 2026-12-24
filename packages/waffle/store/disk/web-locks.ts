@@ -68,6 +68,8 @@ export class KeptLock {
   /** Resolves while the page has it. */
   held: Promise<void>
   private letGo = (): void => {}
+  /** The browser may give the lock only after nobody wants it any more. */
+  private isOver = false
   constructor(
     private readonly locks: Locks,
     readonly name: string,
@@ -81,6 +83,7 @@ export class KeptLock {
           let isHeld = false
           const keep = (): Promise<void> => {
             isHeld = true
+            if (this.isOver) return Promise.resolve(held())
             if (isAgain) this.changes++
             held()
             return new Promise((resolve) => (this.letGo = resolve))
@@ -102,6 +105,7 @@ export class KeptLock {
     return !isStillTaken || this.changes !== before
   }
   release(): void {
+    this.isOver = true
     this.letGo()
   }
 }

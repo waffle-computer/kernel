@@ -6,7 +6,7 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../../../../../kernel/late/system-image.ts"
-import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   Files,
@@ -21,6 +21,7 @@ import {
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
+import { startLater } from "../start-later.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
 
@@ -74,23 +75,21 @@ export async function fileRuntime({
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new Files(memory, at, PAGE_OWNER + 1)
-  files.lock.mayPark = kernel.mutex.mayPark = false
+  const { runtime, lastCalls, resolve } = startLater(options)
+  const files = new PageFiles(memory, at, lastCalls)
+  kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)
   const others = new Files(memory, at, PAGE_OWNER + 2)
   others.lock.mayPark = false
-  const runtime = createRuntime(options, () =>
-    Promise.resolve({
-      kernel,
-      files,
-      image,
-      watches: () => addedTo(kernel).watches,
-      bring: () => Promise.resolve(-StoreErrno.IO),
-      prepare: () => Promise.resolve(),
-      stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
-    }),
-  )
+  resolve({
+    kernel,
+    files,
+    image,
+    watches: () => addedTo(kernel).watches,
+    bring: () => Promise.resolve(-StoreErrno.IO),
+    stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
+  })
   return {
     runtime,
     filesystem: runtime.filesystem,
