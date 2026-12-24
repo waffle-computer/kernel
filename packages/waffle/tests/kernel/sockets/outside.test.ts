@@ -16,15 +16,20 @@ import {
   Errno,
   Domain,
   NetErrno,
+  Socket,
   newAddress,
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../kernel/sockets/names.ts"
-import { Outside } from "../../../kernel/sockets/outside.ts"
+import { IpFamily } from "../../../browser/net/net-constants.ts"
+import { listeningIn } from "../../../kernel/sockets/listening.ts"
+import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
 
 const at = kernelLayout({ pages: 64 })
 const PORT = 80
+/** No server at all. */
+const NOBODY: Server = { port: PORT, number: 0, family: IpFamily.V4 }
 const byte = new Uint8Array(1)
 const ignore = (): void => {}
 
@@ -75,10 +80,31 @@ test("a holder that was stopped leaves the tables to whoever has its row next", 
   expect(changes).toBe(0)
   const next = await Outside.start(page)
   expect(next.slot).toBe(stopped.slot)
-  await expect(stopped.dial(80)).rejects.toThrow("errno 8")
+  await expect(stopped.dial(NOBODY)).rejects.toThrow("errno 8")
   await stopped.stop()
-  await expect(next.dial(80)).rejects.toThrow("errno 14")
+  await expect(next.dial(NOBODY)).rejects.toThrow("errno 14")
   await next.stop()
+})
+
+test("a connection has the family of its server, and leads to no other server on that port", async () => {
+  const { page, one } = world()
+  const { sockets } = addedTo(one)
+  const slot = one.createHost(0)
+  const outside = await Outside.start(page)
+  for (const domain of [Domain.INET4, Domain.INET6]) {
+    const fd = sockets.open(slot, domain, SocketType.STREAM, true, true)
+    const file = one.file(slot, fd)
+    expect(sockets.bind(file, { ...newAddress(), domain, port: PORT })).toBe(0)
+    expect(sockets.listen(file, 1)).toBe(0)
+    const server = listeningIn(outside.sockets)[0]!
+    const connection = await outside.dial(server)
+    const own = (socket: number): number => outside.sockets.get(socket, Socket.Domain)
+    expect(await outside.on(connection, (file) => own(outside.sockets.socketOf(file)))).toBe(domain)
+    await expect(outside.dial({ ...server, number: server.number + 1 })).rejects.toThrow("errno 14")
+    one.close(slot, fd)
+    await expect(outside.dial(server)).rejects.toThrow("errno 14")
+  }
+  await outside.stop()
 })
 
 test("a Worker that holds connections and runs nothing is not sent away", async () => {
@@ -101,9 +127,10 @@ test("a closed connection leaves the next one with its number alone", async () =
   sockets.bind(listener, { ...newAddress(), port: PORT, isAny: true })
   sockets.listen(listener, 8)
   const outside = await Outside.start(page)
-  const closed = await outside.dial(PORT)
+  const here = listeningIn(outside.sockets)[0]!
+  const closed = await outside.dial(here)
   await closed.close()
-  const next = await outside.dial(PORT)
+  const next = await outside.dial(here)
   expect(next.fd).toBe(closed.fd)
   await expect(closed.finish()).rejects.toThrow("errno 8")
   await closed.close()
