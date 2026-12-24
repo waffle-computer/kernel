@@ -128,7 +128,7 @@ const PLACES: readonly Raw[] = [
       "read: 21, then the pipe has y",
       "seek: 21, then it is at 0, tell: 21",
       "state: 21, root: 21, its name: 21",
-      "link: 21, its length: 21",
+      "link: 21, its length: 21, then its text is there: 0",
       "umask: 21, then it is 22",
       "pipe: -21, then the next number is free: 1",
       "limits: -21 -21",

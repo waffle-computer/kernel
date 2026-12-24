@@ -830,7 +830,7 @@ export function makeImports<P>(
       used: number,
     ) => {
       const path = guest.path(ptr, len)
-      if (path === undefined) return EFAULT
+      if (path === undefined || !guest.holds(used >>> 0, 4)) return EFAULT
       const target = calls.readlink(seat.proc, fd, path)
       if (typeof target === "number") return code(target)
       const n = Math.min(size >>> 0, target.length)

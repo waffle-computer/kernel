@@ -192,7 +192,9 @@ static void other_places(void) {
   printf("state: %d, root: %d, its name: %d\n", raw_state(file, OUTSIDE), raw_root(root, OUTSIDE), raw_root_name(root, OUTSIDE, 4));
   sure(symlink("a-long-enough-name", "link"), "symlink");
   printf("link: %d", raw_link(AT_FDCWD, at("link"), 4, OUTSIDE, 18, at(&kept)));
-  printf(", its length: %d\n", raw_link(AT_FDCWD, at("link"), 4, at(told), 18, OUTSIDE));
+  memset(told, 0, sizeof told);
+  printf(", its length: %d", raw_link(AT_FDCWD, at("link"), 4, at(told), 18, OUTSIDE));
+  printf(", then its text is there: %d\n", *(char *)told != 0);
   umask(022);
   printf("umask: %d", raw_umask(077, OUTSIDE));
   printf(", then it is %o\n", umask(022));
