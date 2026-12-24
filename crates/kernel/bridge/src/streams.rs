@@ -16,6 +16,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub safe fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply;
         pub safe fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
     }
 }
@@ -97,11 +98,38 @@ fn begin(pieces: u32, count: u32, out: u32) -> Option<(Span, Pieces, u32)> {
 pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let make = || slow::fd_read(fd, pieces, count, out);
     let Some((out_there, list, total)) = begin(pieces, count, out) else {
-        return elsewhere(Call::Read, 0, 0, make);
+        return read_nothing(fd, pieces, count, out);
     };
     let mut tries = tries_for(total > READ_AT_ONCE);
     let moved = read_pieces(&mut tries, fd, list, total);
     settle(Call::Read, fd, out_there, tries, moved, make)
+}
+/// What is left of a read that has nothing to move, or that this module can't make. `read` for no bytes asks the file all the same,
+/// and it has one piece. `readv` for nothing asks nobody.
+#[inline(never)]
+fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let make = || slow::fd_read(fd, pieces, count, out);
+    let places = Span::of(out, size_of::<u32>() as u32).zip(Pieces::of(pieces, count));
+    let Some((out_there, (_, 0))) = places.filter(|_| count == 1) else {
+        return elsewhere(Call::Read, 0, 0, make);
+    };
+    let mut tries = tries_for(false);
+    let end = loop {
+        match tries.after(kernel::read_nothing(caller(), fd, tries.how())) {
+            Tried::Done(_) => break Some(Ok(())),
+            Tried::Again => {}
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
+        }
+    };
+    settle(
+        Call::Read,
+        fd,
+        out_there,
+        tries,
+        Moved { bytes: 0, end },
+        make,
+    )
 }
 #[inline(always)]
 fn read_pieces(tries: &mut Tries, fd: i32, mut pieces: Pieces, total: u32) -> Moved {

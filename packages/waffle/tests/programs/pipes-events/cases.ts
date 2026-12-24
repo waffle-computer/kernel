@@ -1159,6 +1159,17 @@ const cases: readonly Case[] = sent.concat([
     fails: { new: "a mask without a change is refused, and a bit that nobody knows is taken" },
   },
   {
+    name: "a read of a watcher for no bytes",
+    script: "watches for-nothing",
+    out: lines(
+      "nothing is there: EAGAIN",
+      "something is there: EINVAL",
+      "two empty pieces: it works",
+      "it is still there: 1 create file;",
+    ),
+    fails: { new: "a read for no bytes always works" },
+  },
+  {
     name: "a change is told to each watch that it is about, and to no other",
     script: "watches who-hears",
     out: lines(

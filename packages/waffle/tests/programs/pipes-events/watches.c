@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <sys/epoll.h>
+#include <sys/uio.h>
 
 #define CHANGES (IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF)
 static char buffer[1 << 16] __attribute__((aligned(8)));
@@ -289,6 +290,19 @@ static void masks(void) {
   heard("the directory goes", fd);
 }
 
+/* `read` for no bytes says whether there is something to tell. `readv` for nothing asks nobody. */
+static void for_nothing(void) {
+  struct iovec empty[2] = {{buffer, 0}, {buffer, 0}};
+  mkdir("in", 0755);
+  int fd = new_watcher();
+  watch(fd, "in", IN_CREATE);
+  refuse("nothing is there", read(fd, buffer, 0));
+  append("in/file", "x");
+  refuse("something is there", read(fd, buffer, 0));
+  refuse("two empty pieces", readv(fd, empty, 2));
+  heard("it is still there", fd);
+}
+
 /* A change reaches each watch that it is about, once, and no other one. */
 static void who_hears(void) {
   enum { DIRECTORIES = 3 };
@@ -478,6 +492,7 @@ int main(int count_, char **args) {
       {"moved-tree", moved_tree},
       {"refused", refused},
       {"masks", masks},
+      {"for-nothing", for_nothing},
   };
   begin();
   return PLAY(scenes, args[1]);

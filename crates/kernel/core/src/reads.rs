@@ -29,6 +29,15 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
     read_to_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
 }
+/// A read for no bytes at all. A descriptor of `inotify` refuses that when it has something to tell, and waits as long as it has
+/// nothing. All others are for TypeScript.
+#[unsafe(no_mangle)]
+pub extern "C" fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply {
+    let (_, mut outside) = begin(caller);
+    notices::read(&mut outside, caller, fd, 0, Step(how))
+        .unpack()
+        .into()
+}
 #[inline(always)]
 fn read_to_stage(
     outside: &mut Outside,

@@ -30,7 +30,7 @@ import {
   threadExit,
   threadKill,
 } from "./programs.ts"
-import { OUT, Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
@@ -286,6 +286,26 @@ const cases: Cases = {
     f.equal("a watch of it", program.observe(fd, "/open/new-one", Bit.ONLYDIR), 2)
     f.equal("it goes", files.rmdir(ROOT_INO, "/open/new-one"), 0)
     f.equal("the watch goes with it", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
+    f.isWhole(h)
+  },
+  "a read for no bytes says whether there is something to tell"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.CREATED)
+    const reads = (
+      what: string,
+      want: number,
+      ...pieces: readonly (readonly [number, number])[]
+    ): void => {
+      program.list(...pieces)
+      f.equal(what, program.read(fd), want)
+    }
+    reads("nothing is there", Errno.AGAIN, [BUFFER, 0])
+    f.equal("a new directory", h.world.files.mkdir(ROOT_INO, "/open/new-one", 0o755), 0)
+    reads("something is there", Errno.INVAL, [BUFFER, 0])
+    reads("two empty pieces", 0, [BUFFER, 0], [BUFFER, 0])
+    reads("no piece", 0)
+    f.equal("it is still there", program.news(fd), "1:40000100 new-one")
     f.isWhole(h)
   },
   "a limit belongs to the process, and a child begins with it"(f) {
