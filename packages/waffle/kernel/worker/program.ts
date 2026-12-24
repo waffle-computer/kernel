@@ -99,12 +99,16 @@ export class Program {
   long = false
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
+  /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
+  vouched = 0
   /** Set while it is compiled, or while its companion is made. Ends that when nobody waits for it any more. */
   work: AbortController | undefined
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
-  /** The program of the system image that this file is a copy of. */
+  /** The program with a number that this file is a copy of. */
   same: Program | undefined
+  /** Its bytes, as long as copies of its functions may have to be made of them and nobody else has them. */
+  source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
   /** It asks which descriptors it began with. */
@@ -113,7 +117,7 @@ export class Program {
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
   }
-  /** `id` is its number in the system image, or `NONE` for a file that a user made. */
+  /** `id` is its number in the system image or among those that the page vouches for, or `NONE` for any other file. */
   constructor(
     readonly name: string,
     readonly id: number,
@@ -187,13 +191,15 @@ export interface Compiled {
   readonly outside?: Limits | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
+  /** See `Program`. The Workers share these. */
+  readonly source?: Uint8Array
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork, outside }: Compiled,
+  { module, first, again, shared, long, fork, outside, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -203,6 +209,7 @@ export function adopt(
   program.long = long
   program.fork = fork
   program.outside = outside
+  program.source = source
   program.module = module
 }
 
@@ -281,9 +288,15 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
   const calls = exports.__waffle_size_calls!
   const more = (pages: number): number => grow(pages, exports.__waffle_clear)
   forTable(() => size.value, more, place.wake).forEach((call, at) => void calls.set(at, call))
+  const wake = place.beside?.wake
+  if (wake) calls.set(SizeCall.WAKE, wake)
 }
-/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
-export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
+/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
+export function fillMemory({ exports, place }: Image, { slot }: Task): void {
+  // The start function wakes whoever waits for it, and a kept instance still calls for the process that had it.
+  place.beside?.enter(slot)
+  direct(() => exports.__waffle_start?.())
+}
 
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {

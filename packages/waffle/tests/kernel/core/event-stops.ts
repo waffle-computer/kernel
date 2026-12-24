@@ -11,9 +11,9 @@ import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows
 import { F, P, Signal } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
-import { childOf, thread } from "./findings.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
+import { childOf, thread } from "./relatives.ts"
 
 /** Long over on the clock of the timers, and so far away that no test gets there. */
 const [PAST_MS, LONG_MS] = [1, 1e9]
@@ -284,6 +284,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "close one of two descriptors of a process": {
     prepare: (h) => works(programOf(h).pidfd(h.task.pid), programOf(h).pidfd(h.task.pid)),
     call: (h) => works(programOf(h).close(FIRST)),
+    several: true,
   },
   "collect a child that descriptors stand for": {
     prepare: (h) => {

@@ -27,17 +27,10 @@ import { LONG } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import {
-  type Case,
-  childOf,
-  type Findings,
-  isInRust,
-  onWaits,
-  runCases,
-  secondThread,
-} from "./findings.ts"
+import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
 

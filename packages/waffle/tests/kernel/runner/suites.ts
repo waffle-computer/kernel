@@ -3,6 +3,7 @@ import abuse from "../suites/abuse.ts"
 import cPrograms from "../suites/c-programs.ts"
 import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
+import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
 import forks from "../suites/forks.ts"
@@ -13,6 +14,7 @@ import late from "../suites/late.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import packaged from "../suites/package.ts"
+import pageStore from "../../page/store/suite.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
@@ -37,12 +39,14 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   takeover,
   kills,
   crash,
+  "page-store": pageStore,
   abuse,
   hostile,
   faults,
   forks,
   contract,
   compare,
+  costs,
   "page-calls": pageCalls,
   speed,
   "runner-check": runnerCheck,

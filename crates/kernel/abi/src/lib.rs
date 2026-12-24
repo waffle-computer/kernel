@@ -5,6 +5,7 @@
 #![no_std]
 
 pub mod child;
+pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
 pub mod questions;
@@ -131,6 +132,11 @@ impl Seen {
     pub const fn at_the_start_of_a_wait(word: u32) -> Seen {
         Seen(word)
     }
+    /// What the word said when it has changed since. To wait with this is over at once.
+    #[inline(always)]
+    pub const fn over(self) -> Seen {
+        Seen(self.0.wrapping_sub(1))
+    }
 }
 
 /// Why a step of a call that can wait has no result, or none yet.
@@ -211,6 +217,31 @@ impl Small for () {
     #[inline(always)]
     fn small(self) -> u32 {
         answer::DONE as u32
+    }
+}
+impl Small for layout::Disposition {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+impl Small for layout::WaitResult {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
+/// 0 for nothing, and one more than the value otherwise.
+impl<T: Small> Small for Option<T> {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.map_or(0, |value| value.small().wrapping_add(1))
+    }
+}
+impl Small for bool {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
     }
 }
 

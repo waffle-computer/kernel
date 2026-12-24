@@ -1,6 +1,6 @@
 //! `inotify_add_watch` and `inotify_rm_watch`. A descriptor for them is made in `objects`, as every other one.
 use super::{add, remove};
-use crate::calls::{AT_CWD, Caller, begin, question};
+use crate::calls::{AT_CWD, Caller, Given, begin};
 use crate::files::find;
 use crate::stat::Head64;
 use abi::layout::{Errno, FileKind, watch_bit};
@@ -22,10 +22,15 @@ pub extern "C" fn watch_file(
     d: v128,
 ) -> Answer {
     let (me, mut outside) = begin(caller);
-    let follow = mask & watch_bit::DONT_FOLLOW == 0;
+    let given = Given {
+        directory: AT_CWD,
+        follow: mask & watch_bit::DONT_FOLLOW == 0,
+        bytes,
+        path: Head64(a, b, c, d),
+    };
     lock::with(&mut outside, me.worker, |locked| {
         let inotify = inotify_of(me, fd, mask)?;
-        let asked = question(me, AT_CWD, follow, bytes, Head64(a, b, c, d))?;
+        let asked = given.by(me)?;
         let who = asked.who;
         let inode = find(locked.quiet(), asked)?;
         add(locked, who, inotify, inode, mask)

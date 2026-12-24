@@ -110,6 +110,11 @@ export const resumeJob = ({ companions }: Program): Job =>
 const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
 
+/** What a file turned out to be, and that compiled unless it was already. */
+interface Made {
+  readonly is: Program
+  readonly compiled: Compiled | undefined
+}
 /** A program that is read from the file which its process has open for that. */
 export interface ProgramFile {
   readonly handle: number
@@ -141,7 +146,7 @@ export abstract class Host implements Lifecycle {
   readonly core: RustCore | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
-  /** Those of the system image, by number. */
+  /** Those of the system image and those that the page vouches for, by number. */
   protected readonly programs = new Map<number, Program>()
   /** Those in files that users made, by the file and its version. The newest is last. */
   private readonly others = new Map<string, Program>()
@@ -219,17 +224,22 @@ export abstract class Host implements Lifecycle {
   }
   programOf(id: number): Program {
     let program = this.programs.get(id)
-    if (!program) this.programs.set(id, (program = new Program(this.image.entries[id]!.name, id)))
+    if (!program) this.programs.set(id, (program = new Program(this.image.nameOf(id), id)))
     return program
   }
   private programIn(key: string): Program {
     const known = this.others.get(key)
-    if (known) return known.same ?? known
+    if (known) return known.same ?? this.reviewed(known)
     const program = new Program(key, NONE)
     this.others.set(key, program)
     const [oldest] = this.others
     if (oldest && this.others.size > MOST_OTHERS && isSettled(oldest[1]))
       this.others.delete(oldest[0])
+    return program
+  }
+  /** A stranger that was refused may be one of those by now that the page vouches for. A saved workspace can have a copy of a program that the page installs later. */
+  private reviewed(program: Program): Program {
+    if (program.failure && this.image.vouched.count > program.vouched) program.failure = 0
     return program
   }
   /** What to compile for a file with these bytes. A copy of a program of the image is that program, which needs no check. */
@@ -325,13 +335,39 @@ export abstract class Host implements Lifecycle {
   }
   /** Compile without waiting for it. */
   protected load(program: Program, bytes: Uint8Array): void {
-    const source = bytes.slice()
     void this.workOn(
       program,
-      (signal) => this.options.compile(program.id, source, this.options.checked, signal),
-      (compiled) => this.compiled(program, compiled),
+      // Async, so that a copy for which there is no memory fails like the rest, after whoever asks has begun to wait.
+      async (signal) => this.identify(program, bytes.slice(), signal),
+      ({ is, compiled }) => {
+        if (is !== program) program.same = is
+        if (compiled) this.compiled(is, compiled)
+      },
       (error) => this.refuse(program, error),
-    ).then(() => this.prepareFork(program))
+    ).then(() => this.prepareFork(program.same ?? program))
+  }
+  /** Finds out what a file is, and compiles it. `source` is this Worker's own copy, so what is compiled is what was compared. */
+  private async identify(
+    program: Program,
+    source: Uint8Array<ArrayBuffer>,
+    signal: AbortSignal,
+  ): Promise<Made> {
+    const is = await this.numbered(program, source)
+    if (is.module) return { is, compiled: undefined }
+    const compiled = await this.options.compile(is.id, source, this.options.checked, signal)
+    // The image has the bytes of its own programs, and other files may have changed when the first fork comes.
+    const isKept = compiled.fork !== undefined && is.id >= this.image.entries.length
+    return { is, compiled: isKept ? { ...compiled, source: shared(source) } : compiled }
+  }
+  /** What a file is, when the image has these bytes or the page vouches for them. */
+  private async numbered(program: Program, source: Uint8Array): Promise<Program> {
+    if (program.id !== NONE) return program
+    const { image } = this
+    const index = image.indexOf(source)
+    // Before the look, so that one that comes meanwhile counts as new.
+    program.vouched = image.vouched.count
+    const number = index === NONE ? await image.vouched.numberOf(source) : index
+    return number === NONE ? program : this.programOf(number)
   }
   /** Not when the program is wrong but when there was no memory or no Worker for it, it may work the next time. */
   private refuse(program: Program, error: unknown): void {
@@ -474,7 +510,7 @@ export abstract class Host implements Lifecycle {
     // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
     image.exports.__waffle_clear(before * PAGE, had * PAGE)
     memory.size.value = size
-    if (pages === 0) fillMemory(image)
+    if (pages === 0) fillMemory(image, p)
     return image
   }
   private threadImage(program: Program, memory: SharedMemory): Image {
@@ -516,7 +552,7 @@ export abstract class Host implements Lifecycle {
 
   spawnThread(p: Task, argument: number): number {
     const { image } = p
-    // Other Workers know a program by its number in the system image.
+    // Other Workers know a program by its number.
     if (!image || image.number === NONE || image.program.id === NONE || !this.alone(image))
       return -EAGAIN
     p.threaded = true
@@ -757,9 +793,9 @@ export abstract class Host implements Lifecycle {
       (error) => this.noCompanion(program, error),
     )
   }
-  /** Only programs of the system image can fork. */
-  protected sourceOf({ id }: Program): Uint8Array<ArrayBuffer> {
-    return this.image.bytesOf(id).slice()
+  /** Only a program with a number can fork. */
+  protected sourceOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
+    return (source ?? this.image.bytesOf(id)).slice()
   }
   protected madeCompanion(program: Program, companion: WebAssembly.Module, file: number): void {
     if (!isMadeFor(program.module!, companion))
@@ -767,7 +803,7 @@ export abstract class Host implements Lifecycle {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
     this.canFork(program, program.companions.concat(companion))
-    const { id, module, first, again, shared, long, fork, outside, companions } = program
+    const { id, module, first, again, shared, long, fork, outside, companions, source } = program
     if (id === NONE) return
     this.options.share?.({
       id,
@@ -779,6 +815,7 @@ export abstract class Host implements Lifecycle {
       fork,
       outside,
       companions,
+      source,
     })
   }
   protected noCompanion(program: Program, error: unknown): void {
@@ -788,6 +825,7 @@ export abstract class Host implements Lifecycle {
   private canFork(program: Program, companions: readonly WebAssembly.Module[]): void {
     if (companions.length <= program.companions.length) return
     program.companions = companions
+    if (program.isWhole) program.source = undefined
     if (!program.isWhole) program.copies = new Set(companions.flatMap(copiesIn))
     if (program.id === NONE) return
     this.kernel.addModule(program.id, Job.Resume)
@@ -945,32 +983,46 @@ export abstract class Host implements Lifecycle {
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request, scripts, name)
     let program = this.find()
+    let isEarly = false
     if (!program.module && !this.startsElsewhere(program)) {
       if (program.failure) return -this.failureOf(program)
       const whole = image ?? this.contents(p, request.executable, stat.size)
       if (typeof whole === "number") return whole
       program = this.known(program, whole)
-      const waits = program.module ? 0 : this.await(this.calls.caller ?? p, program, () => whole)
+      isEarly = this.leavesEarly(p, program, whole)
+      const isReady = program.module !== undefined || isEarly
+      const waits = isReady ? 0 : this.await(this.calls.caller ?? p, program, () => whole)
       if (waits !== 0) return waits
       if (program.failure) return -this.failureOf(program)
     }
-    if (this.kernel.hasThreads(p.slot) || this.mustLeave(p, program))
+    if (this.kernel.hasThreads(p.slot) || (!isEarly && this.mustLeave(p, program)))
       return this.startApart(p, program, request, name)
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
     this.kernel.prepareExec(p.slot)
-    this.kernel.commands.runs(
-      p.slot,
-      this.absolute(p, request.executable),
-      request.argv.bytes,
-      name,
-    )
+    const path = this.absolute(p, request.executable)
+    this.kernel.runs(p.slot, { path, args: request.argv.bytes, name })
     p.entry = undefined
     p.threaded = false
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
+  }
+  /**
+   * Whether `p` leaves the instance that its parent has lent it before its next program is compiled. The parent goes on in
+   * there at once then. It would need a second instance otherwise, and a memory for it. Only for programs of the image, which
+   * can be compiled. For any other file `exec` may still have to answer that it can't.
+   */
+  private leavesEarly(p: Task, program: Program, bytes: Uint8Array): boolean {
+    const isInImage = program.id !== NONE && program.id < this.image.entries.length
+    if (program.module || !isInImage || this.hasLane(program)) return false
+    if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
+    return this.compilesLater(bytes)
+  }
+  /** Whether a process can be there without an instance while its program is compiled, and whether that takes long. */
+  protected compilesLater(_bytes: Uint8Array): boolean {
+    return false
   }
   /** Its links are not followed. Whoever asks for the name does that. */
   private absolute(p: Task, path: string): string {
@@ -1014,13 +1066,12 @@ export abstract class Host implements Lifecycle {
       return -ENOMEM
     }
     this.counters.execs++
-    const path = this.absolute(p, executable)
-    const runs = (): void => kernel.commands.runs(p.home, path, argv.bytes, name)
+    const runs = { path: this.absolute(p, executable), args: argv.bytes, name }
     if (kernel.hasThreads(p.slot)) {
-      kernel.replace(p.slot, job, this.onlyIn(program), runs)
+      kernel.replace(p.slot, job, runs, this.onlyIn(program))
       return GONE
     }
-    runs()
+    kernel.runs(p.slot, runs)
     kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
     this.giveAway(p, program, job)
@@ -1052,7 +1103,7 @@ export abstract class Host implements Lifecycle {
     return (
       this.kernel.bell !== undefined &&
       id !== NONE &&
-      (this.options.lanes ?? []).includes(this.image.entries[id]!.name)
+      (this.options.lanes ?? []).includes(this.image.nameOf(id))
     )
   }
   private dirOf(p: Task, path: string): number {
@@ -1128,6 +1179,8 @@ export abstract class Host implements Lifecycle {
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
   private mayQueue(p: Task, program: Program, kind: Job): boolean {
     if (this.spread === Spread.NONE || !this.isCrowded(p)) return false
+    // Only a Worker that has compiled a program takes it from the queue, and perhaps none ever does.
+    if (!program.module) return false
     // Of a process that was just forked nobody knows yet whether it is in the background.
     if (kind === Job.Exec && this.comesFirst(p)) return false
     return this.kernel.isWorthLeaving(program.id, kind)
@@ -1369,12 +1422,22 @@ export abstract class Host implements Lifecycle {
   }
   /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
   protected startCompiled(p: Task, program: Program): Image | undefined {
-    if (!program.module) this.failureOf(program)
-    if (!this.calls.gone(p)) return this.launch(p)
+    const { same } = program
+    if (same) p.next = same
+    const next = same ?? program
+    if (!next.module) this.failureOf(program)
+    if (!this.calls.gone(p)) return this.leaves(p, next) ? undefined : this.launch(p)
     p.next = undefined
     this.conclude(p, LEAVE)
     this.finish(p)
     return undefined
+  }
+  /** Whether another Worker has taken `p`. While its program was compiled, others may have begun to compute here. */
+  private leaves(p: Task, program: Program): boolean {
+    if (!program.module || program.id === NONE || !this.goesAway(p)) return false
+    if (!this.send(p, program)) return false
+    this.forgetTask(p)
+    return true
   }
 
   /**
@@ -1495,7 +1558,7 @@ export abstract class Host implements Lifecycle {
 
   /** Whether an image stands captured in a fork. */
   protected captured(image: Image): boolean {
-    // Only a program that can fork is asked, and none that a user made can.
+    // Only a program that can fork is asked, and none can that nobody vouches for.
     return (
       image.program.fork !== undefined &&
       image.place.seat.proc.over === undefined &&
@@ -1514,6 +1577,12 @@ export abstract class Host implements Lifecycle {
   }
 }
 
+/** One copy for all Workers. */
+function shared(bytes: Uint8Array): Uint8Array {
+  const all = new Uint8Array(new SharedArrayBuffer(bytes.length))
+  all.set(bytes)
+  return all
+}
 /** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
 function reasonOf(error: unknown): number {
   const { CompileError, LinkError } = WebAssembly

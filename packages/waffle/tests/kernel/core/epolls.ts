@@ -16,16 +16,9 @@ import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import {
-  type Case,
-  childOf,
-  type Findings,
-  isInRust,
-  onWaits,
-  runCases,
-  secondThread,
-} from "./findings.ts"
+import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
@@ -460,9 +453,8 @@ const cases: Readonly<Record<string, Case>> = {
     program.watch(second, 1, Ready.Out)
     program.watch(second, program.eventfd(3)!)
     program.watch(second, program.signalfd(-1, 1n)!)
-    const isInRust = kernel.core?.end(child.slot, 0)
-    if (isInRust === undefined) kernel.end(child.slot, 0)
-    else f.isTrue("it ends in Rust", isInRust)
+    if (kernel.core) f.isTrue("it ends in Rust", kernel.core.end(child.slot, 0) !== undefined)
+    else kernel.end(child.slot, 0)
     const used = (first: number, words: number, count: number): number =>
       Array.from({ length: count }, (_, i) => h.world.words[first + i * words]!).filter(Boolean)
         .length

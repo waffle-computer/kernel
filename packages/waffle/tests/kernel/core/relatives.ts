@@ -1,0 +1,27 @@
+/** Other processes and threads for the cases. A Worker of a page needs these too, so nothing here asks for Bun or Node. */
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { Job, P, Task } from "../core.ts"
+
+export const childOf = (h: Hand, task: Task, worker?: number): Task => {
+  const { kernel } = h.world
+  const slot = kernel.fork(task.slot)
+  if (slot < 0) throw new Error(`fork: ${slot}`)
+  if (worker !== undefined) kernel.setProc(slot, P.Worker, worker)
+  return new Task(slot, kernel.proc(slot, P.Pid))
+}
+/** Another thread of a process, which has begun when it `runs`. Answers its row. */
+export function thread(h: Hand, task: Task, runs: boolean): number {
+  const { kernel } = h.world
+  kernel.addModule(0, Job.Thread)
+  kernel.begin()
+  kernel.setIdle(false)
+  if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
+  if (runs) kernel.finishJob(kernel.nextJob())
+  return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
+}
+/** Another thread of the process that calls, as somebody who can make calls too. From now on both keep the files that they use. */
+export function secondThread(h: Hand): Task {
+  const slot = thread(h, h.task, true)
+  h.task.threaded = true
+  return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
+}

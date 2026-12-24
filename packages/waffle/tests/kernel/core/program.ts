@@ -27,10 +27,12 @@ const EVENTFUL = [
   "epoll_pwait",
 ] as const
 const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
+const [WAIT32, WAIT64] = ["__waffle_wait32", "__waffle_wait64"] as const
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "path_rename"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
   [PROC, "fd_dup"],
@@ -41,6 +43,8 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [PROC, "clock_nanosleep"],
   [WASI, "poll_oneoff"],
   [PROC, "ppoll"],
+  [PROC, WAIT32],
+  [PROC, WAIT64],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
   ...EVENTFUL.map((name) => [PROC, name] as const),
@@ -65,9 +69,14 @@ export const BUFFER = 4096
 export const QUESTIONS = 65536
 export const ANSWERS = 131072
 const PIECE_BYTES = 8
-const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** Where the second path of a call begins. */
 const SECOND_PATH = BUFFER + 256
+const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
+/** As a wait of a program says it. */
+const FOR_EVER = -1n
+/** The memory of a program with threads. */
+export const threadsMemory = (pages = 1): WebAssembly.Memory =>
+  new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
@@ -220,6 +229,21 @@ export class Program {
     this.view.setBigInt64(TIME_LEFT, -1n, true)
     const flags = isLong ? 0 : TIMER_ABSTIME
     return this.call(PROC, "clock_nanosleep", clock, flags, TIME, TIME_LEFT)
+  }
+  /** Waits until another thread wakes `address`, while the word there is `expected`. The time is in nanoseconds. */
+  waitAt(address: number, expected = 0, timeout = FOR_EVER): number | undefined {
+    return this.call(PROC, WAIT32, address, expected, timeout, 0)
+  }
+  /** The same for 64 bits. */
+  waitAtLong(address: number, expected: bigint, timeout = FOR_EVER): number | undefined {
+    return this.call(PROC, WAIT64, address, expected, timeout, 0)
+  }
+  /** Wakes up to `count` threads that wait there, and answers how many. */
+  wakeAt(address: number, count: number): number {
+    const { beside, seat, wake } = this.place
+    seat.proc = this.task
+    beside?.enter(this.task.slot)
+    return (beside?.wake ?? wake)(address, count, 0)
   }
   /** Milliseconds that the last sleep did not get, or `undefined` when it did not say. */
   get left(): number | undefined {

@@ -26,7 +26,7 @@ export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
 const PROGRAM = 3
 const SOME_PAGES = 10
 /** The kernel has no names for these. */
-export const [USR1, USR2, TERM] = [10, 12, 15] as const
+export const [USR1, USR2, TERM, CONT, STOP] = [10, 12, 15, 18, 19] as const
 
 export const bits = (...signals: readonly number[]): number =>
   signals.reduce<number>((mask, signal) => mask | (1 << signal), 0)
@@ -79,7 +79,8 @@ export type Scene = ReturnType<typeof scene>
 function start(kind: Job): JobRequest {
   return { kind, module: PROGRAM, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 }
-export const exec = ({ slot, kernel }: Thread): void => kernel.replace(slot, start(Job.Exec))
+export const exec = ({ slot, kernel }: Thread): void => 
+  kernel.replace(slot, start(Job.Exec), { path: "/bin/next", args: new Uint8Array(0), name: "next" })
 /** What its Worker does once it sees that the thread has to go. */
 export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)

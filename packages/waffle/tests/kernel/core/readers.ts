@@ -57,7 +57,7 @@ const inRust: TakeOver = ({ kernel: { memory }, at }, before) => {
   const { exports } = new WebAssembly.Instance(paused, {
     kernel: { memory: tables },
     at: addressesOf(tables, at),
-    host: { now: () => clock.now, woken: nothing, ring: nothing, notes: nothing },
+    host: { now: () => clock.now, woken: nothing, ring: nothing, notes: nothing, spend: nothing },
     sim: { ...transparent(tables, before) },
   })
   const { take_over: take } = exports as unknown as {

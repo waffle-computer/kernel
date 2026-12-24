@@ -3,8 +3,8 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK_BYTES, type Task } from "../core.ts"
 import { OTHER } from "../world.ts"
-import { childOf, thread } from "./findings.ts"
 import { close, read, socketPair, waits, write } from "./programs.ts"
+import { childOf, thread } from "./relatives.ts"
 
 const LITTLE = 100
 /** Another process makes calls, and then the one that called before goes on. */
@@ -82,7 +82,11 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => read(h, 0, LITTLE),
   },
-  "close a socket": { prepare: (h) => void socketPair(h), call: (h) => close(h, 0) },
+  "close a socket": {
+    prepare: (h) => void socketPair(h),
+    call: (h) => close(h, 0),
+    several: true,
+  },
   "close a socket with bytes in it, for somebody who waits": {
     prepare: (h) => {
       const child = pairWithChild(h)
@@ -95,6 +99,7 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => close(h, 1),
     wakes: true,
+    several: true,
   },
   "close the second socket of a pair": {
     prepare: (h) => {
@@ -103,6 +108,7 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
       close(h, 0)
     },
     call: (h) => close(h, 1),
+    several: true,
   },
 }
 /** Whoever leaves has these. */

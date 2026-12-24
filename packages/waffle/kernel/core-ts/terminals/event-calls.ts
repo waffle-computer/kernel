@@ -97,8 +97,15 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     writeSpec(guest.view, at + TIMER_BYTES / 2, setting.left === 0 ? 0 : Math.max(1 / NS_PER_MS, setting.left))
   }
 
-  // The arguments of the `epoll_pwait` that waits. It is not made again after a handler, which may make another one.
+  // The arguments of the `epoll_pwait` that waits. A handler may make another one.
   const wait = { epoll: 0, events: 0, most: 0, timeout: 0n, mask: 0, count: 0 }
+  seat.notes.push({
+    putAside() {
+      const kept = { ...wait }
+      return () => void Object.assign(wait, kept)
+    },
+    forget() {},
+  })
   function epollWait(): number {
     const { epoll, most, timeout, mask, count } = wait
     if (most <= 0) return -EINVAL
@@ -123,9 +130,8 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
   }
   function endWait(result: number): number {
     seat.deadline = NO_DEADLINE
-    // A handler may have made a call like this one, so `wait` says nothing any more.
     // A signal that only this mask kept out can end the process now, and then nobody hears the result.
-    if ((wait.mask || result === -EINTR) && calls.endSuspend(seat.proc) === GONE) return GONE
+    if (wait.mask && calls.endSuspend(seat.proc) === GONE) return GONE
     if (result < 0) return result
     guest.view.setInt32(wait.count, result, true)
     return 0
@@ -134,6 +140,8 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     arity: 0,
     call: epollWait,
     restart: Restart.NOHAND,
+    holdsBack: () =>
+      wait.mask !== 0 && calls.wouldHoldBack(seat.proc) && guest.holds(wait.mask, MASK_BYTES) && calls.wouldHoldBack(seat.proc, guest.view.getBigUint64(wait.mask, true)),
     interrupted: () => endWait(-EINTR),
     wide: {
       signature: "iiiIii",

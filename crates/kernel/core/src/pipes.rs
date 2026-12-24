@@ -1,14 +1,12 @@
 //! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go over the Worker's stage: `write` finds them there, and `read`
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
-use crate::calls::{Behind, Caller, begin};
-use crate::events;
+use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
 use crate::held::{Step, keep, opened};
-use crate::sockets;
 use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel};
-use abi::{Answer, Refusal, Reply, Small, Stop};
+use abi::{Answer, Refusal, Small, Stop};
 use ground::bytes::Bytes;
 use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
@@ -138,33 +136,8 @@ pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32) -> u32 {
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
-#[unsafe(no_mangle)]
-pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    let (me, mut outside) = begin(caller);
-    let bytes = bytes.min(STAGE_BYTES);
-    write_from_stage(&mut outside, caller, me, fd, bytes, Step(how)).into()
-}
-/// Looks which kind of file it is. The write itself looks once more, with the lock.
 #[inline(always)]
-fn write_from_stage(
-    outside: &mut Outside,
-    caller: u32,
-    me: Caller,
-    fd: i32,
-    bytes: u32,
-    step: Step,
-) -> Result<u32, Stop> {
-    match Behind::of(opened(me, fd, step)?.row().kind().get()) {
-        Behind::Event => events::write(outside, caller, fd, bytes, step).unpack(),
-        Behind::Socket => sockets::write(outside, caller, fd, bytes, step).unpack(),
-        Behind::Timer | Behind::Signals | Behind::Epoll | Behind::Process => {
-            Err(Errno::EINVAL.into())
-        }
-        _ => write_to_pipe(outside, me, fd, bytes, step),
-    }
-}
-#[inline(always)]
-fn write_to_pipe(
+pub fn write(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
@@ -229,7 +202,7 @@ pub fn grow(me: Locked, pipe: PipeId) {
     if !row.block().is(None) || !has_spare_block(me) {
         return;
     }
-    let Some(block) = allocate(me, pipe.into(), BlockId::count() - kept_rows::BLOCKS as u32) else {
+    let Some(block) = allocate(me, pipe.into(), 1, false) else {
         return;
     };
     // Its bytes keep their places in the stream, which may go around the end of the small ring.
@@ -254,22 +227,34 @@ pub fn grow(me: Locked, pipe: PipeId) {
 pub fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
 }
-/// One of the first `count` blocks.
-pub fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
-    let first = free_block(me.quiet(), count);
-    let block = first.or_else(|| {
+/// So many blocks behind each other. Answers the first of them. The last blocks of all are for the page.
+pub fn allocate(me: Locked, owner: BlockOwner, count: u32, is_for_page: bool) -> Option<BlockId> {
+    let first = free_run(me.quiet(), count, is_for_page);
+    let found = first.or_else(|| {
         if take_back(me) {
-            free_block(me.quiet(), count)
+            free_run(me.quiet(), count, is_for_page)
         } else {
             None
         }
     })?;
-    me.set(block.owner(), Some(owner));
-    me.add(global::blocks(), 1);
-    Some(block)
+    for more in 0..count {
+        me.set(BlockId::at(found.index() + more).owner(), Some(owner));
+    }
+    me.add(global::blocks(), count as i32);
+    Some(found)
 }
-fn free_block(_: Quiet, count: u32) -> Option<BlockId> {
-    BlockId::first(count).find(|block| block.owner().is(None))
+fn free_run(_: Quiet, count: u32, is_for_page: bool) -> Option<BlockId> {
+    let kept = if is_for_page {
+        0
+    } else {
+        kept_rows::BLOCKS as u32
+    };
+    let mut run = 0;
+    let last = BlockId::first(BlockId::count() - kept).find(|block| {
+        run = if block.owner().is(None) { run + 1 } else { 0 };
+        run == count
+    })?;
+    Some(BlockId::at(last.index() + 1 - count))
 }
 pub fn free(me: Locked, block: BlockId) {
     me.set(block.owner(), None);

@@ -13,8 +13,8 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { sleeps, works } from "./event-stops.ts"
-import { childOf, thread } from "./findings.ts"
 import { BUFFER } from "./program.ts"
+import { childOf, thread } from "./relatives.ts"
 import { WatchProgram } from "./watching-program.ts"
 
 /** The descriptors of the cases, which open their files in this order. */

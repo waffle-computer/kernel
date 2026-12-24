@@ -12,7 +12,7 @@ pub use telling::tell_open;
 
 use crate::path::Who;
 use crate::pipes::{allocate, free as free_block};
-use abi::layout::{Errno, FileType, InotifyState, kept_rows, may, watch_bit};
+use abi::layout::{Errno, FileType, InotifyState, may, watch_bit};
 use abi::{Refusal, Small};
 use ground::Cut;
 use ground::free::Fresh;
@@ -214,7 +214,7 @@ fn keep_row(me: Locked, inode: InodeId, stays: bool) {
 
 /// The last ones are for the page.
 fn new_block(me: Locked, owner: BlockOwner) -> Option<BlockId> {
-    allocate(me, owner, BlockId::count() - kept_rows::BLOCKS as u32)
+    allocate(me, owner, 1, false)
 }
 fn free_watch(me: Locked) -> Option<FileWatchId> {
     let all = watching();

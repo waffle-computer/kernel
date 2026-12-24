@@ -47,3 +47,23 @@ export const Step = {
   /** The eight bytes that a program writes are in several pieces. An `eventfd` takes each piece alone. */
   SPLIT: 128,
 } as const
+
+/** To whom a job goes, when it is not a certain Worker, which has its number there. */
+export const JobFor = {
+  /** Whoever can take it first. */
+  ANYBODY: -1,
+  /** Somebody who has nothing to do. Without one it is not given away. */
+  IDLE: -2,
+} as const
+
+/** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
+export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
+
+/** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
+export const WaitHow = {
+  /** It does not wait when there is nothing to tell. */
+  RETURNS: 1,
+  /** The child stays as it is, to be told of again. */
+  KEEPS: 2,
+  EVENTS_SHIFT: 8,
+} as const

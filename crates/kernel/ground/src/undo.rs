@@ -152,6 +152,12 @@ pub(crate) fn undo() {
     }
     head().undo().put(0);
 }
+/// The same for a change that readers wait for.
+#[inline(never)]
+pub(crate) fn undo_with_readers() {
+    put_back(head().undo().get() as u32);
+    head().undo().store(0);
+}
 
 /// Whoever had the lock stopped in the middle: takes its change back, or finishes it when it was done but for its readers. The
 /// lock is the caller's, see `lock::take_over`. Answers how many words were put back, or minus the number of a finished change.

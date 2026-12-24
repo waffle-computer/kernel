@@ -1,87 +1,86 @@
-/** What `two-builds.ts` times of the calls that wait for several files at once. */
+/** What `costs.ts` times of the calls that wait for several files at once. */
 import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
+import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { EVENT_BYTES } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { eventsOf } from "./eventful.ts"
-import { EventProgram } from "./eventful-program.ts"
+import type { Argument, Made, Turns } from "./caller.ts"
 import { type Asked, inTime, putQuestions, toRead } from "./polling.ts"
-import { ANSWERS, OUT, PROC, QUESTIONS, WASI } from "./program.ts"
+
+const [WASI, PROC] = ["wasi_snapshot_preview1", "runtime_proc"] as const
+export const EVENT_CALLS = [
+  [WASI, "poll_oneoff"],
+  [PROC, "eventfd"],
+  [PROC, "epoll_create1"],
+  [PROC, "epoll_ctl"],
+  [PROC, "epoll_pwait"],
+] as const
+type EventCall = (typeof EVENT_CALLS)[number][1]
+/** The program that makes them. It is a process of its own, because a `fork` copies all that a process has open. */
+interface Program {
+  readonly memory: WebAssembly.Memory
+  room(bytes: number): number
+  call(name: EventCall, ...args: readonly Argument[]): Made
+  once(...calls: readonly Made[]): void
+  word(at: number): number
+}
+/** The end of an empty pipe that somebody writes a byte into when the program waits, and the call that reads it. */
+interface Woken {
+  readonly fd: number
+  readonly read: Made
+}
 
 const FILES = 8
 const MOST_EVENTS = 64
-const must = (what: string, got: number | undefined, wanted: number): void => {
-  if (got !== wanted) throw new Error(`${what}: ${String(got)}`)
-}
+const FOR_EVER = -1n
 
-/** Its calls find in memory what an earlier one has left there, as in a program that asks the same again and again. */
-class Repeating extends EventProgram {
-  private questions = QUESTIONS
-  private answered(what: string, errno: number | undefined, count: number): void {
-    must(what, errno, 0)
-    must(what, this.moved, count)
+export function eventCosts(program: Program, woken: Woken): Readonly<Record<string, Turns>> {
+  const answers = program.room(MOST_EVENTS * Sub.EVENT_BYTES)
+  const out = program.room(4)
+  const view = new DataView(program.memory.buffer)
+  /** A call that makes a descriptor. */
+  const made = (name: "eventfd" | "epoll_create1", ...args: readonly number[]): number => {
+    program.once({ ...program.call(name, ...args), into: out })
+    return program.word(out)
   }
-  polls(count: number, ...asked: readonly Asked[]): () => void {
-    const at = this.questions
-    this.questions += asked.length * Sub.BYTES
-    putQuestions(this.view, at, asked)
-    return () => {
-      const errno = this.call(WASI, "poll_oneoff", at, ANSWERS, asked.length, OUT)
-      this.answered("poll", errno, count)
-    }
+  /** The call, which has to find so many things ready. */
+  const finds = (count: number, call: Made): Made => {
+    program.once(call)
+    if (program.word(out) !== count) throw new Error(`${program.word(out)} are ready, not ${count}`)
+    return call
   }
-  waits(epoll: number, count: number, ns: bigint): () => void {
-    return () => {
-      const errno = this.call(PROC, "epoll_pwait", epoll, ANSWERS, MOST_EVENTS, ns, 0, OUT)
-      this.answered("epoll_wait", errno, count)
-    }
+  const poll = (...asked: readonly Asked[]): Made => {
+    const at = program.room(asked.length * Sub.BYTES)
+    putQuestions(view, at, asked)
+    return program.call("poll_oneoff", at, answers, asked.length, out)
   }
-}
+  const wait = (epoll: number, ns: bigint): Made =>
+    program.call("epoll_pwait", epoll, answers, MOST_EVENTS, ns, 0, out)
+  const watch = (epoll: number, fd: number): Made => {
+    const event = program.room(EVENT_BYTES)
+    view.setUint32(event, Ready.In, true)
+    return program.call("epoll_ctl", epoll, Ctl.ADD, fd, event)
+  }
 
-/** They have a process of their own, because a `fork` copies all that its process has open. */
-export function eventThings(): Readonly<Record<string, () => void>> {
-  const h = new Hand(false)
-  eventsOf(h.world)
-  const [program, waker] = [new Repeating(h), new EventProgram(h)]
-  const quiet = Array.from({ length: FILES }, () => program.eventfd(0)!)
-  const ready = program.eventfd(1)!
-  const woken = program.eventfd(0)!
-  const [some, none, waits] = [program.epoll()!, program.epoll()!, program.epoll()!]
-  for (const fd of quiet) {
-    must("epoll_ctl", program.watch(some, fd), 0)
-    must("epoll_ctl", program.watch(none, fd), 0)
-  }
-  must("epoll_ctl", program.watch(some, ready), 0)
-  must("epoll_ctl", program.watch(waits, woken), 0)
-  program.onPark = () => must("wake", waker.add(woken, 1n), 0)
-  const takes = (): void => must("take", Number(program.take(woken)), 1)
-  const pollsWoken = program.polls(1, toRead(woken))
-  const epollWoken = program.waits(waits, 1, -1n)
+  const quiet = Array.from({ length: FILES }, () => made("eventfd", 0, 0))
+  const ready = made("eventfd", 1, 0)
+  const [some, none, waits] = Array.from({ length: 3 }, () => made("epoll_create1", 0))
+  program.once(...quiet.flatMap((fd) => [watch(some!, fd), watch(none!, fd)]))
+  program.once(watch(some!, ready), watch(waits!, woken.fd))
   return {
-    "poll, one file that is ready": program.polls(1, toRead(ready)),
-    "poll, nine files, the last is ready": program.polls(1, ...quiet.concat(ready).map(toRead)),
-    "poll for no time, nothing is ready": program.polls(
-      1,
-      toRead(quiet[0]!),
-      inTime(Clock.MONOTONIC, 0),
-    ),
-    "poll that waits and is woken": () => {
-      pollsWoken()
-      takes()
+    "poll, one file that is ready": { calls: [finds(1, poll(toRead(ready)))] },
+    "poll, nine files, the last is ready": {
+      calls: [finds(1, poll(...quiet.concat(ready).map(toRead)))],
     },
-    "epoll_wait, one of nine is ready": program.waits(some, 1, 0n),
-    "epoll_wait for no time, nothing is ready": program.waits(none, 0, 0n),
-    "epoll_wait that waits and is woken": () => {
-      epollWoken()
-      takes()
+    "poll for no time, nothing is ready": {
+      calls: [finds(1, poll(toRead(quiet[0]!), inTime(Clock.MONOTONIC, 0)))],
     },
-    "epoll_ctl, add and take away": () => {
-      must("add", program.watch(waits, ready), 0)
-      must("take away", program.control(waits, Ctl.DEL, ready), 0)
-    },
-    "eventfd, there and back": () => {
-      must("give", program.add(woken, 1n), 0)
-      takes()
+    "poll that waits and is woken": { calls: [poll(toRead(woken.fd)), woken.read] },
+    "epoll_wait, one of nine is ready": { calls: [finds(1, wait(some!, 0n))] },
+    "epoll_wait for no time, nothing is ready": { calls: [finds(0, wait(none!, 0n))] },
+    "epoll_wait that waits and is woken": { calls: [wait(waits!, FOR_EVER), woken.read] },
+    "epoll_ctl, add and take away": {
+      calls: [watch(waits!, ready), program.call("epoll_ctl", waits!, Ctl.DEL, ready, 0)],
     },
   }
 }

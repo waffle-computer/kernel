@@ -5,7 +5,7 @@ import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 const ALIGNED = 64
 /** Workers that run programs. The page and the disk Worker have no instance. */
 export const COUNT = 64
-/** The longest path that Rust takes, and room after it for the vector steps of a search. */
+/** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
 const PATH_BYTES = 4096
 const LONGEST_PATH = PATH_BYTES - 1
 const PATH_ROOM = PATH_BYTES + ALIGNED
@@ -14,11 +14,8 @@ const OUT = 0
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
-/** One name, for `O_CREAT`. */
-const NAME = ALIGNED
-const NAME_ROOM = 256 + ALIGNED
-const PATHS = NAME + NAME_ROOM
-/** Two paths: a link's text goes into the one that is not being read. */
+/** The path of a call, and what a link on the way says. */
+const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
 /** Paths a Worker remembers. */
 const KEPT_BITS = 9
@@ -51,11 +48,27 @@ const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 const TEXT_END = POSITION + 8
 /** Whether a call has found the lock taken. */
 const HAS_WAITED = TEXT_END + 4
+/** How much text of links was read that no program has paid for yet. */
+const LINKED = HAS_WAITED + 4
+/** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
+const TRAIL = LINKED + 4
+const TRAIL_ROOM = 64
+const TRAIL_BYTES = 8
+/** The inodes whose readers wait for a change of this Worker, how many these are, and what the end of the change has to do. */
+const OPENED = TRAIL + TRAIL_ROOM * TRAIL_BYTES
+const OPENED_ROOM = 8
+const OPENED_COUNT = OPENED + OPENED_ROOM * 4
+const AT_END = OPENED_COUNT + 4
+/** How many pages of the cache this Worker has taken since the disk Worker has saved everything, and which time that was. */
+const TAKEN = AT_END + 4
+const TAKEN_SINCE = TAKEN + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
-const LOOK_AT = HAS_WAITED + 4
+const LOOK_AT = Math.ceil((TAKEN_SINCE + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
+/** The second text of a call that has two, while the first path is followed. */
+const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
-const NAMED = LIMIT + 8
+const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
 const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
 
@@ -70,8 +83,19 @@ export const AREA = {
   POSITION,
   TEXT_END,
   HAS_WAITED,
+  LINKED,
+  TRAIL,
+  TRAIL_ROOM,
+  TRAIL_BYTES,
+  OPENED,
+  OPENED_ROOM,
+  OPENED_COUNT,
+  AT_END,
+  TAKEN,
+  TAKEN_SINCE,
   LOOK_AT,
   LIMIT,
+  ASIDE,
   NAMED,
   NAMES_KEPT,
   COUNT,
@@ -80,7 +104,6 @@ export const AREA = {
   PATH_ROOM,
   OUT,
   FENCE,
-  NAME,
   PATHS,
   KEPT: KEPT_AT,
   KEPT_BITS,
