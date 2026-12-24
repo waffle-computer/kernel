@@ -7,8 +7,8 @@ export class PageFiles extends Files {
     memory: SharedArrayBuffer,
     at: KernelLayout,
     readonly lastCalls: LastCalls,
-    /** The same calls in Rust as root, as far as they are there and the system has that core. */
-    readonly inRust: () => FilesInRust | undefined = () => undefined,
+    /** The same calls in Rust, as far as they are there and the system has that core. */
+    readonly inRust?: FilesInRust | undefined,
   ) {
     super(memory, at, PAGE_OWNER + 1)
     // A page may not sleep.

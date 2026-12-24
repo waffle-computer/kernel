@@ -1,12 +1,9 @@
-/** The page's calls to the file store in Rust, for one process of the page. That process says who asks. */
+/** The page's calls to the file store in Rust, as root unless they are for another process of the page. */
 import { BLOCK } from "../abi/calls.ts"
 import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
-import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
 import { FileType, type Stat } from "../core-ts/files/src/store.ts"
-import { type CoreModules, RustCore } from "./core.ts"
-import { FROM_ROOT, PageCore } from "./page.ts"
+import { FROM_ROOT, PAGE_ITSELF, type PageCore } from "./page.ts"
 
 /** What a program learns about a file. It gets three times, and not the one of the contents. */
 export type FileFacts = Pick<
@@ -32,7 +29,7 @@ const WORD_BYTES = 4
 export class FilesInRust {
   constructor(
     private readonly core: PageCore,
-    private readonly slot: number,
+    private readonly slot: number = PAGE_ITSELF,
   ) {}
 
   /** As `Files.stat` with a path from the root. `undefined` when TypeScript has to make the call, with nothing changed. */
@@ -59,22 +56,5 @@ export class FilesInRust {
     into.uid = word(At.UID)
     into.gid = word(At.GID)
     for (let i = 0; i < TIME_WORDS; i++) into.times[i] = word(At.TIMES + i * WORD_BYTES)
-  }
-}
-/**
- * The page's own calls to the file store as root, or `undefined` when the kernel has no core in Rust. The page gets its instance
- * and a process with the first of them. That takes the lock, so it belongs where the calls do, and may throw `LockTaken` too.
- */
-export function rootFilesOf(
-  kernel: Kernel,
-  modules: CoreModules | undefined,
-): () => FilesInRust | undefined {
-  let files: FilesInRust | undefined
-  return () => {
-    if (!modules || files) return files
-    const slot = kernel.createHost(PAGE_OWNER)
-    if (slot < 0) return undefined
-    files = new FilesInRust(new PageCore(new RustCore(modules, kernel)), slot)
-    return files
   }
 }

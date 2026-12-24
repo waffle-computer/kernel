@@ -24,14 +24,13 @@ import {
   OpenFlag,
   P,
   PAGE_OWNER,
-  rootFilesOf,
   ROOT_INO,
   SharedStore,
   signaled,
   USER,
   WOULD_BLOCK,
 } from "../../core.ts"
-import { memoryFor } from "./memory.ts"
+import { filesInRust, memoryFor } from "./memory.ts"
 import { startLater } from "./start-later.ts"
 
 const WORKER = 1
@@ -262,7 +261,7 @@ export function makeRuntime(
   SharedStore.format(memory, at, false)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, lastCalls, supplies, resolve, reject } = startLater(options)
-  const files = new PageFiles(memory, at, lastCalls, rootFilesOf(kernel, core))
+  const files = new PageFiles(memory, at, lastCalls, filesInRust(kernel, core))
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
   // As in `System`: a page may not sleep.

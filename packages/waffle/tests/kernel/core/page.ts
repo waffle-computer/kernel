@@ -8,13 +8,23 @@ import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { BYTES_AT_ONCE, FROM_ROOT, type PageCalls, PageCore } from "../../../kernel/core/page.ts"
+import {
+  BYTES_AT_ONCE,
+  FROM_ROOT,
+  PAGE_ITSELF,
+  type PageCalls,
+  PageCore,
+} from "../../../kernel/core/page.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Steps } from "../../../kernel/page/own/files/steps.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
   Errno,
+  FileType,
   G,
   Head,
   I as Pipe,
@@ -23,6 +33,7 @@ import {
   LoadState,
   LOCK_WAITERS,
   newStat,
+  OpenFlag,
   P,
   PAGE_OWNER,
   PIPE_BASE,
@@ -32,6 +43,7 @@ import {
 } from "../core.ts"
 import {
   answering,
+  AT_CWD,
   broken,
   copyOf,
   differences,
@@ -70,12 +82,29 @@ interface Calls extends PageCalls {
     fd_read(fd: number, pieces: number, count: number, out: number): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
     fd_close(fd: number): number
+    path_rename(
+      from: number,
+      path: number,
+      pathBytes: number,
+      to: number,
+      otherPath: number,
+      otherBytes: number,
+    ): number
   }
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
 const MODE = 0o644
 /** Where the list of a `read` or `write` is, behind the count or descriptor that a call answers. */
 const LIST = 16
+
+const fail = (error: unknown): never => {
+  throw error
+}
+/** With the instance that this world has already, which can be stopped at every step. */
+const coreOf = ({ kernel }: World): PageCore => {
+  const core = kernel.core as RustCore
+  return new PageCore(kernel, core.modules, fail, () => core)
+}
 
 /** The page of a world, with one process. */
 class Page {
@@ -87,21 +116,30 @@ class Page {
   ) {
     const { kernel, files } = world
     kernel.mutex.mayPark = files.lock.mayPark = false
-    this.core = new PageCore(kernel.core as RustCore)
+    this.core = coreOf(world)
     this.files = new FilesInRust(this.core, slot)
   }
-  /** What a call has put out, or an errno below zero. */
-  private make(call: (calls: Calls) => number): number {
+  /** What a call has put out, or an errno below zero. `undefined` when it is for TypeScript. */
+  private ask(call: (calls: Calls) => number): number | undefined {
     const errno = this.core.make(this.slot, call as (calls: PageCalls) => number)
-    if (errno === undefined) throw new Error("not in Rust")
-    if (errno === BLOCK) return BLOCK
+    if (errno === undefined || errno === BLOCK) return errno
     return errno === 0 ? this.core.view.getInt32(this.core.answer, true) : -errno
   }
+  private make(call: (calls: Calls) => number): number {
+    const answer = this.ask(call)
+    if (answer === undefined) throw new Error("not in Rust")
+    return answer
+  }
   open(path: string, flags = 0, writes = false): number {
+    const fd = this.openIfItMay(path, flags, writes)
+    if (fd === undefined) throw new Error("not in Rust")
+    return fd
+  }
+  openIfItMay(path: string, flags: number, writes: boolean): number | undefined {
     const { core } = this
     const bytes = core.putPath(path)
     const rights = writes ? RIGHT_READ | RIGHT_WRITE : RIGHT_READ
-    return this.make(({ runtime_fs }) =>
+    return this.ask(({ runtime_fs }) =>
       runtime_fs.path_open_mode(
         FROM_ROOT,
         FOLLOW,
@@ -113,6 +151,20 @@ class Page {
         0,
         MODE,
         core.answer,
+      ),
+    )
+  }
+  rename(path: string, other: string): number | undefined {
+    const { core, slot } = this
+    const [bytes, otherBytes] = [core.putPath(path), core.putPath(other, core.otherPath)]
+    return core.make(slot, (calls) =>
+      (calls as Calls).wasi_snapshot_preview1.path_rename(
+        FROM_ROOT,
+        core.path,
+        bytes,
+        FROM_ROOT,
+        core.otherPath,
+        otherBytes,
       ),
     )
   }
@@ -161,6 +213,7 @@ function pageProcess({ kernel }: World, { uid, gid }: User = USERS[0]!): number 
 const pageOf = (world: World, slot: number, step?: () => void): Page =>
   new Page(newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step), slot)
 
+const NAMED_PIPE = "/open/fifo"
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
 /** What Rust leaves to TypeScript. */
@@ -201,6 +254,7 @@ const PATHS: readonly string[] = [
   "/open/new",
   "/open/slash",
   "/open/self",
+  NAMED_PIPE,
   "/bin/tool",
   "/dev/null",
   "/dev/tty",
@@ -255,6 +309,7 @@ const stops: Readonly<Record<string, Stop>> = {
     prepare: before((page) => page.open("/etc/passwd")),
     call: onPage((page) => page.close(0)),
   },
+  rename: { prepare: makeSlot, call: onPage((page) => page.rename("/open/a", "/open/c")) },
   pipe: { prepare: makeSlot, call: onPage((page) => page.pipe()) },
   "write into a pipe": {
     prepare: before((page) => page.pipe()),
@@ -274,6 +329,7 @@ const NEEDS_STEPS = new Set([
   "another one goes on where the page stopped",
   "the page goes on where its call was cut off",
   "a write that finds the lock taken after a part says how much went in",
+  "a write whose descriptor goes after a part says how much went in",
 ])
 
 /** The exception of a full stack, or whatever else ends a call of the page and leaves the page alive. */
@@ -319,10 +375,61 @@ function goOnAfterEach(
   }
 }
 
+/** How many processes there are. */
+const processesOf = ({ kernel, at }: World): number =>
+  Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.State)).filter(
+    (state) => state !== 0,
+  ).length
+
+const [NAME, OF_SYSTEM] = ["/open/a", "/etc/shadow"]
+/** One of `USERS`, who may change what is in `/open`. */
+const STRANGER = 3
+
+/**
+ * The page empties a file in one hold of the lock, as root. As soon as the lock is free after the page's look at the name, a program
+ * puts a link to a file of the system there. Answers how many bytes that one has in the end, and how often this happened.
+ */
+async function emptyWhileSomebodySwaps(
+  h: Hand,
+  empty: (page: Page, files: PageFiles) => number,
+): Promise<{ bytes: number; swaps: number }> {
+  const { memory } = h.world.kernel
+  const page = pageOf(h.world, PAGE_ITSELF)
+  const { kernel } = page.world
+  const files = new PageFiles(memory, h.world.at, new LastCalls(0), page.files)
+  const steps = new Steps(files)
+  let hasLooked = false
+  let swaps = 0
+  const swap = (): void => {
+    if (!hasLooked) return
+    hasLooked = false
+    swaps++
+    h.as(STRANGER)
+    h.other.actFor(h.task.slot)
+    h.other.unlink(h.task, AT_CWD, NAME)
+    h.other.symlink(h.task, OF_SYSTEM, AT_CWD, NAME)
+  }
+  kernel.mutex.onDropped = files.lock.onDropped = swap
+  const look = (): number => {
+    const user = steps.rights.toChange(NAME)
+    hasLooked = true
+    return user
+  }
+  files.close(await steps.inOneHold(look, () => empty(page, files)))
+  const stat = newStat()
+  h.world.files.actFor(0, 0)
+  h.world.files.stat(ROOT_INO, OF_SYSTEM, true, stat)
+  return { bytes: stat.size, swaps }
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "stat says the same as TypeScript"(f) {
     const { world } = new Hand(false)
+    world.files.actFor(0, 0)
+    world.files.node(ROOT_INO, NAMED_PIPE, FileType.FIFO, 0o644, () => 0)
     const pages = USERS.map((user) => ({ user, page: pageOf(world, pageProcess(world, user)) }))
+    // Without a process of its own a call is root's.
+    pages.push({ user: { uid: 0, gid: 0 }, page: pageOf(world, PAGE_ITSELF) })
     const asked = pages.flatMap((asks) =>
       PATHS.flatMap((path) => [true, false].map((follow) => ({ ...asks, path, follow }))),
     )
@@ -341,6 +448,74 @@ const cases: Readonly<Record<string, Case>> = {
       if (want === 0) f.equal(what, factsOf(mine), factsOf(theirs))
     }
     f.equal("paths for TypeScript", Array.from(elsewhere).join(), FOR_TYPESCRIPT.join())
+  },
+  async "while the page has the lock, nobody comes between its look and its change"(f) {
+    const inTypeScript = (_: Page, files: PageFiles): number =>
+      files.open(ROOT_INO, NAME, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
+    // As every call of the page is written that is in both languages.
+    const inBoth = (page: Page, files: PageFiles): number =>
+      page.openIfItMay(NAME, Open.TRUNC, true) ?? inTypeScript(page, files)
+    for (const empty of [inTypeScript, inBoth]) {
+      const h = new Hand(false)
+      const { bytes, swaps } = await emptyWhileSomebodySwaps(h, empty)
+      f.equal(`bytes in ${OF_SYSTEM}`, bytes, 10)
+      f.equal("links that were put there", swaps, 1)
+      f.isWhole(h)
+    }
+  },
+  async "a core that can't start costs no process, and is tried again after a while"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { modules } = kernel.core as RustCore
+    const told: unknown[] = []
+    let tries = 0
+    const start = (): RustCore => {
+      if (tries++ === 0) throw new Error("no memory")
+      return kernel.core as RustCore
+    }
+    const files = new FilesInRust(new PageCore(kernel, modules, (e) => told.push(e), start))
+    const look = (): number | undefined => files.stat("/etc/passwd", true, newStat())
+    const before = processesOf(h.world)
+    for (let i = 0; i < 100; i++) f.equal("a look without the core", look(), undefined)
+    f.equal("tries", tries, 1)
+    f.equal("what was told", told.join(), "Error: no memory")
+    f.equal("processes", processesOf(h.world), before)
+    for (let i = 0; i < 50 && look() === undefined; i++) await Bun.sleep(100)
+    f.equal("a look with the core", look(), 0)
+    f.equal("tries in all", tries, 2)
+    f.equal("processes with the page's", processesOf(h.world), before + 1)
+    f.isWhole(h)
+  },
+  "without room for the page's process it is TypeScript that answers"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    while (kernel.createHost(PAGE_OWNER) >= 0);
+    const files = new FilesInRust(coreOf(h.world))
+    f.equal("a look", files.stat("/etc/passwd", true, newStat()), undefined)
+    f.isWhole(h)
+  },
+  "a look that has to wait says nothing about the file"(f) {
+    class Waiting extends PageCore {
+      override make(): number {
+        return BLOCK
+      }
+    }
+    const { kernel } = new Hand(false).world
+    const { modules } = kernel.core as RustCore
+    const files = new FilesInRust(new Waiting(kernel, modules, fail))
+    const stat = newStat()
+    f.equal("the look", files.stat("/etc/passwd", true, stat), BLOCK)
+    f.equal("what it knows", factsOf(stat), factsOf(newStat()))
+  },
+  "a call with two paths has room for the longest ones"(f) {
+    const h = new Hand(false)
+    const page = pageOf(h.world, pageProcess(h.world))
+    const long = (name: string): string => `/open/${"./".repeat(2044)}${name}`
+    const { ino } = h.look("/open/a")
+    f.equal("the rename", page.rename(long("a"), long("c")), 0)
+    f.equal("the old name", page.files.stat("/open/a", true, newStat()), -Errno.NOENT)
+    f.equal("the file with the new name", h.look("/open/c").ino, ino)
+    f.isWhole(h)
   },
   "another one goes on where the page stopped"(f) {
     const all = Object.entries(stops).flatMap(([name, stop]) =>
@@ -444,6 +619,26 @@ const cases: Readonly<Record<string, Case>> = {
     let left = 0
     for (let count = 0; count !== BLOCK; count = page.read(0)) left += count
     f.equal("bytes in the pipe", left, full)
+    f.isWhole(h)
+  },
+  "a write whose descriptor goes after a part says how much went in"(f) {
+    const h = new Hand(false)
+    const { words, at } = h.world
+    // Between the two steps of the write below somebody closes the pipe. The rest is for TypeScript then.
+    let before = -1
+    const closeBetween = (): void => {
+      if (before < 0 || words[PIPE_BASE + Pipe.Head] === before) return
+      if (words[at.base + Head.LOCK] !== 0) return
+      before = -1
+      h.other.kernel.close(page.slot, 1)
+    }
+    const page = pageOf(h.world, pageProcess(h.world), closeBetween)
+    page.pipe()
+    while (page.write(1, PIPE_BUF) !== BLOCK);
+    f.equal("a read", page.read(0, PIPE_BUF), PIPE_BUF)
+    before = words[PIPE_BASE + Pipe.Head]!
+    f.equal("the write", page.write(1, 2 * PIPE_BUF), PIPE_BUF)
+    f.equal("the next one", page.close(1), -Errno.BADF)
     f.isWhole(h)
   },
   "a file that is on the disk is asked for once, and read when it is there"(f) {

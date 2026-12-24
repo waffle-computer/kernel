@@ -170,7 +170,7 @@ export class Steps {
     const stat = newStat()
     let target = ""
     const errno = await this.attempt(() => {
-      const there = from === ROOT_INO ? files.inRust()?.stat(name, follow, stat) : undefined
+      const there = from === ROOT_INO ? files.inRust?.stat(name, follow, stat) : undefined
       const missing = there ?? files.stat(from, name, follow, stat)
       if (missing < 0 || stat.type !== FileType.LINK) return missing
       const text = files.readlink(from, name)
