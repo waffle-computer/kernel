@@ -1,6 +1,6 @@
 /** The cases of `repaired.ts` about sockets: who hears of a change, and what a call says that others have ended. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Message, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -10,14 +10,18 @@ import {
   Shut,
   SocketType,
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno } from "../core.ts"
+import { Errno, P } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forErrors, toRead, toWrite } from "./polling.ts"
-import { ADDRESS, ADDRESS_ROOM, inet, LENGTH, putRoom, unix } from "./socket-steps.ts"
+import { ADDRESS, ADDRESS_ROOM, inet, LENGTH, putRoom, unix, VALUE } from "./socket-steps.ts"
+import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 import { Watching } from "./watching.ts"
 
-const HERE = inet(5000)
+const PORT = 5000
+const HERE = inet(PORT)
+/** On another computer. */
+const FAR = inet(PORT, [10, 0, 0, 1])
 const ONE = 0x4f
 /** More than a connection has room for. */
 const TOO_MUCH = 100_000
@@ -41,6 +45,34 @@ const otherFor = (domain: Domain): Uint8Array =>
 /** Nothing more has room in it. */
 function fill(talker: Talker, fd: number): void {
   talker.f.equal("fill", talker.send(fd, ONE, TOO_MUCH, Message.DONTWAIT), 0)
+}
+function turn(talker: Talker, fd: number, level: OptionLevel, option: number, on: boolean): void {
+  talker.program.view.setInt32(VALUE, Number(on), true)
+  talker.must("setsockopt", fd, level, option, VALUE, 4)
+}
+const share = (talker: Talker, fd: number, on = true): void =>
+  turn(talker, fd, OptionLevel.SOCKET, SocketOption.REUSEADDR, on)
+const listen = (talker: Talker, fd: number): number | undefined => talker.net("listen", fd, 4)
+/**
+ * Two new sockets with the same port. The second one got it while the first one, which has the lower number, was connecting to
+ * another computer, and that came to nothing.
+ */
+function atOnePort(talker: Talker): readonly [number, number] {
+  const { f, h } = talker
+  const { kernel } = h.world
+  const sockets = socketsOf(kernel)
+  const fileOf = (fd: number): number => kernel.file(h.task.slot, fd)
+  const first = talker.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+  const [second, gate] = [talker.socket(), talker.socket()]
+  kernel.setProc(h.task.slot, P.Gateway, sockets.openGateway(fileOf(gate)))
+  for (const fd of [first, second]) share(talker, fd)
+  talker.bind(first, HERE)
+  f.equal("connect to another computer", talker.connect(first, FAR), NetErrno.INPROGRESS)
+  talker.bind(second, HERE)
+  f.equal("accept of the gateway", talker.accept(gate), 0)
+  f.equal("settle", sockets.settle(fileOf(talker.told), NetErrno.CONNREFUSED), 0)
+  f.equal("the next connect", talker.connect(first, FAR), NetErrno.CONNREFUSED)
+  return [first, second]
 }
 /** A case for each kind of connection. */
 const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases =>
@@ -262,6 +294,17 @@ export const socketCases: Cases = {
     f.equal("SO_ACCEPTCONN", talker.option(listener, SocketOption.ACCEPTCONN), 1)
     talker.must("listen", listener, 4)
     f.equal("connect after another listen", talker.connect(late, address), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
+  "a connect finds who listens at a port that somebody else has too"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [, second] = atOnePort(talker)
+    const client = talker.socket()
+    f.equal("connect before anybody listens", talker.connect(client, HERE), NetErrno.CONNREFUSED)
+    f.equal("listen", listen(talker, second), 0)
+    f.equal("connect", talker.connect(client, HERE), 0)
+    f.equal("accept", talker.accept(second), 0)
     f.isWhole(h)
   },
 }

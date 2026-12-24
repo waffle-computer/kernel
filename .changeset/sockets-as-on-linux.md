@@ -23,6 +23,7 @@ Unix sockets:
 Addresses and options:
 
 - A connection keeps its port. Another socket can have it at the same time only with `SO_REUSEADDR` on both.
+- A `connect` finds the socket that listens, also when others have the same port.
 - `listen` with a queue for N connections takes one more.
 - `IPV6_V6ONLY` works. Whoever talks by IPv4 has an address like `::ffff:127.0.0.1` for a socket of IPv6.
 - A socket refuses the addresses and options of another family.

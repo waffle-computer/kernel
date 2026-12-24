@@ -166,7 +166,7 @@ pub extern "C" fn address(caller: u32, bytes: u32) -> Answer {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Purpose {
-    /// To talk to whoever has it. A side of a connection talks to nobody else.
+    /// To talk to whoever takes connections or datagrams there. Others can have the port of a listener too.
     Talk,
     /// To have it alone.
     Have,
@@ -197,7 +197,7 @@ impl Purpose {
             );
         match self {
             Purpose::Have => true,
-            Purpose::Talk => !is_side,
+            Purpose::Talk => state == Some(SocketState::Listening) || kind == SocketType::Dgram,
             Purpose::Share => !(is_side && marks.has(Marks::REUSEADDR)),
         }
     }
