@@ -1,5 +1,3 @@
-import { SpareRoom } from "./spare-room.ts"
-
 /**
  * The only way to a volume's bytes. A `FileSystemSyncAccessHandle` fits as it is, and a test can put its own in place.
  *
@@ -48,8 +46,6 @@ interface Openable {
   createSyncAccessHandle(): Promise<DiskFile>
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
-/** The others say "like Gecko" at most. */
-const isFirefox = (): boolean => navigator.userAgent.includes("Gecko/")
 
 const LIMIT_MS = 8000
 const LOOK_AGAIN_MS = 5
@@ -96,21 +92,12 @@ export class SiteCleared extends Error {
 export class VolumeFile implements DiskFile {
   /** Its handle has ended, and `reopen` has to come before the next call. */
   isLost = false
-  /** Only in Firefox. */
-  readonly spare: SpareRoom | undefined
   private constructor(
     private readonly storage: SiteStorage,
     private root: Directory,
     private readonly path: string,
     private handle: DiskFile,
-    spare: string | undefined,
-  ) {
-    if (spare === undefined) return
-    this.spare = new SpareRoom(async () => {
-      const entry = await this.root.getFileHandle(spare, { create: true })
-      return (entry as Openable).createSyncAccessHandle()
-    })
-  }
+  ) {}
 
   /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
   static root(storage = siteStorage()): Promise<Directory> {
@@ -118,18 +105,12 @@ export class VolumeFile implements DiskFile {
   }
 
   /** Open the volume, or make its file. Only with the volume's lock. */
-  static async open(
-    volume: string,
-    root: Directory,
-    storage = siteStorage(),
-    keepsSpare = isFirefox(),
-  ): Promise<VolumeFile> {
+  static async open(volume: string, root: Directory, storage = siteStorage()): Promise<VolumeFile> {
     // Whoever waited for the lock through a clear may hold another lock than a new tab does.
     if (!(await isSameRoot(storage, root))) throw new SiteCleared()
     const path = (await findPath(volume, root)) ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })
-    const spare = keepsSpare ? `${volume}-spare` : undefined
-    return new VolumeFile(storage, root, path, await openHandle(entry), spare)
+    return new VolumeFile(storage, root, path, await openHandle(entry))
   }
 
   private call<T>(work: () => T): T {
@@ -172,7 +153,6 @@ export class VolumeFile implements DiskFile {
     this.call(() => this.handle.truncate(size))
   }
   close(): void {
-    this.spare?.close()
     this.handle.close()
   }
 
@@ -213,7 +193,7 @@ export class VolumeFile implements DiskFile {
    * and also if the old root has ended for good, as in WebKit when its network process has restarted.
    */
   private async askClosed(): Promise<boolean> {
-    this.close()
+    this.handle.close()
     this.isLost = await insist(async () => {
       try {
         return await isSameRoot(this.storage, this.root)

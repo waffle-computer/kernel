@@ -257,11 +257,6 @@ blocks of a deleted file are free after the save and four more flushes. Until th
 bring the file back. When programs need these blocks, they wait for the flushes. When more blocks wait
 than are free, the runtime makes those flushes as soon as no program is waiting for the disk.
 
-In Firefox a volume also keeps a file of 1 MiB beside its own, named after the volume with `-spare`. When
-a page is left while the whole device is full, Firefox opens none of the site's files for writing any
-more, also once there is room again. So the runtime gives this room back just before the page goes. It
-can't do that for a page that crashes.
-
 A flush that fails is different. Nobody can tell then what reached the disk, so the runtime does not
 try again. Every later write and sync on the volume fails until it is mounted again.
 

@@ -46,11 +46,6 @@ const changeRoots = (volume: string, change: (words: Int32Array) => void): Promi
 
 const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
   [Deed.NAMES]: namesOf,
-  [Deed.SPARE]: async (volume) => {
-    const root = await navigator.storage.getDirectory()
-    const entry = await root.getFileHandle(`${volume}-spare`).catch(() => null)
-    return entry && (await entry.getFile()).size
-  },
   [Deed.SUM]: (volume) =>
     using(volume, async (file) => {
       const bytes = new Uint8Array(file.getSize())

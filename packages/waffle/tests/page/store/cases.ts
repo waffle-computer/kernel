@@ -2,7 +2,6 @@
  * Volumes that cannot be opened: what the page is told, and that nothing is lost by it. The codes are those of
  * `docs/storage.md` and `docs/troubleshooting.md`.
  */
-import { Engine } from "../../kernel/runner/names.ts"
 import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
 import {
   expectFree,
@@ -379,45 +378,9 @@ const full: readonly PageCase[] = [
   },
 ]
 
-const SPARE_BYTES = 2 ** 20
-/** So long the disk Worker may take to begin with it, and how often a case looks. */
-const SPARE_MS = 10_000
-const LOOK_MS = 20
-async function spareOf({ call }: StorePage, volume: string, expected: unknown): Promise<unknown> {
-  const end = performance.now() + SPARE_MS
-  let size = await call("order", Deed.SPARE, volume)
-  while (size !== expected && performance.now() < end) {
-    await Bun.sleep(LOOK_MS)
-    size = await call("order", Deed.SPARE, volume)
-  }
-  return size
-}
-/** Without it Firefox opens none of the site's files for writing again when a page was left on a full device. */
-const spare: readonly PageCase[] = [
-  {
-    name: "Firefox has room for itself on a full device: an open volume keeps some, and gives it back when the page is left",
-    async work(t, volume) {
-      const isFirefox = t.engine === Engine.Firefox
-      const page = await openPage(t)
-      const { call } = page
-      await call("start", volume)
-      await call("write", FILE, "kept")
-      const kept = await spareOf(page, volume, isFirefox ? SPARE_BYTES : null)
-      t.check("the room", kept === (isFirefox ? SPARE_BYTES : null), kept)
-      await page.reload()
-      const left = await call("order", Deed.SPARE, volume)
-      t.check("the room after that", left === (isFirefox ? 0 : null), left)
-      const again = await call("start", volume)
-      t.check("the volume opens", again === null && (await isKept(page)), again)
-      await stopped(page)
-    },
-  },
-]
-
 export const PAGE_CASES: readonly PageCase[] = denials.concat(
   syncs,
   full,
-  spare,
   waits,
   starts,
   erasures,
