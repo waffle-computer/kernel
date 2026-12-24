@@ -100,7 +100,7 @@ function pastGap(): MemoryFile {
 interface State {
   readonly make: () => MemoryFile
   /** The root records that it cannot do without. */
-  readonly roots: readonly number[]
+  readonly roots: number[]
 }
 const STATES: Record<string, State> = {
   "with a tree and a log": { make: () => withTree().file, roots: [] },
