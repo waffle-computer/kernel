@@ -397,6 +397,14 @@ const scene = (name: string, script: string, ...out: readonly string[]): Case =>
   script,
   out: lines(...out),
 })
+/** What the forked process does after it has killed those between it and the first one. */
+const BORROWERS = {
+  ends: { about: "when the forked one ends", last: 1 },
+  becomes: { about: "when the forked one becomes another program", last: 1 },
+  waits: { about: "while the forked one waits", last: 1 },
+  computes: { about: "while the forked one computes", last: 1 },
+  twice: { about: "also when that had borrowed it for another one", last: 2 },
+} as const
 const MASKS = Array.from({ length: 8 }, (_, mask) => mask)
 const without = (way: string, mask: number): string => {
   const closed = [0, 1, 2].filter((fd) => mask & (1 << fd))
@@ -476,6 +484,13 @@ const shared: readonly Case[] = [
     "a forked process begins with the memory of its parent, whatever was written",
     "copies",
     "children that began with other memory: 0, parents that changed: 0",
+  ),
+  ...Object.entries(BORROWERS).map(([how, { about, last }]) =>
+    scene(
+      `a \`vfork\` parent keeps the memory that it shares with a child that forks and is killed, ${about}`,
+      `borrows ${how}`,
+      `last ${last}, old 150000, of the child 150000, of the forked one 0, ended by 9`,
+    ),
   ),
   {
     name: "a process without some of the first three descriptors gets no others for them",
