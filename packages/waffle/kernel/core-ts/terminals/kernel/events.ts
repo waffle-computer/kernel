@@ -1,6 +1,6 @@
 /** `eventfd`, `timerfd` and `signalfd`: numbers that programs read and wait for like files. */
+import { ofWall, sharedNow, toShared } from "../../../../store/clock.ts"
 import { codeOf, valueOf } from "../../combined/kernel/child-status.ts"
-import { sharedNow } from "../../combined/kernel/clock.ts"
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
@@ -144,13 +144,17 @@ export class Timers implements FileType {
   closed(file: number): void {
     this.kernel.set(this.row(file), 0)
   }
-  /** `first` is from now on, or a moment as `sharedNow` counts. Answers what was set before in `old`. */
+  /** When the timer's own clock says `ms`, as `sharedNow` counts. */
+  private momentOf(row: number, ms: number): number {
+    return this.kernel.words[row + M.Clock] === (TimerClock.REALTIME as number) ? toShared(ofWall(ms)) : ms
+  }
+  /** `first` is from now on, or a moment of the timer's clock. Answers what was set before in `old`. */
   settime(file: number, first: number, absolute: boolean, period: number, old: TimerSetting): number {
     const { kernel } = this
     return kernel.update(() => {
       const row = this.row(file)
       this.gettimeIn(row, old)
-      this.setDouble(row + M.Due, first === 0 ? 0 : absolute ? first : sharedNow() + first)
+      this.setDouble(row + M.Due, first === 0 ? 0 : absolute ? this.momentOf(row, first) : sharedNow() + first)
       this.setDouble(row + M.Period, period)
       kernel.set(row + M.Ticks, 0)
       // Whoever sleeps until the old moment has to look at the new one.
@@ -162,15 +166,17 @@ export class Timers implements FileType {
     this.kernel.update(() => this.gettimeIn(this.row(file), now))
   }
   private gettimeIn(row: number, out: TimerSetting): void {
-    this.catchUp(row)
+    // One look at the clock for both. With a second one, a moment that comes between them would leave nothing.
+    const now = sharedNow()
+    this.catchUp(row, now)
     const due = this.double(row + M.Due)
-    out.left = due === 0 ? 0 : due - sharedNow()
+    out.left = due === 0 ? 0 : due - now
     out.period = this.double(row + M.Period)
   }
   /** Counts the moments that have passed. The first who comes by does it, and tells the others. */
-  private catchUp(row: number): void {
+  private catchUp(row: number, now = sharedNow()): void {
     const due = this.double(row + M.Due)
-    const late = sharedNow() - due
+    const late = now - due
     if (due === 0 || late < 0) return
     const period = this.double(row + M.Period)
     const ticks = period > 0 ? Math.floor(late / period) + 1 : 1

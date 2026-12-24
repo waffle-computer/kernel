@@ -12,6 +12,7 @@ import {
   Stat,
   type StringBlock,
 } from "./calls.ts"
+import { deadlineAt, timeOf } from "./clocks.ts"
 import { readAnyExec, readAnySpawn } from "./today/exec-json.ts"
 import {
   type BlockingImport,
@@ -438,8 +439,7 @@ export function makeImports<P>(
 
   function sleepDeadline(clock: number, flags: number, time: DataView): number {
     const ms = Number(time.getBigInt64(0, true)) * 1000 + time.getInt32(8, true) / 1e6
-    if (!(flags & TIMER_ABSTIME)) return performance.now() + ms
-    return clock === Clock.REALTIME ? ms - performance.timeOrigin : ms - performance.timeOrigin
+    return flags & TIMER_ABSTIME ? deadlineAt(clock, ms) : performance.now() + ms
   }
   function sleep(clock: number, flags: number, request: number): number {
     if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
@@ -504,10 +504,11 @@ export function makeImports<P>(
     return { entries, timed, timeout, since }
   }
   function dueAt(subscription: number, since: number): number {
-    if (asked.getUint32(subscription + 16, true) > Clock.MONOTONIC) return REFUSED
+    const clock = asked.getUint32(subscription + 16, true)
+    if (clock > Clock.MONOTONIC) return REFUSED
     const ms = msOfNs(asked.getBigUint64(subscription + 24, true))
     const absolute = (asked.getUint16(subscription + 40, true) & 1) !== 0
-    return absolute ? ms - performance.timeOrigin : since + ms
+    return absolute ? deadlineAt(clock, ms) : since + ms
   }
   /** Up to when all clocks are due, once the first of them is. */
   const timeOver = (timed: number, first: number): number => (timed > 1 ? performance.now() : first)
@@ -603,6 +604,17 @@ export function makeImports<P>(
       return result
     }
   }
+  /** Whether something comes before a call that holds back all signals. */
+  const isHeld = (): boolean => calls.wouldHoldBack?.(seat.proc) === true
+  /** The same for a wait with the mask at `mask`. Most calls find that nothing has come. */
+  function holdsBack(mask: number): boolean {
+    if (!mask || !isHeld()) return false
+    const set = guest.take(mask >>> 0, LONG_BYTES)
+    return set !== undefined && calls.wouldHoldBack?.(seat.proc, set.getBigUint64(0, true)) === true
+  }
+  /** From here on the C library puts signals off, also for good when its thread is about to end. */
+  const putsOff = (signal: number, mode: number): boolean =>
+    signal === 0 && (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) && isHeld()
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -664,10 +676,13 @@ export function makeImports<P>(
       seat.deadline = NO_DEADLINE
       return EINTR
     }),
-    "runtime_proc.ppoll": waits(5, maskedPoll, Restart.NOHAND, () => {
-      seat.deadline = NO_DEADLINE
-      return alive(calls.endSuspend(seat.proc))
-    }),
+    "runtime_proc.ppoll": {
+      ...waits(5, maskedPoll, Restart.NOHAND, () => {
+        seat.deadline = NO_DEADLINE
+        return alive(calls.endSuspend(seat.proc))
+      }),
+      holdsBack: (_in, _out, _count, _events, mask) => holdsBack(mask),
+    },
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": {
       ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
@@ -705,6 +720,7 @@ export function makeImports<P>(
     ),
     "runtime_proc.signal": {
       ...waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+      holdsBack: putsOff,
       settled: (result, restarts, signal, mode) =>
         signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts
           ? 0
@@ -713,17 +729,21 @@ export function makeImports<P>(
     "runtime_proc.signal_mask": {
       ...waits(3, signalMask, Restart.NOINTR),
       isQuiet: isQuietMask,
+      holdsBack: (how) => !isQuietMask(how) && isHeld(),
     },
-    "runtime_proc.sigsuspend": waits(
-      2,
-      (mask, len) => {
-        const set = guest.take(mask >>> 0, LONG_BYTES)
-        if (!set) return -EFAULT
-        return calls.suspendSignals(seat.proc, len ? set.getBigUint64(0, true) : undefined)
-      },
-      Restart.NOHAND,
-      () => alive(calls.endSuspend(seat.proc)),
-    ),
+    "runtime_proc.sigsuspend": {
+      ...waits(
+        2,
+        (mask, len) => {
+          const set = guest.take(mask >>> 0, LONG_BYTES)
+          if (!set) return -EFAULT
+          return calls.suspendSignals(seat.proc, len ? set.getBigUint64(0, true) : undefined)
+        },
+        Restart.NOHAND,
+        () => alive(calls.endSuspend(seat.proc)),
+      ),
+      holdsBack: (mask, len) => len !== 0 && holdsBack(mask),
+    },
   }
 
   const plain: Record<string, AnyImport> = {
@@ -738,7 +758,7 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.clock_time_get": (clock: number, _precision: bigint, out: number) => {
       const errno = clockErrno(guest, clock, out)
       if (errno !== 0) return errno
-      writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
+      writeNs(guest.view, out >>> 0, timeOf(clock))
       return 0
     },
     "wasi_snapshot_preview1.proc_exit": (status: number) => {

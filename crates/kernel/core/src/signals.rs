@@ -143,6 +143,12 @@ fn send_to(me: Locked, slot: Slot, signal: Signal, keeps: &Word<SignalSet>) {
         wake_threads(me, home);
     }
 }
+/// A thread takes these signals no more. As on Linux: what waits for the process is then for another thread, which may sleep.
+pub fn pass_on(me: Locked, home: Slot, signals: SignalSet) {
+    if !home.row().shared().get().within(signals).is_empty() {
+        wake_threads(me, home);
+    }
+}
 /// What the system does with signals that nobody handles.
 fn act(me: Locked, home: Slot, signals: SignalSet) {
     if is_spared(home) {

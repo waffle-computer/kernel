@@ -5,6 +5,7 @@ import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
+import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
@@ -122,6 +123,7 @@ function leave(end: () => never): void {
   }
 }
 onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
+  takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = ({ data }: MessageEvent<RunnerStart>) => void run(caller, guest, data)

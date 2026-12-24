@@ -289,7 +289,11 @@ export class Device {
   }
 
   get storage(): SiteStorage {
-    return { getDirectory: () => Promise.resolve(this.root()) }
+    return {
+      getDirectory: () => Promise.resolve(this.root()),
+      // As a browser that does not say how much room there is. No check here looks at that number.
+      estimate: () => Promise.resolve({}),
+    }
   }
 
   /** Whoever asks for this goes back to its event loop. */
