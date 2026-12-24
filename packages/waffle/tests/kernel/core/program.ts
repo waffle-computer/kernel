@@ -42,6 +42,7 @@ const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
 const STAT_SIZE = STAT + 32
+const [STAT_LINKS, STAT_MODE, STAT_UID] = [24, 68, 72]
 const COUNT_UNTOUCHED = 0xdead
 /** Of a file that `open` makes. */
 const FILE_MODE = 0o644
@@ -146,6 +147,11 @@ export class Program {
   }
   mkdir(path: string): number | undefined {
     return this.call(WASI, "path_create_directory", AT_CWD, ...this.path(path))
+  }
+  /** What the last `stat` said about the file. */
+  get told(): { readonly links: number; readonly mode: number; readonly uid: number } {
+    const word = (at: number): number => this.view.getUint32(STAT + at, true)
+    return { links: word(STAT_LINKS), mode: word(STAT_MODE), uid: word(STAT_UID) }
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {

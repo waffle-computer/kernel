@@ -1,0 +1,98 @@
+/**
+ * What Linux says in `/proc` and TypeScript did not. In a process of its own:
+ * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Errno, P, type Task } from "../core.ts"
+import { OTHER, stopClock } from "../world.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
+import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
+import { asText } from "./proc-scene.ts"
+import { BUFFER, Program } from "./program.ts"
+import { chooseCore } from "./version.ts"
+
+const ROOM = 4096
+/** Permission bits, without the kind of file. */
+const BITS = 0o7777
+const ARGUMENTS = new TextEncoder().encode("look\0around\0")
+
+/** A process that looks, and others that it can look at. */
+class Look {
+  readonly h = new Hand(false)
+  readonly program: Program
+  constructor(private readonly f: Findings) {
+    this.h.addProc()
+    this.program = new Program(this.h)
+    this.h.world.kernel.beFirst(0)
+  }
+  /** A child in another Worker, which has begun a program. */
+  child(): Task {
+    const child = childOf(this.h, this.h.task, OTHER)
+    this.h.world.kernel.commands.runs(child.slot, "look", ARGUMENTS, "/bin/look")
+    return child
+  }
+  end(child: Task): void {
+    this.h.world.kernel.end(child.slot, 0)
+  }
+  collect(child: Task): void {
+    this.f.equal("waitid", this.program.waitid(WaitId.PID, child.pid, WaitOption.EXITED), 0)
+  }
+  open(path: string, how = {}): number {
+    const fd = this.h.open(path, how)
+    this.f.isTrue(`open ${path}: ${fd}`, fd >= 0)
+    return fd
+  }
+  /** Up to so many bytes from the position on. */
+  read(fd: number, bytes = ROOM): string {
+    this.program.list([BUFFER, bytes])
+    this.f.equal(`read of ${fd}`, this.program.read(fd), 0)
+    return asText(this.program.bytes.slice(BUFFER, BUFFER + (this.program.moved ?? 0)))
+  }
+  text(path: string): string {
+    const fd = this.open(path)
+    const text = this.read(fd)
+    this.f.equal(`close ${path}`, this.program.close(fd), 0)
+    return text
+  }
+  links(path: string): number {
+    this.f.equal(`stat ${path}`, this.program.stat(path), 0)
+    return this.program.told.links
+  }
+  /** Writes a text into a file. Answers the errno. */
+  write(fd: number, text: string): number | undefined {
+    const { program } = this
+    program.bytes.set(new TextEncoder().encode(text), BUFFER)
+    program.list([BUFFER, text.length])
+    return program.write(fd)
+  }
+}
+
+const cases: Readonly<Record<string, Case>> = {
+  "a thread has a directory under its own number"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const row = thread(look.h, child, true)
+    const { kernel } = look.h.world
+    const number = kernel.proc(row, P.Pid)
+    f.isTrue("it has the number of its process", number !== child.pid)
+    f.equal("the arguments", look.text(`/proc/${number}/cmdline`), asText(ARGUMENTS))
+    const status = look.text(`/proc/${number}/status`)
+    f.isTrue(
+      `whom it is about: ${status}`,
+      status.includes(`\nTgid:\t${child.pid}\nPid:\t${number}\n`),
+    )
+    f.isTrue("its number in stat", look.text(`/proc/${number}/stat`).startsWith(`${number} (look)`))
+    for (const thread of [number, child.pid])
+      f.equal(`the thread ${thread}`, look.program.stat(`/proc/${number}/task/${thread}`), 0)
+    f.equal("a stranger", look.program.stat(`/proc/${number}/task/${look.h.task.pid}`), Errno.NOENT)
+    f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
+    f.isWhole(look.h)
+  },
+}
+
+stopClock()
+await chooseCore(process.env.LAB_CORE, coreFile)
+const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
+await runCases(cases, () => isOld)

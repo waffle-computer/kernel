@@ -137,7 +137,7 @@ impl Subject {
     /// The row of the process or thread that it is about. Nothing when that is gone.
     #[inline(always)]
     fn row(self, quiet: Quiet) -> Option<Slot> {
-        find(quiet, self.pid, shapes::is_of_thread(self.entry()))
+        find(quiet, self.pid)
     }
     /// The row of the process.
     #[inline(always)]
@@ -164,14 +164,13 @@ fn about(number: u32) -> Option<About> {
     Fd::from_program((number - FIRST_FD) as i32).map(About::Open)
 }
 
-/// The row of a process, or of any thread. The first thread has the number of its process.
+/// The row of a process or of a thread. The first thread has the number of its process, and the others have their own. So each of
+/// them is also a directory next to the processes, which no listing has, as on Linux.
 #[inline(never)]
-fn find(quiet: Quiet, pid: Pid, is_thread: bool) -> Option<Slot> {
+fn find(quiet: Quiet, pid: Pid) -> Option<Slot> {
     rows_in_use(quiet).find(|&slot| {
         let row = slot.row();
-        row.pid().is(pid)
-            && !row.state().is(ProcessState::Free)
-            && (is_thread || row.home().is(slot))
+        row.pid().is(pid) && !row.state().is(ProcessState::Free)
     })
 }
 #[inline(always)]

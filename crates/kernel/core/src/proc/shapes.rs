@@ -126,14 +126,6 @@ pub fn depth_of(entry: ProcEntry) -> u32 {
     }
     depth
 }
-/// Those about one thread. Their number is made of the thread's own, and the first thread has that of its process.
-#[inline(always)]
-pub fn is_of_thread(entry: ProcEntry) -> bool {
-    matches!(
-        entry,
-        ProcEntry::Task | ProcEntry::TaskComm | ProcEntry::TaskStat | ProcEntry::TaskStatus
-    )
-}
 /// Whether a process still has it when it has ended, until its parent has asked.
 #[inline(always)]
 pub fn is_of_zombies(entry: ProcEntry) -> bool {

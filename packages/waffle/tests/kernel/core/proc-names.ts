@@ -8,7 +8,9 @@ import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
+import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
+import { Errno, FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import {
   AT_CWD,
   broken,
@@ -73,12 +75,54 @@ const OPENED = ["/etc", "/open/a", "/homel", "/proc", "/proc/self", "/proc/uptim
 const LISTED = ["/proc", "/proc/self", "/proc/self/fd", "/proc/self/task", "/proc/sys/kernel"]
 const PLACES = ["/", "/etc", "/homel/pub", "/proc/self", "/proc/self/fd", "/proc"]
 
+/** What a call has answered, first in TypeScript and then in Rust. */
+interface Answers {
+  readonly want: string
+  readonly got: string
+  /** The numbers of all threads but the first of each process. */
+  readonly threads: ReadonlySet<string>
+}
+const errnoOf = (answer: string): number => Number.parseInt(answer)
+/** Those that a listing doesn't count as Linux does, or that nobody could write. */
+const MODES_AND_LINKS: ReadonlySet<number> = new Set([
+  Entry.TASKS,
+  Entry.SYS,
+  Entry.SYS_KERNEL,
+  Entry.PID_MAX,
+])
+/** The bytes that `stat` tells of one of those, without its links and its mode. */
+function restOfStat(answer: string): string | undefined {
+  const [, text = '""'] = /^\d+ ("(?:[^"\\]|\\.)*")/.exec(answer) ?? []
+  const bytes = JSON.parse(text) as string
+  const inode = Uint8Array.from(bytes.slice(8, 12), (byte) => byte.charCodeAt(0))
+  if (inode.length < 4) return undefined
+  const entry = (new DataView(inode.buffer).getUint32(0, true) - COMPUTED) % ENTRIES
+  return MODES_AND_LINKS.has(entry)
+    ? bytes.slice(0, 24) + bytes.slice(32, 68) + bytes.slice(72)
+    : undefined
+}
 /** Where Rust is right and TypeScript wasn't. */
-const REPAIRED: Readonly<Record<string, (attempt: Attempt, got: string, want: string) => boolean>> =
-  {
-    "a name behind a pipe": ({ paths = [] }) =>
-      paths.some((path) => /\/fd\/\d+\/|\/std\w+\//.test(path)),
-  }
+const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => boolean>> = {
+  "a name behind a pipe": ({ paths = [] }) =>
+    paths.some((path) => /\/fd\/+\d+\/|\/std\w+\//.test(path)),
+  // Linux has that rule as `protected_hardlinks`.
+  "a second name for a file of somebody else": ({ name }, { got }) =>
+    name === "path_link" && errnoOf(got) === Errno.PERM,
+  "a thread under its own number": ({ paths = [] }, { want, threads }) =>
+    errnoOf(want) === Errno.NOENT &&
+    paths.some((path) => path.split("/").some((part) => threads.has(part))),
+  "the arguments of a process that has ended": ({ paths = [] }, { want }) =>
+    errnoOf(want) === Errno.NOENT && paths.some((path) => path.includes("/cmdline")),
+  "how many names a directory has, and who may write a file": ({ name }, { got, want }) => {
+    const rest = name === "path_filestat_ext" ? restOfStat(want) : undefined
+    return rest !== undefined && rest === restOfStat(got)
+  },
+  "root may write the highest number": ({ name, paths = [] }, { got, want }) =>
+    name === "path_open_mode" &&
+    paths[0]!.includes("pid_max") &&
+    errnoOf(want) === Errno.ACCES &&
+    errnoOf(got) === 0,
+}
 
 const wrong: string[] = []
 const seen = new Map<string, number>()
@@ -251,9 +295,15 @@ class Names extends Scene {
   }
   private isRight(got: string, want: string, attempt: Attempt): boolean {
     if (got === want) return true
-    if (Object.values(REPAIRED).some((is) => is(attempt, got, want))) repaired++
+    const { threads } = this
+    if (Object.values(REPAIRED).some((is) => is(attempt, { got, want, threads }))) repaired++
     else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
     return false
+  }
+  private get threads(): ReadonlySet<string> {
+    const { kernel } = this.h.world
+    const others = this.rows().filter((row) => kernel.proc(row, P.Home) !== row)
+    return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
   }
   private compare(attempt: Attempt): void {
     const want = this.typescript.call(this.h.task, attempt)
