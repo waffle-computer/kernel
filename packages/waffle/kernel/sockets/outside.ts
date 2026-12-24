@@ -35,8 +35,10 @@ import {
 } from "../core.ts"
 import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
+import { IpFamily } from "../../browser/net/net-constants.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
+import type { Listening } from "./listening.ts"
 
 const CHUNK = 65536
 /** So much news is taken with the lock held once. */
@@ -130,6 +132,9 @@ export interface Datagram extends Sender {
   readonly isWhole: boolean
 }
 export type Sender = Pick<ReturnType<typeof newAddress>, "domain" | "port">
+
+/** A server in here, as `listeningIn` finds it. Its number is never used again, so it tells it from one that has the port later. */
+export type Server = Omit<Listening, "address">
 
 /** The process at the other end, as it is now. */
 export interface Peer {
@@ -414,12 +419,28 @@ export class Outside {
     await this.on(socket, (file) => this.sockets.send(this.slot, file, bytes, to))
   }
 
-  /** A connection to a server in here. */
-  async dial(port: number): Promise<Connection> {
-    const connection = await this.socket()
+  /** Whether it still listens. Without the lock this is only true for the moment. */
+  isListening({ port, number }: Server): boolean {
+    return this.sockets.listeners().some((one) => one.port === port && one.number === number)
+  }
+  /**
+   * A connection to this server and to no other, also when another one has its port by then. It has the family of the server:
+   * on Linux, one of IPv4 doesn't reach a server that is only at `::1`. `onSocket` gets it before anybody has answered, and
+   * may close it.
+   */
+  async dial(
+    server: Server,
+    onSocket: (connection: Connection) => void = ignore,
+  ): Promise<Connection> {
+    const domain = server.family === IpFamily.V6 ? Domain.INET6 : Domain.INET4
+    const to = { ...newAddress(), domain, port: server.port }
+    const connection = await this.socket(SocketType.STREAM, domain)
     try {
+      onSocket(connection)
       await this.wait(connection, (file) =>
-        this.sockets.connect(this.slot, file, { ...newAddress(), port }, false),
+        this.isListening(server)
+          ? this.sockets.connect(this.slot, file, to, false)
+          : -NetErrno.CONNREFUSED,
       )
       return connection
     } catch (error) {

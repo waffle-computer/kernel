@@ -85,10 +85,12 @@ export class ServerList {
   /** The way to this listener and to no other. */
   resolve(handle: RuntimeNetworkListenerHandle): RuntimeNetworkListenerRoute | undefined {
     const { runtimeId, port, generation } = handle
-    const isIt = ({ route }: RuntimeNetworkListener): boolean =>
-      route.generation === generation && route.port === port
-    if (runtimeId !== this.runtimeId || !this.look().some(isIt)) return undefined
-    const route = routeTo(this.outside, { port, number: generation })
+    if (runtimeId !== this.runtimeId) return undefined
+    const found = this.look().find(
+      ({ route }) => route.generation === generation && route.port === port,
+    )
+    if (!found) return undefined
+    const route = routeTo(this.outside, { port, number: generation, family: found.family })
     return Object.freeze({
       request: (...given) => !this.isOver && route.request(...given),
       connect: (sink) => (this.isOver ? null : route.connect(sink)),

@@ -83,7 +83,7 @@ test("connections, datagrams, pipes and other files are nobody's port", async ()
   const place = await open()
   const [server, client] = [place.process(), place.process()]
   const { listener } = server.listen(PORT)
-  const connection = await place.outside.dial(PORT)
+  const connection = await place.outside.dial(server.listener)
   await place.outside.datagrams(PORT)
   // Their targets are small numbers, as those of the sockets are.
   for (let count = 0; count < 4; count++) client.kernel.pipe(client.slot, false)
