@@ -35,16 +35,9 @@ const START = 64
 const BUFFER = 32768
 const ALIGNED = 8
 const PIECE_BYTES = 8
-const number = (): Part => ({ kind: Kind.I32, bytes: 0 })
-const pointer = (bytes: number): Part => ({ kind: Kind.Fixed, bytes })
 /** What nobody has written yet. */
 const UNTOUCHED = 0xee
 const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
-/** The shapes of calls that a program in a Worker of its own cannot make, so `lane/shapes.ts` has none. */
-const MORE_SHAPES: ReadonlyMap<string, readonly Part[]> = new Map([
-  ["runtime_proc.tty_openpt", [number(), pointer(4)]],
-  ["runtime_proc.tty_open_peer", [number(), number(), pointer(4)]],
-])
 const encoder = new TextEncoder()
 
 class MustWait extends Error {}
@@ -54,8 +47,6 @@ const isPointer = (given: Given): given is At =>
 function importOf(name: string): { readonly module: string; readonly parts: readonly Part[] } {
   for (const module of SPACES) {
     const full = `${module}.${name}`
-    const more = MORE_SHAPES.get(full)
-    if (more) return { module, parts: more }
     // A shape has them in the order of a lane's window, and a case gives them in that of the arguments.
     const parts = SHAPES.get(full)?.parts.toSorted((one, other) => one.at - other.at)
     if (parts) return { module, parts }

@@ -154,7 +154,7 @@ export class RustCore {
         this.isNoted = false
         const answer = this.calls.look_after(this.caller(0))
         // Whoever gives the lock back in TypeScript looks after them there.
-        if (answer === Answer.NOT_HERE) return this.waitForLock()
+        if (answer === Answer.NOT_HERE) return this.around.awaitLock()
         if (answer !== Answer.DONE) return
       }
     } catch (error) {

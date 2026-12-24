@@ -568,13 +568,6 @@ export interface Subject {
   readonly habitsOf: (seed: number) => Habits
   readonly choose: Choose
 }
-/** Chooses what the process `slot` does next. */
-export type Choose = (dice: Dice, side: Side, slot: number, index: number) => Step
-/** What the random programs are about. */
-export interface Subject {
-  readonly habitsOf: (seed: number) => Habits
-  readonly choose: Choose
-}
 const habitsOf = (seed: number): Habits => ({
   hasThreads: seed % 2 === 1,
   hasHandlers: seed % 4 < 2,
@@ -1005,7 +998,7 @@ async function run(
   return result(steps, [])
 }
 
-const PROCESSES_AND_PIPES: Subject = { habitsOf, choose: stepOf }
+export const PROCESSES_AND_PIPES: Subject = { habitsOf, choose: stepOf }
 /** So many seeds from `first` on. `choose` puts the Rust core in the place of the one in TypeScript. */
 export async function together(
   first: number,
