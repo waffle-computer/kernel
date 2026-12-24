@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { BLOCK, type Calls } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
   Jspi,
   jspiPlacement,
   newSeat,
+  parkPlacement,
   Restart,
 } from "../../../kernel/abi/placement.ts"
 
@@ -127,7 +128,6 @@ test("a program that leaves its signal where it is still makes such a call", asy
 })
 
 test("a wait does not begin after a handler that lets no call go on", async () => {
-  const CUT = -27
   const { signal, seat, calls } = oneSignal({ name: "a" })
   const handler = seat.dispatch!
   seat.dispatch = async () => (await handler()) | NO_RESTART
@@ -170,3 +170,66 @@ for (const isSpent of [false, true])
     expect(await call(1, 3)).toBe(4)
     expect(signal.handled).toBe(1)
   })
+
+/** A signal is due that nobody takes, and every call has to wait once. `dispatch` is the program's dispatcher. */
+function untaken(dispatch?: () => number) {
+  const did = { asked: 0, waits: 0, ticks: 0 }
+  const seat = newSeat<Proc>({ name: "a" })
+  if (dispatch)
+    seat.dispatch = () => {
+      did.asked++
+      return dispatch()
+    }
+  const calls = {
+    ...quiet,
+    deliverable: () => true,
+    tick() {
+      did.ticks++
+      return 0
+    },
+  } as unknown as Calls<Proc>
+  const placement = jspiPlacement<Proc>(calls, async () => void did.waits++)
+  const parked = parkPlacement<Proc>(calls, () => void did.waits++)
+  return { did, seat, placements: { placement, parked } }
+}
+/** The call is made once more before it waits, because what it waits for may have come while the program was asked. */
+function twice(more: Partial<BlockingImport> = {}): BlockingImport {
+  let asked = 0
+  return once(0, { call: () => (asked++ < 2 ? BLOCK : 5), ...more })
+}
+const CUT = -27
+const NEVER_ENDS = { restart: Restart.NOINTR, interrupted: never }
+const leaves = (): number => 0
+describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s", (kind) => {
+  test.each([Restart.SYS, Restart.NOHAND])(
+    "ends a wait without a dispatcher, %p",
+    async (restart) => {
+      const { did, seat, placements } = untaken()
+      const spec = once(0, { restart, interrupted: () => CUT })
+      expect(await run(placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
+      expect(did.waits).toBe(0)
+    },
+  )
+  test("lets a call wait that goes on for every signal", async () => {
+    const { did, seat, placements } = untaken()
+    const placement = placements[kind]
+    expect(await run(placement.blocking(seat, twice()))(0, 0)).toBe(5)
+    expect(did.waits).toBe(1)
+    const seldom = placement.plain(seat, once(0).call as never, "ii", NEVER_ENDS)
+    expect(await run(seldom)(1, 2)).toBe(12)
+    expect(did.waits).toBe(2)
+  })
+  test("lets every call wait when the dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const spec = twice({ restart: Restart.SYS })
+    expect(await run(placements[kind].blocking(seat, spec))(0, 0)).toBe(5)
+    expect(did.waits).toBe(1)
+  })
+  test("gives way each time that a dispatcher leaves it", async () => {
+    const { did, seat, placements } = untaken(leaves)
+    const seldom = placements[kind].plain(seat, once(0).call as never, "ii", NEVER_ENDS)
+    expect(await run(seldom)(1, 2)).toBe(12)
+    expect(did.asked).toBeGreaterThan(0)
+    expect(did.ticks).toBe(did.asked)
+  })
+})
