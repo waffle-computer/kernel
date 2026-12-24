@@ -127,6 +127,7 @@ test("a full table of files is an error at once", () => {
 test("nothing waits for a save, and the root is the first file of its volume", () => {
   const { store, asked, fill } = world()
   fill("/a", 3)
+  expect(store.isClean()).toBe(true)
   expect(store.sync()).toBe(0)
   expect(asked()).toBe(0)
   const [root, file] = ["/", "/a"].map((path) => {

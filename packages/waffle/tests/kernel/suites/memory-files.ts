@@ -98,10 +98,13 @@ const SMALL_LIMIT = 8192
 const REST_LIMIT = 10_240
 
 const STORM_SECONDS = 5
+/** So many shells at once. The first Worker has them, and it never ends, so their commands are spread over the others. */
+const STORM_SHELLS = 4
+const SPREAD: BootOptions = { ...TIGHT, workers: 5, warm: 5, host: { spread: "stages" } }
 /** Each writes more than the shared pages have room for. */
 const STORM = [
-  ["f=l$$; seq 1 400000 >$f; cksum <$f; rm $f", "2852415605 2688895\n"],
-  ["d=c$$; cp -r /tree $d; find $d -type f | wc -l; rm -r $d", "40\n"],
+  ["f=l$$; seq 1 400000 | cat >$f; cat $f | cksum; rm $f", "2852415605 2688895\n"],
+  ["d=c$$; cp -r /tree $d & wait; find $d -type f | wc -l; rm -r $d", "40\n"],
 ] as const
 const STOPS = 12
 const STOP_STEP_MS = 15
@@ -116,9 +119,7 @@ const CASES: readonly MemoryCase[] = [
       const before = await workers(page)
       const large = await prints(page, numbers("a"))
       const counts = `${before}, then ${await workers(page)}`
-      return [small, large, counts === "0, then 1" ? "" : counts]
-        .filter(Boolean)
-        .join("\n")
+      return [small, large, counts === "0, then 1" ? "" : counts].filter(Boolean).join("\n")
     },
   },
   {
@@ -177,13 +178,13 @@ const CASES: readonly MemoryCase[] = [
   },
   {
     name: "programs' Workers end while there are few pages",
-    options: { ...TIGHT, workers: 5, warm: 5 },
+    options: SPREAD,
     async work(page) {
       const plan = {
         seconds: STORM_SECONDS,
         mark: 0.3,
         restMs: 40,
-        side: 2,
+        side: STORM_SHELLS,
         inside: 0,
         work: STORM,
       }
