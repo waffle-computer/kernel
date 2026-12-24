@@ -204,5 +204,10 @@ On the service port the same operations are `retainReadFileHandle` (pass
 with the original request ID in `request` and a fresh ID for the cancel reply.
 
 The listener owns the mode 0600 socket until close. A replacement at the same name
-survives cleanup. Unix datagrams, seqpacket, autobind, passing sockets as rights,
-hard links to sockets and native operating system sockets remain unsupported.
+survives cleanup. Closing resets programs that the service has not accepted yet, as on Linux.
+On a saved volume the file outlives a page that goes away without `close()`, and the next
+`listenLocal` with that name fails with `EADDRINUSE`. Remove the file first, as a server on
+Linux does.
+
+Unix datagrams, seqpacket, autobind, passing sockets as rights, hard links to sockets and
+native operating system sockets remain unsupported.

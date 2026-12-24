@@ -43,7 +43,7 @@ const MOST_NEWS = 64
 /** So long a listener waits after a table was full, and each time twice as long. */
 const FIRST_PAUSE_MS = 5
 const LAST_PAUSE_MS = 1_000
-/** A table is full. The connection waits until somebody has closed something. */
+/** A table is full, until somebody closes something. */
 const FULL: ReadonlySet<number> = new Set([Errno.MFILE, Errno.NFILE, Errno.NOMEM, Errno.NOSPC])
 /** The user that Linux names when it doesn't know one. */
 const NOBODY = 65_534
@@ -75,6 +75,12 @@ export class Connection {
   async news(): Promise<void> {
     if (!this.isNew) await new Promise<void>((resolve) => (this.resume = resolve))
     this.isNew = false
+  }
+  /** The same, but no longer than this. */
+  async newsWithin(ms: number): Promise<void> {
+    const timer = setTimeout(() => this.tell(), ms)
+    await this.news()
+    clearTimeout(timer)
   }
   /** The next bytes, at most so many, or nothing when the other side has sent its last ones. */
   async read(most = CHUNK): Promise<Uint8Array<ArrayBuffer> | undefined> {
@@ -314,8 +320,8 @@ export class Outside {
     }
   }
   /**
-   * Hands every connection that a listener gets to `take`. With a full table it waits and tries again, because those who
-   * wait there still want an answer. Rejects when the listener is closed.
+   * Hands every connection that a listener gets to `take`. When a table is full it tries again later, because those who wait
+   * there still want an answer. Rejects when the listener is closed.
    */
   async acceptAll(listener: Connection, take: (connection: Connection) => void): Promise<never> {
     for (let pause = FIRST_PAUSE_MS; ;) {
@@ -325,7 +331,7 @@ export class Outside {
         take(connection)
         continue
       }
-      await new Promise((resolve) => setTimeout(resolve, pause))
+      await listener.newsWithin(pause)
       pause = Math.min(2 * pause, LAST_PAUSE_MS)
     }
   }

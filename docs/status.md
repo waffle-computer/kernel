@@ -36,7 +36,8 @@ pages here still describe the release. Install it from npm to use what they show
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
 | Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
-|                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
+| `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files and pipes of a local listener, every other `network()` call                           |
+|                                                                                                                                              | Windows, graphics and sound                                                                 |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
