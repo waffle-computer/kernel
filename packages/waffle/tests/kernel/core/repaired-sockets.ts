@@ -12,7 +12,7 @@ import {
 import { Errno } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forErrors, toRead, toWrite } from "./polling.ts"
-import { inet, unix } from "./socket-steps.ts"
+import { ADDRESS, ADDRESS_ROOM, inet, LENGTH, putRoom, unix } from "./socket-steps.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 import { Watching } from "./watching.ts"
 
@@ -113,6 +113,25 @@ export const socketCases: Cases = {
       f.equal(`the next one after ${bytes}`, next, Errno.PIPE)
       f.equal(`the error after ${bytes}`, writer.option(one, SocketOption.ERROR), 0)
     }
+    f.isWhole(h)
+  },
+  "a program that asks for an address says where it goes, and how much room there is"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { place, view } = talker.program
+    const fd = talker.listener(HERE)
+    const asks = (name: "getsockname" | "getpeername", of: number, at: number, room: number) => {
+      putRoom(place.memory!, room)
+      return talker.net(name, of, at, LENGTH)
+    }
+    f.equal("no place", asks("getsockname", fd, 0, ADDRESS_ROOM), Errno.FAULT)
+    f.equal("the room after that", view.getUint32(LENGTH, true), ADDRESS_ROOM)
+    f.equal("no place for the length", talker.net("getsockname", fd, ADDRESS, 0), Errno.FAULT)
+    f.equal("neither", talker.net("getsockname", fd, 0, 0), Errno.FAULT)
+    f.equal("no place and no room", asks("getsockname", fd, 0, 0), 0)
+    f.equal("how long it is", view.getUint32(LENGTH, true), HERE.length)
+    f.equal("of nobody", asks("getpeername", fd, 0, ADDRESS_ROOM), NetErrno.NOTCONN)
+    f.equal("of no socket", asks("getsockname", 77, 0, ADDRESS_ROOM), Errno.BADF)
     f.isWhole(h)
   },
   "a datagram that nobody takes ends a receive and a poll of another thread"(f) {

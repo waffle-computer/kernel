@@ -53,7 +53,7 @@ export const NEVER_WAIT = [
 export const [RESULT, FLAGS, COUNT, LENGTH, ADDRESS, VALUE] = [
   256, 260, 264, 268, 272, 352,
 ] as const
-const ADDRESS_ROOM = VALUE - ADDRESS
+export const ADDRESS_ROOM = VALUE - ADDRESS
 const LOOPBACK4 = 127
 
 /** An address as programs give it. */

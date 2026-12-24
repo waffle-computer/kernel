@@ -179,6 +179,16 @@ impl NamePlace {
     pub fn is_wanted(self) -> bool {
         self.length.unless_at_zero().is_some()
     }
+    /// The same for a call that is made only for the address. So the program has to say where that goes, and how long it is.
+    #[inline(always)]
+    fn must_put(self, bytes: u32) -> Result<(), Failure> {
+        let has_place = self.room.unless_at_zero().is_some() || self.room.bytes() == 0;
+        if !self.is_wanted() || !has_place {
+            return Err(Errno::EFAULT.into());
+        }
+        self.put(bytes);
+        Ok(())
+    }
     /// The address on the stage, which has `bytes` bytes, as far as there is room.
     #[inline(always)]
     pub fn put(self, bytes: u32) {
@@ -239,7 +249,7 @@ fn tell_name(fd: i32, at: u32, bytes: u32, of_peer: bool) -> Here<()> {
         return no_place(fd);
     };
     let told = once_free(|| kernel::name_of(caller(), fd, of_peer))?;
-    Some(told.map(|length| place.put(length)))
+    Some(told.and_then(|length| place.must_put(length)))
 }
 
 // Connections
