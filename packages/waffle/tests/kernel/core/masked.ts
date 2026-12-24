@@ -1,0 +1,205 @@
+/**
+ * Waits that have another signal mask for as long as they last: `ppoll` and `epoll_pwait`.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/masked.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Clock, Signal } from "../../../kernel/abi/wire.ts"
+import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Disposition, Errno, P } from "../core.ts"
+import { stopClock } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
+import { EventProgram } from "./eventful-program.ts"
+import { coreFile } from "./files.ts"
+import { type Case, type Cases, onWaits, runCases } from "./findings.ts"
+import { inTime, toRead } from "./polling.ts"
+import { BUFFER, Program } from "./program.ts"
+import { childOf } from "./relatives.ts"
+import { chooseCore } from "./version.ts"
+
+const RAN_AND_RESTARTS = 1 | 2
+const LONG_MS = 100_000
+const bitOf = (signal: Signal): bigint => 1n << BigInt(signal - 1)
+const [INT, TERM] = [bitOf(Signal.INT), bitOf(Signal.TERM)]
+
+/** A program that waits until the pipe on descriptor 0 has something. */
+interface Waiter {
+  readonly h: Hand
+  readonly program: EventProgram
+  /** Waits for so long with this mask, or with the own one. */
+  wait(mask: bigint | undefined, ms: number): number | undefined
+  /** What the last wait found. */
+  found(): string
+}
+function polls(): Waiter {
+  const h = new Hand(false)
+  const program = new EventProgram(h)
+  program.pipe()
+  const wait = (mask: bigint | undefined, ms: number): number | undefined =>
+    program.ppoll(mask, toRead(0), inTime(Clock.MONOTONIC, ms))
+  return { h, program, wait, found: () => program.heard }
+}
+function epolls(): Waiter {
+  const h = new Hand(false)
+  eventsOf(h.world)
+  const program = new EventProgram(h)
+  program.pipe()
+  const epoll = program.epoll()!
+  program.watch(epoll, 0)
+  const wait = (mask: bigint | undefined, ms: number): number | undefined =>
+    program.wait(epoll, ms, 1, mask)
+  return { h, program, wait, found: () => program.told }
+}
+interface Kind {
+  make(): Waiter
+  /** What it finds in the pipe, and when its time is over. */
+  readonly ready: string
+  readonly late: string
+  /** It looks for signals also when it doesn't wait. On Linux only `ppoll` does. */
+  readonly alwaysLooks: boolean
+}
+const WAITS: Readonly<Record<string, Kind>> = {
+  ppoll: { make: polls, ready: "1 in", late: "2 time", alwaysLooks: true },
+  epoll_pwait: { make: epolls, ready: "0 in", late: "", alwaysLooks: false },
+}
+
+const maskOf = ({ h }: Waiter): number => h.world.kernel.proc(h.task.slot, P.Blocked)
+const send = ({ h }: Waiter): void => void h.world.kernel.kill(h.task.pid, Signal.INT)
+/** Has a handler for SIGINT, which runs `act`. Tells how often it ran. */
+function handles({ h, program }: Waiter, act = (): void => {}): () => number {
+  const { kernel } = h.world
+  kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  let handled = 0
+  program.place.seat.dispatch = () => {
+    if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+    handled++
+    act()
+    return RAN_AND_RESTARTS
+  }
+  return () => handled
+}
+/** The waiter holds SIGINT back, and one has come. */
+function holdsOne(waiter: Waiter): () => number {
+  const handled = handles(waiter)
+  waiter.program.mask(MaskChange.Block, INT)
+  send(waiter)
+  return handled
+}
+
+function casesOf({ make, ready, late, alwaysLooks }: Kind): Cases {
+  return {
+    "a handler ends it, and the own mask is back"(f) {
+      const waiter = make()
+      let inHandler: number | undefined
+      const handled = handles(waiter, () => void (inHandler = maskOf(waiter)))
+      waiter.program.mask(MaskChange.Block, INT | TERM)
+      const own = maskOf(waiter)
+      const waits = onWaits(waiter.program, () => send(waiter))
+      f.equal("the wait", waiter.wait(TERM, LONG_MS), -Errno.INTR)
+      f.equal("times that it slept", waits(), 1)
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("the mask in the handler", inHandler, 1 << Signal.TERM)
+      f.equal("the mask after it", maskOf(waiter), own)
+      f.isWhole(waiter.h)
+    },
+    "a signal that was held back ends it at once"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      f.equal("handlers that ran before the wait", handled(), 0)
+      f.equal("the wait", waiter.wait(0n, LONG_MS), -Errno.INTR)
+      f.equal("handlers that ran", handled(), 1)
+      f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      f.isWhole(waiter.h)
+    },
+    "such a signal and a wait for no time"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      f.equal("the wait", waiter.wait(0n, 0), alwaysLooks ? -Errno.INTR : 0)
+      f.equal("handlers that ran", handled(), alwaysLooks ? 1 : 0)
+      f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      send(waiter)
+      f.equal("a longer wait", waiter.wait(0n, LONG_MS), -Errno.INTR)
+      f.equal("handlers that ran by then", handled(), alwaysLooks ? 2 : 1)
+      f.isWhole(waiter.h)
+    },
+    "what is ready comes before the signal"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      waiter.program.list([BUFFER, 1])
+      f.equal("write", waiter.program.write(1), 0)
+      f.equal("the wait", waiter.wait(0n, LONG_MS), 0)
+      f.equal("what it found", waiter.found(), ready)
+      f.equal("handlers that ran", handled(), 0)
+      f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      f.isWhole(waiter.h)
+    },
+    "one that holds the signal back finds nothing"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      f.equal("the wait", waiter.wait(INT | TERM, 0), 0)
+      f.equal("what it found", waiter.found(), late)
+      f.equal("handlers that ran", handled(), 0)
+      f.equal("the mask after it", maskOf(waiter), 1 << Signal.INT)
+      f.isWhole(waiter.h)
+    },
+    // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
+    "a signal that has come is handled before one that holds it back"(f) {
+      const waiter = make()
+      const handled = handles(waiter)
+      let atWait: number | undefined
+      onWaits(waiter.program, () => {
+        atWait = handled()
+        waiter.h.world.kernel.dispose(waiter.h.task.slot, Signal.TERM, Disposition.Default, false)
+        waiter.h.world.kernel.kill(waiter.h.task.pid, Signal.TERM)
+      })
+      send(waiter)
+      f.equal("how it ends", endOf(waiter, INT, LONG_MS), "left")
+      f.equal("handlers that ran before it slept", atWait, 1)
+    },
+    "a signal that it lets in ends the program"(f) {
+      const waiter = make()
+      waiter.program.mask(MaskChange.Block, TERM)
+      waiter.h.world.kernel.kill(waiter.h.task.pid, Signal.TERM)
+      f.equal("how it ends", endOf(waiter, 0n, LONG_MS), "left")
+    },
+    "a signal that only it held back ends the program before it has told anything"(f) {
+      const waiter = make()
+      const { h } = waiter
+      const other = new Program(h)
+      other.by = childOf(h, h.task)
+      onWaits(waiter.program, () => {
+        h.world.kernel.kill(h.task.pid, Signal.TERM)
+        other.list([BUFFER, 1])
+        f.equal("write", other.write(1), 0)
+      })
+      f.equal("how it ends", endOf(waiter, TERM, LONG_MS), "left")
+    },
+    "without a mask it has the one of the thread"(f) {
+      const waiter = make()
+      const handled = holdsOne(waiter)
+      f.equal("the wait", waiter.wait(undefined, 0), 0)
+      f.equal("what it found", waiter.found(), late)
+      f.equal("handlers that ran", handled(), 0)
+      f.isWhole(waiter.h)
+    },
+  }
+}
+/** What a wait answers, or `left` when the program ends in it. */
+function endOf(waiter: Waiter, mask: bigint, ms: number): number | string | undefined {
+  try {
+    return waiter.wait(mask, ms)
+  } catch (error) {
+    if (error === LEAVE) return "left"
+    throw error
+  }
+}
+const cases = Object.fromEntries(
+  Object.entries(WAITS).flatMap(([name, kind]) =>
+    Object.entries(casesOf(kind)).map(([what, run]): [string, Case] => [`${name}: ${what}`, run]),
+  ),
+)
+
+stopClock()
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

@@ -1631,6 +1631,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/times.ts
           bun packages/waffle/tests/kernel/core/polls.ts
           bun packages/waffle/tests/kernel/core/epolls.ts
+          bun packages/waffle/tests/kernel/core/masked.ts
           bun packages/waffle/tests/kernel/core/events.ts
           bun packages/waffle/tests/kernel/core/watched.ts
           bun packages/waffle/tests/kernel/core/process-files.ts
@@ -1648,6 +1649,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/readers.ts
           bun packages/waffle/tests/kernel/core/polls.ts
           bun packages/waffle/tests/kernel/core/epolls.ts
+          bun packages/waffle/tests/kernel/core/masked.ts
           bun packages/waffle/tests/kernel/core/events.ts
           bun packages/waffle/tests/kernel/core/watched.ts
           bun packages/waffle/tests/kernel/core/process-files.ts

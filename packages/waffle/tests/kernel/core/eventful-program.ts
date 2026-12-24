@@ -154,11 +154,12 @@ export class EventProgram extends Program {
   watch(epoll: number, fd: number, events: number = Ready.In): number | undefined {
     return this.control(epoll, Ctl.ADD, fd, events)
   }
-  /** Below 0 it waits for as long as it takes. */
-  wait(epoll: number, ms: number, most = 8): number | undefined {
+  /** Below 0 it waits for as long as it takes. With a mask the thread has that one meanwhile. */
+  wait(epoll: number, ms: number, most = 8, mask?: bigint): number | undefined {
+    this.view.setBigUint64(SET, mask ?? 0n, true)
     const time = ms < 0 ? -1n : BigInt(Math.round(ms * 1000)) * 1000n
     this.bytes.fill(UNTOUCHED, ANSWERS, ANSWERS + 64 * EVENT_BYTES)
-    return this.call(PROC, "epoll_pwait", epoll, ANSWERS, most, time, 0, OUT)
+    return this.call(PROC, "epoll_pwait", epoll, ANSWERS, most, time, mask === undefined ? 0 : SET, OUT)
   }
   /** The events of the last wait, each with its number. */
   get told(): string {
