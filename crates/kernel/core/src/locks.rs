@@ -153,7 +153,7 @@ pub extern "C" fn lock(
         start,
         length,
     };
-    lock::with(&mut outside, me.worker, |locked| {
+    lock::with_hot(&mut outside, me.worker, |locked| {
         // Linux looks at the operation of a `flock` before the descriptor, and at the numbers of an `fcntl` after it.
         if asked.kind == Some(LockKind::Flock) && asked.mode.is_none() {
             return Err(Errno::EINVAL.into());
@@ -398,18 +398,27 @@ fn add(
     let Some(row) = free else {
         ground::trap();
     };
-    me.set(row.kind(), Some(kind));
-    me.set(row.owner(), owner);
-    me.set(row.place(), Some(place));
-    me.set(row.mode(), mode);
-    me.set(row.start(), start);
-    me.set(row.end(), end);
-    me.add(global::locks(), 1);
+    let mut notes = me.notes();
+    let kinds = notes.note_hot(row.kind());
+    let owners = notes.note_hot(row.owner());
+    let places = notes.note_hot(row.place());
+    let modes = notes.note_hot(row.mode());
+    let starts = notes.note_hot(row.start());
+    let ends = notes.note_hot(row.end());
+    let count = notes.note_hot(global::locks());
+    let marked = notes.mark();
+    marked.put(kinds, Some(kind));
+    marked.put(owners, owner);
+    marked.put(places, Some(place));
+    marked.put(modes, mode);
+    marked.put(starts, start);
+    marked.put(ends, end);
+    marked.put(count, count.get() + 1);
 }
 #[inline(always)]
 fn free(me: Locked, lock: LockId) {
-    me.set(lock.row().kind(), None);
-    me.add(global::locks(), -1);
+    me.set_hot(lock.row().kind(), None);
+    me.add_hot(global::locks(), -1);
 }
 
 // Giving up
