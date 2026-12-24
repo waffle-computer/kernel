@@ -14,6 +14,11 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
+  condemn: ["tell another Worker to stop, and be lost"],
+  take_over: ["bury another Worker, and be lost"],
+  bury: ["bury another Worker, and be lost", "bury a Worker that was told to stop, and be lost"],
+  revive: ["give the number of a Worker to a new one, and be lost"],
+  end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   open: ["open a file", "make a file", "empty a file", "empty a file of some pages"],
   close: ["close one of two", "close the last"],
   dup: ["dup"],

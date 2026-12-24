@@ -11,17 +11,13 @@ use ground::tables::files::{Descriptor, File, FileFlags};
 /// `fcntl(F_GETFD)`: whether `exec` closes it.
 #[unsafe(no_mangle)]
 pub extern "C" fn closes_with_exec(caller: u32, fd: i32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    match me.descriptor(fd) {
-        Some(descriptor) => Ok(descriptor.closes_with_exec()),
-        // TypeScript empties a place for a moment when `dup2` puts another file there, but not without the lock.
-        None if me.has_threads() => lock::with(&mut outside, me.worker, |_| {
-            let descriptor = me.descriptor(fd).ok_or(Errno::EBADF)?;
-            Ok::<_, Refusal>(descriptor.closes_with_exec())
-        }),
-        None => Err(Errno::EBADF.into()),
-    }
-    .into()
+    // One look without the lock is enough: a number that is in use leads to a file at every moment, also while `dup2` puts another
+    // one there.
+    Caller::of(caller)
+        .descriptor(fd)
+        .map(Descriptor::closes_with_exec)
+        .ok_or(Refusal::Errno(Errno::EBADF))
+        .into()
 }
 /// `fcntl(F_SETFD)`
 #[unsafe(no_mangle)]

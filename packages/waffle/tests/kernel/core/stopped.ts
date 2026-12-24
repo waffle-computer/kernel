@@ -5,7 +5,7 @@
 import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
-import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   COLD_MAP,
   DiskState,
@@ -935,6 +935,21 @@ const ends: Readonly<Record<string, End>> = {
     call: (h) => h.world.kernel.recover(GONE),
     gone: GONE,
   },
+  "give the number of a Worker to a new one, and be lost": {
+    prepare(h) {
+      hasAnother(h)
+      void h.world.kernel.recover(GONE)
+    },
+    call: (h) => h.world.kernel.revive(GONE),
+  },
+  "say that the disk Worker is gone, and be lost": {
+    prepare(h) {
+      askDisk(h)
+      const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+      going(h, () => waits(() => read(h, 0, 100)), reader)
+    },
+    call: (h) => h.world.kernel.endDiskWaits(),
+  },
   "copy a file onto the last end of a pipe, and be lost": {
     prepare: (h) => {
       pipe(h)
@@ -1131,10 +1146,17 @@ function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
   for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
-  for (const worker of [WORKER, OTHER])
+  for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
-  for (const word of [G.OverWake, G.Demand, G.Deaths, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
+  for (const word of [
+    G.OverWake,
+    G.Demand,
+    G.Deaths,
+    G.LocksRecovered,
+    G.UpdatesUndone,
+    G.WordsUndone,
+  ])
     words[word] = 0
   return copy
 }
