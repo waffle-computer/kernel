@@ -145,11 +145,12 @@ test("a start that nobody waits for any more leaves no clock behind", async () =
   expect(await word).toBe("not now")
   await Bun.sleep(QUIET_MS)
   const made = clocks.mock.results.map(({ value }) => value as unknown)
-  const stopped = stops.mock.calls.map(([clock]) => clock as unknown)
+  const stopped = new Set(stops.mock.calls.map(([clock]) => clock as unknown))
   clocks.mockRestore()
   stops.mockRestore()
   expect(made.length).toBeGreaterThan(0)
-  expect(stopped).toEqual(expect.arrayContaining(made))
+  // `toEqual` takes any two clocks for the same.
+  expect(made.filter((clock) => !stopped.has(clock)).length).toBe(0)
   expect(endedOf(workers)).toEqual([true])
 })
 
