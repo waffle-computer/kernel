@@ -440,6 +440,8 @@ export const ATTRIBUTE_CASES: Cases = {
   "cut a file by its name in several steps": {
     prepare: (p) => fillFarApart(p, "/open/file"),
     call: (p) => truncate(p, "/open/file", 1),
+    // The path could lead to another file at the next step, and only TypeScript keeps the first one open.
+    notInRust: true,
   },
   "make a file too long": { prepare: (p) => file(p, 10), call: (p) => resize(p, 2 ** 52) },
   "give a file less than nothing": { prepare: (p) => file(p, 10), call: (p) => resize(p, -1) },
