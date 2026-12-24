@@ -44,7 +44,7 @@ test(
 
 const MEMORIES = {
   TypeScript: newMemory,
-  Rust: (at) => newTables(at).buffer as SharedArrayBuffer,
+  Rust: (at) => newTables(at).buffer as unknown as SharedArrayBuffer,
 } satisfies Record<string, typeof newMemory>
 test.each(Object.entries(MEMORIES))(
   "the memory for the core in %s says when its system began",

@@ -13,7 +13,7 @@ const areasOf = (at: KernelLayout): number => upTo(at.base * WORD_BYTES + at.byt
 export const newTables = (at: KernelLayout): WebAssembly.Memory => {
   const pages = Math.ceil((areasOf(at) + AREA.COUNT * AREA.BYTES) / PAGE)
   const tables = new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
-  begin(tables.buffer as SharedArrayBuffer)
+  begin(tables.buffer as unknown as SharedArrayBuffer)
   return tables
 }
 /** The bytes that belong to one Worker's module. */
