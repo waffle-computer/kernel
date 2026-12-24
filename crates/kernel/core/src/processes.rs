@@ -59,6 +59,11 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
             refer(me, Some(open.file()));
         }
     }
+    if let Some(app) = from.app().get() {
+        // Written down, because whoever looks for all of an app doesn't ask whether a row is in use.
+        me.set(slot.row().app(), Some(app));
+        me.add(app.row().left(), 1);
+    }
     Ok(slot)
 }
 /// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
@@ -148,7 +153,8 @@ fn has_number(row: &Process, pid: Pid) -> bool {
     let is_kept = row.pid().is(pid)
         || row.group().is(pid)
         || row.session().is(pid)
-        || row.terminal().is(Controls::Lost(pid));
+        || row.terminal().is(Controls::Lost(pid))
+        || row.app().get().is_some_and(|app| app.row().first().is(pid));
     is_kept && !row.state().is(ProcessState::Free)
 }
 /// A terminal keeps the group in its foreground also when all of that group have ended, until its session names another.

@@ -21,11 +21,12 @@ use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
 use ground::tables::store::{Handle, PAGE_BYTES, Place, head};
 
-/// The first `bytes` of the stage go out, or as many as there is room for.
+/// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
+/// that the program has so many in all.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
+    write_from_stage(&mut outside, me, fd, bytes, Step(how)).into()
 }
 #[inline(always)]
 fn write_from_stage(
@@ -38,9 +39,9 @@ fn write_from_stage(
     let row = opened(me, fd, step)?.row();
     let kind = row.kind().get();
     if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
-        return pipes::write(outside, me, fd, bytes, step);
+        return pipes::write(outside, me, fd, bytes.min(STAGE_BYTES), step);
     }
-    if step.is_of_several() {
+    if step.is_later() || bytes > STAGE_BYTES {
         return Err(Refusal::NotHere.into());
     }
     if kind == Some(FileKind::Device) {

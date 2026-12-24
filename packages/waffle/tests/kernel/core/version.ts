@@ -147,7 +147,7 @@ function besideWorld(
     guest.memory,
     imports,
     new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
-    { ...NO_WAITS, wait_for_lock: (() => core.waitForLock()) as WebAssembly.ImportValue },
+    { ...NO_WAITS, wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue },
   )
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call

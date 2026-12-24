@@ -10,10 +10,17 @@ import {
   CALL_CASES,
   LANE_CASES,
 } from "../../../../../lab/threads/lane/cases.ts"
+import type { ScriptCase } from "../../programs/case.ts"
+import { programsOf } from "../hosts/machine.ts"
+import { measureCosts } from "../lane/costs.ts"
+import { openFirst } from "../lane/first-open.ts"
+import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
+import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
-import { Site } from "../runner/sites.ts"
+import { planned } from "../runner/plan.ts"
+import { buildSite, Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { type Groups, named, runInPage, type Script, withNewLibrary } from "./script-cases.ts"
@@ -22,6 +29,16 @@ import { type Groups, named, runInPage, type Script, withNewLibrary } from "./sc
 const PLAIN =
   "cat clear cp echo env find grep head ls mkdir rm seq sha256sum sort wc which rg".split(" ")
 const ATTACKS = 20
+/** The folder in `tests/programs` with programs that wait for another process in every way. */
+const AREA = "lane"
+/** Files with the same bytes are one program for the kernel, and `costs` has no lane. */
+const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
+/** This part runs only when somebody asks for it. */
+const COSTS = "costs"
+/** The Worker that answers is ended by the page. */
+const ENDS = "ends"
+/** What a program opens has to come from the disk or the page. */
+const FIRST = "first"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
 interface Part {
@@ -51,19 +68,52 @@ const PARTS: Readonly<Record<string, Part>> = {
     },
   },
 }
+/** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
+async function programsPart(): Promise<Part> {
+  const cases = await findCases([`${AREA}/`])
+  const withPath = ([script, out, status]: Script): Script => [
+    `PATH=${programsOf(AREA)}:$PATH; ${script}`,
+    out,
+    status,
+  ]
+  const scripts = cases.map(({ each }) => {
+    const { script, out, status } = each as ScriptCase
+    return withPath([script, out, status])
+  })
+  return {
+    lanes: cPrograms(cases).map(({ name }) => name),
+    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)] },
+  }
+}
+
+/** `late ring` forks, which no program behind a lane can. `first.c` has a case for what it shows. */
+const FORKS = "late ring"
+async function lateCases(): Promise<string[]> {
+  const { CASES } = await import("../../../../../lab/late/cases.ts")
+  return CASES.filter(([, , script]) => !script.includes(FORKS)).map(([name]) => name)
+}
 const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS),
+  parts: Object.keys(PARTS).concat("programs", FIRST, ENDS, COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL, "jsguest", "costs", "costs-lane"),
+  // For `FIRST`, whose page is asked for files.
+  build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
+  guests: async () =>
+    kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
+      kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),
+      cPrograms(await findCases([`${AREA}/`])),
+    ),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
-    const { lanes, groups, needNewLibrary = {} } = PARTS[part]!
+    if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
+    const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
+    if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
+    if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)
     const chosen = withNewLibrary(run, groups, needNewLibrary)
     await runInPage(run, named(part, chosen), async () => {
       const page = await KernelPage.open(run)

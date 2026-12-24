@@ -876,8 +876,8 @@ the stop across reopen. Closing the last master discards held echo and wakes blo
 the usual hangup behavior.
 
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
-ordinary unquoted input also resumes output, including an ignored CR. Waffle still checks
-signal keys after CR/LF mapping, before the ordinary restart. A signal resumes output even
+ordinary unquoted input also resumes output, including an ignored CR. Signal keys are looked
+for before CR/LF mapping, as on Linux, and before the ordinary restart. A signal resumes output even
 without `IXANY`. If the signal echo cannot fit, Waffle releases the held bytes intact and
 retries the queued key when space returns. An intervening remap or input flush still applies.
 
@@ -913,7 +913,8 @@ Job control on controlling terminals follows POSIX semantics:
 - Background writes when `TOSTOP` is set, and background mutating terminal ioctls (`TCSETS*`,
   `TCFLSH`, `TCSBRK`, `TCXONC`, `TIOCSPGRP`), return `-EIO` for an orphaned process group and
   otherwise deliver `SIGTTOU` to the caller's process group (proceeding directly if `SIGTTOU` is
-  ignored or blocked).
+  ignored or blocked). `TIOCSPGRP` of an orphaned process group returns `-ENOTTY` instead, as on
+  Linux.
 - Closing the last PTY master sends `SIGHUP` and `SIGCONT` to the session leader. When the leader
   exits, the former foreground group gets both signals. Acquiring another controlling terminal
   clears the saved group. If the leader exits with a PTY still attached, its foreground group
@@ -4185,8 +4186,10 @@ Locks are scoped to the **open file description (OFD)**:
   before checking contention (matching Linux `flock(2)` even when `LOCK_NB` is set, so a failed
   nonblocking `LOCK_SH -> LOCK_EX` conversion returns `EAGAIN` without leaving `LOCK_SH` held and
   two blocking upgraders do not deadlock).
-- No read or write right is required on `fd`; regular files and directories are lockable. Pipes,
-  sockets, terminals and `/dev/null` return `EINVAL`.
+- No read or write right is required on `fd`, and every kind of open file can be locked, as on Linux:
+  files and directories, but also pipes, sockets, terminals and `/dev/null`. The two ends of a pipe
+  are one file, so a lock on one end conflicts with a lock on the other. A descriptor opened with
+  `O_PATH` returns `EBADF`.
 - Closing the last descriptor referencing an OFD, or exit/revocation of all sessions holding that
   OFD, releases the lock automatically and wakes queued waiters.
 - Lock metadata (active flocks, byte-range segments, queued waiters, and unsettled replies) is

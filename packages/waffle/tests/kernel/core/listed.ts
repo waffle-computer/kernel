@@ -80,6 +80,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   pause: "it only tells the wake word of the thread",
   look_at: "a number that the Worker left for itself",
   limit: "a number that the Worker left for itself",
+  left_at: "a number of the Worker's own",
+  go_on_from: "the same number",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

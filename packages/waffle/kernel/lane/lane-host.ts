@@ -5,9 +5,11 @@
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
+import { EAGAIN } from "../abi/wire.ts"
 import {
   type BlockingImport,
   ENDLESS,
+  clearSeat,
   type Placement,
   promisedWaits,
   type Seat,
@@ -19,7 +21,10 @@ import {
   Doing,
   exited,
   type Limits,
+  hasBegun,
+  isBeginning,
   NONE,
+  notStarted,
   P,
   signaled,
   type Task,
@@ -31,9 +36,19 @@ import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
-import { Bell, Flag, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
+import {
+  Bell,
+  Flag,
+  L,
+  type LaneBuffers,
+  makeLane,
+  Reply,
+  Special,
+  Turn,
+  WORDS_PER_ARGUMENT,
+} from "./layout.ts"
 import type { RunnerInit } from "./messages.ts"
-import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
+import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
 const LOADING_NAP_MS = 1
@@ -49,10 +64,14 @@ export interface RunnerStart {
   readonly module: WebAssembly.Module
   /** The memory that it wants from outside. */
   readonly outside: Limits | undefined
+  /** Where its adapter is. */
+  readonly adapter: string | undefined
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
 export interface LaneOptions extends HostOptions {
+  /** For programs with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
+  readonly adapters?: Readonly<Record<string, string>>
   /** The page is to start a Worker for a program that comes later. */
   readonly onWanted: (runner: number, init: RunnerInit) => void
   /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
@@ -64,10 +83,12 @@ export interface LaneOptions extends HostOptions {
 }
 type Answer = number | Promise<number>
 type LaneImport = (...args: readonly (number | bigint)[]) => Answer
+/** What a call answers that has to wait. Nobody sees it: its answer is in `LaneHost.late`. */
+const WAITS = 0
 interface Served {
   readonly name: string
   readonly call: LaneImport
-  readonly parts: readonly Part[]
+  readonly shape: Shape
 }
 
 class Runner {
@@ -82,6 +103,7 @@ class Runner {
   /** Who waits for the program's signal handlers, the innermost last. */
   readonly handling: ((flags: number) => void)[] = []
   task: Task | undefined
+  seat: Seat<Task> | undefined
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
   served: readonly (Served | undefined)[] = []
@@ -122,9 +144,17 @@ export class LaneHost extends Host {
   private readonly turns = new Turns(() => this.turned())
   private turnAt = 0
   private seenWake: number
-  /** This Worker itself gave one of its processes a signal or a program. Only others change its wake word. */
-  private isOwnWake = false
+  /**
+   * This Worker itself gave one of its processes a signal or a program. Only others change its wake word. True at first,
+   * because it may have been given a program before it was there to see that word change.
+   */
+  private isOwnWake = true
   private readonly spins: number
+  /**
+   * The answer of the call that was just made, when it has to wait. Between the lane and a call there may be a function in
+   * Wasm, as in front of those with many arguments, and that would make a number of the promise.
+   */
+  private late: Promise<number> | undefined
 
   constructor(
     kernel: Kernel,
@@ -137,33 +167,33 @@ export class LaneHost extends Host {
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
     const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
-    /** The rest of a call that has answered `BLOCK`. */
-    async function repeated(
-      seat: Seat<Task>,
-      call: () => number,
-      seldom: SeldomWaits,
-    ): Promise<number> {
-      for (;;) {
-        const over = await again(seat, seldom)
-        const result = over === BLOCK ? call() : over
-        if (result !== BLOCK) return result
-      }
-    }
+    /** Answers `BLOCK` when the wait is over. Then `serve` makes the whole call again. */
     const patient =
       (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport =>
       (...args) => {
         const first = call(...args)
-        return first === BLOCK ? repeated(seat, () => call(...args) as number, seldom) : first
+        return first === BLOCK ? again(seat, seldom) : first
+      }
+    const noting =
+      (call: LaneImport): LaneImport =>
+      (...args) => {
+        const answer = call(...args)
+        if (typeof answer === "number") return answer
+        this.late = answer
+        return WAITS
       }
     this.placement = {
       plain: (seat, call, signature, seldom) =>
         adapted(
           signature,
-          seldom ? patient(seat, call as LaneImport, seldom) : (call as LaneImport),
+          seldom ? noting(patient(seat, call as LaneImport, seldom)) : (call as LaneImport),
         ) as WebAssembly.ImportValue,
       blocking: (seat: Seat<Task>, spec: BlockingImport) =>
-        adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number, e: number) =>
-          whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
+        adapted(
+          spec.signature ?? "",
+          noting(((a: number, b: number, c: number, d: number, e: number) =>
+            whole(seat, spec, a, b, c, d, e)) as LaneImport),
+        ) as WebAssembly.ImportValue,
       // Its program has a Worker of its own, so nobody else waits for it.
       charge() {},
       budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
@@ -205,10 +235,14 @@ export class LaneHost extends Host {
       hasOther ? [] : this.starting.splice(0),
     )) {
       p.next = undefined
-      if (!this.calls.gone(p)) p.over = exited(CANNOT_START)
+      if (!this.calls.gone(p)) p.over = this.notBegun(p)
       this.conclude(p, LEAVE)
       this.finish(p)
     }
+  }
+
+  private notBegun({ slot }: Task): number {
+    return isBeginning(this.kernel, slot) ? notStarted(EAGAIN) : exited(CANNOT_START)
   }
 
   // The loop
@@ -324,22 +358,43 @@ export class LaneHost extends Host {
     const { words, wide } = runner
     const index = words[L.Import]!
     runner.busy = true
+    if (!runner.began) hasBegun(this.kernel, runner.task!.slot)
     runner.began = true
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
     const served = runner.served[index]
     if (!served) return this.leave(runner, new Error(`call ${index}`))
     try {
-      const args = argumentsOf(served.parts, words, wide)
-      const result = served.call(...args)
-      if (this.options.traceLanes) this.trace(runner, served.name, args, result)
-      if (typeof result === "number") return this.reply(runner, Reply.Done, result)
-      result
-        .then((value) => this.reply(runner, Reply.Done, value))
-        .catch((error: unknown) => this.leave(runner, error))
+      this.serve(runner, served, argumentsOf(served.shape, words, wide))
     } catch (error) {
       this.leave(runner, error)
     }
+  }
+  /**
+   * Makes a call, with whatever is in front of it. One that seldom waits is made again as a whole after its wait, because
+   * an `open` may only then come to its second half, and that waits too.
+   */
+  private serve(runner: Runner, served: Served, args: readonly (number | bigint)[]): void {
+    const now = served.call(...args) as number
+    const late = this.takeLate()
+    if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
+    if (!late) return this.done(runner, now)
+    late
+      .then((result) =>
+        result === BLOCK ? this.serve(runner, served, args) : this.done(runner, result),
+      )
+      .catch((error: unknown) => this.leave(runner, error))
+  }
+  /** Whatever a call has noted on its seat ends with it, or the next one would take it for its own. */
+  private done(runner: Runner, result: number): void {
+    clearSeat(runner.seat!)
+    this.reply(runner, Reply.Done, result)
+  }
+  /** The answer that the call which has just returned will have later. */
+  private takeLate(): Promise<number> | undefined {
+    const { late } = this
+    this.late = undefined
+    return late
   }
   private trace(
     { lane, task }: Runner,
@@ -484,12 +539,13 @@ export class LaneHost extends Host {
     p.hears = true
     seat.dispatch = () => this.dispatch(runner, p)
     runner.task = p
+    runner.seat = seat
     runner.served = wanted.map(({ module, name }) => {
-      const parts = SHAPES.get(`${module}.${name}`)
+      const shape = SHAPES.get(`${module}.${name}`)
       return (
-        parts && {
+        shape && {
           name,
-          parts,
+          shape,
           call: (imports[module] as Record<string, unknown>)[name] as LaneImport,
         }
       )
@@ -499,6 +555,7 @@ export class LaneHost extends Host {
       name: program.name,
       module: program.module!,
       outside: program.outside,
+      adapter: this.own.adapters?.[program.name],
       argv: p.argv,
       environ: p.environ,
     }
@@ -521,6 +578,9 @@ export class LaneHost extends Host {
     return this.enter()
   }
   protected compileFor(): never {
+    return this.enter()
+  }
+  protected startCommand(): never {
     return this.enter()
   }
   protected enter(): never {
@@ -548,22 +608,11 @@ export class LaneHost extends Host {
 }
 
 /** The arguments of a call, copied out of the lane, which the program may go on writing. */
-function argumentsOf(
-  parts: readonly Part[],
-  words: Int32Array,
-  wide: BigInt64Array,
-): (number | bigint)[] {
-  const args: (number | bigint)[] = []
-  const next = (isWide: boolean): void => {
-    const at = L.Args + args.length * 2
-    args.push(isWide ? wide[at / 2]! : words[at]!)
-  }
-  for (const { kind } of parts) {
-    next(kind === Kind.I64)
-    if (kind === Kind.Input || kind === Kind.Output) next(false)
-  }
-  return args
-}
+const argumentsOf = (shape: Shape, words: Int32Array, wide: BigInt64Array): (number | bigint)[] =>
+  shape.wide.map((isWide, i) => {
+    const at = L.Args + i * WORDS_PER_ARGUMENT
+    return isWide ? wide[at / WORDS_PER_ARGUMENT]! : words[at]!
+  })
 /** What the letters of `abi/gate.ts` do to an argument. There a Wasm function does it. */
 const CHANGES: Readonly<Record<string, (value: number | bigint) => readonly (number | bigint)[]>> =
   {

@@ -75,6 +75,8 @@ rows_of! {
     TerminalId below kernel::MAX_TERMINALS;
     /// The memory of a program.
     MemoryId below kernel::MAX_MEMORIES;
+    /// A command or an app that the page has started.
+    AppId below feature::MAX_APPS;
     /// A descriptor of a process.
     Fd below kernel::MAX_FDS;
     EpollId below feature::MAX_EPOLLS;

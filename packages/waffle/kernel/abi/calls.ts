@@ -9,6 +9,8 @@
  * - `GONE`: the calling program is over (it exited, was killed, or replaced itself). The import
  *   leaves the guest.
  */
+import type { LentBytes, LentView } from "./guest.ts"
+
 export const BLOCK = -0x10000
 export const GONE = -0x10001
 
@@ -126,9 +128,9 @@ export interface Calls<P> {
   environ(p: P): StringBlock
   exit(p: P, code: number): number
 
-  read(p: P, fd: number, into: Uint8Array): number
-  /** May write a part. A caller that must write everything calls again with the rest. */
-  write(p: P, fd: number, from: Uint8Array): number
+  read(p: P, fd: number, into: LentBytes): number
+  /** May write a part. A caller that must write everything calls again with the rest. With `goesOn` more comes right after it. */
+  write(p: P, fd: number, from: LentBytes, goesOn?: boolean): number
   close(p: P, fd: number): number
   seek(p: P, fd: number, offset: number, whence: number): number
   fstat(p: P, fd: number, out: Stat): number
@@ -147,7 +149,7 @@ export interface Calls<P> {
   cloexec(p: P, fd: number, mode: number): number
   /** The reading end in the low 16 bits, the writing end above. */
   pipe(p: P, flags: number): number
-  ioctl(p: P, fd: number, request: number, arg: number, view: DataView): number
+  ioctl(p: P, fd: number, request: number, arg: number, view: LentView): number
   /** With `isMasked` a signal that is due goes before the clock. */
   poll(p: P, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number
 

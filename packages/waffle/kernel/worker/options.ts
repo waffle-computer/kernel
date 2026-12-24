@@ -23,6 +23,8 @@ export interface HostOptions {
   /** Makes this Worker's core from them. A test puts one here that counts the calls and can be stopped in the middle. */
   readonly coreOf?: (modules: CoreModules, around: Around) => RustCore
   readonly sliceMs?: number
+  /** The same for a program that has used up one already, while one that has not could go on. */
+  readonly sharedSliceMs?: number
   /** The same while its parent waits to get the shared instance back. */
   readonly lentSliceMs?: number
   /** The same once another Worker has woken a program that waits here. */

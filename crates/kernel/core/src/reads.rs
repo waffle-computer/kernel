@@ -229,3 +229,15 @@ pub fn mark_used(page: PageId) {
         used.put(before + 1);
     }
 }
+
+/// Where the last step of a read in this Worker has left the position of its file. Whoever waits in the middle of one takes this
+/// along, because the reads of others come to the same place.
+#[unsafe(no_mangle)]
+pub extern "C" fn left_at(caller: u32) -> f64 {
+    Caller::of(caller).area().position().get()
+}
+/// The next step goes on only from there.
+#[unsafe(no_mangle)]
+pub extern "C" fn go_on_from(caller: u32, position: f64) {
+    Caller::of(caller).area().position().put(position);
+}
