@@ -125,7 +125,7 @@ const JOBS: Cases = {
   "take the process that has waited longest": {
     prepare: (p) => {
       begins(p, Job.Exec)
-      queue(p, 3, 5)
+      queue(p, 3, 60_000)
     },
     call: (p) => [p.kernel.nextJob(), p.kernel.nextJob()].join(),
   },
