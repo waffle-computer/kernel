@@ -111,8 +111,6 @@ export const TERMINAL_STOPS: Readonly<Record<string, Stop>> = {
   "read a terminal that has nothing yet": {
     prepare: terminal,
     call: (h) => waits(() => read(h, SLAVE, 100)),
-    // The test ends the wait with an exception. In TypeScript the read is forgotten then, which is a change of its own.
-    several: true,
   },
   "print a line": { prepare: terminal, call: (h) => print(h, "hello\n"), several: true },
   "print when there is no room": {

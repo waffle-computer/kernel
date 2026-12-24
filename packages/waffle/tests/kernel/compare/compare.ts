@@ -2,7 +2,7 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import { copyOf, differences, restore, type Tables } from "../world.ts"
+import { copyOf, differences, type Tables } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
 import { comparable, Side, type Version } from "./side.ts"
@@ -15,6 +15,7 @@ class Stopped extends Error {}
 /** Where two memories differ first. */
 function firstDifference<T extends Int32Array | Uint8Array>(a: T, b: T): string | undefined {
   const at = a.findIndex((value, i) => value !== b[i])
+  if (at < 0 && a.length !== b.length) return `in length: ${a.length} and ${b.length}`
   return at < 0 ? undefined : `at ${at}: ${a[at]} and ${b[at]}`
 }
 function differencesNow(sides: readonly [Side, Side]): string[] {
@@ -84,17 +85,32 @@ function endAt(side: Side, step: number): boolean {
  * go on.
  */
 async function stopEverywhere(side: Side, look: (step: number) => boolean): Promise<number> {
-  const before = copyOf(side.live)
+  const putBack = side.keep()
   await side.mend()
   if (!look(NOT_BEGUN)) return 0
   for (let step = 0; ; step++) {
-    restore(side.live, before)
+    putBack()
     const isOver = !endAt(side, step)
     await side.mend()
     if (!look(step) || isOver) return step
   }
 }
-const isSame = (a: Tables, b: Tables): boolean => differences(a, b, true).length === 0
+/** What a stop has left, once somebody else has looked after it. */
+interface Left {
+  readonly tables: Tables
+  readonly onTerminals: Uint8Array
+}
+const leftBy = (side: Side): Left => ({
+  tables: comparable(side.live),
+  onTerminals: side.onTerminals(),
+})
+function differencesAfter(a: Left, b: Left): string[] {
+  const inTerminals = firstDifference(a.onTerminals, b.onTerminals)
+  return differences(a.tables, b.tables, true).concat(
+    inTerminals ? [`what is in the terminals ${inTerminals}`] : [],
+  )
+}
+const isSame = (a: Left, b: Left): boolean => differencesAfter(a, b).length === 0
 function brokenAt(side: Side, step: number): string[] {
   return side.broken().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
 }
@@ -107,19 +123,19 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
   const [one, two] = sides
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
-  const known: Tables[] = []
+  const known: Left[] = []
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = comparable(one.live)
+    const left = leftBy(one)
     if (!known.some((state) => isSame(left, state))) known.push(left)
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = comparable(two.live)
+    const left = leftBy(two)
     if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
-    const all = known.map((state) => differences(left, state, true))
+    const all = known.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
     bad.push(...nearest.slice(0, MOST_TOLD))

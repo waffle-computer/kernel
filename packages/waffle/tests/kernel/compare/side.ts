@@ -26,11 +26,13 @@ import {
   makeWorld,
   newWorker,
   OTHER,
+  restore,
   type Tables,
   tablesOf,
   WORKER,
   type World,
 } from "../world.ts"
+import { L, RINGS } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import type { Case } from "./case.ts"
 import { Program } from "./program.ts"
 
@@ -84,6 +86,21 @@ export function comparable(live: Tables): Tables {
   return tables
 }
 
+const LINE_ENDS = RINGS.lines * WORD_BYTES
+/** The rings of a terminal, one behind the other in its block, and the words that say what is in them. */
+const RINGS_AT = [
+  { from: 0, bytes: LINE_ENDS, tail: L.LineTail, head: L.LineHead, unit: WORD_BYTES },
+  { from: LINE_ENDS, bytes: RINGS.raw, tail: L.RawTail, head: L.RawHead, unit: 1 },
+  { from: LINE_ENDS + RINGS.raw, bytes: RINGS.read, tail: L.ReadTail, head: L.EditHead, unit: 1 },
+  {
+    from: LINE_ENDS + RINGS.raw + RINGS.read,
+    bytes: RINGS.out,
+    tail: L.OutTail,
+    head: L.OutHead,
+    unit: 1,
+  },
+] as const
+
 /** A system in which a case has made its preparations. */
 export class Side {
   readonly program: Program
@@ -103,6 +120,7 @@ export class Side {
     this.program = new Program(world, isShared)
     if (tried.isLost) this.leaveAlone()
     tried.prepare?.(this.program)
+    this.program.goOn()
     this.live = tablesOf(world)
     this.judge = this.newWorker(OTHER)
     this.slept = this.wakeWords()
@@ -154,6 +172,35 @@ export class Side {
       word === this.slept[slot] ? [] : [slot],
     )
     return moved.join() || "nobody"
+  }
+  /** Answers what puts everything back as it is now: the tables, and what is in the blocks that are taken. */
+  keep(): () => void {
+    const { at, words, kernel } = this.program.world
+    const tables = copyOf(this.live)
+    const taken = Array.from({ length: at.blocks }, (_, block) => block)
+      .filter((block) => words[BLOCK_BASE + block] !== 0)
+      .map((block) => kernel.data(block, BLOCK_BYTES))
+      .map((live) => ({ live, was: live.slice() }))
+    return () => {
+      restore(this.live, tables)
+      for (const { live, was } of taken) live.set(was)
+    }
+  }
+  /** What is typed or printed and not yet taken. The tables only say where it is, and no undo brings back what was there before. */
+  onTerminals(): Uint8Array {
+    const { words, kernel } = this.program.world
+    const rows = Array.from({ length: MAX_TERMINALS }, (_, i) => TERMINAL_BASE + i * T.WORDS)
+    const parts = rows
+      .filter((row) => words[row + T.State] !== 0)
+      .flatMap((row) => {
+        const block = kernel.data(words[row + TerminalRow.Block]!, BLOCK_BYTES)
+        return RINGS_AT.map(({ from, bytes, tail, head, unit }) => {
+          const first = words[row + T.Rules + tail]! * unit
+          const length = Math.max(0, words[row + T.Rules + head]! * unit - first)
+          return Uint8Array.from({ length }, (_, i) => block[from + ((first + i) % bytes)]!)
+        })
+      })
+    return Uint8Array.from(parts.flatMap((part) => Array.from(part)))
   }
   /** What is in the pipes, and in the blocks of programs that begin. Nobody reads what is left in a free block. */
   blocks(): Int32Array {

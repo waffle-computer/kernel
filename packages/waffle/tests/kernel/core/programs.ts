@@ -1,6 +1,6 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import { parkPlacement, type Placement } from "../../../kernel/abi/placement.ts"
+import { parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
@@ -8,6 +8,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { P, type Task } from "../core.ts"
+import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { type Asked, putQuestions } from "./polling.ts"
 
@@ -60,24 +61,21 @@ export function joinApp(
   kernel.setProc(task.slot, P.App, 1)
 }
 
-/** What comes out of a call that would wait. */
-class Waits extends Error {}
-
-const placementOf = ({ calls }: World): Placement<Task> =>
+const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> =>
   parkPlacement(calls as Calls<Task>, () => {
-    throw new Waits("nothing has to wait here")
+    throw new StillWaits(seat())
   })
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
-  const place = makePlace(
+  const place: Place = makePlace(
     {
       wanted: WANTED.map(([module, name]) => ({ module, name })),
       outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
     },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
   )
   place.guest.bind(place.memory!)
@@ -90,10 +88,10 @@ const threadsPlaces = new WeakMap<World, Place>()
 function threadsPlaceOf(world: World): Place {
   const known = threadsPlaces.get(world)
   if (known) return known
-  const place = makePlace(
+  const place: Place = makePlace(
     { wanted: [{ module: PROC, name: WAIT }] },
     world.calls,
-    placementOf(world),
+    placementOf(world, () => place.seat),
     world.kernel.core as RustCore | undefined,
     threadsMemory,
   )
@@ -229,8 +227,9 @@ export function waits(call: () => number): void {
   try {
     call()
   } catch (error) {
-    if (error instanceof Waits) return
-    throw error
+    if (!(error instanceof StillWaits)) throw error
+    error.over()
+    return
   }
   throw new Error("it didn't have to wait")
 }
