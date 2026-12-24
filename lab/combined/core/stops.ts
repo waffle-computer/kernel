@@ -201,7 +201,9 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     if (goesOn && judge.files.lock.holder !== 0) say("nobody else gets the lock")
     if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
     for (const text of broken(judge)) say(text)
-    const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
+    // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
+    const wakesInVain = goesOn && wakes
+    const notOld = differences(live, before, true).filter((text) => (!inPlace || !isPage(text)) && (!wakesInVain || !isWake(text)))
     const notDone = differences(live, after, true).filter((text) => !wakes || !isWake(text))
     const isOld = notOld.length === 0
     const isDone = notDone.length === 0
