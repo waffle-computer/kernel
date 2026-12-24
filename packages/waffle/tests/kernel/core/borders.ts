@@ -4,6 +4,7 @@
  */
 import { Worker } from "node:worker_threads"
 import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
 import {
   COLD_MAP,
@@ -43,6 +44,8 @@ const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
 /** More than one step of the module. */
 const LONG = 16384
+/** Fits into one step, but goes out in parts when the pipe has less room. */
+const PARTED = 6000
 const OWN = 0x41
 const FOREIGN = 0x53
 const GIB = 2 ** 30
@@ -127,6 +130,61 @@ async function whileItChanges(f: Findings, pieces: readonly Piece[]): Promise<vo
   f.equal(`foreign bytes in ${writes} writes`, foreign, 0)
   f.equal(`writes of ${writes} that said another count`, apart, 0)
   f.isWhole(h)
+}
+
+/** Another thread changes what 1 is before lock number `k` of one write of `bytes` to it, for each `k`. The pipe has `room`. */
+function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
+  // Until a round in which the write was over before its lock number `k`.
+  for (let k = 1, locks = k; locks >= k - 1 && k < 40; k++) {
+    const h = new Hand(false)
+    const { files, kernel } = h.world
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.pipe()
+    const there = PIPE_BYTES - room
+    writer.list([BUFFER, there])
+    writer.write(1)
+    // The reader is a process of its own, and keeps files of its own.
+    reader.by = childOf(h, h.task, WORKER)
+    thread(h, h.task, true)
+    h.task.threaded = true
+    const another = new Task(h.task.slot, h.task.pid)
+    writer.list([BUFFER, bytes])
+    locks = 0
+    let isIn = false
+    const outside = (act: () => void): void => {
+      if (isIn) return
+      isIn = true
+      act()
+      isIn = false
+    }
+    const come = (): void => {
+      files.meanwhile = come
+      outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+    }
+    files.meanwhile = come
+    const take = kernel.mutex.take.bind(kernel.mutex)
+    kernel.mutex.take = () => {
+      outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+      return take()
+    }
+    let drained = 0
+    const drain = (fd: number): number => {
+      reader.list([BUFFER, PIPE_BYTES])
+      return reader.read(fd) === 0 ? reader.moved! : 0
+    }
+    writer.onPark = () => outside(() => void (drained += drain(0)))
+    f.equal(`${bytes} bytes, lock ${k}: write`, writer.write(1), 0)
+    files.meanwhile = undefined
+    kernel.mutex.take = take
+    const first = drained + drain(0) - there
+    const second = drain(2)
+    f.isTrue(
+      `${bytes} bytes, lock ${k}: ${first} bytes in the one pipe and ${second} in the other`,
+      first === 0 || second === 0,
+    )
+    f.equal(`${bytes} bytes, lock ${k}: a kept file`, kernel.proc(h.task.slot, P.Uses), 0)
+  }
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -510,57 +568,11 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits for the lock", waits, 1)
     f.isWhole(h)
   },
-  "another thread changes the descriptor before each lock of a long write"(f) {
-    for (let k = 1, locks = k; locks >= k && k < 40; k++) {
-      const h = new Hand(false)
-      const { files, kernel } = h.world
-      const [writer, reader] = [new Program(h), new Program(h)]
-      writer.pipe()
-      writer.pipe()
-      const there = PIPE_BYTES - 9000
-      writer.list([BUFFER, there])
-      writer.write(1)
-      // The reader is a process of its own, and keeps files of its own.
-      reader.by = childOf(h, h.task, WORKER)
-      thread(h, h.task, true)
-      h.task.threaded = true
-      const another = new Task(h.task.slot, h.task.pid)
-      writer.list([BUFFER, LONG])
-      locks = 0
-      let isIn = false
-      const outside = (act: () => void): void => {
-        if (isIn) return
-        isIn = true
-        act()
-        isIn = false
-      }
-      const come = (): void => {
-        files.meanwhile = come
-        outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
-      }
-      files.meanwhile = come
-      const take = kernel.mutex.take.bind(kernel.mutex)
-      kernel.mutex.take = () => {
-        outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
-        return take()
-      }
-      let drained = 0
-      const drain = (fd: number): number => {
-        reader.list([BUFFER, PIPE_BYTES])
-        return reader.read(fd) === 0 ? reader.moved! : 0
-      }
-      writer.onPark = () => outside(() => void (drained += drain(0)))
-      f.equal(`lock ${k}: write`, writer.write(1), 0)
-      files.meanwhile = undefined
-      kernel.mutex.take = take
-      const first = drained + drain(0) - there
-      const second = drain(2)
-      f.isTrue(
-        `lock ${k}: ${first} bytes in the one pipe and ${second} in the other`,
-        first === 0 || second === 0,
-      )
-      f.equal(`lock ${k}: a file that the thread still keeps`, kernel.proc(h.task.slot, P.Uses), 0)
-    }
+  "another thread changes the descriptor before each lock of a long write": (f) =>
+    changeBeforeEachLock(f, LONG, 9000),
+  "another thread changes the descriptor before each lock of a write that fits into one step"(f) {
+    for (const bytes of [PIPE_BUF + 1, PARTED, AREA.STAGE_BYTES])
+      changeBeforeEachLock(f, bytes, 3000)
   },
   "a long write that threw leaves a file, and the next one goes to another pipe"(f) {
     const h = new Hand(false)

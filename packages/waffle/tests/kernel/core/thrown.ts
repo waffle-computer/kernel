@@ -18,6 +18,9 @@ const LONG = 16384
 const PIPE_BYTES = 65536
 /** What is free in the pipe when a write of `LONG` begins, so that it has to wait in the middle. */
 const ROOM = 9000
+/** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
+const PARTED = 6000
+const LITTLE = 3000
 const [OWN, FOREIGN, THIRD] = [0x41, 0x53, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -109,6 +112,39 @@ function writesOn(
   f.isWhole(h)
 }
 
+/** A write of `bytes` throws in its second step, and one of `PARTED` bytes to another pipe goes out in two parts. */
+function throwBeforeParts(f: Findings, bytes: number): void {
+  const h = new Hand(false)
+  const [writer, reader] = [new Program(h), new Program(h)]
+  begin(h, writer)
+  writer.pipe()
+  reader.by = childOf(h, h.task, WORKER)
+  writer.list([BUFFER, PIPE_BYTES - LITTLE])
+  for (const fd of [1, 3]) f.equal(`${bytes} bytes: the pipe ${fd} is filled`, writer.write(fd), 0)
+  for (const fd of [0, 2]) h.world.calls.setFlags(reader.by, fd, FdFlag.NONBLOCK)
+  const drain = (fd: number): number => {
+    reader.list([BUFFER, PIPE_BYTES])
+    return reader.read(fd) === 0 ? reader.moved! : 0
+  }
+  writer.list([BUFFER, bytes])
+  cutCopy(2)
+  f.equal(
+    `${bytes} bytes: the write threw`,
+    isThrown(() => void writer.write(1)),
+    true,
+  )
+  f.equal(`${bytes} bytes: what the first pipe got`, drain(0), PIPE_BYTES)
+  let came = 0
+  writer.onPark = () => void (came += drain(2))
+  writer.list([BUFFER, PARTED])
+  f.equal(`${bytes} bytes: the next write`, writer.write(3), 0)
+  f.equal(`${bytes} bytes: its count`, writer.moved, PARTED)
+  f.equal(`${bytes} bytes: what came later into the first pipe`, drain(0), 0)
+  f.equal(`${bytes} bytes: what the other pipe got`, came + drain(2), PIPE_BYTES - LITTLE + PARTED)
+  f.equal(`${bytes} bytes: a file that the thread still keeps`, kept(h), 0)
+  f.isWhole(h)
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "a read of a pipe threw, the other thread ended, and a read of a file follows"(f) {
     const h = new Hand(false)
@@ -175,6 +211,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("bytes of the other pipe", countOf(program, OWN), LONG)
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
+  },
+  "a write threw, and one that goes out in parts to another pipe follows"(f) {
+    for (const bytes of [LONG, PARTED]) throwBeforeParts(f, bytes)
   },
   "a write threw, and the thread starts a program from a file"(f) {
     const h = new Hand(false)
@@ -310,6 +349,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a read of a pipe threw, the other thread ended, and a read of a file follows",
   "a write to a pipe threw, the other thread ended, and a read of a file follows",
   "a read of a pipe threw, and a read of another pipe follows",
+  "a write threw, and one that goes out in parts to another pipe follows",
   "a write threw, and the thread starts a program from a file",
   "a write threw, and a call with two open directories follows",
   "a write threw after it had waited, and another process gets the row of its open file",

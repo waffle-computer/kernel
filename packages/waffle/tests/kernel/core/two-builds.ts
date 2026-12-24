@@ -7,8 +7,9 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
-import { makeWorld, stopClock } from "../world.ts"
+import { makeWorld, stopClock, WORKER } from "../world.ts"
 import { Core } from "./builds.ts"
+import { childOf, thread } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
 
@@ -37,6 +38,11 @@ function thingsOf(): Readonly<Record<string, Once>> {
   files.putNow(`${DEEP}/file`, new Uint8Array(1), 0o666)
   const program = new Program(h)
   mustBeDone("pipe", program.pipe())
+  // Before the file is open, because one that a child has too is read in another way.
+  const threads = new Program(h)
+  threads.by = childOf(h, h.task, WORKER)
+  thread(h, threads.by, true)
+  threads.by.threaded = true
   const file = h.open("/open/file")
   let at = 0
   const readFile = (size: number): Once => {
@@ -50,11 +56,11 @@ function thingsOf(): Readonly<Record<string, Once>> {
       at += size
     }
   }
-  const throughPipe = (size: number): Once => {
+  const throughPipe = (size: number, by = program): Once => {
     return () => {
-      program.list([BUFFER, size])
-      mustBeDone("write", program.write(1))
-      mustBeDone("read", program.read(0))
+      by.list([BUFFER, size])
+      mustBeDone("write", by.write(1))
+      mustBeDone("read", by.read(0))
     }
   }
   const core = kernel.core as unknown as RustCore
@@ -69,6 +75,8 @@ function thingsOf(): Readonly<Record<string, Once>> {
     "read 4 KiB of a file": readFile(4 * KIB),
     "pipe, 1 byte there and back": throughPipe(1),
     "pipe, 4 KiB there and back": throughPipe(4 * KIB),
+    "pipe, 8 KiB there and back": throughPipe(8 * KIB),
+    "pipe, 8 KiB with two threads": throughPipe(8 * KIB, threads),
     "fork, exit and wait": () => {
       const child = core.fork(slot)
       must("fork", child)
