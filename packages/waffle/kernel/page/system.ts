@@ -215,7 +215,9 @@ export class System {
   ) {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
-    if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
+    const { runner } = sourcesOf(options.sources)
+    const make = (): Worker => createModuleWorker(runner)
+    if (bell) this.runners = new Runners(bell, make, options.runners ?? 1, options.laneSpins)
     this.forkTool = new ForkTool({
       url: () => new URL("/wafflify.wasm", location.href),
       onError: options.onError ?? console.error,
@@ -411,10 +413,11 @@ export class System {
       memories: this.memories,
       bell: this.bell,
     }
-    if (number === LANES) this.runners!.begin(worker, setup)
-    else this.send(remote, { setup })
     let isReady = false
     try {
+      // Without memory for the message this throws.
+      if (number === LANES) this.runners!.begin(worker, setup)
+      else this.send(remote, { setup })
       isReady = await this.whenReady(remote, limit)
       if (isReady) {
         remote.works = this.remotes.get(number) === remote
@@ -720,25 +723,31 @@ export class System {
   }
   /** Ends all that could still change something. Answers whether everything is saved after that. */
   private async saveLast(): Promise<boolean> {
-    const { kernel, undertaker, remotes } = this
+    const { kernel, undertaker } = this
     this.stopped = undertaker.isOver = true
     this.pending.stop()
     this.ended.abort()
     // Else `watch` finds out with its next look, and has a timer until then.
     Atomics.notify(kernel.words, G.Demand)
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
-    const isWhole =
-      (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
-    // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
-    this.isCutShort = !isWhole
-    for (const { worker, number, settle } of remotes.values()) {
+    let isWhole = false
+    try {
+      isWhole = (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
+    } finally {
+      // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
+      this.isCutShort = !isWhole
+      this.endWorkers()
+    }
+    return isWhole && (await this.closeVolume())
+  }
+  private endWorkers(): void {
+    for (const { worker, number, settle } of this.remotes.values()) {
       worker.terminate()
       settle(true)
       this.forkTool.forget(worker)
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()
-    return isWhole && (await this.closeVolume())
   }
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {
@@ -783,7 +792,8 @@ async function endMemory(
   names: Iterable<string>,
 ): Promise<void> {
   if (!counted) return
-  await Promise.all(Array.from(names, (name) => whenReleased(locks, name)))
+  // Where the browser refuses these locks, no Worker has got one either.
+  await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end()
 }
 interface OpenFiles {

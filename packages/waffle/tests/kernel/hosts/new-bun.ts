@@ -3,9 +3,10 @@ import { bootWith } from "../check.ts"
 import { type ExitStatus, sh } from "../../../kernel/worker/driver.ts"
 import { auditFiles, Kernel, PAGE_OWNER } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import { addNameFiles } from "../../../../../lab/terminals/devices.ts"
+import { AsRoot } from "../../../kernel/page/own/as-root.ts"
+import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
 import { auditAdded, terminalsOf } from "../../../kernel/core-ts/terminals/install.ts"
-import { Screens } from "../../../kernel/terminals/screen.ts"
+import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import {
@@ -49,7 +50,7 @@ export class NewInBun implements Machine {
       pages: PAGES,
       fileRows: FILE_ROWS,
     })
-    await addNameFiles(this.host.files)
+    await addNameFiles(new AsRoot(this.host.files))
     const { memory, at } = this.host.kernel
     this.screens = new Screens(terminalsOf(new Kernel(memory, at, PAGE_OWNER)))
     if (this.hasPython) await this.addPython()

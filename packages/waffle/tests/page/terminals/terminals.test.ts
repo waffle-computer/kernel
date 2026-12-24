@@ -1,6 +1,7 @@
 /**
- * Terminals that a page opens for its commands: `runtime.openTerminal()` and the option `terminal`. The page of the new
- * kernel has neither yet, and doesn't start in Bun. So each test is marked as failing, and the run says so once one passes.
+ * Terminals that a page opens for its commands: `runtime.openTerminal()` and the option `terminal`. The suite `page-calls` runs
+ * these tests in browsers. The page of the new kernel doesn't start in Bun yet, so there each one that needs it is
+ * marked as failing, and the run says so once one passes.
  */
 import { afterEach, expect, test } from "bun:test"
 import { EBUSY } from "../../../core/control/errno.ts"
@@ -15,6 +16,7 @@ const SIZE = { cols: 80, rows: 24 }
 const TYPED_AHEAD = 65_536
 const PATIENCE_MS = 60_000
 const encoder = new TextEncoder()
+const inPage = "document" in globalThis ? test : test.failing
 
 const runtimes: Runtime[] = []
 afterEach(async () => {
@@ -54,7 +56,7 @@ function look(terminal: Terminal) {
 const runs = (screen: Screen): Promise<void> => screen.until("loops\r\n")
 const type = (terminal: Terminal, text: string): number => terminal.write(encoder.encode(text))
 
-test.failing("openTerminal and resize take only sizes from 1 to 65535", async () => {
+test("openTerminal and resize take only sizes from 1 to 65535", async () => {
   const runtime = await start()
   expect(() => runtime.openTerminal(null as never)).toThrow(TypeError)
   const terminal = runtime.openTerminal()
@@ -66,7 +68,7 @@ test.failing("openTerminal and resize take only sizes from 1 to 65535", async ()
   }
 })
 
-test.failing("write takes bytes, and as many as there is room for", async () => {
+test("write takes bytes, and as many as there is room for", async () => {
   const runtime = await start()
   const terminal = runtime.openTerminal(SIZE)
   expect(() => terminal.write("text" as never)).toThrow(TypeError)
@@ -75,7 +77,7 @@ test.failing("write takes bytes, and as many as there is room for", async () => 
   expect(terminal.write(new Uint8Array(1))).toBe(0)
 })
 
-test.failing("a command has a terminal or its own output, not both", async () => {
+inPage("a command has a terminal or its own output, not both", async () => {
   const runtime = await start("noop")
   const terminal = runtime.openTerminal(SIZE)
   const own = { limitBytes: 1024 }
@@ -83,7 +85,7 @@ test.failing("a command has a terminal or its own output, not both", async () =>
   expect(() => runtime.spawn("/bin/noop", [], { terminal, stderr: own })).toThrow(TypeError)
 })
 
-test.failing("a closed terminal ends its output and refuses everything else", async () => {
+inPage("a closed terminal ends its output and refuses everything else", async () => {
   const runtime = await start("noop")
   const terminal = runtime.openTerminal(SIZE)
   terminal.close()
@@ -95,7 +97,7 @@ test.failing("a closed terminal ends its output and refuses everything else", as
   expect((await terminal.output.getReader().read()).done).toBe(true)
 })
 
-test.failing("a terminal belongs to its own runtime", async () => {
+inPage("a terminal belongs to its own runtime", async () => {
   // A page has one runtime at a time.
   const one = await start()
   const terminal = one.openTerminal(SIZE)
@@ -106,7 +108,7 @@ test.failing("a terminal belongs to its own runtime", async () => {
   )
 })
 
-test.failing(
+inPage(
   "what is typed before the terminal is open reaches the first command",
   async () => {
     const runtime = await start("echo-line")
@@ -122,7 +124,7 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
+inPage(
   "a killed command leaves its terminal to the next one",
   async () => {
     const runtime = await start("loops", "echo-line")
@@ -142,7 +144,7 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
+inPage(
   "closing a terminal hangs up its command and ends the output",
   async () => {
     const runtime = await start("loops")
@@ -157,7 +159,7 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
+inPage(
   "a command without any stdio has the terminal as /dev/tty, and hears of its size and Ctrl-C",
   async () => {
     const runtime = await start("resized", "noop")
@@ -178,7 +180,7 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
+inPage(
   "a terminal has one command at a time",
   async () => {
     const runtime = await start("loops", "noop")
@@ -197,32 +199,29 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
-  "whoever waits for a terminal hears that it closes or that the runtime ends",
-  async () => {
-    const runtime = await start()
-    const [closed, disposed] = [runtime.openTerminal(SIZE), runtime.openTerminal(SIZE)]
-    /** Room that nobody makes: no command reads. */
-    for (const terminal of [closed, disposed]) terminal.write(new Uint8Array(TYPED_AHEAD).fill(65))
-    const waits = [closed, disposed].map((terminal) => ({
-      read: terminal.output.getReader().read(),
-      room: terminal.writable().then(
-        () => "room",
-        (error: Error) => error.message,
-      ),
-    }))
-    closed.close()
-    expect((await waits[0]!.read).done).toBe(true)
-    expect(await waits[0]!.room).toBe("Terminal is closed")
-    await runtime.dispose()
-    expect((await waits[1]!.read).done).toBe(true)
-    expect(await waits[1]!.room).toBe("Runtime is disposed")
-    expect(() => type(disposed, "x")).toThrow("Runtime is disposed")
-    await expect(disposed.writable()).rejects.toThrow("Runtime is disposed")
-  },
-)
+inPage("whoever waits for a terminal hears that it closes or that the runtime ends", async () => {
+  const runtime = await start()
+  const [closed, disposed] = [runtime.openTerminal(SIZE), runtime.openTerminal(SIZE)]
+  /** Room that nobody makes: no command reads. */
+  for (const terminal of [closed, disposed]) terminal.write(new Uint8Array(TYPED_AHEAD).fill(65))
+  const waits = [closed, disposed].map((terminal) => ({
+    read: terminal.output.getReader().read(),
+    room: terminal.writable().then(
+      () => "room",
+      (error: Error) => error.message,
+    ),
+  }))
+  closed.close()
+  expect((await waits[0]!.read).done).toBe(true)
+  expect(await waits[0]!.room).toBe("Terminal is closed")
+  await runtime.dispose()
+  expect((await waits[1]!.read).done).toBe(true)
+  expect(await waits[1]!.room).toBe("Runtime is disposed")
+  expect(() => type(disposed, "x")).toThrow("Runtime is disposed")
+  await expect(disposed.writable()).rejects.toThrow("Runtime is disposed")
+})
 
-test.failing(
+inPage(
   "a terminal can be given up before it is open",
   async () => {
     const runtime = await start("loops")
@@ -241,7 +240,7 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
+inPage(
   "a slow reader gets every byte of a long output",
   async () => {
     const runtime = await start("floods")
@@ -255,7 +254,7 @@ test.failing(
       if (done) break
       for (const [at, byte] of value.entries()) isExact &&= byte === 97 + ((count + at) % 26)
       count += value.byteLength
-      await Bun.sleep(1)
+      await new Promise((resolve) => setTimeout(resolve, 1))
     }
     expect({ count, isExact }).toEqual({ count: FLOOD_BYTES, isExact: true })
     expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
@@ -263,7 +262,7 @@ test.failing(
   PATIENCE_MS,
 )
 
-test.failing(
+inPage(
   "the end of the runtime ends a command that waits for room",
   async () => {
     const runtime = await start("floods")

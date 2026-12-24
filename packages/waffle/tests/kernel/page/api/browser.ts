@@ -4,8 +4,10 @@ import { catalogCases } from "./catalog/cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { imagesCases } from "./images/cases.ts"
+import { terminalCases } from "./terminals/cases.ts"
 import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
+import { observeCases } from "./observe/cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
 
@@ -14,7 +16,9 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   files: filesCases,
   images: imagesCases,
+  terminals: terminalCases,
   life: lifeCases.concat(endCases),
+  observe: observeCases,
   rooted: rootedCases,
   streams: streamCases,
 }

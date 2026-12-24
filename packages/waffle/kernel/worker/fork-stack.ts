@@ -61,7 +61,7 @@ function traceNow(): string {
 
 /** What a program says about its own functions, read when it first forks. */
 export class ForkMap {
-  private readonly map: RewindMap
+  readonly map: RewindMap
   /** The number of the copy for each function that needs one. */
   private readonly copyOf = new Map<number, number>()
   constructor(program: WebAssembly.Module) {
