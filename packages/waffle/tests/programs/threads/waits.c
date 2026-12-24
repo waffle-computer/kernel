@@ -98,40 +98,45 @@ static void in_order(void) {
 
 /*
  * A handler interrupts a wait and waits itself, for something else. Whoever wakes that has to reach it. The time is
- * only there to end the case.
+ * only there to end the case. Nobody can see whether a thread waits by now, and a slow one may not get that far in a
+ * round. So there are ten rounds, and the wake has to arrive in each.
  */
+enum { ROUNDS = 10 };
 static sem_t outer, inner;
-static atomic_int is_inside, is_through;
-static int inner_error;
+static atomic_int handlers_in, handlers_out, inner_error;
 static void waits_inside(int signal) {
   struct timespec end;
   clock_gettime(CLOCK_REALTIME, &end);
   end.tv_sec += 5;
-  is_inside = 1;
+  handlers_in++;
   int error = 0;
   while (sem_timedwait(&inner, &end) != 0 && (error = errno) == EINTR) error = 0;
   inner_error = error;
-  is_through = 1;
+  handlers_out++;
 }
 static void *waits_outside(void *arg) {
   while (sem_wait(&outer) != 0) continue;
   return arg;
 }
-static void in_handler(void) {
+static int in_handler(void) {
   sem_init(&outer, 0, 0);
   sem_init(&inner, 0, 0);
   signal(SIGUSR1, waits_inside);
   pthread_t thread = start(waits_outside, NULL);
-  rest(AT_REST_MS);
-  pthread_kill(thread, SIGUSR1);
-  until(&is_inside, 1);
-  rest(AT_REST_MS);
-  sem_post(&inner);
-  // A wake for the wait around it must not be the one that ends the wait in the handler.
-  until(&is_through, 1);
+  int round = 0;
+  while (round < ROUNDS && inner_error == 0) {
+    rest(AT_REST_MS);
+    pthread_kill(thread, SIGUSR1);
+    until(&handlers_in, ++round);
+    rest(AT_REST_MS);
+    sem_post(&inner);
+    // A wake for the wait around it must not be the one that ends the wait in the handler.
+    until(&handlers_out, round);
+  }
   sem_post(&outer);
   pthread_join(thread, NULL);
   printf("the wait in the handler: %s, and the one around it ends too\n", inner_error ? error_name(inner_error) : "woken");
+  return inner_error != 0;
 }
 
 int main(int count, char **args) {
@@ -139,7 +144,7 @@ int main(int count, char **args) {
   const char *scene = args[1];
   if (strcmp(scene, "answers") == 0) answers();
   if (strcmp(scene, "long") == 0) long_times();
-  if (strcmp(scene, "in-handler") == 0) in_handler();
+  if (strcmp(scene, "in-handler") == 0) return in_handler();
   if (strcmp(scene, "one-queue") == 0) one_queue();
   if (strcmp(scene, "in-order") == 0) in_order();
   return 0;

@@ -60,18 +60,14 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "a handler that interrupts a wait can wait itself, and is woken",
-    script: "waits in-handler",
-    out: lines("the wait in the handler: woken, and the one around it ends too"),
+    // The fault doesn't show in every run of `raise`. In `waits in-handler` it does, so that one comes first.
+    name: "a handler that interrupts a wait can wait itself, and call raise",
+    script: "waits in-handler && raise",
+    out: lines(
+      "the wait in the handler: woken, and the one around it ends too",
+      "each handler came to its end: 1, and each raised its own signal: 1",
+    ),
     fails: { new: "the wait in the handler counts as the one around it, so its own wake is lost" },
-  },
-  {
-    name: "a handler can call raise while the thread that sent its signal is not through",
-    script: "raise",
-    out: lines("each handler came to its end: 1, and each raised its own signal: 1"),
-    fails: {
-      new: "sooner or later a wait in the handler is lost, because the one around it counts",
-    },
   },
   {
     name: "waits of 32 and 64 bits on one word are in one queue",

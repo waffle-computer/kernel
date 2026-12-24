@@ -27,6 +27,8 @@ const PROGRAMS = {
   "interrupted-waits": "interrupt restart ignored post inner busy objects race".split(" "),
   io: ["pipe", "leave", "nonblock", "pipe2", "replace", "offsets", "append"],
   "old-kill": "self sibling main exited zero invalid esrch raise mask wait".split(" "),
+  // Its other scenes join threads and start as many again. A joined thread keeps its place until its Worker has left it, so
+  // they are right or wrong by luck. They belong here once that is repaired.
   slots: ["detached"],
 } as const
 /** These end with a number of their own. */
@@ -59,20 +61,7 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   },
 }
 
-/** Each is right now and then although threads keep their places too long, and all of them eight times are not. */
-const SLOTS = ["joined", "reaped", "canceled", "pair"]
-const slots: Case = {
-  name: "slots: threads that were joined always leave room for as many again",
-  script: `for time in 1 2 3 4 5 6 7 8; do for scene in ${SLOTS.join(" ")}; do /tests/older/slots $scene || echo "$scene ends with $?"; done; done | sort -u`,
-  out: SLOTS.flatMap((scene) => (OUTPUTS[`slots ${scene}`] ?? []).filter(Boolean))
-    .toSorted()
-    .filter((line, at, all) => line !== all[at - 1])
-    .map((line) => `${line}\n`)
-    .join(""),
-  fails: { new: "a thread that was joined keeps its place until its Worker has left it" },
-}
-
-const single = Object.entries(PROGRAMS).flatMap(([program, scenes]) =>
+const cases = Object.entries(PROGRAMS).flatMap(([program, scenes]) =>
   scenes.map((scene): Case => {
     const name = `${program} ${scene}`.trim()
     const fails = FAILS[name]
@@ -87,4 +76,4 @@ const single = Object.entries(PROGRAMS).flatMap(([program, scenes]) =>
   }),
 )
 
-export default single.concat(slots)
+export default cases

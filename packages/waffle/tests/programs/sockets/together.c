@@ -106,6 +106,7 @@ static void looked_at(void) {
  * A wait keeps the time that it began with, although another thread changes that for the socket. The call wants two bytes
  * and one is there, so it waits when that one is taken.
  */
+enum { FIRST_MS = 2000, LONG_AFTER_MS = 5 * FIRST_MS };
 static _Atomic long result;
 static atomic_int ends_now;
 static void *waits(void *arg) {
@@ -125,10 +126,10 @@ static pthread_t begin_wait(void) {
 }
 static void other_time(void) {
   connection("unix", ends);
-  set_time(ends[0], SO_RCVTIMEO, 1000);
+  set_time(ends[0], SO_RCVTIMEO, FIRST_MS);
   pthread_t thread = begin_wait();
   set_time(ends[0], SO_RCVTIMEO, 0);
-  for (int64_t until = now_ms() + PATIENCE_MS; !ends_now && now_ms() < until;) rest(1);
+  for (int64_t until = now_ms() + LONG_AFTER_MS; !ends_now && now_ms() < until;) rest(1);
   printf("its time is over although there is none any more: %d, ", (int)ends_now);
   if (!ends_now) tell(ends[1], 'x');
   pthread_join(thread, NULL);
