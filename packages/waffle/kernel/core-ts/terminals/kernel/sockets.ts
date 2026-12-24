@@ -90,6 +90,8 @@ export enum Option {
   HEARS_IPV4 = 1 << 11,
   HEARS_IPV6 = 1 << 12,
   HEARS_LOCAL = 1 << 13,
+  /** It talks to its peer by IPv4. */
+  PEER_IPV4 = 1 << 14,
 }
 const HEARD: Readonly<Record<Domain, number>> = {
   [Domain.INET4]: Option.HEARS_IPV4,
@@ -105,6 +107,15 @@ const LONGEST_NAME = 108
 
 const rowOf = (socket: number): number => SOCKET_BASE + socket * K.WORDS
 const isInternet = (domain: number): boolean => domain !== (Domain.UNIX as number)
+/** Whether whoever uses this address speaks IPv4. A socket for IPv6 can have one too: `::ffff:127.0.0.1`. */
+const isIpv4 = ({ domain, host }: Address): boolean => domain === Domain.INET4 || (domain === Domain.INET6 && host[10] === 0xff && host[11] === 0xff && host.subarray(0, 10).every((byte) => byte === 0))
+const withBit = (options: number, bit: Option, on: boolean): number => (on ? options | bit : options & ~bit)
+/** The bits of a socket that gets this address. `::` is for both families, and any other one leaves its own. */
+function bitsAt(options: number, address: Address): number {
+  if (!isInternet(address.domain) || (address.isAny && !isIpv4(address))) return withBit(options, Option.ANY, address.isAny)
+  const other = isIpv4(address) ? Option.HEARS_IPV6 : Option.HEARS_IPV4
+  return withBit(options & ~other, Option.ANY, address.isAny)
+}
 export interface Received {
   /** Of the whole datagram. */
   length: number
@@ -298,7 +309,7 @@ export class Sockets implements FileType {
     }
     if (!address.isLocal) return -NetErrno.ADDRNOTAVAIL
     this.put(socket, K.Port, address.port || this.freePort(type))
-    if (address.isAny) this.put(socket, K.Options, this.get(socket, K.Options) | Option.ANY)
+    this.put(socket, K.Options, bitsAt(this.get(socket, K.Options), address))
     return 0
   }
   bind(file: number, address: Address): number {
@@ -307,8 +318,8 @@ export class Sockets implements FileType {
   setOption(file: number, option: Option, on: boolean): void {
     this.kernel.update(() => {
       const socket = this.socketOf(file)
-      const others = this.get(socket, K.Options) & ~option
-      this.put(socket, K.Options, on ? others | option : others)
+      const options = withBit(this.get(socket, K.Options), option, on)
+      this.put(socket, K.Options, option === Option.V6ONLY ? withBit(options, Option.HEARS_IPV4, !on) : options)
     })
   }
   setLimit(file: number, limit: K.ReceiveLimit | K.SendLimit, ms: number): void {
@@ -407,7 +418,7 @@ export class Sockets implements FileType {
       if (type === SocketType.DGRAM && !address.isLocal) return -NetErrno.NETUNREACH
       if (type === SocketType.DGRAM) {
         this.havePort(socket, type, address.port)
-        this.put(socket, K.PeerPort, address.port)
+        this.talkTo(socket, address)
         return 0
       }
       const state: SocketState = this.get(socket, K.State)
@@ -428,9 +439,9 @@ export class Sockets implements FileType {
       }
       if (isInternet(address.domain)) this.havePort(socket, type, address.port)
       for (const field of [K.Port, K.ReceiveLimit, K.SendLimit]) this.put(child, field, this.get(listener, field))
-      this.put(child, K.Options, this.get(listener, K.Options) & ~OF_LISTENER)
+      this.put(child, K.Options, withBit(this.get(listener, K.Options) & ~OF_LISTENER, Option.PEER_IPV4, isIpv4(address)))
       this.put(child, K.PeerPort, this.get(socket, K.Port))
-      this.put(socket, K.PeerPort, address.port)
+      this.talkTo(socket, address)
       this.setName(child, isOut ? address.host : this.nameOf(listener))
       this.enqueue(listener, child)
       kernel.wakeWaiters(list)
@@ -442,6 +453,10 @@ export class Sockets implements FileType {
       this.put(socket, K.State, SocketState.CONNECTING)
       return nonblock ? -NetErrno.INPROGRESS : kernel.waitOn(slot, rowOf(socket) + K.Wait)
     })
+  }
+  private talkTo(socket: number, address: Address): void {
+    this.put(socket, K.PeerPort, address.port)
+    this.put(socket, K.Options, withBit(this.get(socket, K.Options), Option.PEER_IPV4, isIpv4(address)))
   }
   /** The first `connect` that finds the connection made has made it, as on Linux. */
   private hearOfConnection(socket: number): number {
@@ -580,11 +595,11 @@ export class Sockets implements FileType {
         return from.length
       }
       const only = this.get(target, K.PeerPort)
-      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from)
+      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from, address ? isIpv4(address) : (this.get(socket, K.Options) & Option.PEER_IPV4) !== 0)
       return from.length
     })
   }
-  private record(target: number, source: number, pid: number, from: Uint8Array): void {
+  private record(target: number, source: number, pid: number, from: Uint8Array, byIpv4: boolean): void {
     const { kernel } = this
     const { words } = kernel
     const pipe = this.get(target, K.In) - 1
@@ -596,7 +611,7 @@ export class Sockets implements FileType {
     if (words[row + I.Bytes]! - held < bytes) return
     const head = words[row + I.Head]!
     record[Datagram.Length] = from.length
-    record[Datagram.Domain] = this.get(source, K.Domain)
+    record[Datagram.Domain] = byIpv4 ? Domain.INET4 : Domain.INET6
     record[Datagram.Port] = this.get(source, K.Port)
     record[Datagram.Pid] = pid
     this.copyIn(pipe, head, new Uint8Array(record.buffer))

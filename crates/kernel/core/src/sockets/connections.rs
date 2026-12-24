@@ -1,6 +1,6 @@
 //! Connections: `listen`, `connect` and `accept`. On one computer a connection is there at once, and the other side learns of it
 //! when it accepts. One to another computer goes to whoever holds the gateway of the process, and that says when it is there.
-use super::names::{self, HOST, Purpose, find, free_port, have_port, is_path, kind_of, parse};
+use super::names::{self, HOST, find, free_port, have_port, is_path, kind_of, parse};
 use super::{Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket};
 use crate::calls::{Caller, begin};
 use crate::held::Step;
@@ -87,19 +87,20 @@ impl Try {
         if is_path(me.worker(), address, self.bytes) {
             return Err(Refusal::NotHere.into());
         }
-        if address.is_unix() != row.domain().is(Domain::Unix) {
+        if !address.is_for(row) {
             return Err(Errno::EAFNOSUPPORT.into());
         }
         if row.kind().is(SocketType::Dgram) {
-            if !address.is_local() {
+            if !address.is_local() || !row.marks().get().has(address.heard_by()) {
                 return Err(Errno::ENETUNREACH.into());
             }
             have_port(me, row, SocketType::Dgram, address.port());
-            me.set(row.peer_port(), address.port());
+            talk_to(me, row, address);
             return Ok(());
         }
         match row.state().get() {
-            Some(SocketState::New) => {}
+            Some(SocketState::New) if row.marks().get().has(address.heard_by()) => {}
+            Some(SocketState::New) => return Err(Errno::ENETUNREACH.into()),
             Some(SocketState::Connecting) => return Err(self.wait_for_answer(me, row)),
             Some(SocketState::Connected) => return Ok(hear_of_connection(me, row)?),
             Some(SocketState::Refused) => return Err(self.hear_of_refusal(me, row)),
@@ -109,13 +110,7 @@ impl Try {
             _ => return Err(Errno::EINVAL.into()),
         }
         let listener = if address.is_local() {
-            find(
-                me.worker(),
-                address,
-                self.bytes,
-                SocketType::Stream,
-                Purpose::Talk,
-            )
+            find(me.worker(), address, self.bytes, SocketType::Stream)
         } else {
             Some(gateway_of(self.me).ok_or(Errno::ENETUNREACH)?)
         };
@@ -160,10 +155,13 @@ impl Try {
         if !address.is_unix() {
             have_port(me, row, kind_of(row), address.port());
         }
-        me.set(row.peer_port(), address.port());
+        talk_to(me, row, address);
         let new = child.row();
-        let marks = there.marks().get();
-        me.set(new.marks(), marks.without(Marks::OF_LISTENER));
+        let marks = there.marks().get().without(Marks::OF_LISTENER);
+        me.set(
+            new.marks(),
+            marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
+        );
         me.set(new.receive_limit(), there.receive_limit().get());
         me.set(new.send_limit(), there.send_limit().get());
         me.set(new.linger(), there.linger().get());
@@ -241,6 +239,16 @@ impl Try {
         me.savepoint();
         error.into()
     }
+}
+/// The port of the other side, and by which family it is reached.
+#[inline(always)]
+fn talk_to(me: Locked, row: &Socket, address: names::Address) {
+    let marks = row.marks().get();
+    me.set(row.peer_port(), address.port());
+    me.set(
+        row.marks(),
+        marks.set_to(Marks::PEER_IPV4, address.is_ipv4()),
+    );
 }
 /// The first `connect` that finds the connection made has made it, as on Linux.
 #[inline(always)]

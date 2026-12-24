@@ -340,7 +340,7 @@ const alone: readonly Case[] = [
       "after a bind it stays so: EINVAL, an IPv4 socket has none of it: ENOPROTOOPT",
       "IPv6 reaches it: 1, IPv4 doesn't: ECONNREFUSED",
     ),
-    fails: { new: "IPV6_V6ONLY has no effect" },
+    fails: { typescript: "IPV6_V6ONLY has no effect" },
   },
   {
     name: "a client that chose its port keeps it, also after a refusal",
@@ -611,13 +611,13 @@ const alone: readonly Case[] = [
       "its port is taken: EADDRINUSE, EADDRINUSE, for TCP it is free: 0",
       "from IPv4, sent by ::ffff:127.0.0.1, an answer: 7 to IPv4, from IPv6, sent by ::1",
     ),
-    fails: { new: "a sender with IPv4 is told as ::1" },
+    fails: { typescript: "a sender with IPv4 is told as ::1" },
   },
   {
     name: "a datagram socket for IPv6 alone doesn't hear IPv4",
     script: "udp one-family",
     out: lines("one for IPv6 alone hears from IPv6, and nothing else: 1"),
-    fails: { new: "IPV6_V6ONLY has no effect" },
+    fails: { typescript: "IPV6_V6ONLY has no effect" },
   },
   {
     name: "the calls that ask for an address give all of it, or cut it",
@@ -636,7 +636,7 @@ const alone: readonly Case[] = [
     name: "a socket refuses the address and the option of another family",
     script: "options other-family",
     out: lines("an IPv4 socket refuses an IPv6 address: 1, and a unix socket TCP_NODELAY: 1"),
-    fails: { new: "it takes both" },
+    fails: { typescript: "it takes both" },
   },
   {
     name: "an option is cut when there is little room",

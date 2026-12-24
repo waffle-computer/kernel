@@ -24,17 +24,29 @@ enum Named {
 }
 impl Named {
     #[inline(always)]
-    fn of(row: &'static Socket, level: i32, name: i32) -> Option<Named> {
-        match OptionLevel::from_number(level)? {
-            OptionLevel::Tcp if name == socket_wire::TCP_NODELAY => {
-                return Some(Named::Mark(Marks::NODELAY));
-            }
-            OptionLevel::Ipv6 if name == socket_wire::IPV6_V6ONLY => {
-                return Some(Named::Mark(Marks::V6ONLY));
-            }
-            OptionLevel::Tcp | OptionLevel::Ipv6 => return None,
-            OptionLevel::Socket => {}
+    fn of(row: &'static Socket, level: i32, name: i32) -> Result<Named, Errno> {
+        let level = OptionLevel::from_number(level);
+        let domain = row.domain().get();
+        if level == Some(OptionLevel::Socket) {
+            return Named::of_any(row, name).ok_or(Errno::ENOPROTOOPT);
         }
+        // Local ones have no options but those of every socket.
+        if domain == Some(Domain::Unix) {
+            return Err(Errno::ENOTSUP);
+        }
+        let is_nodelay = level == Some(OptionLevel::Tcp) && name == socket_wire::TCP_NODELAY;
+        if is_nodelay && row.kind().is(SocketType::Stream) {
+            return Ok(Named::Mark(Marks::NODELAY));
+        }
+        let is_only = level == Some(OptionLevel::Ipv6) && name == socket_wire::IPV6_V6ONLY;
+        if is_only && domain == Some(Domain::Inet6) {
+            return Ok(Named::Mark(Marks::V6ONLY));
+        }
+        Err(Errno::ENOPROTOOPT)
+    }
+    /// One that every socket has.
+    #[inline(always)]
+    fn of_any(row: &'static Socket, name: i32) -> Option<Named> {
         Some(match SocketOption::from_number(name)? {
             SocketOption::Reuseaddr => Named::Mark(Marks::REUSEADDR),
             SocketOption::Keepalive => Named::Mark(Marks::KEEPALIVE),
@@ -51,7 +63,7 @@ impl Named {
 pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer {
     with_socket(caller, fd, |me, _, socket| {
         let row = socket.row();
-        let named = Named::of(row, level, name).ok_or(Errno::ENOPROTOOPT)?;
+        let named = Named::of(row, level, name)?;
         let to = me.worker().area().staged(0);
         let value = match named {
             Named::Mark(mark) => row.marks().get().has(mark) as i32,
@@ -110,7 +122,7 @@ pub extern "C" fn set_option(caller: u32, fd: i32, level: i32, name: i32, bytes:
             return Err(Errno::EINVAL.into());
         }
         let row = socket.row();
-        let named = Named::of(row, level, name).ok_or(Errno::ENOPROTOOPT)?;
+        let named = Named::of(row, level, name)?;
         change(me, row, named, bytes).map_err(Refusal::from)
     })
     .into()
@@ -137,8 +149,14 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
         Named::Other(SocketOption::Sndbuf | SocketOption::Rcvbuf) => return Ok(()),
         Named::Other(_) => return Err(Errno::ENOPROTOOPT),
     };
-    let others = row.marks().get().without(mark);
-    me.set(row.marks(), if is_on { others.and(mark) } else { others });
+    let mut marks = row.marks().get().set_to(mark, is_on);
+    if mark == Marks::V6ONLY {
+        if !row.port().is(0) {
+            return Err(Errno::EINVAL);
+        }
+        marks = marks.set_to(Marks::HEARS_IPV4, !is_on);
+    }
+    me.set(row.marks(), marks);
     Ok(())
 }
 /// Nothing when it is no time.

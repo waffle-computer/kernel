@@ -17,7 +17,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn address(caller: u32, bytes: u32) -> Answer;
-        pub safe fn own_address(caller: u32, domain: i32, port: u32) -> Answer;
+        pub safe fn own_address(caller: u32, form: i32, port: u32) -> Answer;
         pub safe fn send(caller: u32, fd: i32, bytes: u32, how: u32, to: u32) -> Reply;
         pub safe fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply;
         pub safe fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply;
@@ -430,7 +430,7 @@ fn receive_to(
         };
         if name.is_wanted()
             && let Some(Ok(length)) =
-                once_free(|| kernel::own_address(caller(), came.domain, came.port))
+                once_free(|| kernel::own_address(caller(), came.form, came.port))
         {
             name.put(length);
         }
@@ -485,7 +485,8 @@ struct Came {
     /// Of all of it, whatever had room.
     length: u32,
     port: u32,
-    domain: i32,
+    /// How the address of the sender is written, for `own_address`.
+    form: i32,
 }
 #[inline(always)]
 fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
@@ -495,7 +496,7 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
     let (mut done, mut left) = (0, pieces);
     loop {
         let reply = kernel::receive(caller(), fd, total - done, tries.how(), done);
-        let domain = reply.words().0.number();
+        let form = reply.words().0.number();
         let told = match tries.after(reply) {
             Tried::Done(told) => told,
             Tried::Again => continue,
@@ -517,11 +518,7 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
         done += came;
         if done == wanted {
             spend(done);
-            return Some(Ok(Came {
-                length,
-                port,
-                domain,
-            }));
+            return Some(Ok(Came { length, port, form }));
         }
         tries.has_done_a_part();
     }

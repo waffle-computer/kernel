@@ -19,11 +19,13 @@ const INET6_BYTES: u32 = socket_wire::INET6_BYTES as u32;
 /// The loopback network of IPv4 is everything that begins with this.
 const LOOPBACK4: u32 = 127;
 const ONE_BYTE: u32 = 0xff;
+/// What stands before an address of IPv4 where one of IPv6 is wanted, in the second half of that.
+const MAPPED: u64 = 0xffff_0000;
 const FIRST_FREE_PORT: u32 = feature::FIRST_FREE_PORT as u32;
 const LAST_PORT: u32 = feature::LAST_PORT as u32;
 
-/// What a program's address says, in one register: the port, the domain, and whether it is this computer. The name or the host is
-/// still on the stage.
+/// What a program's address says, in one register: the port, the domain, whether it is this computer, and which family reaches it.
+/// The name or the host is still on the stage.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct Address(u32);
@@ -31,11 +33,15 @@ impl Address {
     const DOMAIN: u32 = 16;
     const LOCAL: u32 = 1 << 20;
     const ANY: u32 = 1 << 21;
+    const IPV4: u32 = 1 << 22;
     #[inline(always)]
-    fn new(domain: Domain, port: u32, is_local: bool, is_any: bool) -> Address {
-        let local = if is_local { Address::LOCAL } else { 0 };
-        let any = if is_any { Address::ANY } else { 0 };
-        Address(port | (domain as u32) << Address::DOMAIN | local | any)
+    fn new(domain: Domain, port: u32) -> Address {
+        Address(port | (domain as u32) << Address::DOMAIN)
+    }
+    /// With this bit of the above when `holds`.
+    #[inline(always)]
+    fn and_if(self, holds: bool, bit: u32) -> Address {
+        Address(self.0 | if holds { bit } else { 0 })
     }
     /// As `address` has said it before.
     #[inline(always)]
@@ -47,16 +53,41 @@ impl Address {
         self.0 & LAST_PORT
     }
     #[inline(always)]
+    fn is_of(self, domain: Domain) -> bool {
+        self.0 >> Address::DOMAIN & 0xf == domain as u32
+    }
+    #[inline(always)]
     pub fn is_unix(self) -> bool {
-        self.0 >> Address::DOMAIN & 0xf == Domain::Unix as u32
+        self.is_of(Domain::Unix)
     }
     /// How long the host is.
     #[inline(always)]
     pub fn host_bytes(self) -> u32 {
-        if self.0 >> Address::DOMAIN & 0xf == Domain::Inet4 as u32 {
-            4
+        if self.is_of(Domain::Inet4) { 4 } else { 16 }
+    }
+    /// Whether whoever uses it speaks IPv4. A socket for IPv6 can have such an address too: `::ffff:127.0.0.1`.
+    #[inline(always)]
+    pub fn is_ipv4(self) -> bool {
+        self.0 & Address::IPV4 != 0
+    }
+    /// The sockets that can be reached with it.
+    #[inline(always)]
+    pub fn heard_by(self) -> Marks {
+        if self.is_unix() {
+            Marks::HEARS_LOCAL
+        } else if self.is_ipv4() {
+            Marks::HEARS_IPV4
         } else {
-            16
+            Marks::HEARS_IPV6
+        }
+    }
+    /// Whether a socket can have such an address, or talk to one.
+    #[inline(always)]
+    pub fn is_for(self, row: &Socket) -> bool {
+        match row.domain().get() {
+            Some(Domain::Unix) => self.is_unix(),
+            Some(Domain::Inet4) => self.is_of(Domain::Inet4),
+            Some(Domain::Inet6) | None => !self.is_unix(),
         }
     }
     /// Whether it is this computer, by its number or as a wildcard.
@@ -97,26 +128,28 @@ fn read(worker: WorkerId, bytes: u32) -> Result<Address, Errno> {
     let wire = worker.area().staged(0);
     let domain = Domain::from_number(wire.byte(0) as i32).ok_or(Errno::EAFNOSUPPORT)?;
     if domain == Domain::Unix {
-        return Ok(Address::new(domain, 0, true, false));
+        return Ok(Address::new(domain, 0).and_if(true, Address::LOCAL));
     }
     let is_v4 = domain == Domain::Inet4;
     if bytes < if is_v4 { INET4_BYTES } else { INET6_BYTES } {
         return Err(Errno::EINVAL);
     }
-    let port = (wire.byte(1) as u32) << 8 | wire.byte(2) as u32;
-    if is_v4 {
-        let host = wire.word(HOST);
-        let is_local = host == 0 || host & ONE_BYTE == LOOPBACK4;
-        return Ok(Address::new(domain, port, is_local, host == 0));
-    }
+    let address = Address::new(domain, (wire.byte(1) as u32) << 8 | wire.byte(2) as u32);
     // `::1`, and an address of IPv4 in the form `::ffff:127.0.0.1`.
     const LOOPBACK6: u64 = 1 << 56;
-    const MAPPED: u64 = (LOOPBACK4 as u64) << 32 | 0xffff_0000;
-    const MAPPED_BITS: u64 = (ONE_BYTE as u64) << 32 | 0xffff_ffff;
-    let (first, last) = (wire.long(HOST), wire.long(HOST + 8));
-    let is_any = first == 0 && last == 0;
-    let is_loopback = first == 0 && (last == LOOPBACK6 || last & MAPPED_BITS == MAPPED);
-    Ok(Address::new(domain, port, is_any || is_loopback, is_any))
+    let (first, last) = if is_v4 {
+        (0, (wire.word(HOST) as u64) << u32::BITS | MAPPED)
+    } else {
+        (wire.long(HOST), wire.long(HOST + 8))
+    };
+    let host = (last >> u32::BITS) as u32;
+    let is_ipv4 = first == 0 && last as u32 as u64 == MAPPED;
+    let is_any = first == 0 && (last == 0 || is_ipv4 && host == 0);
+    let is_loopback = first == 0 && last == LOOPBACK6 || is_ipv4 && host & ONE_BYTE == LOOPBACK4;
+    Ok(address
+        .and_if(is_ipv4, Address::IPV4)
+        .and_if(is_any, Address::ANY)
+        .and_if(is_any || is_loopback, Address::LOCAL))
 }
 /// Reads an address that a message is to go to, before its bytes need the stage.
 #[unsafe(no_mangle)]
@@ -168,29 +201,24 @@ impl Purpose {
         }
     }
 }
-/// The socket that has this address. A name is on the stage.
+/// The socket that somebody talks to with this address. A name is on the stage.
 #[inline(always)]
-pub fn find(
-    worker: WorkerId,
-    address: Address,
-    bytes: u32,
-    kind: SocketType,
-    purpose: Purpose,
-) -> Option<SocketId> {
+pub fn find(worker: WorkerId, address: Address, bytes: u32, kind: SocketType) -> Option<SocketId> {
     if address.is_unix() {
-        with_name(worker, bytes - NAME, kind, purpose)
+        with_name(worker, bytes - NAME, kind, Purpose::Talk)
     } else {
-        at_port(address.port(), kind, purpose)
+        at_port(address.port(), address.heard_by(), kind, Purpose::Talk)
     }
 }
+/// One that has this port and hears one of these families.
 #[inline(never)]
-pub fn at_port(port: u32, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
+pub fn at_port(port: u32, heard: Marks, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
     if port == 0 {
         return None;
     }
     for socket in SocketId::first(SocketId::MOST) {
         let row = socket.row();
-        if row.port().is(port) && purpose.is_about(row, Marks::HEARS_IP, kind) {
+        if row.port().is(port) && purpose.is_about(row, heard, kind) {
             return Some(socket);
         }
     }
@@ -239,7 +267,7 @@ pub fn free_port(me: Locked, kind: SocketType) -> u32 {
         } else {
             FIRST_FREE_PORT
         };
-        if at_port(found, kind, Purpose::Have).is_none() {
+        if at_port(found, Marks::HEARS_IP, kind, Purpose::Have).is_none() {
             me.set(next, port);
             return found;
         }
@@ -282,17 +310,31 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
     if !row.port().is(0) || !row.name_length().is(0) {
         return Err(Errno::EINVAL);
     }
-    if address.is_unix() != row.domain().is(Domain::Unix) {
+    if !address.is_for(row) {
         return Err(Errno::EAFNOSUPPORT);
     }
     let kind = kind_of(row);
     let purpose = Purpose::of_binding(row);
-    if find(me.worker(), address, bytes, kind, purpose).is_some() {
-        return Err(Errno::EADDRINUSE);
-    }
     if address.is_unix() {
+        if with_name(me.worker(), bytes - NAME, kind, purpose).is_some() {
+            return Err(Errno::EADDRINUSE);
+        }
         set_name(me, row, staged(me.worker(), NAME, bytes - NAME));
         return Ok(());
+    }
+    let marks = row.marks().get();
+    // `::` is every address of both families, or of IPv6 alone when the socket says so. Any other one leaves its family.
+    let is_every = address.is_any() && !address.is_ipv4();
+    let heard = marks.only(if is_every {
+        Marks::HEARS_IP
+    } else {
+        address.heard_by()
+    });
+    if heard == Marks::NONE {
+        return Err(Errno::EINVAL);
+    }
+    if at_port(address.port(), heard, kind, purpose).is_some() {
+        return Err(Errno::EADDRINUSE);
     }
     if !address.is_local() {
         return Err(Errno::EADDRNOTAVAIL);
@@ -302,9 +344,8 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
         port => port,
     };
     me.set(row.port(), port);
-    if address.is_any() {
-        me.set(row.marks(), row.marks().get().and(Marks::ANY));
-    }
+    let marks = marks.without(Marks::HEARS_IP).and(heard);
+    me.set(row.marks(), marks.set_to(Marks::ANY, address.is_any()));
     Ok(())
 }
 #[inline(always)]
@@ -361,44 +402,70 @@ pub fn put_name(worker: WorkerId, socket: SocketId, of_peer: bool) -> Option<Non
     }
     // One that talks to another computer keeps the address of that.
     let kept = row.name().part(0, row.name_length().get());
-    let is_any = !of_peer
-        && (port == 0 || !kept.is_empty() || !is_connected && row.marks().get().has(Marks::ANY));
-    let bytes = put_host(worker, row.domain().is(Domain::Inet4), port, is_any);
+    let marks = row.marks().get();
+    let is_any =
+        !of_peer && (port == 0 || !kept.is_empty() || !is_connected && marks.has(Marks::ANY));
+    let is_ipv4 = marks.has(Marks::PEER_IPV4) || !of_peer && !marks.has(Marks::HEARS_IPV6);
+    let bytes = put_host(worker, Form::of(row, is_ipv4), port, is_any);
     if of_peer && !kept.is_empty() {
         stage.part(HOST, kept.len()).take(kept);
     }
     NonZeroU32::new(bytes)
 }
+/// How an address of this computer is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub enum Form {
+    /// `127.0.0.1`
+    Inet4 = 1,
+    /// `::1`
+    Inet6 = 2,
+    /// `::ffff:127.0.0.1`, which is the first one for a socket that knows only addresses of IPv6.
+    Mapped = 3,
+}
+impl Form {
+    /// For the program that has this socket, when the address is one of IPv4 or not.
+    #[inline(always)]
+    pub fn of(row: &Socket, is_ipv4: bool) -> Form {
+        if row.domain().is(Domain::Inet4) {
+            Form::Inet4
+        } else if is_ipv4 {
+            Form::Mapped
+        } else {
+            Form::Inet6
+        }
+    }
+}
 /// Puts an address of this computer onto the stage, or the one that stands for all of its addresses, and answers how long it is.
 #[inline(never)]
-fn put_host(worker: WorkerId, is_v4: bool, port: u32, is_any: bool) -> u32 {
-    let bytes = if is_v4 { INET4_BYTES } else { INET6_BYTES };
+fn put_host(worker: WorkerId, form: Form, port: u32, is_any: bool) -> u32 {
+    const HERE4: u32 = 1 << 24 | LOOPBACK4;
+    let (domain, bytes) = match form {
+        Form::Inet4 => (Domain::Inet4, INET4_BYTES),
+        Form::Inet6 | Form::Mapped => (Domain::Inet6, INET6_BYTES),
+    };
     let wire = worker.area().stage().part(0, bytes);
     wire.clear();
-    let domain = if is_v4 { Domain::Inet4 } else { Domain::Inet6 };
     wire.put_byte(0, domain as u8);
     wire.put_byte(1, (port >> 8) as u8);
     wire.put_byte(2, port as u8);
     if is_any {
         return bytes;
     }
-    if is_v4 {
-        wire.put_word(HOST, 1 << 24 | LOOPBACK4);
-    } else {
-        const LAST_OF_HOST: u32 = HOST + 15;
-        wire.put_byte(LAST_OF_HOST, 1);
+    match form {
+        Form::Inet4 => wire.put_word(HOST, HERE4),
+        Form::Inet6 => wire.put_byte(HOST + 15, 1),
+        Form::Mapped => wire.put_long(HOST + 8, (HERE4 as u64) << u32::BITS | MAPPED),
     }
     bytes
 }
-/// Puts the address onto the stage that this computer has for a socket of `domain` with this port.
+/// Puts the address onto the stage that this computer has for whoever sent a datagram from this port. `form` is the number that
+/// came with it.
 #[unsafe(no_mangle)]
-pub extern "C" fn own_address(caller: u32, domain: i32, port: u32) -> Answer {
+pub extern "C" fn own_address(caller: u32, form: i32, port: u32) -> Answer {
+    let mut forms = [Form::Inet4, Form::Inet6].into_iter();
+    let form = forms.find(|known| *known as i32 == form);
     let worker = Caller::of(caller).worker;
-    Ok(Length(put_host(
-        worker,
-        domain == Domain::Inet4 as i32,
-        port,
-        false,
-    )))
-    .into()
+    let form = form.unwrap_or(Form::Mapped);
+    Ok(Length(put_host(worker, form, port, false))).into()
 }

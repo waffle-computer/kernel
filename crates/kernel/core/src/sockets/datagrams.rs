@@ -3,7 +3,7 @@
 //!
 //! One that is larger than the stage crosses in several steps. On its way out it is put together in a pipe that only this call
 //! has, so whoever reads sees all of it or nothing. On its way in it stays where it is until the last step has brought the rest.
-use super::names::{Address, Purpose, at_port, have_port};
+use super::names::{Address, Form, Purpose, at_port, have_port};
 use super::{socket_of, told, wait};
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_from};
@@ -11,7 +11,7 @@ use crate::files::new_file;
 use crate::held::{Step, hold, keep};
 use crate::pipes::{PIPE_BUF, grow, held, new_pipe_within, parts, put_in};
 use crate::waits::wake_waiters;
-use abi::layout::{Errno, FileKind, SocketType, datagram, feature};
+use abi::layout::{Domain, Errno, FileKind, SocketType, datagram, feature};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{FileId, PipeId, SocketId};
 use ground::lock::{self, Locked};
@@ -19,7 +19,7 @@ use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::{File, FileFlags};
 use ground::tables::processes::Pid;
-use ground::tables::sockets::{Shut, Socket};
+use ground::tables::sockets::{Marks, Shut, Socket};
 
 const HEAD_BYTES: u32 = datagram::WORDS;
 const LONGEST: u32 = feature::LONGEST_DATAGRAM as u32;
@@ -147,29 +147,53 @@ fn deliver(
     } else {
         Some(Address::from_number(to))
     };
+    let marks = row.marks().get();
     let port = to.map_or(row.peer_port().get(), Address::port);
+    if to.is_some_and(|to| !to.is_for(row)) {
+        return Err(Errno::EAFNOSUPPORT);
+    }
     if port == 0 {
         return Err(Errno::EDESTADDRREQ);
     }
-    if to.is_some_and(|to| !to.is_local()) {
+    let is_ipv4 = to.map_or(marks.has(Marks::PEER_IPV4), Address::is_ipv4);
+    let heard = if is_ipv4 {
+        Marks::HEARS_IPV4
+    } else {
+        Marks::HEARS_IPV6
+    };
+    if to.is_some_and(|to| !to.is_local() || !marks.has(heard)) {
         return Err(Errno::ENETUNREACH);
     }
     have_port(me, row, SocketType::Dgram, port);
-    let Some(target) = at_port(port, SocketType::Dgram, Purpose::Talk) else {
-        if row.peer_port().is(port) {
+    let Some(target) = at_port(port, heard, SocketType::Dgram, Purpose::Talk) else {
+        if row.peer_port().is(port) && marks.has(Marks::PEER_IPV4) == is_ipv4 {
             me.set(row.error(), Some(Errno::ECONNREFUSED));
         }
         return Ok(());
     };
     // One that is connected hears of nobody else.
     let only = target.row().peer_port().get();
-    if only == 0 || row.port().is(only) {
-        put_down(me, target, row, pid, from, length);
+    let is_peer =
+        row.port().is(only) && target.row().marks().get().has(Marks::PEER_IPV4) == is_ipv4;
+    if only == 0 || is_peer {
+        let sender = Sender {
+            port: row.port().get(),
+            pid,
+            is_ipv4,
+        };
+        put_down(me, target, sender, from, length);
     }
     Ok(())
 }
+/// What a datagram says about where it came from.
+#[derive(Clone, Copy)]
+struct Sender {
+    port: u32,
+    pid: Pid,
+    is_ipv4: bool,
+}
 #[inline(always)]
-fn put_down(me: Locked, target: SocketId, sender: &Socket, pid: Pid, from: Source, length: u32) {
+fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: u32) {
     let Some(pipe) = target.row().incoming().get() else {
         return;
     };
@@ -184,10 +208,14 @@ fn put_down(me: Locked, target: SocketId, sender: &Socket, pid: Pid, from: Sourc
     }
     let head = row.head().get();
     put_word(pipe, head.wrapping_add(datagram::LENGTH), length);
-    let domain = sender.domain().raw().get() as u32;
-    put_word(pipe, head.wrapping_add(datagram::DOMAIN), domain);
-    put_word(pipe, head.wrapping_add(datagram::PORT), sender.port().get());
-    put_word(pipe, head.wrapping_add(datagram::PID), pid.0 as u32);
+    let domain = if sender.is_ipv4 {
+        Domain::Inet4
+    } else {
+        Domain::Inet6
+    };
+    put_word(pipe, head.wrapping_add(datagram::DOMAIN), domain as u32);
+    put_word(pipe, head.wrapping_add(datagram::PORT), sender.port);
+    put_word(pipe, head.wrapping_add(datagram::PID), sender.pid.0 as u32);
     let (first, rest) = parts(pipe, head.wrapping_add(HEAD_BYTES), length);
     let source = match from {
         Source::Stage => me.worker().area().stage(),
@@ -210,7 +238,7 @@ fn told_of(length: u32, port: u32) -> u32 {
 /// A part of the first datagram onto the stage, from `from` on. `bytes` is all that the call still wants. The last step takes the
 /// datagram away, with whatever nobody wanted.
 ///
-/// The number that comes back is of `told_of`, and the answer is the domain of the sender's address. Both are 0 when there is
+/// The number that comes back is of `told_of`, and the answer is the `Form` of the sender's address. Both are 0 when there is
 /// nothing and nothing to wait for. After a first step that means that somebody else has taken the datagram meanwhile.
 #[unsafe(no_mangle)]
 pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply {
@@ -242,6 +270,8 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
         }
         let length = word_at(pipe, tail.wrapping_add(datagram::LENGTH));
         let port = word_at(pipe, tail.wrapping_add(datagram::PORT));
+        let domain = word_at(pipe, tail.wrapping_add(datagram::DOMAIN));
+        let form = Form::of(row, domain == Domain::Inet4 as u32);
         let wanted = bytes.min(length.saturating_sub(from));
         let count = wanted.min(STAGE_BYTES);
         let stage = me.area().stage();
@@ -254,10 +284,10 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
         } else if !step.is_peek() {
             locked.add(queue.tail(), room_for(length) as i32);
         }
-        Ok::<_, Stop>((told_of(length, port), row.domain().raw().get()))
+        Ok::<_, Stop>((told_of(length, port), form as i32))
     });
     match came {
-        Ok((told, domain)) => Reply::with(Answer::from_number(domain), told),
+        Ok((told, form)) => Reply::with(Answer::from_number(form), told),
         Err(stop) => Err::<u32, Stop>(stop).into(),
     }
 }

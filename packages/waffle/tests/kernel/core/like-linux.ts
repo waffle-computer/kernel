@@ -5,20 +5,22 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
+  IPV6_V6ONLY,
   LINGER_BYTES,
   Message,
   OptionLevel,
   SocketOption,
+  TCP_NODELAY,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
+import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, P } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
 import { Asleep } from "./program.ts"
-import { inet, LENGTH, putAddress, putRoom, unix, VALUE } from "./socket-steps.ts"
+import { inet, inet6, LENGTH, putAddress, putRoom, unix, VALUE } from "./socket-steps.ts"
 import { isInRust, onWaits, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
@@ -27,6 +29,8 @@ const HERE = inet(PORT)
 const ONE = 0x4f
 const PATH = "/open/name"
 const [READ, READ_WRITE] = [0x2n, 0x42n] as const
+/** The end of `::ffff:127.0.0.1`. */
+const MAPPED = [0xff, 0xff, 127, 0, 0, 1] as const
 const LIMIT_MS = 20
 /** A call with a time limit looks at the clock each time that it wakes, and here nothing else wakes it. */
 const MANY = 1_000_000
@@ -269,6 +273,95 @@ const cases: Cases = {
     }
     f.isWhole(h)
     isInRust(f, h, "getsockopt")
+  },
+  "a socket has neither the addresses nor the options of another family"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [four, six, local] = [Domain.INET4, Domain.INET6, Domain.UNIX].map((domain) =>
+      talker.socket(domain),
+    ) as [number, number, number]
+    const datagrams = talker.socket(Domain.INET4, SocketType.DGRAM)
+    f.equal("connect to IPv6", talker.connect(four, inet6(PORT)), NetErrno.AFNOSUPPORT)
+    f.equal("bind to IPv6", bindErrno(talker, four, inet6(PORT)), NetErrno.AFNOSUPPORT)
+    f.equal("a datagram to IPv6", talker.sendTo(datagrams, inet6(PORT), ONE), NetErrno.AFNOSUPPORT)
+    const option = (fd: number, level: OptionLevel, name: number): number | undefined => {
+      putRoom(talker.program.place.memory!, 4)
+      return talker.net("getsockopt", fd, level, name, VALUE, LENGTH)
+    }
+    f.equal(
+      "TCP_NODELAY of a local one",
+      option(local, OptionLevel.TCP, TCP_NODELAY),
+      NetErrno.OPNOTSUPP,
+    )
+    f.equal(
+      "TCP_NODELAY for datagrams",
+      option(datagrams, OptionLevel.TCP, TCP_NODELAY),
+      ENOPROTOOPT,
+    )
+    f.equal("IPV6_V6ONLY of IPv4", option(four, OptionLevel.IPV6, IPV6_V6ONLY), ENOPROTOOPT)
+    f.equal("IPV6_V6ONLY of IPv6", option(six, OptionLevel.IPV6, IPV6_V6ONLY), 0)
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect", "sendto", "getsockopt")
+  },
+  "a listener for IPv6 alone leaves IPv4 and its port to others"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const only = (fd: number, on: number): number | undefined => {
+      talker.program.view.setInt32(VALUE, on, true)
+      return talker.net("setsockopt", fd, OptionLevel.IPV6, IPV6_V6ONLY, VALUE, 4)
+    }
+    const listener = talker.socket(Domain.INET6)
+    f.equal("IPV6_V6ONLY", only(listener, 1), 0)
+    talker.bind(listener, inet6(PORT, []))
+    talker.must("listen", listener, 4)
+    f.equal("IPV6_V6ONLY after a bind", only(listener, 0), Errno.INVAL)
+    f.equal("IPv4", talker.connect(talker.socket(), HERE), NetErrno.CONNREFUSED)
+    f.equal(
+      "the same from IPv6",
+      talker.connect(talker.socket(Domain.INET6), inet6(PORT, MAPPED)),
+      NetErrno.CONNREFUSED,
+    )
+    f.equal("IPv6", talker.connect(talker.socket(Domain.INET6), inet6(PORT)), 0)
+    const alone = talker.socket(Domain.INET6)
+    f.equal("IPV6_V6ONLY of a client", only(alone, 1), 0)
+    f.equal("its way to IPv4", talker.connect(alone, inet6(PORT, MAPPED)), NetErrno.NETUNREACH)
+    f.equal(
+      "another one for IPv6",
+      bindErrno(talker, talker.socket(Domain.INET6), inet6(PORT)),
+      NetErrno.ADDRINUSE,
+    )
+    talker.listener(HERE)
+    f.equal("a client of the one for IPv4", talker.connect(talker.socket(), HERE), 0)
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect", "setsockopt")
+  },
+  "whoever talks by IPv4 has such an address for a socket of IPv6"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const mapped = inet6(PORT, MAPPED).join()
+    const listener = talker.listener(inet6(PORT, []), 4)
+    const client = talker.socket(Domain.INET6)
+    f.equal("connect", talker.connect(client, inet6(PORT, MAPPED)), 0)
+    f.equal("the server for the client", talker.name(client, "getpeername"), mapped)
+    f.equal("accept", talker.accept(listener), 0)
+    f.isTrue("who came", talker.address.includes(MAPPED.join()))
+    f.equal("the server's own", talker.name(talker.told, "getsockname"), mapped)
+    const there = talker.socket(Domain.INET6, SocketType.DGRAM)
+    talker.bind(there, inet6(OTHER_PORT, []))
+    for (const [from, to, address] of [
+      [Domain.INET4, inet(OTHER_PORT), MAPPED],
+      [Domain.INET6, inet6(OTHER_PORT, MAPPED), MAPPED],
+      [Domain.INET6, inet6(OTHER_PORT), [1]],
+    ] as const) {
+      const sender = talker.socket(from, SocketType.DGRAM)
+      talker.bind(sender, from === Domain.INET4 ? inet(PORT) : inet6(PORT, []))
+      f.equal("send", talker.sendTo(sender, to, ONE), 0)
+      talker.receives(there, ONE, 100)
+      f.equal(`who sent to ${to.join()}`, talker.address, inet6(PORT, address).join())
+      talker.program.close(sender)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "sendto", "recvfrom", "getpeername", "getsockname")
   },
 }
 

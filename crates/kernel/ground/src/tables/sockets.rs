@@ -120,6 +120,7 @@ impl Shut {
 pub struct Marks(i32);
 crate::abi::stored_as! { Marks: i32, Marks, |marks: Marks| marks.0; }
 impl Marks {
+    pub const NONE: Marks = Marks(0);
     /// Closing it is a reset, whatever is in its pipes.
     pub const RESET: Marks = Marks(socket_mark::RESET);
     /// It was bound to every address.
@@ -133,12 +134,16 @@ impl Marks {
         Marks(socket_mark::ANY | socket_mark::GATEWAY | socket_mark::HEARS_LOCAL);
     // Who finds it by its port or its name.
     pub const HEARS_LOCAL: Marks = Marks(socket_mark::HEARS_LOCAL);
+    pub const HEARS_IPV4: Marks = Marks(socket_mark::HEARS_IPV4);
+    pub const HEARS_IPV6: Marks = Marks(socket_mark::HEARS_IPV6);
     pub const HEARS_IP: Marks = Marks(socket_mark::HEARS_IPV4 | socket_mark::HEARS_IPV6);
+    /// It talks to its peer by IPv4. One for IPv6 can do that too, and calls the other side `::ffff:127.0.0.1` then.
+    pub const PEER_IPV4: Marks = Marks(socket_mark::PEER_IPV4);
     /// Those who find a new socket of this domain.
     #[inline(always)]
     pub fn heard_by(domain: Domain) -> Marks {
         match domain {
-            Domain::Inet4 => Marks(socket_mark::HEARS_IPV4),
+            Domain::Inet4 => Marks::HEARS_IPV4,
             Domain::Inet6 => Marks::HEARS_IP,
             Domain::Unix => Marks::HEARS_LOCAL,
         }
@@ -160,6 +165,16 @@ impl Marks {
     #[inline(always)]
     pub fn without(self, other: Marks) -> Marks {
         Marks(self.0 & !other.0)
+    }
+    #[inline(always)]
+    pub fn only(self, other: Marks) -> Marks {
+        Marks(self.0 & other.0)
+    }
+    /// With those in `other`, or without them.
+    #[inline(always)]
+    pub fn set_to(self, other: Marks, is_on: bool) -> Marks {
+        let rest = self.without(other);
+        if is_on { rest.and(other) } else { rest }
     }
 }
 
