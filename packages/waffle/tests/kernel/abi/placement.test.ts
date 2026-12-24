@@ -22,6 +22,21 @@ const quiet = {
   deliverable: () => false,
   tick: () => 0,
 } as unknown as Calls<Proc>
+/** What `__waffle_signal_dispatch` answers after a handler without `SA_RESTART`. */
+const RAN = 1
+/** Like `quiet`, with one signal that is due. The handler takes it. */
+function oneSignal(proc: Proc, isSpent = false) {
+  const signal = { isDue: true, handled: 0 }
+  const seat = newSeat(proc)
+  seat.dispatch = async () => {
+    signal.isDue = false
+    signal.handled++
+    return RAN
+  }
+  const calls = { ...quiet, spent: () => isSpent, deliverable: () => signal.isDue } as Calls<Proc>
+  return { signal, seat, calls }
+}
+const atOnce = async (): Promise<void> => {}
 const waiting = (p: Proc): Promise<void> => new Promise((resolve) => void (p.wake = resolve))
 /** Waits once, and then answers with the program's own number and the arguments. */
 function once(base: number, more: Partial<BlockingImport> = {}): BlockingImport {
@@ -69,3 +84,29 @@ test("a call that is done at once needs no stack that can be put aside", () => {
   const call = placement.blocking(newSeat({ name: "a" }), spec) as unknown as typeof spec.call
   expect(call(2, 3, 0, 0, 0)).toBe(5)
 })
+
+test("a handler ends a call that seldom waits, and one that may be made again goes on", async () => {
+  const CUT = -27
+  const results = [Restart.SYS, Restart.NOINTR].map((restart) => {
+    const { seat, calls } = oneSignal({ name: "a" })
+    const placement = jspiPlacement<Proc>(calls, atOnce, 256)
+    const waits = { restart, interrupted: () => CUT }
+    return run(placement.plain(seat, once(100).call as never, "ii", waits))(1, 2)
+  })
+  expect(await Promise.all(results)).toEqual([CUT, 112])
+})
+
+for (const isSpent of [false, true])
+  test(`a quiet call leaves the signal for later, ${isSpent ? "after a turn of others" : "at once"}`, async () => {
+    const { signal, seat, calls } = oneSignal({ name: "a" }, isSpent)
+    const spec: BlockingImport = {
+      ...once(0),
+      call: (a, b) => a + b,
+      isQuiet: (a) => a === 2,
+    }
+    const call = run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, spec))
+    expect(await call(2, 3)).toBe(5)
+    expect(signal.handled).toBe(0)
+    expect(await call(1, 3)).toBe(4)
+    expect(signal.handled).toBe(1)
+  })
