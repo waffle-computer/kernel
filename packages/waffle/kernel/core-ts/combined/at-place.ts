@@ -16,27 +16,27 @@ export function movesAtPlace(seat: Seat<Task>, guest: Guest, calls: CombinedCall
   /** What was moved so far is on the seat. */
   function pieces(move: Move, fd: number, iovs: number, count: number, position: number, out: number): number {
     // All of it is written, and only the disk has not said so.
-    if (seat.proc.ticket !== 0) return end(move, fd, out, 0)
+    if (seat.proc.ticket !== 0) return end(out, 0)
     if (position < 0 || count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(out >>> 0, 4)) return EFAULT
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return end(move, fd, out, EFAULT)
+      if (!guest.holds(at, IOVEC_BYTES)) return end(out, EFAULT)
       const ptr = guest.view.getUint32(at, true)
       const length = guest.view.getUint32(at + 4, true)
       if (skip > 0 && skip >= length) {
         skip -= length
         continue
       }
-      if (!guest.holds(ptr, length)) return end(move, fd, out, EFAULT)
+      if (!guest.holds(ptr, length)) return end(out, EFAULT)
       const result = piece(move, fd, ptr + skip, length - skip, position)
       skip = 0
       if (result === BLOCK || result === GONE) return result
-      if (result < 0) return end(move, fd, out, -result)
+      if (result < 0) return end(out, -result)
       if (result === ENDED) break
     }
-    return end(move, fd, out, 0)
+    return end(out, 0)
   }
   function piece(move: Move, fd: number, ptr: number, length: number, position: number): number {
     for (;;) {
@@ -53,9 +53,9 @@ export function movesAtPlace(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       if (turn !== 0) return turn
     }
   }
-  function end(move: Move, fd: number, out: number, errno: number): number {
+  function end(out: number, errno: number): number {
     const moved = seat.progress
-    const saved = moved === 0 || move === pread ? 0 : calls.saveWritten(seat.proc, fd)
+    const saved = calls.saveWritten(seat.proc, moved)
     if (saved === BLOCK) return BLOCK
     seat.progress = 0
     if (saved < 0) return -saved
