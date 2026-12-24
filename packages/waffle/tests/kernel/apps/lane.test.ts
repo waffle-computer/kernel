@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES } from "../../../kernel/lane/runners.ts"
+import { LANES } from "../../../kernel/core.ts"
 import { loadImage } from "../../../kernel/late/system-image.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
