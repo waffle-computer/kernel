@@ -27,6 +27,8 @@ import type { Program } from "./program.ts"
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
 const SOME_PAGES = 100
+/** Longer than any computer needs between two calls. */
+const A_MINUTE_MS = 60_000
 const job = (kind: Job, more: Partial<JobRequest> = {}): JobRequest => ({
   kind,
   module: PROGRAM,
@@ -129,7 +131,7 @@ const JOBS: Cases = {
   "take the process that has waited longest": {
     prepare: (p) => {
       begins(p, Job.Exec)
-      queue(p, 3, 5)
+      queue(p, 3, A_MINUTE_MS)
     },
     call: (p) => [p.kernel.nextJob(), p.kernel.nextJob()].join(),
   },

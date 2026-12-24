@@ -6,7 +6,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Job, P, Task } from "../core.ts"
+import { Job, P, type Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"

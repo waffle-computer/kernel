@@ -1,7 +1,5 @@
 /** Calls that change names. */
-import { Head } from "../core.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Change, Head, PAGE } from "../core.ts"
 import { LONG } from "../world.ts"
 import {
   as,

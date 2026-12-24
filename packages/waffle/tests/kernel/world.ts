@@ -23,6 +23,7 @@ import {
   Device,
   Files,
   Kernel,
+  Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
   F,
@@ -50,7 +51,6 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
-import { Locks } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
 export const AT_CWD = -2

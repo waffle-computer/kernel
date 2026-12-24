@@ -1,21 +1,19 @@
 /** What a case is, and the calls that many of them make. */
 import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
+  DupFlag,
   END,
   FIRST_VOLUME,
-  PageField,
-  PageState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import {
-  DupFlag,
   FOLLOW,
   Head,
   Job,
   type MaskChange,
   NONE,
+  PageField,
+  PageState,
   STAT_BYTES,
   type Task,
+  Volumes,
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"

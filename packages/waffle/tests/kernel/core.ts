@@ -34,6 +34,7 @@ export {
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
+  COLD_MAP,
   DIRECT_PAGES,
   DentryField,
   END,
@@ -46,8 +47,10 @@ export {
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ModeFlag,
   ONE_TURN,
   PAGE_WAITS,
+  PLACES_LOST_LEAST,
   PageField,
   PageState,
   type Sizes as StoreSizes,
