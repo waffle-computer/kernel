@@ -120,6 +120,10 @@ class Runner {
   get isStarting(): boolean {
     return this.task !== undefined && !this.began
   }
+  /** When the program has to hear its alarm or of such a file. During a call `until` of its task says when to look again. */
+  get due(): number {
+    return this.busy || !this.task ? Infinity : Math.min(this.task.alarm, this.readyAt)
+  }
   start(start: RunnerStart): void {
     this.port.postMessage(start)
   }
@@ -150,8 +154,6 @@ export class LaneHost extends Host {
    * because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
-  /** When the next alarm rings or the next timer is due, or earlier. */
-  private nextClock = Infinity
   private readonly spins: number
   /**
    * The answer of the call that was just made, when it has to wait. Between the lane and a call there may be a function in
@@ -271,32 +273,21 @@ export class LaneHost extends Host {
       found = true
       this.answer(runner)
     }
-    const now = performance.now()
-    if (this.nextClock <= now) this.lookAtClocks(now)
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
     }
-    for (const { p } of Array.from(this.waiting.values())) if (p.deadline <= now) this.woken(p.slot)
+    const now = performance.now()
+    for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
+    // One that computes makes no call in which it would hear its alarm.
+    for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
     // The calls whose waits are over go on in microtasks.
     while (this.runners.some(({ moving }) => moving)) {
       found = true
       await undefined
     }
     return this.place() || found
-  }
-  /** What comes with time wakes nobody. An alarm rings when somebody asks whether its process is gone. */
-  private lookAtClocks(now: number): void {
-    this.nextClock = Infinity
-    for (const p of this.tasks.values()) {
-      if (p.alarm <= now) this.calls.gone(p)
-      this.nextClock = Math.min(this.nextClock, p.alarm)
-    }
-    for (const runner of this.runners) {
-      if (runner.readyAt <= now) this.tellNews(runner)
-      this.nextClock = Math.min(this.nextClock, runner.readyAt)
-    }
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
@@ -322,8 +313,8 @@ export class LaneHost extends Host {
         ? LOADING_NAP_MS
         : Infinity
     const now = performance.now()
-    limit = Math.min(limit, this.nextClock - now)
-    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - now)
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - now)
+    for (const { due } of this.runners) limit = Math.min(limit, due - now)
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, Flag.Up)
@@ -366,6 +357,11 @@ export class LaneHost extends Host {
     Atomics.store(words, L.Attention, isUp ? Flag.Up : Flag.Down)
     runner.heard = this.kernel.proc(task.slot, P.Wake)
     if (runner.heard !== heard) this.tellNews(runner)
+  }
+  /** What comes with time has woken nobody. */
+  private hear(runner: Runner, now: number): void {
+    if (runner.readyAt <= now) this.tellNews(runner)
+    this.attend(runner)
   }
   private tellNews(runner: Runner): void {
     runner.readyAt = Infinity
@@ -414,7 +410,6 @@ export class LaneHost extends Host {
     const now = served.call(...args) as number
     const late = this.takeLate()
     runner.readyAt = Math.min(runner.readyAt, ofShared(this.kernel.soonest))
-    this.nextClock = Math.min(this.nextClock, runner.readyAt, runner.task!.alarm)
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
     late
@@ -550,7 +545,6 @@ export class LaneHost extends Host {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
       const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
-      this.nextClock = Math.min(this.nextClock, p.alarm)
       kernel.finishJob(slot)
       p.argv = argv
       p.environ = environ
