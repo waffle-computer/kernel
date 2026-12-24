@@ -869,6 +869,11 @@ Waffle starts with `IXON` off. With it enabled, `VSTOP` (Ctrl-S) pauses output a
 after input stripping, before CR/LF mapping or signal keys. A zero setting disables that key.
 START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes it data.
 
+A program can do the same with `tcflow` (`TCXONC`). Output that `TCOOFF` has stopped goes on only
+with `TCOON`: no key starts it, and neither does a change of `IXON`. In the same way `TCOON` doesn't start
+what a key has stopped. `TCIOFF` and `TCION` send the terminal's `VSTOP` or `VSTART` character to the
+other side, after a write that is still blocked.
+
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
 `EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
 Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
