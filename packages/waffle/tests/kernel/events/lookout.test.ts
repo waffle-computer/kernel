@@ -15,7 +15,7 @@ function looksOf(finds: (look: number) => boolean) {
     looks++
     if (finds(looks)) lookout.sooner()
   })
-  return { lookout, looks: () => looks }
+  return { words, lookout, looks: () => looks }
 }
 
 test("a look that finds something leaves one timer behind", () => {
@@ -43,4 +43,13 @@ test("a page that has found something many times looks as seldom afterwards as o
   jest.advanceTimersByTime(LONG_MS)
   expect(later).toBe(quiet.looks() - first)
   quiet.lookout.stop()
+})
+/** How many wait for a change of the word. An unfinished wait keeps the shared memory. */
+const waitersOf = (words: Int32Array): number => Atomics.notify(words, 0)
+test("whoever has stopped looking waits for no change any more", async () => {
+  const [stopped, other] = [looksOf(() => false), looksOf(() => false)]
+  await Promise.resolve()
+  stopped.lookout.stop()
+  expect([waitersOf(stopped.words), waitersOf(other.words)]).toEqual([0, 1])
+  other.lookout.stop()
 })

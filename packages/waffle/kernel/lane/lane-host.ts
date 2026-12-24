@@ -117,6 +117,10 @@ class Runner {
   get isStarting(): boolean {
     return this.task !== undefined && !this.began
   }
+  /** When the program that computes has to hear its alarm. During a call `until` of its task says that. */
+  get alarm(): number {
+    return this.busy || !this.task ? Infinity : this.task.alarm
+  }
   start(start: RunnerStart): void {
     this.port.postMessage(start)
   }
@@ -273,7 +277,9 @@ export class LaneHost extends Host {
       found = this.look() || found
     }
     const now = performance.now()
-    for (const { p } of Array.from(this.waiting.values())) if (p.deadline <= now) this.woken(p.slot)
+    for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
+    // One that computes makes no call in which it would hear its alarm.
+    for (const runner of this.runners) if (runner.alarm <= now) this.attend(runner)
     // The calls whose waits are over go on in microtasks.
     while (this.runners.some(({ moving }) => moving)) {
       found = true
@@ -305,8 +311,8 @@ export class LaneHost extends Host {
       this.isLoading || this.runners.some(({ isStarting }) => isStarting)
         ? LOADING_NAP_MS
         : Infinity
-    for (const { p } of this.waiting.values())
-      limit = Math.min(limit, p.deadline - performance.now())
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - performance.now())
+    for (const { alarm } of this.runners) limit = Math.min(limit, alarm - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, Flag.Up)
