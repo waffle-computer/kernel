@@ -18,6 +18,7 @@ import {
   PAGE_OWNER,
   PROC_BASE,
   ProcState,
+  Start,
   startErrnoOf,
   startFor,
   valueOf,
@@ -36,6 +37,9 @@ import {
 } from "../world.ts"
 
 const [FIRST_OWN, ROOT_FD] = [8, 3]
+const BLOCK_BYTES = 65_536
+/** What a request begins with. All behind it needs blocks. */
+const START_BYTES = Start.WORDS * Int32Array.BYTES_PER_ELEMENT
 const world = makeWorld()
 const { kernel: worker, words, at, tasks } = world
 const { kernel: page } = newWorker(worker.memory, at, PAGE_OWNER, tasks)
@@ -122,6 +126,11 @@ test("a start gives the program all that it finds, in one step", () => {
   expect(broken(world)).toEqual([])
 })
 
+/** With a request that fills so many blocks to the last byte, and `more` bytes. */
+function startWith(blocks: number, more = 0): number {
+  const empty = packStart({ ...REQUEST, argv: [""] }).length - START_BYTES
+  return start({ argv: ["x".repeat(blocks * BLOCK_BYTES - empty + more)] })
+}
 const many = (count: number, more: () => number): number => {
   let last = 0
   for (let i = 0; i < count && last >= 0; i++) last = more()
@@ -149,6 +158,24 @@ test.each<[string, () => number, number]>([
     () => start({ argv: ["x".repeat(1 << 27)] }),
     Errno.NOMEM,
   ],
+  [
+    "arguments that nothing has room for, while no row is free either",
+    () => {
+      many(100, () => start())
+      return start({ argv: ["x".repeat(1 << 27)] })
+    },
+    Errno.NOMEM,
+  ],
+  [
+    "arguments that have to wait until others have given their blocks back",
+    () => {
+      // It fits exactly. Otherwise there would be room for the next one.
+      startWith(at.blocks)
+      return startWith(1)
+    },
+    Errno.AGAIN,
+  ],
+  ["arguments of one byte too much", () => startWith(at.blocks, 1), Errno.NOMEM],
 ])("no start: %s", (_, work, errno) => {
   expect(work()).toBe(-errno)
   expect(broken(world)).toEqual([])
