@@ -1,0 +1,36 @@
+epoll_wait, no time: 0
+epoll_wait, some time: 0
+epoll_wait for none: EINVAL
+epoll_wait: 1
+1 fedcba9876543210
+the other half: exit 0
+two: 2
+read: 8
+value 1
+read the other: 8
+value 5
+read it again: EAGAIN
+add one twice: EEXIST
+remove it: 0
+remove it twice: ENOENT
+timerfd_settime: 0
+read: 8
+rounds 1
+timerfd_gettime: 0
+every 5 s, next in less: 1
+off: 0
+it was every 5 s
+no such time: EINVAL
+sigwaitinfo: 1
+signal 1
+the other half: exit 0
+sigtimedwait: EAGAIN
+read: 128
+signal 1
+the other half: exit 0
+ppoll: EINTR
+handled 1
+the other half: exit 0
+epoll_pwait: EINTR
+handled 1
+the other half: exit 0
