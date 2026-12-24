@@ -5,7 +5,7 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { Head, HOME, Kernel, SharedStore } from "../core.ts"
-import { PlayedLocks, PlayedWorker } from "./played-browser.ts"
+import { PlayedLocks, PlayedWorker } from "./played.ts"
 
 /** The first Worker has so long, and the one after it twice. */
 const LIMIT_MS = 40
