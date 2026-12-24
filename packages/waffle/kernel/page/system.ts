@@ -26,7 +26,13 @@ import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { Runners } from "../lane/runners.ts"
-import type { AboutRunner, FromLaneWorker, RunnerLost, ToLaneWorker } from "../lane/messages.ts"
+import {
+  type FromLaneWorker,
+  isRunnerNews,
+  type RunnerLost,
+  type RunnerNews,
+  type ToLaneWorker,
+} from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
@@ -408,7 +414,7 @@ export class System {
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
-      else if ("wanted" in data || "spent" in data) this.hearAboutRunner(remote, data)
+      else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("asked" in data) this.pending.ask(data.asked)
@@ -503,7 +509,7 @@ export class System {
     }
   }
   /** One that is being ended may still ask for Workers, and nobody would end those. */
-  private hearAboutRunner(remote: Remote, data: AboutRunner): void {
+  private hearAboutRunner(remote: Remote, data: RunnerNews): void {
     if (this.stopped || this.remotes.get(remote.number) !== remote) return
     if ("spent" in data) this.runners!.end(data.spent)
     else this.runners!.start(data.wanted, data.init, (lost) => this.tellLost(remote, lost))

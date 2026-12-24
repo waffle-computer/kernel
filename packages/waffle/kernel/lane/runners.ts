@@ -66,16 +66,23 @@ export class Runners {
         whenReleased(locks, lockName, ended).then(tell, () => {})
       }
       const setup: RunnerSetup = { ...init, lockName }
-      worker.postMessage(setup, [init.port])
       this.running.set(number, { worker, words: new Int32Array(init.lane.control) })
+      worker.postMessage(setup, [init.port])
     } catch (error) {
       lose(String(error))
     }
   }
   /** The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. */
   end(number: number): void {
-    this.running.get(number)?.worker.terminate()
+    const running = this.running.get(number)
+    if (!running) return
+    const { worker, words } = running
     this.running.delete(number)
+    worker.terminate()
+    // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more.
+    words[L.Reply] = Reply.Gone
+    Atomics.store(words, L.Turn, Turn.Program)
+    Atomics.notify(words, L.Turn)
   }
   /** For a report about a program that never comes back. */
   describe(): string[] {
@@ -86,14 +93,7 @@ export class Runners {
     )
     return lines.concat(`bell: rings ${this.bell.words[Bell.Rings]}`)
   }
-  /** Ends all of them. Nobody answers their calls any more, and WebKit keeps a Worker that sleeps. */
   stop(): void {
-    for (const { worker, words } of this.running.values()) {
-      worker.terminate()
-      words[L.Reply] = Reply.Gone
-      Atomics.store(words, L.Turn, Turn.Program)
-      Atomics.notify(words, L.Turn)
-    }
-    this.running.clear()
+    for (const number of Array.from(this.running.keys())) this.end(number)
   }
 }
