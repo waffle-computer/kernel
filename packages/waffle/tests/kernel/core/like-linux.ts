@@ -198,6 +198,21 @@ const cases: Cases = {
     }
     f.isWhole(h)
   },
+  "each side of a local connection knows the name of the other"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [there, here] = [unix("\0there"), unix("\0here")]
+    const listener = talker.listener(there)
+    const client = talker.socket(Domain.UNIX)
+    talker.bind(client, here)
+    f.equal("connect", talker.connect(client, there), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.equal("who came", talker.address, here.join())
+    f.equal("the name of the client", talker.name(talker.told, "getpeername"), here.join())
+    f.equal("the name of the server", talker.name(client, "getpeername"), there.join())
+    f.isWhole(h)
+    isInRust(f, h, "getpeername", "accept4")
+  },
 }
 
 /** On the core in TypeScript a case is right when it finds something. */

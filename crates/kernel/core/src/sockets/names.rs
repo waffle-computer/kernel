@@ -344,16 +344,23 @@ pub fn put_name(worker: WorkerId, socket: SocketId, of_peer: bool) -> Option<Non
         return None;
     }
     let stage = worker.area().stage();
-    let kept = row.name().part(0, row.name_length().get());
-    let is_unix = row.domain().is(Domain::Unix);
-    if is_unix {
-        // Only its own name is there.
-        let bytes = if of_peer { 0 } else { kept.len() };
+    if row.domain().is(Domain::Unix) {
+        // One that is closed has taken its name with it.
+        let named = if of_peer {
+            row.peer().get()
+        } else {
+            Some(socket)
+        };
+        let bytes = named.map_or(0, |named| {
+            let name = named.row().name().part(0, named.row().name_length().get());
+            stage.part(NAME, name.len()).take(name);
+            name.len()
+        });
         stage.put_byte(0, Domain::Unix as u8);
-        stage.part(NAME, bytes).take(kept.part(0, bytes));
         return NonZeroU32::new(NAME + bytes);
     }
-    // Any other one keeps the address of another computer that it talks to.
+    // One that talks to another computer keeps the address of that.
+    let kept = row.name().part(0, row.name_length().get());
     let is_any = !of_peer
         && (port == 0 || !kept.is_empty() || !is_connected && row.marks().get().has(Marks::ANY));
     let bytes = put_host(worker, row.domain().is(Domain::Inet4), port, is_any);

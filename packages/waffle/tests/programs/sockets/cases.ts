@@ -307,7 +307,7 @@ const alone: readonly Case[] = [
       "one that is taken: EADDRINUSE",
       "and when its socket is closed: 0",
     ),
-    fails: { new: "getpeername gives no name for the other end of a unix socket" },
+    fails: { typescript: "getpeername gives no name for the other end of a unix socket" },
   },
   {
     name: "a path may have any bytes",
