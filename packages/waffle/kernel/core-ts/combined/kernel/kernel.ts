@@ -1701,10 +1701,10 @@ export class Kernel {
   deliverable(slot: number): boolean {
     return this.due(slot) !== 0
   }
-  /** Handlers are due, and `mask` lets none of their signals through. */
-  wouldHoldBack(slot: number, mask: number): boolean {
+  /** Handlers are due, and `mask` lets none of their signals through. Or it is stopped, and runs its handlers when it goes on. */
+  wouldHoldBack(slot: number, mask = ALL_SIGNALS): boolean {
     const due = this.due(slot)
-    return due !== 0 && (due & ~mask) === 0
+    return due === 0 ? this.isStopped(slot) : (due & ~mask) === 0
   }
   /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
   isPutOff(slot: number): boolean {

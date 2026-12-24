@@ -77,7 +77,8 @@ export interface BlockingImport {
   readonly quick?: SystemCall
   /**
    * Whether the handlers that are due run before the call is made, because it would hold their signals back. Elsewhere a
-   * signal interrupts a program, so one that has come is handled before the next call. Nothing interrupts a Worker.
+   * signal interrupts a program, so one that has come is handled before the next call. Nothing interrupts a Worker. A
+   * program that is stopped goes on first.
    */
   readonly holdsBack?: (a: number, b: number, c: number, d: number, e: number) => boolean
   /** The result when a handler ended the wait. */
@@ -270,6 +271,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     for (const restore of restores) restore()
     return first
   }
+  /** What comes before a call that would hold signals back, see `holdsBack`. */
+  async function handledBefore(seat: Seat<P>): Promise<number> {
+    if (calls.spent(seat.proc)) await rest(seat.proc)
+    return handlers(seat)
+  }
   async function finish(
     seat: Seat<P>,
     spec: BlockingImport,
@@ -281,7 +287,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     e: number,
   ): Promise<number> {
     let result = first
-    if (first === NOT_MADE) result = madeAfter(await handlers(seat), spec, a, b, c, d, e)
+    if (first === NOT_MADE) result = madeAfter(await handledBefore(seat), spec, a, b, c, d, e)
     while (result === BLOCK) {
       // The signal that ended it may have come before the call could note that it waits.
       if (calls.gone(seat.proc)) throw LEAVE
@@ -498,7 +504,10 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     e: number,
   ): number {
     let result = first
-    if (first === NOT_MADE) result = madeAfter(handlers(seat), spec, a, b, c, d, e)
+    if (first === NOT_MADE) {
+      rest(seat.proc)
+      result = madeAfter(handlers(seat), spec, a, b, c, d, e)
+    }
     while (result === BLOCK) {
       // As above.
       if (calls.gone(seat.proc)) throw LEAVE

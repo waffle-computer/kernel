@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -14,6 +15,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/select.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 enum { ROUNDS = 200, PATIENCE_MS = 5000, STEP = 40 };
@@ -27,7 +29,18 @@ enum { MOMENT = 200000 };
 #else
 enum { MOMENT = 0 };
 #endif
-static atomic_int is_ready, is_sent, runs;
+/*
+ * A stop comes from another thread while this one computes, and its next call has to find it. A program looks for signals in
+ * its loops too, so here is none.
+ */
+#define TEN(x) x x x x x x x x x x
+static volatile uint64_t number = 3;
+static void work(void) {
+  uint64_t value = number, divisor = number;
+  TEN(TEN(TEN(TEN(value = (value ^ 0x9e3779b97f4a7c15u) / divisor + 1;))))
+  number = value | 1;
+}
+static atomic_int is_ready, is_sent, runs, is_stopped;
 static void on_signal(int signal) {
   (void)signal;
   runs++;
@@ -103,6 +116,7 @@ static void *take(void *hold) {
   is_ready = 1;
   while (!is_sent) continue;
   spin(MOMENT);
+  if (is_stopped) work();
   ((void (*)(void))(intptr_t)hold)();
   return NULL;
 }
@@ -114,6 +128,7 @@ static int is_late(void (*hold)(void), int is_wait) {
   while (!is_ready) sched_yield();
   kill(getpid(), SIGUSR1);
   is_sent = 1;
+  if (is_stopped) kill(getpid(), SIGSTOP);
   int in_time = !is_wait || becomes(&runs, 1);
   if (is_wait) pthread_kill(thread, SIGUSR2);
   pthread_join(thread, NULL);
@@ -130,6 +145,20 @@ static int hold(const char *name) {
   for (int round = 0; round < ROUNDS && !(late && ways[at].is_wait); round++) late += is_late(ways[at].hold, ways[at].is_wait);
   printf("late %d\n", late);
   return 0;
+}
+
+/* The same in another process that is stopped each time after the signal. This one lets it go on. */
+static int goes_on(char *name) {
+  extern char **environ;
+  char *words[] = {name, "stopped", NULL};
+  pid_t child;
+  int status;
+  if (posix_spawnp(&child, name, NULL, NULL, words, environ) != 0) return 3;
+  while (waitpid(child, &status, WNOHANG) == 0) {
+    usleep(1000);
+    kill(child, SIGCONT);
+  }
+  return WEXITSTATUS(status);
 }
 
 /* The first thread ends, and the second one goes on. */
@@ -203,9 +232,11 @@ int main(int count, char **words) {
   if (strcmp(words[1], "first-ends") == 0) return first_ends();
   if (strcmp(words[1], "passes-on-at-end") == 0) return passes_on(0);
   if (strcmp(words[1], "passes-on") == 0) return passes_on(1);
+  if (strcmp(words[1], "is-stopped") == 0) return goes_on(words[0]);
   signal(SIGUSR2, on_end);
   sigset_t set = set_of(SIGUSR1);
   sigaddset(&set, SIGUSR2);
   pthread_sigmask(SIG_BLOCK, &set, NULL);
-  return hold(words[1]);
+  is_stopped = strcmp(words[1], "stopped") == 0;
+  return hold(is_stopped ? "blocks" : words[1]);
 }

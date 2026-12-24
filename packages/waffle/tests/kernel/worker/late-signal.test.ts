@@ -9,6 +9,8 @@ import {
   FIRST,
   type Scene,
   type Thread,
+  CONT,
+  STOP,
   USR1,
   USR2,
   bits,
@@ -106,6 +108,19 @@ test("a wait holds signals back when its mask lets none of those through that ar
   kernel.critical(slot, 1)
   expect(kernel.wouldHoldBack(slot, -1)).toBe(false)
 })
+test("nothing is held back while the process is stopped, whatever the mask is", () => {
+  const all = caught()
+  const { slot, kernel } = all.second
+  expect(kernel.wouldHoldBack(slot)).toBe(false)
+  all.starter.kill(all.pid, USR1)
+  all.starter.kill(all.pid, STOP)
+  expect(kernel.deliverable(slot)).toBe(false)
+  expect(kernel.wouldHoldBack(slot)).toBe(true)
+  expect(kernel.wouldHoldBack(slot, 0)).toBe(true)
+  all.starter.kill(all.pid, CONT)
+  expect(kernel.deliverable(slot)).toBe(true)
+  expect(kernel.wouldHoldBack(slot, 0)).toBe(false)
+})
 
 /** Where the program has a mask, and how much memory it has. */
 const [SET_AT, GUEST_BYTES] = [8, 64] as const
@@ -137,6 +152,14 @@ test("a mask doesn't change without the lock while it would hold back a signal t
   expect(second.kernel.claimSignal(second.slot)).toBe(USR1)
   expect(quickly(all, second, 0, () => {}).result).toBe(0)
   expect(all.page.proc(second.slot, P.Blocked)).toBe(bits(USR1))
+})
+test("a mask doesn't change without the lock while somebody who has it may have looked at the old mask", () => {
+  const all = caught()
+  const { second, starter } = all
+  const { result } = quickly(all, second, 1, () => void starter.mutex.take())
+  expect(result).toBe(SLOW)
+  expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
+  starter.mutex.drop()
 })
 test("a signal that comes in the middle of that change is not lost either", () => {
   let step = 1

@@ -19,6 +19,11 @@ const cases: readonly Case[] = WAYS.map(({ way, about }): Case => ({
   out: lines("late 0"),
 })).concat([
   {
+    name: "a signal has come for a thread that blocks it, and then a stop for the process",
+    script: "late is-stopped",
+    out: lines("late 0"),
+  },
+  {
     name: "a signal has come for the first thread, which ends before the others",
     script: `for i in $(seq ${FIRST_ENDS}); do late first-ends; done | sort | uniq -c | tr -s ' '`,
     out: lines(` ${FIRST_ENDS} late 0`),

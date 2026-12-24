@@ -129,7 +129,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     call: epollWait,
     restart: Restart.NOHAND,
     holdsBack: () =>
-      wait.mask !== 0 && calls.deliverable(seat.proc) && guest.holds(wait.mask, MASK_BYTES) && calls.wouldHoldBack(seat.proc, guest.view.getBigUint64(wait.mask, true)),
+      wait.mask !== 0 && calls.wouldHoldBack(seat.proc) && guest.holds(wait.mask, MASK_BYTES) && calls.wouldHoldBack(seat.proc, guest.view.getBigUint64(wait.mask, true)),
     interrupted: () => endWait(-EINTR),
     wide: {
       signature: "iiiIii",

@@ -92,6 +92,29 @@ test("a handler runs before a call that would hold its signal back, and the call
   expect(handledBefore).toEqual([1])
 })
 
+test("a stopped program goes on and runs its handler before a call that would hold the signal back", async () => {
+  const proc: Proc = { name: "a" }
+  const { signal, seat, calls } = oneSignal(proc)
+  const handledBefore: number[] = []
+  let isStopped = true
+  const stopped: Calls<Proc> = {
+    ...calls,
+    spent: () => isStopped,
+    deliverable: () => !isStopped && signal.isDue,
+  }
+  const spec: BlockingImport = {
+    ...once(0),
+    call: () => handledBefore.push(signal.handled),
+    holdsBack: () => isStopped || signal.isDue,
+  }
+  const result = run(jspiPlacement<Proc>(stopped, waiting).blocking(seat, spec))(0, 0)
+  expect(handledBefore).toEqual([])
+  isStopped = false
+  proc.wake!()
+  expect(await result).toBe(1)
+  expect(handledBefore).toEqual([1])
+})
+
 test("a wait does not begin after a handler that lets no call go on", async () => {
   const CUT = -27
   const { signal, seat, calls } = oneSignal({ name: "a" })

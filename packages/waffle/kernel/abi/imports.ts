@@ -603,17 +603,17 @@ export function makeImports<P>(
       return result
     }
   }
-  /** Whether a wait with the mask at `mask` would hold back what has come before it. Most calls find that nothing has. */
+  /** Whether something comes before a call that holds back all signals. */
+  const isHeld = (): boolean => calls.wouldHoldBack?.(seat.proc) === true
+  /** The same for a wait with the mask at `mask`. Most calls find that nothing has come. */
   function holdsBack(mask: number): boolean {
-    if (!mask || !calls.deliverable(seat.proc)) return false
+    if (!mask || !isHeld()) return false
     const set = guest.take(mask >>> 0, LONG_BYTES)
     return set !== undefined && calls.wouldHoldBack?.(seat.proc, set.getBigUint64(0, true)) === true
   }
   /** From here on the C library puts signals off, also for good when its thread is about to end. */
   const putsOff = (signal: number, mode: number): boolean =>
-    signal === 0 &&
-    (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) &&
-    calls.deliverable(seat.proc)
+    signal === 0 && (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) && isHeld()
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -728,7 +728,7 @@ export function makeImports<P>(
     "runtime_proc.signal_mask": {
       ...waits(3, signalMask, Restart.NOINTR),
       isQuiet: isQuietMask,
-      holdsBack: (how) => !isQuietMask(how) && calls.deliverable(seat.proc),
+      holdsBack: (how) => !isQuietMask(how) && isHeld(),
     },
     "runtime_proc.sigsuspend": {
       ...waits(
