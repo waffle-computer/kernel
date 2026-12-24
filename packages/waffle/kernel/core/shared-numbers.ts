@@ -61,3 +61,6 @@ export const WaitHow = {
   KEEPS: 2,
   EVENTS_SHIFT: 8,
 } as const
+
+/** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
+export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const

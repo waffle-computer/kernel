@@ -5,10 +5,11 @@
 import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
-import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   COLD_MAP,
   DiskState,
+  IS_RETIRED,
   InodeField,
   PAGE,
   PAGE_WORDS,
@@ -49,6 +50,7 @@ import {
   clock,
   copyOf,
   differences,
+  GONE,
   LONG,
   newWorker,
   OTHER,
@@ -689,6 +691,27 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
   },
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (h) => {
+      const { calls, kernel } = h.world
+      pipe(h)
+      const files = [0, h.open("/etc/passwd")]
+      for (const fd of files) kernel.useFile(h.task.slot, fd)
+      for (const fd of files) calls.close(h.task, fd)
+    },
+    call: (h) => h.world.kernel.releaseFiles(h.task.slot),
+  },
+  "close the program that was read": {
+    prepare: (h) => {
+      const { calls, kernel } = h.world
+      const { slot } = h.task
+      if (calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0) throw new Error("no program")
+      kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
+      kernel.setProc(slot, P.Uses, 0)
+    },
+    call: (h) => h.world.kernel.closeProgram(h.task.slot),
+  },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
   "ask in a thread whether a file closes at exec": {
     prepare: (h) => {
@@ -863,6 +886,8 @@ interface End {
   prepare?(h: Hand): void
   /** The Worker is lost in this call, and not in the one that ends the process. */
   call?(h: Hand): unknown
+  /** Somebody else buries this Worker too, after the lost one, and its number goes to a new one. */
+  readonly gone?: number
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
@@ -890,8 +915,62 @@ function goesOn(h: Hand, task: Task): void {
   kernel.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
+/** It has a program with two threads and a memory, for whose bytes the caller waits. */
+function hasAnother(h: Hand): void {
+  const { kernel } = h.world
+  pipe(h)
+  h.open("/open/a")
+  const lost = child(h, GONE)
+  going(
+    h,
+    () => {
+      kernel.close(lost.slot, 0)
+      h.open("/open/b")
+      h.world.five.dup(2, 9, 0)
+      thread(h, true)
+      kernel.addMemory(lost.slot, 100)
+      child(h)
+    },
+    lost,
+  )
+  kernel.close(h.task.slot, 1)
+  going(h, () => waits(() => read(h, 0, 100)), h.task)
+}
 const ends: Readonly<Record<string, End>> = {
   exit: {},
+  "tell another Worker to stop, and be lost": {
+    prepare: hasAnother,
+    call: (h) => h.world.kernel.condemn(GONE),
+    gone: GONE,
+  },
+  "bury another Worker, and be lost": {
+    prepare: hasAnother,
+    call: (h) => h.world.kernel.recover(GONE),
+    gone: GONE,
+  },
+  "bury a Worker that was told to stop, and be lost": {
+    prepare(h) {
+      hasAnother(h)
+      h.world.kernel.condemn(GONE)
+    },
+    call: (h) => h.world.kernel.recover(GONE),
+    gone: GONE,
+  },
+  "give the number of a Worker to a new one, and be lost": {
+    prepare(h) {
+      hasAnother(h)
+      void h.world.kernel.recover(GONE)
+    },
+    call: (h) => h.world.kernel.revive(GONE),
+  },
+  "say that the disk Worker is gone, and be lost": {
+    prepare(h) {
+      askDisk(h)
+      const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+      going(h, () => waits(() => read(h, 0, 100)), reader)
+    },
+    call: (h) => h.world.kernel.endDiskWaits(),
+  },
   "copy a file onto the last end of a pipe, and be lost": {
     prepare: (h) => {
       pipe(h)
@@ -1083,22 +1162,34 @@ const ends: Readonly<Record<string, End>> = {
 /** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
 export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
-/** Neither how often somebody was woken counts, nor what is noted about the lost Worker. Of a wait that has moved away, nobody asks the row. */
+/**
+ * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away.
+ * Of a wait that has moved away, nobody asks the row.
+ */
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
   for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
-  for (const worker of [WORKER, OTHER])
+  for (let worker = 0; worker < MAX_WORKERS; worker++)
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
-  for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
+  for (let number = 0; number < MAX_WORKERS; number++)
+    copy.store[Head.RETIRED + number]! &= IS_RETIRED
+  for (const word of [
+    G.OverWake,
+    G.Demand,
+    G.Deaths,
+    G.LocksRecovered,
+    G.UpdatesUndone,
+    G.WordsUndone,
+  ])
     words[word] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
 async function tryEnd(
   name: string,
-  { prepare, call, slot = (h) => h.task.slot, status = STATUS }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS }: End,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
@@ -1128,7 +1219,7 @@ async function tryEnd(
     if (relics.length === 0) relics.push(copyOf(live))
     throw new Stopped()
   }
-  const run = (steps: number): boolean => {
+  const run = async (steps: number): Promise<boolean> => {
     restore(live, before)
     left = Infinity
     relics.length = 0
@@ -1137,7 +1228,7 @@ async function tryEnd(
     epollsOf(doomed.kernel)
     left = steps
     try {
-      if (call) call(as(hand.with(doomed), me))
+      if (call) await call(as(hand.with(doomed), me))
       else doomed.kernel.end(leaving, status)
       return false
     } catch (error) {
@@ -1150,6 +1241,8 @@ async function tryEnd(
   }
   const lost = async (): Promise<Tables> => {
     await judge.kernel.recover(WORKER)
+    if (gone !== undefined) await judge.kernel.recover(gone)
+    if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
     for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
@@ -1158,11 +1251,11 @@ async function tryEnd(
   restore(live, before)
   const old = await lost()
   const bad: string[] = []
-  if (run(Infinity)) bad.push(`${name}: stopped too early`)
+  if (await run(Infinity)) bad.push(`${name}: stopped too early`)
   const done = await lost()
   const count = { old: 0, done: 0 }
   let steps = 0
-  for (; bad.length === 0 && run(steps); steps++) {
+  for (; bad.length === 0 && (await run(steps)); steps++) {
     const now = await lost()
     const say = (text: string): void => void bad.push(`${name}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge)) say(text)

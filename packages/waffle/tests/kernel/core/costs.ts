@@ -141,11 +141,8 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     ],
   })
   const open = (path: string, flags = 0, rights = READ): Made => {
-    const [at, bytes] = program.text(path)
-    return program.call(
-      "path_open_mode",
-      ...[AT_CWD, FOLLOW, at, bytes, flags, rights, 0n, 0, MODE, out],
-    )
+    const text = program.text(path)
+    return program.call("path_open_mode", AT_CWD, FOLLOW, ...text, flags, rights, 0n, 0, MODE, out)
   }
   const close = program.call("fd_close", { word: out })
   const opened = (path: string, flags?: number, rights?: bigint): number => {

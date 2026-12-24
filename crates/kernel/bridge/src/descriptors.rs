@@ -46,14 +46,16 @@ mod slow {
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_close")]
 pub extern "C" fn fd_close(fd: i32) -> Done {
-    match turns(0).and_then(|()| once_free(|| kernel::close(caller(), fd))) {
+    turns(0);
+    match once_free(|| kernel::close(caller(), fd)) {
         Some(closed) => finish(Call::Close, 0, errno_of(closed)),
         None => elsewhere(Call::Close, 0, 0, || slow::fd_close(fd)),
     }
 }
 #[unsafe(export_name = "runtime_proc.dup")]
 pub extern "C" fn dup_lowest(fd: i32) -> Done {
-    match turns(0).and_then(|()| once_free(|| kernel::dup(caller(), fd, 0, 0, 0))) {
+    turns(0);
+    match once_free(|| kernel::dup(caller(), fd, 0, 0, 0)) {
         Some(copy) => finish(Call::Dup, 0, or_negative(copy)),
         None => elsewhere(Call::Dup, 0, 0, || slow::dup(fd)),
     }
@@ -61,8 +63,8 @@ pub extern "C" fn dup_lowest(fd: i32) -> Done {
 #[unsafe(export_name = "runtime_proc.fd_dup")]
 pub extern "C" fn fd_dup(fd: i32, target: i32, flags: i32) -> Done {
     let (exact, cloexec) = (flags & dup_flag::EXACT, flags & dup_flag::CLOEXEC);
-    let copy =
-        turns(0).and_then(|()| once_free(|| kernel::dup(caller(), fd, target, exact, cloexec)));
+    turns(0);
+    let copy = once_free(|| kernel::dup(caller(), fd, target, exact, cloexec));
     match copy {
         Some(copy) => finish(Call::DupTo, 0, or_negative(copy)),
         None => elsewhere(Call::DupTo, 0, 0, || slow::fd_dup(fd, target, flags)),
@@ -74,11 +76,10 @@ pub extern "C" fn fd_dup(fd: i32, target: i32, flags: i32) -> Done {
 pub extern "C" fn fd_cloexec(fd: i32, mode: i32) -> Done {
     const ASK: i32 = 2;
     const SET: i32 = 1;
-    let told = turns(0).and_then(|()| {
-        once_free(|| match mode {
-            ASK => kernel::closes_with_exec(caller(), fd),
-            _ => kernel::close_with_exec(caller(), fd, i32::from(mode == SET)),
-        })
+    turns(0);
+    let told = once_free(|| match mode {
+        ASK => kernel::closes_with_exec(caller(), fd),
+        _ => kernel::close_with_exec(caller(), fd, i32::from(mode == SET)),
     });
     match told {
         Some(told) => finish(Call::CloseWithExec, 0, or_negative(told)),
@@ -97,7 +98,7 @@ fn fdstat(fd: i32, out: u32) -> Here<()> {
     /// The type and the flags, and then two sets of rights.
     const RECORD_BYTES: u32 = 24;
     const FLAGS: u32 = 16;
-    turns(0)?;
+    turns(0);
     let out = Span::of(out, RECORD_BYTES)?;
     let told = once_free(|| kernel::fdstat(caller(), fd))?;
     Some(told.map(|found| {
@@ -115,7 +116,8 @@ fn fdstat(fd: i32, out: u32) -> Here<()> {
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_fdstat_set_flags")]
 pub extern "C" fn fd_fdstat_set_flags(fd: i32, flags: i32) -> Done {
-    match turns(0).and_then(|()| once_free(|| kernel::set_flags(caller(), fd, flags))) {
+    turns(0);
+    match once_free(|| kernel::set_flags(caller(), fd, flags)) {
         Some(set) => finish(Call::SetFlags, 0, errno_of(set)),
         None => elsewhere(Call::SetFlags, 0, 0, || {
             slow::fd_fdstat_set_flags(fd, flags)
@@ -124,7 +126,8 @@ pub extern "C" fn fd_fdstat_set_flags(fd: i32, flags: i32) -> Done {
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_renumber")]
 pub extern "C" fn fd_renumber(from: i32, to: i32) -> Done {
-    match turns(0).and_then(|()| once_free(|| kernel::renumber(caller(), from, to))) {
+    turns(0);
+    match once_free(|| kernel::renumber(caller(), from, to)) {
         Some(moved) => finish(Call::Renumber, 0, errno_of(moved)),
         None => elsewhere(Call::Renumber, 0, 0, || slow::fd_renumber(from, to)),
     }
@@ -139,7 +142,7 @@ pub extern "C" fn umask(mask: u32, out: u32) -> Done {
 #[inline(always)]
 fn change_umask(mask: u32, out: u32) -> Here<()> {
     const BYTES: u32 = size_of::<u32>() as u32;
-    turns(0)?;
+    turns(0);
     let out = Span::of(out, BYTES)?;
     let old = once_free(|| kernel::umask(caller(), mask))?;
     Some(old.map(|old| out.put_word::<0>(old)))

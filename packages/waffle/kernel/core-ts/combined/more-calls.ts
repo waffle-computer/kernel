@@ -1,5 +1,5 @@
 /** Calls that few programs make: bytes at a place, times and sizes by name, and the alarm clock. */
-import { Access, EBADF, EINVAL, EISDIR, ESPIPE } from "../abi/wire.ts"
+import { Access, EBADF, EINVAL, EISDIR, ESPIPE, SAVING_FLAGS } from "../abi/wire.ts"
 import { FileType, OpenFlag } from "../files/src/store.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
@@ -48,6 +48,7 @@ function writeAt(calls: CombinedCalls, p: Task, fd: number, file: number, from: 
   if (kind === FileKind.Device || kind === FileKind.Computed) return calls.write(p, fd, from)
   calls.moves(from.length)
   files.waiter = p.slot
+  p.saves = (kernel.fileWord(file, F.Flags) & SAVING_FLAGS) !== 0
   return files.waited(files.writeNext(kernel.fileWord(file, F.Target), from, position))
 }
 /** `dup2`, and the old number is closed. */

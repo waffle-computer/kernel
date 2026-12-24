@@ -8,6 +8,7 @@
  * And it may not sleep. A call that would have to is over at once, and the page makes it again later. When the call has done a
  * part by then, it answers that part instead, as a `write` does on Linux when a signal comes.
  */
+import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { ENDLESS } from "../abi/placement.ts"
 import { Errno } from "../core-ts/combined/kernel/layout.ts"
@@ -95,11 +96,14 @@ export class PageCore {
       // It has no signal handlers.
       called: (() => 0) as WebAssembly.ImportValue,
       now: (() => performance.now()) as WebAssembly.ImportValue,
-      origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
+      of_shared: ofShared as WebAssembly.ImportValue,
+      of_wall: ofWall as WebAssembly.ImportValue,
       wait_for_lock: (() => this.core.around.awaitLock()) as WebAssembly.ImportValue,
       broken_pipe: (() => Errno.PIPE) as WebAssembly.ImportValue,
       // Only a process with threads keeps a file.
       let_go: never,
+      // `enter` gives each call more than it can use up.
+      pause: never,
       progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,
     }
   }

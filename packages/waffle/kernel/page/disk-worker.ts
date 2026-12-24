@@ -5,7 +5,7 @@ import { VolumeFile } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import { openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import type { DiskSetup, FromDisk } from "./disk-messages.ts"
 import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
@@ -28,7 +28,7 @@ async function serve(data: DiskSetup): Promise<void> {
     const giveBack = await holdVolume(name)
     const file = await VolumeFile.open(name, root)
     const started = performance.now()
-    const disk = openVolume(memory, at, STORE_OWNER, file, places)
+    const disk = await openWithRetries(memory, at, STORE_OWNER, file, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped

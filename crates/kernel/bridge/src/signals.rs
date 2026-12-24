@@ -1,12 +1,16 @@
-//! What a thread and its process do with signals: `sigprocmask`, `sigaction` and `raise`.
+//! What a thread and its process do with signals: `sigprocmask`, `sigsuspend`, `sigtimedwait`, `sigpending`, `sigaction` and
+//! `raise`.
+use crate::children::became;
 use crate::program::Span;
+use crate::sleeps::{TIME_BYTES, milliseconds};
 use crate::turns::{
     Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
     turns,
 };
-use crate::{Here, once_free, or_negative};
+use crate::waits::{Handled, Tries};
+use crate::{Here, host, once_free, or_negative, registers};
 use abi::Numbered;
-use abi::layout::{MaskChange, kernel::MAX_SIGNAL, signal, signal_mode, wire};
+use abi::layout::{Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, wire};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -14,6 +18,11 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn mask(caller: u32, change: i32, bits: u32) -> Reply;
+        pub safe fn held_signals(caller: u32) -> u32;
+        pub safe fn holds_back(caller: u32, bits: u32) -> bool;
+        pub safe fn suspend(caller: u32, has_mask: i32, bits: u32) -> Answer;
+        pub safe fn end_suspend(caller: u32) -> Answer;
+        pub safe fn pause(caller: u32, how: u32) -> Reply;
         pub safe fn dispose(caller: u32, signal: i32, mode: i32) -> Answer;
         pub safe fn disposition(caller: u32, signal: i32) -> Answer;
         pub safe fn thread_kill(caller: u32, thread: i32, signal: i32) -> Answer;
@@ -26,6 +35,12 @@ mod slow {
     unsafe extern "C" {
         #[link_name = "runtime_proc.signal_mask"]
         pub safe fn signal_mask(how: i32, set: u32, old: u32) -> i32;
+        #[link_name = "runtime_proc.sigsuspend"]
+        pub safe fn sigsuspend(mask: u32, bytes: u32) -> i32;
+        #[link_name = "runtime_proc.sigtimedwait"]
+        pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
+        #[link_name = "runtime_proc.signal_pending"]
+        pub safe fn signal_pending(out: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
         pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
@@ -52,6 +67,11 @@ fn from_program(set: u64) -> u32 {
 fn for_program(blocked: u32) -> u64 {
     (blocked >> 1) as u64 | ((blocked & 1) as u64) << CANCEL_BIT
 }
+/// The mask at this address of the program.
+#[inline(always)]
+pub fn mask_at(address: u32) -> Option<u32> {
+    Some(from_program(Span::of(address, MASK_BYTES)?.long::<0>()))
+}
 
 #[unsafe(export_name = "runtime_proc.signal_mask")]
 pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
@@ -73,16 +93,13 @@ pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
 fn change(how: i32, set: u32, old: u32) -> Option<()> {
     /// No change: the kernel only tells the mask.
     const READ_ONLY: i32 = -1;
-    mask_turns()?;
+    mask_turns();
     let (change, bits) = if set == 0 {
         (READ_ONLY, 0)
     } else {
         // libc sets that bit when no handler may run. None does here.
         let change = MaskChange::from_number(how & !wire::NO_DISPATCH)?;
-        (
-            change.number(),
-            from_program(Span::of(set, MASK_BYTES)?.long::<0>()),
-        )
+        (change.number(), mask_at(set)?)
     };
     let out = Span::of(old, MASK_BYTES)?;
     let before = kernel::mask(caller(), change, bits).result().ok()?;
@@ -90,6 +107,106 @@ fn change(how: i32, set: u32, old: u32) -> Option<()> {
         out.put_long::<0>(for_program(before));
     }
     Some(())
+}
+
+/// Makes a call that waits while its thread has another mask. When that one would hold back a signal that has come already, its
+/// handler runs before, and the import that was there before sees to that.
+#[inline(always)]
+pub fn with_mask<T>(mask: Option<u32>, wait: impl FnOnce() -> Here<T>) -> Here<T> {
+    if mask.is_some_and(|mask| kernel::holds_back(caller(), mask)) {
+        return None;
+    }
+    // Neither of the two has an errno.
+    let _ = once_free(|| kernel::suspend(caller(), i32::from(mask.is_some()), mask.unwrap_or(0)));
+    let waited = wait();
+    let _ = once_free(|| kernel::end_suspend(caller()));
+    waited
+}
+/// Without `bytes` the program has no mask, and waits with its own one.
+#[unsafe(export_name = "runtime_proc.sigsuspend")]
+pub extern "C" fn sigsuspend(mask: u32, bytes: u32) -> Done {
+    match suspend(mask, bytes != 0) {
+        Some(ended) => finish(Call::Suspend, 0, or_negative(ended)),
+        None => elsewhere(Call::Suspend, 0, 0, || slow::sigsuspend(mask, bytes)),
+    }
+}
+/// Only a handler ends this.
+#[inline(always)]
+fn suspend(mask: u32, has_mask: bool) -> Here<u32> {
+    turns(0);
+    let mask = has_mask.then_some(mask_at(mask)?);
+    with_mask(mask, || {
+        Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
+    })
+}
+
+/// Without `info` the program doesn't ask who sent the signal, and without `time` it waits as long as it takes.
+#[unsafe(export_name = "runtime_proc.sigtimedwait")]
+pub extern "C" fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> Done {
+    match take(set, signal, info, time) {
+        Some(taken) => finish(Call::TakeSignal, 0, or_negative(taken)),
+        None => elsewhere(Call::TakeSignal, 0, 0, || {
+            slow::sigtimedwait(set, signal, info, time)
+        }),
+    }
+}
+/// A signal of the set ends this, and so does a handler for any other.
+#[inline(always)]
+fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
+    const NUMBER_BYTES: u32 = 4;
+    const INFO_BYTES: u32 = 24;
+    turns(0);
+    let signals = mask_at(set).filter(|_| set != 0)?;
+    let signal = Span::of(signal, NUMBER_BYTES)?.unless_at_zero()?;
+    let info = Span::of(info, INFO_BYTES)?.unless_at_zero();
+    let mut tries = Tries::new(Handled::Ends);
+    if let Some(time) = Span::of(time, TIME_BYTES)?.unless_at_zero() {
+        let Some(time) = milliseconds(time) else {
+            return Some(Err(Errno::EINVAL.into()));
+        };
+        tries = tries.until(host::now() + time);
+    }
+    let mut sender = (0, 0);
+    let taken = tries.until_over(|how| {
+        let (reply, pid, status) = registers::take_signal(signals, how);
+        sender = (pid, status);
+        reply
+    })?;
+    Some(taken.map(|taken| {
+        signal.put_word::<0>(taken & claimed::SIGNAL);
+        if let Some(info) = info {
+            tell(info, taken, sender);
+        }
+        0
+    }))
+}
+/// The code, who sent it and what became of that child. All are 0 when nobody knows.
+#[inline(always)]
+fn tell(info: Span, taken: u32, (pid, status): (u32, i32)) {
+    let (code, value) = if taken & claimed::FROM_THREAD != 0 {
+        (wire::FROM_THREAD, 0)
+    } else if taken == signal::CHLD as u32 {
+        let (code, value) = became(status);
+        (code as i32, value)
+    } else {
+        (0, 0)
+    };
+    info.put_word::<0>(code as u32);
+    info.put_word::<4>(pid);
+    info.put_word::<8>(value as u32);
+    info.put_word::<12>(0);
+    info.put_long::<16>(0);
+}
+
+/// The signals that wait until the program lets them through.
+#[unsafe(export_name = "runtime_proc.signal_pending")]
+pub extern "C" fn signal_pending(out: u32) -> Done {
+    turns(0);
+    let Some(out) = Span::of(out, MASK_BYTES) else {
+        return elsewhere(Call::Pending, 0, 0, || slow::signal_pending(out));
+    };
+    out.put_long::<0>(for_program(kernel::held_signals(caller())));
+    finish(Call::Pending, 0, wire::SUCCESS)
 }
 
 /// One call for all that a program does with signals besides its mask. Those of real time are for the import that was there
@@ -104,7 +221,7 @@ pub extern "C" fn signal(signal: i32, mode: i32) -> Done {
 #[inline(always)]
 fn handle(signal: i32, mode: i32) -> Here<u32> {
     const CALLER: i32 = 0;
-    turns(0)?;
+    turns(0);
     let signal = in_tables(signal)?;
     match mode & signal_mode::MASK {
         signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => {

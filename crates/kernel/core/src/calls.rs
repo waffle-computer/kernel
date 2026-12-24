@@ -8,7 +8,7 @@ use abi::layout::{Errno, FileKind, Job, VERSION, caller};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, FileId, InodeId, Owner, Slot};
+use ground::ids::{Fd, FileId, InodeId, Owner, Slot, WorkerId};
 use ground::lock::Outside;
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
@@ -50,7 +50,7 @@ impl Caller {
             slot,
             process: thread.home().get().row(),
             thread,
-            worker: worker_of(caller),
+            worker: owner_of(caller),
         }
     }
     #[inline(always)]
@@ -116,8 +116,13 @@ fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
     }
 }
 #[inline(always)]
-fn worker_of(caller: u32) -> Owner {
+fn owner_of(caller: u32) -> Owner {
     Owner::at(caller >> caller::SLOT_BITS)
+}
+/// For what only Workers do. The page has no business there.
+#[inline(always)]
+pub fn worker_of(caller: u32) -> WorkerId {
+    owner_of(caller).as_worker()
 }
 /// What is behind an open file, and so what its end does.
 pub enum Behind {
@@ -171,21 +176,21 @@ pub fn is_stored(kind: Option<FileKind>) -> bool {
 /// 64 bytes of a program onto the stage: a piece of a path, or of what it writes.
 #[unsafe(no_mangle)]
 pub extern "C" fn put(caller: u32, offset: u32, a: v128, b: v128, c: v128, d: v128) {
-    Head64(a, b, c, d).put(worker_of(caller).area().staged(offset));
+    Head64(a, b, c, d).put(owner_of(caller).area().staged(offset));
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn put_long(caller: u32, offset: u32, value: u64) {
-    worker_of(caller).area().staged(offset).put_long(0, value);
+    owner_of(caller).area().staged(offset).put_long(0, value);
 }
 /// Where 64 bytes are that `take` in `lib.rs` loads.
 #[unsafe(no_mangle)]
 pub extern "C" fn staged(caller: u32, offset: u32) -> Loaded {
-    worker_of(caller).area().staged(offset).into()
+    owner_of(caller).area().staged(offset).into()
 }
 /// 8 bytes from the stage.
 #[unsafe(no_mangle)]
 pub extern "C" fn take_long(caller: u32, offset: u32) -> u64 {
-    worker_of(caller).area().staged(offset).long(0)
+    owner_of(caller).area().staged(offset).long(0)
 }
 
 // Paths
@@ -331,11 +336,23 @@ pub fn uncovers(me: Caller, mask: SignalSet) -> bool {
 #[inline(never)]
 fn is_due(thread: &'static Process) -> bool {
     let process = thread.home().get().row();
+    must_stop(thread, process) || !handled_next(thread, process).is_empty()
+}
+/// The signals whose handlers are due, or will be when the process goes on after a stop.
+#[inline(always)]
+pub fn due(me: Caller) -> SignalSet {
+    handled_next(me.thread, me.process)
+}
+#[inline(always)]
+fn handled_next(thread: &Process, process: &Process) -> SignalSet {
     let waiting = thread.pending().load().and(process.shared().load());
     let caught = waiting.within(process.caught().get());
-    let has_handler = !caught.without(thread.blocked().get()).is_empty();
     let takes_some = thread.critical().is(0) && process.after().is(Job::None);
-    must_stop(thread, process) || has_handler && takes_some
+    if takes_some {
+        caught.without(thread.blocked().get())
+    } else {
+        SignalSet::NONE
+    }
 }
 #[inline(always)]
 fn has_to_stop(me: Caller) -> bool {
