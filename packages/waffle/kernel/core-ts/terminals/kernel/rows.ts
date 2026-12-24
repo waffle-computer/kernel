@@ -111,8 +111,10 @@ export enum Socket {
   /** How many milliseconds a call waits at most, or 0 for as long as it takes. */
   ReceiveLimit = 19,
   SendLimit = 20,
+  /** The seconds of `SO_LINGER` plus one, or 0 when it is off. No close waits here, so it is only told. The core in TypeScript never sets it. */
+  Linger = 21,
   /** Who waits for a connection, or for room among those that wait. */
-  Wait = 21,
+  Wait = 22,
   Name = Wait + LIST_WORDS,
   WORDS = Name + 27,
 }

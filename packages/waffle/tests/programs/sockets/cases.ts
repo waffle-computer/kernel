@@ -642,13 +642,13 @@ const alone: readonly Case[] = [
     name: "an option is cut when there is little room",
     script: "options cut",
     out: lines("SO_TYPE: 1 byte, right 1, SO_DOMAIN: 1 byte, right 1"),
-    fails: { new: "SO_DOMAIN gives nothing then" },
+    fails: { typescript: "SO_DOMAIN gives nothing then" },
   },
   {
     name: "SO_LINGER reads back",
     script: "options linger",
     out: lines("SO_LINGER: 1 7"),
-    fails: { new: "it can be set, and not read" },
+    fails: { typescript: "it can be set, and not read" },
   },
   {
     name: "a socket's options read back",

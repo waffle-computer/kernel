@@ -4,7 +4,13 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/like-linux.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import {
+  LINGER_BYTES,
+  Message,
+  OptionLevel,
+  SocketOption,
+  TypeFlag,
+} from "../../../kernel/abi/socket-wire.ts"
 import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno, P } from "../core.ts"
@@ -12,7 +18,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
 import { Asleep } from "./program.ts"
-import { inet, putAddress, unix, VALUE } from "./socket-steps.ts"
+import { inet, LENGTH, putAddress, putRoom, unix, VALUE } from "./socket-steps.ts"
 import { isInRust, onWaits, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 
@@ -212,6 +218,57 @@ const cases: Cases = {
     f.equal("the name of the server", talker.name(client, "getpeername"), there.join())
     f.isWhole(h)
     isInRust(f, h, "getpeername", "accept4")
+  },
+  "SO_LINGER is told as it was set"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { view, place } = talker.program
+    const listener = talker.listener(HERE)
+    const lingers = (fd: number): string => {
+      putRoom(place.memory!, LINGER_BYTES)
+      talker.must("getsockopt", fd, OptionLevel.SOCKET, SocketOption.LINGER, VALUE, LENGTH)
+      return `${view.getInt32(VALUE, true)} ${view.getInt32(VALUE + 4, true)}`
+    }
+    f.equal("a new one", lingers(listener), "0 0")
+    for (const seconds of [7, 0]) {
+      view.setInt32(VALUE, 1, true)
+      view.setInt32(VALUE + 4, seconds, true)
+      talker.must(
+        "setsockopt",
+        listener,
+        OptionLevel.SOCKET,
+        SocketOption.LINGER,
+        VALUE,
+        LINGER_BYTES,
+      )
+      f.equal(`${seconds} seconds`, lingers(listener), `1 ${seconds}`)
+    }
+    f.equal("connect", talker.connect(talker.socket(), HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.equal("one that was taken", lingers(talker.told), "1 0")
+    f.isWhole(h)
+    isInRust(f, h, "getsockopt", "setsockopt")
+  },
+  "an option is cut to the room that there is"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { view, place } = talker.program
+    const fd = talker.socket(Domain.INET6)
+    for (const room of [0, 1, 2, 3]) {
+      view.setUint32(VALUE, 0xeeeeeeee, true)
+      putRoom(place.memory!, room)
+      talker.must("getsockopt", fd, OptionLevel.SOCKET, SocketOption.DOMAIN, VALUE, LENGTH)
+      f.equal(`room for ${room}`, view.getUint32(LENGTH, true), room)
+      const whole = 0xeeeeeeee
+      const mask = 2 ** (8 * room) - 1
+      f.equal(
+        `what came into ${room}`,
+        view.getUint32(VALUE, true),
+        whole - (whole & mask) + (Domain.INET6 & mask),
+      )
+    }
+    f.isWhole(h)
+    isInRust(f, h, "getsockopt")
   },
 }
 

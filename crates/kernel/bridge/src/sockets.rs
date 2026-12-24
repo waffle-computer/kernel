@@ -302,15 +302,14 @@ pub extern "C" fn getsockopt(fd: i32, level: i32, name: i32, at: u32, bytes: u32
         slow::getsockopt(fd, level, name, at, bytes)
     })
 }
-/// The value goes to the program in whole words.
+/// The value, or as much of it as the program has room for.
 #[inline(always)]
 fn option(fd: i32, level: i32, name: i32, at: u32, length_at: u32) -> Here<()> {
     turns(0)?;
     let Some(length) = Span::of(length_at, WORD) else {
         return no_place(fd);
     };
-    let room = length.word::<0>().min(LONGEST_VALUE) & !(WORD - 1);
-    let Some(room) = Span::of(at, room) else {
+    let Some(room) = Span::of(at, length.word::<0>().min(LONGEST_VALUE)) else {
         return no_place(fd);
     };
     let told = once_free(|| kernel::option(caller(), fd, level, name))?;

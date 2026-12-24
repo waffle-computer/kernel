@@ -67,6 +67,12 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
                 to.put_long(WORD, 0);
                 return Ok(Length(3 * WORD));
             }
+            Named::Other(SocketOption::Linger) => {
+                let seconds = row.linger().get().checked_sub(1);
+                to.put_word(0, seconds.is_some() as u32);
+                to.put_word(WORD, seconds.unwrap_or(0));
+                return Ok(Length(LINGER_BYTES));
+            }
             Named::Other(other) => value_of(me, row, other).ok_or(Errno::ENOPROTOOPT)?,
         };
         to.put_word(0, value as u32);
@@ -114,10 +120,13 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
     let value = me.worker().area().staged(0);
     let (mark, is_on) = match named {
         Named::Mark(mark) => (mark, value.word(0) != 0),
-        // Closing never waits here, so the only time that matters is none.
         Named::Other(SocketOption::Linger) if bytes < LINGER_BYTES => return Err(Errno::EINVAL),
+        // Closing never waits here, so the only time that matters is none.
         Named::Other(SocketOption::Linger) => {
-            (Marks::RESET, value.word(0) != 0 && value.word(WORD) == 0)
+            let (is_on, seconds) = (value.word(0) != 0, value.word(WORD));
+            let told = if is_on { seconds.saturating_add(1) } else { 0 };
+            me.set(row.linger(), told);
+            (Marks::RESET, is_on && seconds == 0)
         }
         Named::Limit(_) if bytes != TIME_BYTES => return Err(Errno::EINVAL),
         Named::Limit(limit) => {

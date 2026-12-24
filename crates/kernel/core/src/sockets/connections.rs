@@ -166,6 +166,7 @@ impl Try {
         me.set(new.marks(), marks.without(Marks::OF_LISTENER));
         me.set(new.receive_limit(), there.receive_limit().get());
         me.set(new.send_limit(), there.send_limit().get());
+        me.set(new.linger(), there.linger().get());
         me.set(new.peer_port(), row.port().get());
         enqueue(me, there, child);
         wake_waiters(me, there.wait());
