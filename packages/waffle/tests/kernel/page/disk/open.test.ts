@@ -7,6 +7,7 @@ import {
   type VolumeLock,
 } from "../../../../kernel/page/disk-open.ts"
 import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
+import { Errno } from "../../../../vfs/errno.ts"
 import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 
@@ -20,7 +21,9 @@ const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   )
 const codeOf = async (work: Promise<unknown>): Promise<unknown> => {
   const reason = await reasonOf(work)
-  return reason instanceof DiskRefusal ? reason.trouble.code : reason
+  if (!(reason instanceof DiskRefusal)) return reason
+  const { trouble } = reason
+  return "errno" in trouble ? trouble.errno : trouble.code
 }
 
 /** Somebody has it until `release`. */
@@ -143,9 +146,10 @@ test("a file that stays taken ends the start, with the browser's own word", asyn
   const site = siteWithFile(Array.from({ length: 1000 }, () => HELD))
   const reason = await reasonOf(openIn(site, SOON, () => {}))
   expect(reason).toBeInstanceOf(DiskRefusal)
-  const { code, detail } = (reason as DiskRefusal).trouble
-  expect(code).toBe("STORAGE_HANDOFF_TIMEOUT")
-  expect(detail).toEqual({ name: HELD, message: `browser says ${HELD}`, file: site.names[0]! })
+  expect((reason as DiskRefusal).trouble).toMatchObject({
+    code: "STORAGE_HANDOFF_TIMEOUT",
+    detail: { name: HELD, message: `browser says ${HELD}`, file: site.names[0]! },
+  })
 })
 test("once the volume is open, a file that is taken is an error like any other", async () => {
   const site = new Site([HELD])
@@ -160,6 +164,33 @@ test("a browser without this storage, and one that lost track of it, are told ap
   const lost = new Site()
   lost.listingFails = new Named(LOST)
   expect(await codeOf(openIn(lost, 0, () => {}))).toBe("STORAGE_RESTART_REQUIRED")
+})
+const noRoot = (error: Error): SiteStorage => ({ getDirectory: () => Promise.reject(error) })
+test.each(["SecurityError", "NotAllowedError", "UnknownError", "TypeError"])(
+  "a browser that answers %s for the site's folder has no storage for it",
+  async (name) => {
+    expect(await codeOf(openIn(noRoot(new Named(name)), 0, () => {}))).toBe("STORAGE_UNAVAILABLE")
+  },
+)
+test.each(["AbortError", "NotReadableError", "QuotaExceededError"])(
+  "%s for the site's folder says nothing of what the site may have",
+  async (name) => {
+    const error = new Named(name)
+    expect(await codeOf(openIn(noRoot(error), 0, () => {}))).toBe(error)
+  },
+)
+test("a browser without a way to open files, and one that denies it, are not asked again", async () => {
+  const site = new Site()
+  site.getFileHandle = () => Promise.resolve({} as never)
+  expect(await codeOf(openIn(site, NEVER, () => {}))).toBe("STORAGE_UNAVAILABLE")
+  const denied = new Site(["NotAllowedError"])
+  expect(await codeOf(openIn(denied, NEVER, () => {}))).toBe("STORAGE_UNAVAILABLE")
+  expect(denied.opened).toBe(0)
+})
+test("a volume whose names can't be read is a disk that failed", async () => {
+  const site = new Site()
+  site.listingFails = new Named("NotReadableError")
+  expect(await codeOf(openIn(site, 0, () => {}))).toBe(Errno.EIO)
 })
 test("a new file that can't be opened has no other owner, so the browser's storage is broken", async () => {
   const { told, tell } = toldStages()
