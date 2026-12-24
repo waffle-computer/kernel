@@ -4,6 +4,7 @@
  * there was room, so neither side can fill the page's memory.
  */
 import { EAGAIN, EBADF, ECANCELED, EINVAL, EIO, ENOTSUP } from "../../../../core/control/errno.ts"
+import { nextTurn } from "../../../core.ts"
 import { type Connection, type Outside, SocketError } from "../../../sockets/outside.ts"
 import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
 import { reportLater } from "../callbacks.ts"
@@ -54,6 +55,8 @@ export class LocalService {
   private async end(): Promise<void> {
     await this.listener.close()
     await Promise.all(Array.from(this.clients.values(), (client) => this.dismiss(client)))
+    // What the service has asked by now is on its way, and gets an answer too.
+    await nextTurn()
     this.channel.port1.close()
   }
 
@@ -75,8 +78,8 @@ export class LocalService {
   }
 
   private hear(request: LocalSocketRequest): void {
-    if (this.ending) return
     const { id } = request
+    if (this.ending) return this.reply(id, ECANCELED)
     // Files and pipes can't go through a socket yet.
     if (!("client" in request)) return this.reply(id, ENOTSUP)
     const client = this.clients.get(request.client)

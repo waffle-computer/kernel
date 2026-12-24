@@ -1,7 +1,4 @@
-/**
- * The name of a socket of the page in the file tree. Only the page makes and removes it, and whoever may write to the file
- * may connect.
- */
+/** The name of a socket of the page in the file tree. Only the page makes and removes it. */
 import { EADDRINUSE, EBADF } from "../../../../core/control/errno.ts"
 import { newStat, OpenFlag, StoreErrno } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
@@ -10,7 +7,7 @@ import { ROOT } from "../files/rights.ts"
 import { Steps } from "../files/steps.ts"
 import { KernelError } from "../kernel-error.ts"
 
-/** Its owner alone may connect. */
+/** On Linux only who may write to the file may connect. The kernel doesn't look at that yet, so for now everybody can. */
 const MODE = 0o600
 /** In the store, a file that names a row of the kernel's table of sockets. */
 const SOCKET = 6
