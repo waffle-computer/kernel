@@ -166,7 +166,7 @@ impl<'held> Listing<'held> {
             ProcEntry::Tasks => {
                 let home = self.home?;
                 let pid = self.least_pid(least, |slot| slot.row().home().is(home))?;
-                (pid.0 as u32, Subject::thread(pid))
+                (pid.0 as u32, self.directory.thread(pid, home))
             }
             ProcEntry::Fds => {
                 let row = self.home?.row();

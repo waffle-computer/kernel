@@ -40,14 +40,65 @@ pub struct Subject {
     /// 0 for the machine.
     pid: Pid,
     about: About,
+    /// For a thread that somebody has found in the directory of another one, whose number is this. Else 0.
+    under: Pid,
+}
+const NOBODY: Pid = Pid(0);
+/// The numbers behind those of all descriptors. They say how far the number of a thread is from that of the one under which it was
+/// found, so that `..` leads back there. Under one that is farther away it counts as found under its process.
+mod under {
+    use abi::layout::ProcEntry;
+    use ground::ids::{Fd, ProcId};
+    pub const FIRST: u32 = ProcEntry::Fd as u32 + Fd::MOST;
+    pub const KINDS: u32 = 4;
+    pub const NEAR: u32 = (ProcId::ENTRIES - FIRST) / KINDS;
+    /// So the difference 0 is in the middle.
+    pub const MIDDLE: i32 = NEAR as i32 / 2;
 }
 impl Subject {
     #[inline(always)]
     pub fn of(file: ProcId) -> Option<Subject> {
+        let pid = Pid(file.pid() as i32);
+        if file.about() >= under::FIRST {
+            return Subject::found_under(pid, file.about() - under::FIRST);
+        }
         Some(Subject {
-            pid: Pid(file.pid() as i32),
+            pid,
             about: about(file.about())?,
+            under: NOBODY,
         })
+    }
+    #[inline(always)]
+    fn found_under(pid: Pid, number: u32) -> Option<Subject> {
+        let entry = match number / under::NEAR {
+            0 => ProcEntry::Task,
+            1 => ProcEntry::TaskComm,
+            2 => ProcEntry::TaskStat,
+            3 => ProcEntry::TaskStatus,
+            _ => return None,
+        };
+        let after = (number % under::NEAR) as i32 - under::MIDDLE;
+        Some(Subject {
+            pid,
+            about: About::Entry(entry),
+            under: Pid(pid.0 - after),
+        })
+    }
+    /// The number of one that was found under another thread, when that has room.
+    #[inline(always)]
+    fn number_under(self) -> Option<u32> {
+        if self.under == NOBODY {
+            return None;
+        }
+        let kind = match self.entry() {
+            ProcEntry::Task => 0,
+            ProcEntry::TaskComm => 1,
+            ProcEntry::TaskStat => 2,
+            ProcEntry::TaskStatus => 3,
+            _ => return None,
+        };
+        let place = (self.pid.0 - self.under.0 + under::MIDDLE) as u32;
+        (place < under::NEAR).then_some(under::FIRST + kind * under::NEAR + place)
     }
     /// The directory of a process.
     #[inline(always)]
@@ -55,29 +106,29 @@ impl Subject {
         Subject {
             pid,
             about: About::Entry(ProcEntry::Process),
+            under: NOBODY,
         }
     }
-    /// The directory of a thread.
+    /// The directory of a thread in this one of all threads, which can be that of a process or of any of its threads.
     #[inline(always)]
-    fn thread(pid: Pid) -> Subject {
+    fn thread(self, pid: Pid, home: Slot) -> Subject {
+        let is_process = home.row().pid().is(self.pid);
         Subject {
             pid,
             about: About::Entry(ProcEntry::Task),
+            under: if is_process { NOBODY } else { self.pid },
         }
     }
     /// Something else about the same.
     #[inline(always)]
     fn has(self, about: About) -> Subject {
-        Subject {
-            pid: self.pid,
-            about,
-        }
+        Subject { about, ..self }
     }
     /// Its number. Nothing for a process whose own number has no room there.
     #[inline(always)]
     fn file(self) -> Option<ProcId> {
         let about = match self.about {
-            About::Entry(entry) => entry as u32,
+            About::Entry(entry) => self.number_under().unwrap_or(entry as u32),
             About::Open(fd) => ProcEntry::Fd as u32 + fd.index(),
         };
         ProcId::new(self.pid.0 as u32, about)
@@ -91,21 +142,28 @@ impl Subject {
         self.file().map(Node::Computed)
     }
     /// The directory that it is in, and the root for the root. Nothing for a thread that is gone, because its process isn't known
-    /// any more.
+    /// any more, or when the one is gone under which it was found.
     #[inline(always)]
     fn directory(self, quiet: Quiet) -> Option<Subject> {
-        let entry = shapes::directory_of(self.entry());
-        Some(match entry {
-            ProcEntry::Top => Subject {
-                pid: Pid(0),
-                about: About::Entry(entry),
-            },
-            ProcEntry::Tasks => Subject {
-                pid: self.home(quiet)?.row().pid().get(),
-                about: About::Entry(entry),
-            },
-            _ => self.has(About::Entry(entry)),
+        let about = About::Entry(shapes::directory_of(self.entry()));
+        let pid = match about {
+            About::Entry(ProcEntry::Top) => NOBODY,
+            About::Entry(ProcEntry::Tasks) => self.found_in(quiet)?,
+            _ => return Some(self.has(about)),
+        };
+        Some(Subject {
+            pid,
+            about,
+            under: NOBODY,
         })
+    }
+    /// In whose directory of threads this thread is.
+    #[inline(always)]
+    fn found_in(self, quiet: Quiet) -> Option<Pid> {
+        if self.under == NOBODY {
+            return Some(self.home(quiet)?.row().pid().get());
+        }
+        find(quiet, self.under).map(|_| self.under)
     }
     /// The same as a file. Above the root of `/proc` is another directory.
     #[inline(always)]

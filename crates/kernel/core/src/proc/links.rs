@@ -222,16 +222,22 @@ pub fn say_path(quiet: Quiet, text: Text, file: ProcId) -> Result<(), Errno> {
         return Err(Errno::ENOENT);
     }
     let (_, root) = VolumeId::computed().ok_or(Errno::ENOENT)?;
+    let depth = shapes::depth_of(subject.entry());
+    // Without one of the directories above it there is no path, and then nothing of it may be said.
+    up(quiet, subject, depth)?;
     say_stored(quiet, text, Node::Stored(root))?;
-    let mut left = shapes::depth_of(subject.entry());
-    while left > 0 {
-        left -= 1;
-        let mut at = subject;
-        for _ in 0..left {
-            at = at.directory(quiet).ok_or(Errno::ENOENT)?;
-        }
+    for steps in (0..depth).rev() {
         text.byte(b'/');
-        at.say_name(text);
+        up(quiet, subject, steps)?.say_name(text);
     }
     Ok(())
+}
+/// The directory so many steps above.
+#[inline(always)]
+fn up(quiet: Quiet, subject: Subject, steps: u32) -> Result<Subject, Errno> {
+    let mut at = subject;
+    for _ in 0..steps {
+        at = at.directory(quiet).ok_or(Errno::ENOENT)?;
+    }
+    Ok(at)
 }

@@ -51,8 +51,9 @@ fn numbered(quiet: Quiet, parent: Subject, number: u32) -> Option<Subject> {
             Some(Subject::process(Pid(number as i32)))
         }
         ProcEntry::Tasks => {
-            let thread = Subject::thread(Pid(number as i32));
-            (thread.home(quiet)? == parent.home(quiet)?).then_some(thread)
+            let home = parent.home(quiet)?;
+            let thread = parent.thread(Pid(number as i32), home);
+            (thread.home(quiet)? == home).then_some(thread)
         }
         ProcEntry::Fds => {
             let fd = Fd::from_program(number as i32)?;

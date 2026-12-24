@@ -129,6 +129,46 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file of threads", look.program.stat(`/proc/${number}/none`), Errno.NOENT)
     f.isWhole(look.h)
   },
+  "a thread keeps the path under which somebody has found it"(f) {
+    const look = new Look(f)
+    const child = look.child()
+    const { kernel } = look.h.world
+    const rows = [thread(look.h, child, true), thread(look.h, child, true)]
+    const [one, other] = rows.map((row) => kernel.proc(row, P.Pid))
+    const under = `/proc/${one}/task`
+    const isIn = (path: string, wanted = path): void => {
+      const fd = look.open(path)
+      f.equal(path, look.program.readlink(`/proc/self/fd/${fd}`), wanted)
+      f.equal(`close ${path}`, look.program.close(fd), 0)
+    }
+    isIn(under)
+    for (const number of [child.pid, one, other]) {
+      const path = `${under}/${number}`
+      isIn(path)
+      for (const name of ["comm", "stat", "status"]) isIn(`${path}/${name}`)
+      isIn(`${path}/..`, under)
+      isIn(`${path}/../../fd/..`, `/proc/${one}`)
+      f.isTrue(`whom ${path} is about`, look.text(`${path}/stat`).startsWith(`${number} (`))
+    }
+    isIn(`/proc/${child.pid}/task/${other}`)
+    isIn(`/proc/${child.pid}/task/${other}/..`, `/proc/${child.pid}/task`)
+    // There is no number for one that is so far away, so it is known by the path below its process.
+    for (const further of [200, 1000]) {
+      kernel.words[G.NextPid]! += further
+      const far = kernel.proc(thread(look.h, child, true), P.Pid)
+      for (const name of ["", "/comm", "/stat", "/status"])
+        isIn(`${under}/${far}${name}`, `/proc/${child.pid}/task/${far}${name}`)
+      f.isTrue("whom it is about", look.text(`${under}/${far}/stat`).startsWith(`${far} (`))
+    }
+    const fd = look.open(`${under}/${other}`)
+    kernel.end(rows[0]!, THREAD_OVER)
+    f.equal(
+      "the path when the other thread is gone",
+      look.program.readlink(`/proc/self/fd/${fd}`),
+      "/ (deleted)",
+    )
+    f.isWhole(look.h)
+  },
   "whoever works in a directory still knows its path when something is mounted on it"(f) {
     const look = new Look(f)
     const { files, calls } = look.h.world

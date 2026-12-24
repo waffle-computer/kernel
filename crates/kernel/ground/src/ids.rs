@@ -184,7 +184,8 @@ impl InodeId {
 pub struct ProcId(NonZeroU32);
 impl ProcId {
     const FIRST: u32 = store::COMPUTED as u32;
-    const ENTRIES: u32 = proc_file::ENTRIES as u32;
+    /// So many files of a process have a number.
+    pub const ENTRIES: u32 = proc_file::ENTRIES as u32;
     /// The root, which is an inode of the store. Only as the directory of a name does it have this number.
     pub const TOP: ProcId = match NonZeroU32::new(ProcId::FIRST) {
         Some(number) => ProcId(number),
