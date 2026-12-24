@@ -245,21 +245,26 @@ test("a tree that is finished after the disk was found full makes room for whoev
   allRight({ store, disk })
 })
 
-test("a write that the disk refuses is tried again when only the tree before this one waits to be free", () => {
+test("a write that the disk refuses is tried again, once the tree before this one is free", () => {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
-  save(store, "/a", 1)
-  disk.checkpointAt = 1
-  while (disk.step());
-  const { checkpoints } = disk
-  expect(checkpoints).toBeGreaterThan(0)
-  expect(disk.volume.held.count).toBe(0)
-  let refusals = 0
+  for (let i = 0; i < 24; i++) {
+    save(store, `/${i}`, 1)
+    if (i % 12 !== 11) continue
+    disk.checkpointAt = 1
+    while (disk.step());
+    disk.checkpointAt = Infinity
+  }
+  expect([disk.checkpoints, disk.volume.held.count]).toEqual([2, 0])
+  /** How many flushes had returned at each try to write contents. */
+  const tries: number[] = []
   file.write = (from, options) => {
-    if (refusals++ === 0) throw new DOMException("no more room", "QuotaExceededError")
+    if (options.at >= 2 * PAGE && tries.push(file.flushes) === 1)
+      throw new DOMException("no more room", "QuotaExceededError")
     return MemoryFile.prototype.write.call(file, from, options)
   }
   save(store, "/b", 2)
+  expect(tries[1]).toBeGreaterThan(tries[0]!)
   expect(look(volume(file).store, "/b")).toBe(2)
 })
 

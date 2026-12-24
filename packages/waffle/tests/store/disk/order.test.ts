@@ -329,6 +329,26 @@ test.each(["saves nothing", "asks for a sync"])(
   },
 )
 
+test("a gap that only the newest root record tells of is still one when the first new record is cut in half", () => {
+  const file = secondGap()
+  const { store, disk } = volume(file)
+  expect(disk.volume.hasGap).toBe(true)
+  let isCut = false
+  file.write = (bytes, options) => {
+    const old = file.bytesAt(options.at, bytes.length)
+    const isNew = isRoot({ at: options.at, bytes }) && bytes.some((byte, i) => byte !== old[i])
+    if (isCut || !isNew) return Recorder.prototype.write.call(file, bytes, options)
+    isCut = true
+    Recorder.prototype.write.call(file, bytes.subarray(0, bytes.length / 2), options)
+    throw new HandleLost("the tab has ended")
+  }
+  put(store, "/c", 5)
+  store.sync()
+  file.write = Recorder.prototype.write
+  expect(isCut).toBe(true)
+  expect(volume(file).disk.volume.hasGap).toBe(true)
+})
+
 test("after a second gap, a commit that never finished does not count, although a tab that ended early was there before it", () => {
   const file = secondGap()
   const first = volume(file)
@@ -350,29 +370,37 @@ test("after a second gap, a commit that never finished does not count, although 
   expect(look(volume(after).store, "/a")).toBe(1)
 })
 
-test("a new volume opens after a power cut, also when its first tab ended before its first flush", () => {
-  const file = new Recorder()
-  file.flush = () => {
-    throw new HandleLost("the tab has ended")
-  }
-  volume(file).disk.commit()
-  file.flush = Recorder.prototype.flush
-  expect(readRoots(file)).toHaveLength(1)
-  const { store, disk } = volume(file)
-  disk.checkpointAt = 0
-  // Each save goes on with the tree on disk, so that the root record leads there as soon as it may.
-  for (let i = 1; disk.checkpoints < 2; i++) {
-    save(store, `/f${i}`, i)
-    while (disk.step());
-  }
-  // In each flush the power goes. Of it only the root record is there, and the flushes before it can be missing.
-  for (let last = 0; last < file.steps.length - 1; last++) {
-    const after = file.after(
-      (step, write) => step < last - APART || (step === last && isRoot(write)),
-    )
-    allRight(volume(after))
-  }
-})
+test.each([1, 2, 3, 4, 5, 6])(
+  "a new volume opens after a power cut, also when its first tab ended in its flush %i",
+  (ended) => {
+    const file = new Recorder()
+    let flushes = 0
+    file.flush = () => {
+      if (++flushes === ended) throw new HandleLost("the tab has ended")
+      Recorder.prototype.flush.call(file)
+    }
+    const first = volume(file)
+    for (let i = 1; flushes < ended; i++) {
+      put(first.store, `/a${i}`, i)
+      first.store.sync()
+    }
+    file.flush = Recorder.prototype.flush
+    const { store, disk } = volume(file)
+    disk.checkpointAt = 0
+    // Each save goes on with the tree on disk, so that the root record leads there as soon as it may.
+    for (let i = 1; disk.checkpoints < 2; i++) {
+      save(store, `/f${i}`, i)
+      while (disk.step());
+    }
+    // In each flush the power goes. Of it only the root record is there, and the flushes before it can be missing.
+    for (let last = 0; last < file.steps.length - 1; last++) {
+      const after = file.after(
+        (step, write) => step < last - APART || (step === last && isRoot(write)),
+      )
+      allRight(volume(after))
+    }
+  },
+)
 
 test("commits behind a gap are found also when the segment before them has nothing but the way there", () => {
   const file = new Recorder()

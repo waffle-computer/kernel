@@ -253,7 +253,7 @@ export class SharedDisk {
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
       this.guarded(() => {
-        this.flushForRoom(() => this.held.count === 0)
+        this.flushForRoom(() => !this.isWaitingForRoom)
         this.saveAll(isSync)
       })
     this.finish()
@@ -465,7 +465,10 @@ export class SharedDisk {
    */
   private claim(): boolean {
     if (this.isOurs) return true
-    if (!this.flushUntil(() => this.root.isReady)) return false
+    // Perhaps only the newest record tells of a gap. Until that one is old enough, ours would go over it, and a disk that
+    // refuses the write in the middle would leave nobody who knows of the gap.
+    const { root, volume } = this
+    if (!this.flushUntil(() => (volume.hasGap ? root.isNewestSafe : root.isReady))) return false
     this.root.claim(this.savedGroup)
     this.isOurs = true
     return true
