@@ -125,6 +125,12 @@ export const ORDERS: readonly (readonly Who[])[] = EVERYBODY.flatMap((one) =>
     EVERYBODY.find((three) => three !== one && three !== two)!,
   ]),
 )
+/** Each is the last one once. Whoever is last ends the process, or lets it go on with its next program. */
+export const LAST: readonly (readonly Who[])[] = [
+  [Who.Second, Who.Third, Who.First],
+  [Who.First, Who.Third, Who.Second],
+  [Who.First, Who.Second, Who.Third],
+]
 /** When something happens: before the exec, right after it, or when one, two or all threads have left. */
 export const TIMES = [-1, 0, 1, 2, 3] as const
 export type Time = (typeof TIMES)[number]
@@ -176,3 +182,25 @@ export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): v
   kernel.changeMask(slot, MaskChange.Set, bits(...signals))
 export const dispose = ({ slot, first }: Scene, signal: number, how: Disposition): void =>
   void first.kernel.dispose(slot, signal, how, false)
+
+class Ended extends Error {}
+/** A Worker is ended at one step of what it does. False when it was through before. */
+export function endedAt({ words }: Kernel, worker: Kernel, step: number, act: () => void): boolean {
+  let left = step
+  let then: Int32Array | undefined
+  worker.chaos = () => {
+    if (--left !== 0) return
+    then = words.slice()
+    throw new Ended()
+  }
+  try {
+    act()
+  } catch (error) {
+    if (!(error instanceof Ended)) throw error
+  }
+  worker.chaos = undefined
+  // It would tidy up after an error. One that is ended doesn't.
+  if (then) words.set(then)
+  return then !== undefined
+}
+export const WORKERS = { [Who.First]: FIRST, [Who.Second]: SECOND, [Who.Third]: THIRD } as const

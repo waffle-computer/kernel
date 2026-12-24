@@ -1,0 +1,24 @@
+[package]
+name = "waffle-kernel-bridge"
+description = "The part of a system call that is beside one program, and sees its memory."
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "bridge"
+crate-type = ["cdylib"]
+
+[features]
+# For a program whose threads share its memory. A module has to say which kind it wants.
+shared = []
+# Tells a test which calls needed JavaScript.
+checked = []
+
+[dependencies]
+abi = { package = "waffle-kernel-abi", path = "../abi" }
+
+[lints]
+workspace = true
