@@ -38,7 +38,7 @@ impl Head64 {
         to.put_vector(3 * VECTOR, self.3);
     }
     #[inline(always)]
-    fn at(from: &Bytes) -> Head64 {
+    pub fn at(from: &Bytes) -> Head64 {
         Head64(
             from.vector(0),
             from.vector(VECTOR),

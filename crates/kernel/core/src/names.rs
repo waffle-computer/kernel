@@ -76,7 +76,7 @@ pub extern "C" fn rename(
     let given = named(from, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
     with_paths(caller, |outside, me| {
-        move_name(outside, me, given, other, Aside::put(me, other))
+        move_name(outside, me, given, Aside::put(me, other))
     })
 }
 /// Gives the file at the first path the second as another name. `follow` is for a link at the end of the first.
@@ -100,7 +100,7 @@ pub extern "C" fn link(
     let given = Given::new(from, follow != 0, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
     with_paths(caller, |outside, me| {
-        add_name(outside, me, given, other, Aside::put(me, other))
+        add_name(outside, me, given, Aside::put(me, other))
     })
 }
 /// Makes a link at the path that says `text`. No directory belongs to that.
@@ -148,20 +148,20 @@ fn named(directory: i32, bytes: u32, path: Head64) -> Given {
 struct Aside {
     area: &'static Area,
     bytes: u32,
+    given: Given,
 }
 impl Aside {
     /// Its first 64 bytes came in registers. A longer one is on the stage, behind the room for the first path.
     #[inline(always)]
     fn put(me: Caller, given: Given) -> Aside {
-        let (area, bytes) = (me.area(), given.bytes);
-        if bytes > abi::REGISTERS {
-            let bytes = bytes.min(area::LONGEST_PATH);
-            area.aside()
-                .take(area.stage().part(area::PATH_BYTES, bytes));
-        } else {
-            given.path.put(area.aside());
-        }
-        Aside { area, bytes }
+        let area = me.area();
+        let (bytes, given) = given.put_aside(area);
+        Aside { area, bytes, given }
+    }
+    /// What it asks as a path, see [`Given::by`].
+    #[inline(always)]
+    fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
+        self.given.by(quiet, me)
     }
     #[inline(always)]
     fn text(self) -> &'static Bytes {
@@ -264,13 +264,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
 }
 /// Another name for a file. A link gets one itself.
 #[inline(always)]
-fn add_name(
-    outside: &mut Outside,
-    me: Caller,
-    given: Given,
-    other: Given,
-    text: Aside,
-) -> Result<(), Refusal> {
+fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Result<(), Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         unwatched()?;
@@ -278,7 +272,7 @@ fn add_name(
         let inode = find(quiet, given.by(quiet, me)?)?;
         // What is wrong with the first path is told before anything about the second, as on Linux.
         let second = other.by(quiet, me)?;
-        text.lay_out();
+        other.lay_out();
         let (parent, name) = new_name(quiet, second, false)?;
         if !is_same_volume(inode, parent) {
             return Err(Errno::EXDEV.into());
@@ -337,8 +331,7 @@ fn move_name(
     outside: &mut Outside,
     me: Caller,
     given: Given,
-    other: Given,
-    text: Aside,
+    other: Aside,
 ) -> Result<bool, Refusal> {
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
@@ -353,7 +346,7 @@ fn move_name(
         };
         // As in `add_name`. Whether the first name is there comes after both directories.
         let second = other.by(quiet, me)?;
-        text.lay_out();
+        other.lay_out();
         let target = Leaf::of(quiet, second)?;
         let (from, to) = (source.parent, target.parent);
         if !is_same_volume(from, to) {

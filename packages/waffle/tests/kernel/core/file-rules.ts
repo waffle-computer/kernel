@@ -9,12 +9,15 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Errno, FOLLOW, Head, ROOT_INO } from "../core.ts"
 import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
+import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, ColdFile, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
+  atTheEnd,
   bytesOf,
+  chdir,
   chmod,
   fchmod,
   fill,
@@ -23,6 +26,7 @@ import {
   link,
   list,
   mkdir,
+  modeOf,
   moved,
   pipe,
   placeless,
@@ -34,7 +38,9 @@ import {
   rmdir,
   save,
   seek,
+  setTimes,
   setTimesOpen,
+  stat,
   symlink,
   truncate,
   unlink,
@@ -202,6 +208,50 @@ const cases: Cases = {
     f.equal("link", link(h, "/open/loop/x", ""), LOOP)
     f.equal("link of nothing", link(h, "/open/none", "/open/a/x"), NOENT)
     f.isWhole(h)
+  },
+  // 64 bytes of a path go to Rust at once, and here so many don't follow. The names are shorter and longer than that.
+  "a path may end where the memory of the program ends"(f) {
+    const NAMES = ["a-name", "n".repeat(64 - "/open/".length), "a-long-name-".repeat(9)]
+    const { EXIST, INVAL, NOENT } = Errno
+    for (const ends of [0, 1] as const)
+      for (const name of NAMES) {
+        const h = new Hand(false)
+        const { core } = h.world.kernel
+        const [one, other] = [`/open/${name}`, `/open/${name.replace("name", "NAME")}`]
+        const call = (what: string, answer: number, want = 0): void =>
+          f.equal(`text ${ends} with ${name.length} bytes, ${what}`, answer, want)
+        atTheEnd.text = ends
+        call("mkdir", mkdir(h, one))
+        call("mkdir again", mkdir(h, one), EXIST)
+        call("stat", stat(h, one))
+        call("access", access(h, one, READS))
+        call("chmod", chmod(h, one, 0o500))
+        call("its mode", modeOf(h) & 0o777, 0o700)
+        call("stat again", stat(h, one))
+        call("its new mode", modeOf(h) & 0o777, 0o500)
+        call("utimensat", setTimes(h, one))
+        call("chdir", chdir(h, one))
+        call("rmdir", rmdir(h, one))
+        call("symlink", symlink(h, one, one))
+        call("readlink", readlink(h, one))
+        f.equal("what it says", new TextDecoder().decode(bytesOf(h)), one)
+        call("unlink", unlink(h, one))
+        h.world.five.close(h.open(one, { flags: Open.CREAT, write: true }))
+        call("truncate", truncate(h, one, 5))
+        call("readlink of a file", readlink(h, one), INVAL)
+        call("link", link(h, one, "/open/second"))
+        call("rename", rename(h, "/open/second", "/open/third"))
+        call("rename back", rename(h, "/open/third", "/open/second"))
+        call("unlink of the first", unlink(h, one))
+        call("stat of what is gone", stat(h, one), NOENT)
+        call("rename to a new name", rename(h, "/open/second", other))
+        call("stat of the new name", stat(h, other))
+        atTheEnd.text = undefined
+        if (core instanceof CheckedCore)
+          for (const [name, { missed }] of Object.entries(core.tally.calls))
+            f.equal(`${name}: goes on to TypeScript`, missed, 0)
+        f.isWhole(h)
+      }
   },
   "a file that somebody neither owns nor may write gets no other name"(f) {
     const h = new Hand(false)

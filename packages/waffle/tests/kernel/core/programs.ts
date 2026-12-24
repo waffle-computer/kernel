@@ -242,13 +242,14 @@ export const umask = (h: Hand, mask: number): number => made(h, "runtime_fs", "u
 export const threadExit = (h: Hand): number => made(h, PROC, "thread_exit")
 // ---- Names ----
 
+/** Which text of a call ends where the memory of the program ends, as long as it says one. */
+export const atTheEnd: { text?: 0 | 1 | undefined } = {}
 /** Puts a text into the memory of the program, and answers what a call says of it. */
 function text(h: Hand, place: 0 | 1, value: string): [at: number, bytes: number] {
-  const { written } = new TextEncoder().encodeInto(
-    value,
-    placeOf(h.world).guest.bytes.subarray(TEXTS[place]),
-  )
-  return [TEXTS[place], written]
+  const bytes = new TextEncoder().encode(value)
+  const at = place === atTheEnd.text ? GUEST_PAGES * 65536 - bytes.length : TEXTS[place]
+  placeOf(h.world).guest.bytes.set(bytes, at)
+  return [at, bytes.length]
 }
 const withPath =
   (name: "path_create_directory" | "path_remove_directory" | "path_unlink_file") =>

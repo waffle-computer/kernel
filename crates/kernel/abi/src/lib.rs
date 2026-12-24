@@ -354,3 +354,6 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
 
 /// Bytes cross between two modules in registers, so many at a time.
 pub const REGISTERS: u32 = 64;
+/// Beside the length of a path that has all of its bytes on the stage. Then those in registers mean nothing. The part beside the
+/// program can't load 64 bytes at once when the program's memory ends before that.
+pub const ON_STAGE: u32 = 1 << 31;
