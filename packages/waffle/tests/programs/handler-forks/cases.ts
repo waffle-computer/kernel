@@ -5,7 +5,7 @@ const PLACES = ["loop", "pause", "read", "raise"] as const
 const LIMIT_MS = 120_000
 const after = (status: number, goesOn = "the program goes on rightly"): string =>
   lines(goesOn, ...[1, 2, 3].map((child) => `child ${child} exited with ${status}`))
-const interrupted = (where: string, what: string, status: number, goesOn?: string) => ({
+const interrupted = (where: string, what: string, status: number, goesOn?: string): Case => ({
   name: `a handler that interrupts a ${where} forks, and the child does this: ${what}`,
   script: `in-handler ${where} ${what}`,
   out: after(status, goesOn),
