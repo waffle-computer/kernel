@@ -27,7 +27,10 @@ const unburied = (overMs = Infinity): Burial => ({
   goneMs: Infinity,
 })
 const LOCK_LIMIT_MS = 10_000
-const POLL_MS = 1
+/** While a Worker is being ended the page looks each millisecond at first, and then each time after a tenth of the time that has passed. */
+const FIRST_LOOK_MS = 1
+const LAST_LOOK_MS = 250
+const pauseAfter = (ms: number): number => Math.min(LAST_LOOK_MS, Math.max(FIRST_LOOK_MS, ms / 10))
 
 export class Undertaker {
   /** The whole system was given up, so nobody uses these numbers again, and nobody here waits for the lock any more. */
@@ -61,7 +64,8 @@ export class Undertaker {
     while (!gone) {
       if (this.isOver) return unburied(overMs)
       kernel.mutex.releaseFor(number + 1)
-      await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, POLL_MS))])
+      const pauseMs = pauseAfter(performance.now() - started)
+      await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, pauseMs))])
     }
     return this.bury(number, started, overMs)
   }
