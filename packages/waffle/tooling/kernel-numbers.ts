@@ -83,7 +83,7 @@ export interface Numbers {
   readonly shared?: readonly SharedWord[]
 }
 /** The names of one word that means something else in another kind of row, or at another time. */
-export type SharedWord = readonly [string, string, ...string[]]
+type SharedWord = readonly [string, string, ...string[]]
 const WORD_BYTES = 4
 
 /** The words of a row. In Rust they are bytes from where the row begins, so that no address is ever multiplied there. */
