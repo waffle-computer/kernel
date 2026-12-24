@@ -195,11 +195,12 @@ fn drop_thread(me: Locked, slot: Slot) {
     let home = row.home().get();
     let process = home.row();
     me.add(process.cpu_past(), row.cpu().get() as i32);
-    let before =
-        threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)));
-    if let Some(before) = before {
-        me.set(before.row().next_thread(), row.next_thread().get());
-    }
+    let Some(before) =
+        threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
+    else {
+        ground::trap();
+    };
+    me.set(before.row().next_thread(), row.next_thread().get());
     me.add(process.threads(), -1);
     unqueue(me, row);
     me.set(row.job(), Job::None);
