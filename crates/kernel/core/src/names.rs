@@ -182,15 +182,21 @@ impl Aside {
     }
 }
 
-/// The directory for a new name and the name, which nobody has there yet. The path is laid out already.
+/// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new
+/// directory may have a slash behind it.
 #[inline(always)]
-fn new_name(quiet: Quiet, question: Question) -> Result<(InodeId, Name<'static>), Refusal> {
+fn new_name(
+    quiet: Quiet,
+    question: Question,
+    of_directory: bool,
+) -> Result<(InodeId, Name<'static>), Refusal> {
     let leaf = Leaf::of(quiet, question)?;
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
     match entry_of(quiet, leaf.parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
+        None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
         None => Ok((leaf.parent, name)),
     }
 }
@@ -232,7 +238,7 @@ fn make_directory(
         unwatched()?;
         let question = given.by(me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question)?;
+        let (parent, name) = new_name(edit.quiet(), question, true)?;
         let new = NewFile::plan(edit.quiet(), question.who, parent, name, 0)?;
         new.make(
             edit,
@@ -257,7 +263,7 @@ fn make_link(outside: &mut Outside, me: Caller, given: Given, text: Aside) -> Re
         unwatched()?;
         let question = given.by(me)?;
         question.lay_out();
-        let (parent, name) = new_name(edit.quiet(), question)?;
+        let (parent, name) = new_name(edit.quiet(), question, false)?;
         let new = NewFile::plan(edit.quiet(), question.who, parent, name, text.bytes)?;
         let maker = Maker {
             kind: FileType::Link,
@@ -285,7 +291,7 @@ fn add_name(
         let (first, second) = (given.by(me)?, other.by(me)?);
         let inode = find(quiet, first)?;
         text.lay_out();
-        let (parent, name) = new_name(quiet, second)?;
+        let (parent, name) = new_name(quiet, second, false)?;
         if !is_same_volume(inode, parent) {
             return Err(Errno::EXDEV.into());
         }
@@ -348,6 +354,9 @@ fn move_name(
         };
         let entry = entry?;
         let inode = child_of(entry)?;
+        if (source.has_slash || target.has_slash) && !is_directory(inode) {
+            return Err(Errno::ENOTDIR.into());
+        }
         if !is_same_volume(from, inode) {
             return Err(Errno::EBUSY.into());
         }
@@ -453,11 +462,20 @@ fn remove_name(
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
         let entry = entry_of(edit.quiet(), parent, name)?.ok_or(Errno::ENOENT)?;
+        let inode = child_of(entry)?;
+        if leaf.has_slash && !wants_directory {
+            // Only a directory has such a name, and this call removes none.
+            let errno = if is_directory(inode) {
+                Errno::EISDIR
+            } else {
+                Errno::ENOTDIR
+            };
+            return Err(errno.into());
+        }
         let row = parent.row();
         if !question.who.may(row, row.mode().get(), MAY_CHANGE) {
             return Err(Errno::EACCES.into());
         }
-        let inode = child_of(entry)?;
         may_remove(parent, inode, wants_directory)?;
 
         edit.open_names(Names::Move, parent, inode);

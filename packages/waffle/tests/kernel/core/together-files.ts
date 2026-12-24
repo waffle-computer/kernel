@@ -242,10 +242,12 @@ const putTexts =
 /** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
+/** Only a directory has a name with a slash at its end. Rust knows that, and TypeScript looks past the slash. */
+const withoutSlash = (path: string): string => path.replace(/([^/])\/+$/, "$1")
 const withPath =
   (name: "unlink" | "rmdir"): Make =>
   (now) => {
-    const { path } = now
+    const path = name === "unlink" ? withoutSlash(now.path) : now.path
     return call(now, name, [directoryFor(now, path), PATH, path.length], path, putText(path))
   }
 const mkdir: Make = (now) => {
@@ -255,7 +257,7 @@ const mkdir: Make = (now) => {
   return call(now, "mkdir", args, path, putText(path))
 }
 const symlink: Make = (now) => {
-  const { path } = now
+  const path = withoutSlash(now.path)
   const text = now.dice.of(LINKS)
   const args = [OTHER, text.length, directoryFor(now, path, text), PATH, path.length]
   return call(now, "symlink", args, `${text.slice(0, 40)}, ${path}`, putTexts(path, text))
@@ -263,8 +265,7 @@ const symlink: Make = (now) => {
 const withTwoPaths =
   (name: "link" | "rename"): Make =>
   (now) => {
-    const { path } = now
-    const from = pathFrom(now.dice)
+    const [path, from] = [now.path, pathFrom(now.dice)].map(withoutSlash) as [string, string]
     const flags = name === "link" ? [0] : []
     const to = [directoryFor(now, path, from), PATH, path.length]
     const args = [[AT_CWD], flags, [OTHER, from.length], to].flat()
