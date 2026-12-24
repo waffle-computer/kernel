@@ -140,8 +140,11 @@ export class LaneHost extends Host {
   private readonly turns = new Turns(() => this.turned())
   private turnAt = 0
   private seenWake: number
-  /** This Worker itself gave one of its processes a signal or a program. Only others change its wake word. */
-  private isOwnWake = false
+  /**
+   * This Worker itself gave one of its processes a signal or a program. Only others change its wake word. True at first,
+   * because it may have been given a program before it was there to see that word change.
+   */
+  private isOwnWake = true
   private readonly spins: number
   /**
    * The answer of the call that was just made, when it has to wait. Between the lane and a call there may be a function in
