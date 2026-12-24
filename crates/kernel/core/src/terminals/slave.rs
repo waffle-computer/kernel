@@ -58,7 +58,6 @@ pub fn read(
     let terminal = file.row().terminal().get();
     let row = terminal.row();
     let begun = begun(me, step);
-    let is_hung_up = is_hung_up(row);
     let there = if is_free(row.reader(), me) {
         there(row)
     } else {
@@ -66,49 +65,24 @@ pub fn read(
     };
     if begun.is_none() {
         // What a call has got already it may keep.
-        if step.is_later() && (there == 0 || !step.has_more()) || is_hung_up {
+        if step.is_later() && (there == 0 || !step.has_more()) || is_hung_up(row) {
             return Ok(0);
         }
         if !step.is_later() {
-            // Woken all the same, it must not get before the others again.
-            if is_stopped(me) {
-                return Err(Stop::NotYet(wait_alone(me.slot)));
-            }
-            in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)?;
+            may_begin(locked, me, file)?;
         }
     }
-    let settings = row.settings();
-    let needs = begun.unwrap_or(needs_of(settings));
-    let comes_no_more = row.input_over().get();
     if there == 0 {
-        if is_hung_up {
-            return Err(Errno::EIO.into());
-        }
-        if comes_no_more {
-            return Ok(0);
-        }
-        let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;
-        let until = if begun.is_some() {
-            me.thread.reads_until().get()
-        } else {
-            now.filter(|_| runs_from_start)
-                .map(|now| later(now, settings.key(key::TIME)))
-        };
-        let is_late = until.zip(now).is_some_and(|(until, now)| now >= until);
-        if is_late || begun.is_none() && runs_from_start && until.is_none() {
-            return Ok(0);
-        }
-        let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
-        remember(locked, me, row, needs, until);
-        return Err(look_again_at(me, seen, until));
+        return wait_to_read(locked, me, file, begun, now);
     }
-    let is_line = is_line_mode(settings);
+    let needs = begun.unwrap_or(needs_of(row.settings()));
+    let is_line = is_line_mode(row.settings());
     let there = there - is_line as u32;
     let count = bytes.min(STAGE_BYTES).min(there);
     let is_over = count >= needs.least as u32
         || count == bytes
-        || is_hung_up
-        || comes_no_more
+        || is_hung_up(row)
+        || row.input_over().get()
         || step.is_later() && begun.is_none()
         || file.row().flags().get().is_nonblocking();
     if is_over {
@@ -136,6 +110,47 @@ pub fn read(
     } else {
         count | moved::NEEDS_MORE
     })
+}
+/// Whether the first step of a `read` can be made now.
+#[inline(always)]
+fn may_begin(locked: Locked, me: Caller, file: FileId) -> Result<(), Stop> {
+    // Woken all the same, it must not get before the others again.
+    if is_stopped(me) {
+        return Err(Stop::NotYet(wait_alone(me.slot)));
+    }
+    in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)
+}
+/// There is nothing that the caller may take. It waits, or its `read` is over without a byte.
+#[inline(always)]
+fn wait_to_read(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    begun: Option<Needs>,
+    now: Option<Moment>,
+) -> Result<u32, Stop> {
+    let row = file.row().terminal().get().row();
+    let settings = row.settings();
+    if is_hung_up(row) {
+        return Err(Errno::EIO.into());
+    }
+    if row.input_over().get() {
+        return Ok(0);
+    }
+    let runs_from_start = !is_line_mode(settings) && settings.key(key::MIN) == 0;
+    let until = if begun.is_some() {
+        me.thread.reads_until().get()
+    } else {
+        now.filter(|_| runs_from_start)
+            .map(|now| later(now, settings.key(key::TIME)))
+    };
+    let is_late = until.zip(now).is_some_and(|(until, now)| now >= until);
+    if is_late || begun.is_none() && runs_from_start && until.is_none() {
+        return Ok(0);
+    }
+    let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
+    remember(locked, me, row, begun.unwrap_or(needs_of(settings)), until);
+    Err(look_again_at(me, seen, until))
 }
 #[inline(always)]
 fn later(now: Moment, tenths: u8) -> Moment {
