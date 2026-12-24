@@ -18,7 +18,7 @@ use ground::ids::{FileId, LockId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::files::{Descriptor, File, mask_words};
 use ground::tables::global;
-use ground::tables::locks::{Lock, LockOwner, LockPlace, waiters_of};
+use ground::tables::locks::{Lock, LockOwner, LockPlace, Waiter, waiters_of};
 use ground::tables::processes::Pid;
 
 /// The last byte of a range without an end. JavaScript counts as far.
@@ -243,15 +243,18 @@ fn wait_for(
     wanted: Wanted,
     holder: LockId,
 ) -> Result<Result<u32, Errno>, Stop> {
-    let holder = holder.row();
-    if wanted.kind == LockKind::Process && holder.kind().is(Some(LockKind::Process)) {
-        let (own, blocker) = (wanted.owner.pid(), holder.owner().get().pid());
-        if waits_for(me.quiet(), blocker, own) {
-            return Ok(Err(Errno::EDEADLK));
-        }
+    let (holds, holder) = (holder.row().kind().get(), holder.row().owner().get());
+    let holds = holds.unwrap_or(LockKind::Flock);
+    // As on Linux, only a process hears that it would close a circle, and only waits for a process are part of one.
+    if wanted.kind == LockKind::Process
+        && waits_for(me.quiet(), Waiter::of(holds, holder), wanted.owner.pid())
+    {
+        return Ok(Err(Errno::EDEADLK));
+    }
+    if holds == LockKind::Process {
         let wait = caller.slot.lock_wait();
-        me.set(wait.pid(), Some(own));
-        me.set(wait.blocker(), blocker);
+        me.set(wait.waiter(), Some(Waiter::of(wanted.kind, wanted.owner)));
+        me.set(wait.blocker(), holder.pid());
     }
     tell_range(caller, wanted.start, wanted.end);
     let seen = wait_in(me, caller, file, waiters_of(wanted.place));
@@ -505,9 +508,9 @@ fn kept_by_ended(_: Quiet, file: FileId) -> u32 {
 /// The thread waits for no lock any more: its call is over, or a handler runs, or it was woken.
 #[inline(always)]
 pub fn stop_waiting(me: Locked, slot: Slot) {
-    let pid = slot.lock_wait().pid();
-    if !pid.is(None) {
-        me.set(pid, None);
+    let waiter = slot.lock_wait().waiter();
+    if !waiter.is(None) {
+        me.set(waiter, None);
     }
 }
 /// Everybody who waits for this file asks again, so until then nobody of them waits for anyone.
@@ -523,20 +526,19 @@ fn wake(me: Locked, place: LockPlace) {
     }
     wake_waiters(me, list);
 }
-/// Whether `pid` waits, by way of any number of others, for `owner`. As on Linux, one thread that waits is enough for that, and
+/// Whether `next` waits, by way of any number of others, for `owner`. As on Linux, one thread that waits is enough for that, and
 /// of several in a process only one counts.
 #[inline(always)]
-fn waits_for(_: Quiet, pid: Pid, owner: Pid) -> bool {
-    let mut next = pid;
+fn waits_for(_: Quiet, mut next: Waiter, owner: Pid) -> bool {
     for _ in 0..Slot::count() {
-        if next == owner {
+        if next == owner.into() {
             return true;
         }
         let mut waits = Slot::first(Slot::count()).map(Slot::lock_wait);
-        let Some(wait) = waits.find(|wait| wait.pid().is(Some(next))) else {
+        let Some(wait) = waits.find(|wait| wait.waiter().is(Some(next))) else {
             return false;
         };
-        next = wait.blocker().get();
+        next = wait.blocker().get().into();
     }
     false
 }

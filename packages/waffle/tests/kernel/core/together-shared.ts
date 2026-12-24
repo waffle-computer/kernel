@@ -109,12 +109,14 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
       if (!canLock()) return call("close", fd)
       const chosen = dice.rarely(30) ? dice.of(WRONG_NUMBERS) : dice.of(COMMANDS)
       const canWait = chosen === Command.SET_WAIT || chosen === Command.SET_WAIT_FILE
+      const waiting = side.habits.filesWait ? Command.SET_WAIT_FILE : Command.SET_WAIT
+      const command = canWait ? waiting : chosen
       // The other places can move while the call waits. TypeScript looks there again then, and Rust and Linux don't.
       const places = canWait ? [Whence.SET] : [Whence.SET, Whence.SET, Whence.CUR, Whence.END]
       return call(
         "lock",
         fd,
-        chosen,
+        command,
         dice.rarely(40) ? dice.of(WRONG_NUMBERS) : dice.of(MODES),
         dice.rarely(40) ? dice.of(WRONG_NUMBERS) : dice.of(places),
         dice.rarely(40) ? dice.of([-10, NO_END, NO_END - 1]) : dice.of(PLACES),
@@ -128,4 +130,8 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
       return stepOf(dice, side, slot, index)
   }
 }
-export const SHARED: Subject = { habitsOf, choose, failsLate: true }
+export const SHARED: Subject = {
+  habitsOf: (seed) => ({ ...habitsOf(seed), filesWait: seed % 5 === 0 }),
+  choose,
+  failsLate: true,
+}

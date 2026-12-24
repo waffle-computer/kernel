@@ -494,6 +494,19 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
     fails: { typescript: "it looks anew where the position and the end are" },
   },
   {
+    name: "a process hears EDEADLK when the lock of an open file waits for it",
+    script: "lock-rules mixed-ring",
+    out: lines(
+      "B write 0+1: ok",
+      "C own write 1+1: ok",
+      "C own write 0+1: waits",
+      "B write 1+1: EDEADLK",
+      "B unlock 0+1: ok",
+      "C then: ok",
+    ),
+    fails: { typescript: "only waits of processes count" },
+  },
+  {
     name: "two records of one process that touch are found as one",
     script: "lock-rules joined",
     out: lines("B write 0+10: ok", "B write 10+10: ok", "A looks at 0+0: write 0+20 of B"),

@@ -76,7 +76,7 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     let kept = me.thread.uses().get();
-    if kept.is_none() && me.slot.lock_wait().pid().is(None) {
+    if kept.is_none() && me.slot.lock_wait().waiter().is(None) {
         return Answer::DONE;
     }
     lock::with(&mut outside, me.worker, |locked| {

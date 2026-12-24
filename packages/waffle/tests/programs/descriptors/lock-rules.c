@@ -146,6 +146,18 @@ static void moves(void) {
     now(C, on(shared, record(F_SETLK, F_UNLCK, 0, 0)));
   }
 }
+/* C waits with a lock of its own open file for B, so B would wait for good. */
+static void mixed_ring(void) {
+  begin_peers(8);
+  start(B, checked(fork()));
+  start(C, checked(fork()));
+  now(B, record(F_SETLK, F_WRLCK, 0, 1));
+  now(C, record(F_OFD_SETLK, F_WRLCK, 1, 1));
+  later(C, record(F_OFD_SETLKW, F_WRLCK, 0, 1));
+  now(B, record(F_SETLKW, F_WRLCK, 1, 1));
+  now(B, record(F_SETLK, F_UNLCK, 0, 1));
+  then(C);
+}
 /* The first file of each of two file systems. */
 static void two_systems(void) {
   int one = need(open("/work/first", O_RDWR | O_CREAT, 0600), "/work/first");
@@ -158,6 +170,6 @@ static void two_systems(void) {
 static const struct scene SCENES[] = {
     {"copies", copies}, {"access-modes", access_modes}, {"errors", errors},         {"ranges", ranges},
     {"holders", holders}, {"same-name", same_name},     {"not-stored", not_stored},
-    {"joined", joined}, {"moves", moves}, {"two-systems", two_systems},
+    {"joined", joined}, {"moves", moves}, {"mixed-ring", mixed_ring}, {"two-systems", two_systems},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

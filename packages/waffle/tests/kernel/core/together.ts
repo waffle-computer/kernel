@@ -567,6 +567,8 @@ export interface Habits {
   readonly watches: boolean
   /** What changes is noted for a disk Worker, though there is none. */
   readonly isDurable: boolean
+  /** Open files wait for bytes and processes don't. When both do, Rust finds circles that TypeScript doesn't. */
+  readonly filesWait?: boolean
   /** Another volume, and how many pages it may have. */
   readonly volume?: { readonly at: string; readonly pages?: number }
 }

@@ -110,11 +110,42 @@ impl LockOwner {
     }
 }
 
+/// Who waits for a lock: a process, or an open file. One number tells all of them apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Waiter(i32);
+impl From<Pid> for Waiter {
+    #[inline(always)]
+    fn from(pid: Pid) -> Waiter {
+        Waiter(pid.0)
+    }
+}
+impl Waiter {
+    #[inline(always)]
+    pub fn of(kind: LockKind, owner: LockOwner) -> Waiter {
+        match kind {
+            LockKind::Process => Waiter(owner.0),
+            // Below 0, where no process is.
+            LockKind::Flock | LockKind::File => Waiter(!owner.0),
+        }
+    }
+}
+impl Named for Waiter {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Waiter> {
+        if word == 0 { None } else { Some(Waiter(word)) }
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        self.0
+    }
+}
+
 row! {
-    /// Which process a thread waits for, while it waits for a lock of another process.
+    /// Which process a thread waits for, while it waits for a lock that a process has.
     LockWait at lock_wait, lock_wait::WORDS, aligned 4 {
-        /// Its own process, while it waits for another one.
-        pid: Word<OrZero<Pid>> = PID;
+        /// Whose lock it would be. Nothing while the thread waits for no process.
+        waiter: Word<OrZero<Waiter>> = PID;
         blocker: Word<Pid> = BLOCKER;
     }
 }

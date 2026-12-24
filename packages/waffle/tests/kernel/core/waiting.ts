@@ -60,6 +60,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a descriptor that is only a name can't be locked",
   "another thread closes the descriptor while a lock on bytes waits",
   "a circle of processes in which a second thread waits",
+  "a circle with the lock of an open file in it",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
@@ -1178,6 +1179,25 @@ const cases: Readonly<Record<string, Case>> = {
     })
     f.equal("the second thread gets on", second.lock(0, Command.SET_WAIT, WRITE, 1, 1), 0)
     f.equal("the other process would close the circle", last, LockErrno.DEADLK)
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
+  },
+  "a circle with the lock of an open file in it"(f) {
+    const h = new Hand(false)
+    const [one, two, three] = lockers(h, 3) as [Program, Program, Program]
+    f.equal("a byte of a process", one.lock(0, Command.SET, WRITE, 0, 1), 0)
+    f.equal("one of an open file", two.lock(0, Command.SET_FILE, WRITE, 1, 1), 0)
+    f.equal("one of another process", three.lock(0, Command.SET, WRITE, 2, 1), 0)
+    f.equal("the file waits", two.lock(0, Command.SET_WAIT_FILE, WRITE, 2, 1), undefined)
+    f.equal("the other process waits", three.lock(0, Command.SET_WAIT, WRITE, 0, 1), undefined)
+    const last = one.lock(0, Command.SET_WAIT, WRITE, 1, 1)
+    f.equal("the first one would close the circle", last, LockErrno.DEADLK)
+    // As on Linux, only a process is told so.
+    f.equal("unlock", two.lock(0, Command.SET_FILE, NONE_THERE), 0)
+    f.equal("the file has its byte again", two.lock(0, Command.SET_FILE, WRITE, 1, 1), 0)
+    f.equal("so the first one waits", one.lock(0, Command.SET_WAIT, WRITE, 1, 1), undefined)
+    const closes = two.lock(0, Command.SET_WAIT_FILE, WRITE, 2, 1)
+    f.equal("the file closes the circle", closes, undefined)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
   },
