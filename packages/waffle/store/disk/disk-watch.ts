@@ -1,6 +1,6 @@
 import { loseDisk, type Layout, SiteState } from "../../kernel/core.ts"
 import { answerOf } from "../database.ts"
-import { patiently } from "../patience.ts"
+import { LIMIT_MS, patiently } from "../patience.ts"
 import { tellSite } from "./disk-hold.ts"
 import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
 
@@ -94,24 +94,34 @@ export async function watchSite(
   signal: AbortSignal,
   databases: Databases = indexedDB,
 ): Promise<void> {
-  const first = await findOrMakeSign(databases)
-  const follow = ({ database }: Sign): void => {
-    // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
-    if (signal.aborted) return database.close()
+  const open = async (): Promise<unknown> => {
+    const { database, text } = await findOrMakeSign(databases)
     const end = (): void => database.close()
-    signal.addEventListener("abort", end)
     database.onclose = () => {
       signal.removeEventListener("abort", end)
       // It fails only once the page has ended.
       void lookAgain().catch(() => undefined)
     }
+    // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
+    if (signal.aborted) end()
+    else signal.addEventListener("abort", end)
+    return text
+  }
+  const openAgain = (limitMs: number): Promise<unknown> => {
+    tellSite(w, SiteState.UNSURE)
+    return patiently(open, { limitMs, isAnswer: () => signal.aborted })
   }
   const lookAgain = async (): Promise<void> => {
-    tellSite(w, SiteState.UNSURE)
-    const patience = { limitMs: Infinity, isAnswer: () => signal.aborted }
-    const sign = await patiently(() => findOrMakeSign(databases), patience)
-    follow(sign)
-    tellSite(w, sign.text === first.text ? SiteState.KEPT : SiteState.CLEARED)
+    const text = await openAgain(Infinity)
+    tellSite(w, text === first ? SiteState.KEPT : SiteState.CLEARED)
   }
-  follow(first)
+  /** A clear ends a look that is under way. Then this page has no text from before, and only the file itself can tell. */
+  const firstLookFailed = async (): Promise<unknown> => {
+    try {
+      return await openAgain(LIMIT_MS)
+    } finally {
+      tellSite(w, SiteState.KEPT)
+    }
+  }
+  const first = await open().catch(firstLookFailed)
 }

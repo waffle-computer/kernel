@@ -118,6 +118,21 @@ test.each([
   },
 )
 
+test("when the page's first look at its database fails, the disk Worker waits for the next one and then asks for the file", async () => {
+  const databases = new PlayedDatabases()
+  const page = new AbortController()
+  const w = tables()
+  databases.failures = 2
+  const watching = watchSite(w, page.signal, databases)
+  while (siteState(w) !== SiteState.UNSURE) await Bun.sleep(1)
+  await watching
+  expect(told(w)).toEqual([SiteState.KEPT, 2])
+  databases.clears()
+  while (siteState(w) !== SiteState.CLEARED) await Bun.sleep(1)
+  page.abort()
+  expect(databases.isOpen).toBe(false)
+})
+
 test("after a clear a page isn't misled by the database of a new page", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()
