@@ -145,6 +145,20 @@ test("a tab waits with its start until the page's runtime before it has ended", 
   await a.leads()
   expect(a.starts).toBe(1)
 })
+test("a tab whose page gets the next runtime right after the last one waits for that too", async () => {
+  const a = site().open("a")
+  const [first, second] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  a.held = first.promise
+  await a.waits("retirement")
+  a.held = second.promise
+  first.resolve()
+  await quiet()
+  expect([a.starts, a.presence.state.wait]).toEqual([0, "retirement"])
+  a.held = undefined
+  second.resolve()
+  await a.leads()
+  expect(a.starts).toBe(1)
+})
 test("a tab that hides just when its page is free starts nothing until it is seen", async () => {
   const a = site().open("a")
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -360,6 +374,29 @@ test.each(["starting", "leader", "follower", "parked"] as const)(
     expect(a.left).toEqual({})
   },
 )
+test("a tab that leaves before it knows whether anybody leads starts nothing", async () => {
+  const a = site().open("a")
+  await a.presence.leave()
+  await quiet()
+  expect([a.story, a.starts, a.left]).toEqual([["ended"], 0, {}])
+})
+test("an app may leave when it hears that its start is given up for another tab's", async () => {
+  const all = site()
+  const a = all.open("a")
+  const leaving = Promise.withResolvers<void>()
+  a.app = ({ signal }) =>
+    new Promise((_, reject) => {
+      signal.addEventListener("abort", () => {
+        leaving.resolve(a.presence.leave())
+        reject(signal.reason)
+      })
+    })
+  await until(() => a.starts === 1, "the start")
+  await all.open("b").leads()
+  await leaving.promise
+  await quiet()
+  expect([a.story, a.left]).toEqual([["starting", "ended"], {}])
+})
 test("a tab can join again after it has left", async () => {
   const all = site()
   const a = all.open("a")
