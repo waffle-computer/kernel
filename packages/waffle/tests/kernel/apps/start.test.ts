@@ -250,18 +250,38 @@ test(
   HANG_MS,
 )
 test(
-  "a command that waits for a Worker begins as soon as the one before it is over, without a timer",
+  "a command that waits for a Worker begins as soon as the one before it has ended",
   async () => {
-    const { start, kernel } = await open()
+    const { start, kernel, host } = await open({ sliceMs: Infinity })
     kernel.room = 1
+    // The Worker also looks by itself every few milliseconds.
     const timers = spyOn(globalThis, "setTimeout").mockImplementation((() => 0) as never)
     try {
       for (let i = 0; i < 4; i++) start("/usr/bin/count")
       expect(kernel.queued).toBe(3)
-      for (let turns = 0; turns < 100 && kernel.queued > 0; turns++) await nextTurn()
-      expect(kernel.queued).toBe(0)
+      for (let looks = 0; looks < 100 && kernel.queued > 0; looks++) await nextTurn()
+      expect([kernel.queued, host.counters.turns]).toEqual([0, 0])
     } finally {
       timers.mockRestore()
+    }
+  },
+  HANG_MS,
+)
+test(
+  "many commands that follow each other share a slice, and then messages have their turn",
+  async () => {
+    const { start, ended, kernel, host } = await open({ sliceMs: 1 })
+    kernel.room = 1
+    let ms = performance.now()
+    // One command looks at the clock some ten times, so it is over long before its slice.
+    const clock = spyOn(performance, "now").mockImplementation(() => (ms += 0.01))
+    try {
+      const pids = Array.from({ length: 40 }, () => start("/usr/bin/count"))
+      expect(Math.min(...pids)).toBeGreaterThan(0)
+      for (let i = 0; i < pids.length; i++) await ended()
+      expect(host.counters.turns).toBeGreaterThan(0)
+    } finally {
+      clock.mockRestore()
     }
   },
   HANG_MS,

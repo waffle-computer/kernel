@@ -85,6 +85,8 @@ export class SuspendHost extends Host {
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
+  /** A program follows one that has just ended. */
+  private inSameTurn = false
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
@@ -324,7 +326,7 @@ export class SuspendHost extends Host {
     this.kernel.setIdle(true)
     this.listener.lookSoon()
     // Whoever waits looks at the queue by itself. After one that has ended, nobody would until the next timer.
-    if (!p) this.askJobs()
+    if (!p && this.kernel.queued > 0) this.takeNext()
     this.idleSince = performance.now()
     this.restLater(this.slots.restMs)
     if (this.tidying) return
@@ -336,6 +338,18 @@ export class SuspendHost extends Host {
   }
   protected askJobs(): void {
     if (this.active === 0 && this.kernel.queued > 0) this.later(() => this.look())
+  }
+  /**
+   * Take one from the queue without a turn of the event loop, which takes longer than a small program does. All that follow each
+   * other like this share one slice, because messages and timers get no turn before it is over, see `enter`.
+   */
+  private takeNext(): void {
+    queueMicrotask(() => {
+      if (this.active > 0) return
+      this.inSameTurn = true
+      this.look()
+      this.inSameTurn = false
+    })
   }
   /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
   private restLater(ms: number): void {
@@ -355,6 +369,7 @@ export class SuspendHost extends Host {
     this.kernel.setActive(this.active)
     if (this.active > 1) return
     this.kernel.setIdle(false)
+    if (this.inSameTurn) return
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
     this.turnStart = performance.now()
     this.timerTurn = this.turnStart
