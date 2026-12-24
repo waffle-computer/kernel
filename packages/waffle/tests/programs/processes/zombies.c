@@ -66,6 +66,7 @@ static void one(char **args) {
   }
   close(down[0]);
   expect(up[0], 'r');
+  state_until(proc_path(child, "stat"), 'S');
   about("running", child);
   static char text[64];
   int cmdline = (int)must(open(proc_path(child, "cmdline"), O_RDONLY), "open");
