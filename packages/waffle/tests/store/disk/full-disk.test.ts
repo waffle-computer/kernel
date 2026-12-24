@@ -137,12 +137,17 @@ test("a try that takes long is followed by nine times that without one, unless i
 })
 
 const REFUSALS = {
-  "takes no write": (file: MemoryFile) => void (file.isDiskFull = true),
-  "does not let the file grow": (file: MemoryFile) => void (file.limit = file.getSize()),
+  "takes no write": { refuse: (file: MemoryFile) => void (file.isDiskFull = true), waits: true },
+  // Its log goes on in the segments that the file has.
+  "does not let the file grow": {
+    refuse: (file: MemoryFile) => void (file.limit = file.getSize()),
+    waits: false,
+  },
 }
-/** As many records as wait at most: a segment of the log, and what the tables hold. */
-const WAIT_MOST = MIB / 8 + 2 * (layoutOf(SIZES).undo - layoutOf(SIZES).inode)
-for (const [how, refuse] of Object.entries(REFUSALS)) {
+const { inode, handle } = layoutOf(SIZES)
+/** As many words of records as wait at most: a segment of the log, and one save of all rows. */
+const [WAIT_LONG, WAIT_MOST] = [MIB / 8, MIB / 8 + handle - inode]
+for (const [how, { refuse, waits }] of Object.entries(REFUSALS)) {
   test(`while the disk ${how}, programs can go on for ever, and the store does not grow`, () => {
     const file = new MemoryFile()
     const { store, disk } = mounted(file, SIZES)
@@ -163,7 +168,7 @@ for (const [how, refuse] of Object.entries(REFUSALS)) {
       most = Math.max(most, disk.waitingWords)
     }
     expect([0, -Errno.NOSPC]).toContain(refused)
-    expect(most).toBeGreaterThan(MIB / 8)
+    expect(most > WAIT_LONG).toBe(waits)
     expect(most).toBeLessThan(WAIT_MOST)
     expect(store.unlink(ROOT_INO, "/1")).toBe(0)
     file.isDiskFull = false
