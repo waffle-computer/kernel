@@ -1426,6 +1426,7 @@ export class Kernel {
     if (words[row + P.State] === ProcState.Zombie) return
     const bit = bitOf(signal)
     this.replaces(home, signal)
+    if (words[row + P.After] !== Job.None) return this.sendToNext(home, signal)
     // As on Linux: the first thread takes it unless it blocks it, and then any other. If all do, it waits for one.
     let taker = home
     for (let slot = home; slot !== NONE; slot = this.nextThread(slot)) {
@@ -1435,6 +1436,17 @@ export class Kernel {
     }
     const isAlone = words[row + P.Threads] === 0 && words[row + P.FirstLeft] === 0
     this.sendTo(taker, signal, row + (isAlone ? P.Pending : P.Shared))
+  }
+  /**
+   * The threads of the process are leaving for its next program, and take no more signals. As on Linux: what the mask of that
+   * program holds back waits for it, and all else does what it does without a handler.
+   */
+  private sendToNext(home: number, signal: number): void {
+    const { words } = this
+    const row = rowOf(home)
+    const bit = bitOf(signal)
+    if (words[row + P.AfterMask]! & bit & ~UNCATCHABLE) return this.set(row + P.Shared, words[row + P.Shared]! | bit)
+    if (((words[row + P.Ignored]! | DISCARDED) & bit) === 0) this.actLocked(home, bit)
   }
   /** Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked. */
   private replaces(home: number, signal: number): void {
@@ -1482,7 +1494,8 @@ export class Kernel {
   private killLocked(home: number, signal: number): void {
     const { words } = this
     const row = rowOf(home)
-    if (words[row + P.Threads] !== 0 || words[row + P.FirstLeft] !== 0) {
+    // Its first thread may be the last that leaves for the next program. Then that one must not begin.
+    if (words[row + P.Threads] !== 0 || words[row + P.FirstLeft] !== 0 || words[row + P.After] !== Job.None) {
       this.dismiss(home, signaled(signal), signal)
       return this.finishWhenLeft(home)
     }
@@ -1497,6 +1510,8 @@ export class Kernel {
   private settle(row: number): void {
     const { words } = this
     const home = rowOf(words[row + P.Home]!)
+    // What waits now is for the next program, which has a mask of its own.
+    if (words[home + P.After] !== Job.None) return
     const open = ~Atomics.load(words, row + P.Blocked) & ~words[home + P.Caught]!
     const free = (words[row + P.Pending]! | words[home + P.Shared]!) & open
     if (free === 0 || words[row + P.Critical]! > 0) return
@@ -1666,7 +1681,8 @@ export class Kernel {
     const row = PROC_BASE + slot * P.WORDS
     const home = rowOf(words[row + P.Home]!)
     const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    return pending !== 0 && (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) !== 0 && words[row + P.Critical] === 0 && words[home + P.Stopped] === 0
+    if (pending === 0 || (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) === 0) return false
+    return words[row + P.Critical] === 0 && words[home + P.Stopped] === 0 && words[home + P.After] === Job.None
   }
   /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
   isPutOff(slot: number): boolean {
@@ -1676,8 +1692,9 @@ export class Kernel {
     return words[row + P.Critical] !== 0 && (pending & ~words[row + P.Blocked]!) !== 0
   }
 
-  /** Signals that wait for this thread or for its process. */
+  /** Signals that wait for this thread or for its process. None while the threads leave, because then they wait for the next program. */
   waitingSignals(slot: number): number {
+    if (this.proc(this.homeOf(slot), P.After) !== Job.None) return 0
     return this.proc(slot, P.Pending) | this.proc(this.homeOf(slot), P.Shared)
   }
   /** One of those has been told by other means than a handler. Part of an update. */
@@ -1695,6 +1712,7 @@ export class Kernel {
   private claimSignalLocked(row: number): number {
     const { words } = this
     const home = rowOf(words[row + P.Home]!)
+    if (words[home + P.After] !== Job.None) return 0
     const open = words[home + P.Caught]! & ~words[row + P.Blocked]!
     const own = words[row + P.Pending]! & open
     const due = own || words[home + P.Shared]! & open
@@ -1704,6 +1722,14 @@ export class Kernel {
     this.isFromThread = own !== 0 && words[home + P.Threads] !== 0
     this.set(from, words[from]! & ~bitOf(signal))
     return signal
+  }
+  /** A thread took this signal for its process and leaves before the handler has begun. The next program gets it, if there is one. */
+  giveBack(slot: number, signal: number): void {
+    this.change(this, this.giveBackLocked, rowOf(this.homeOf(slot)), signal)
+  }
+  private giveBackLocked(home: number, signal: number): void {
+    const { words } = this
+    if (words[home + P.After] !== Job.None) this.set(home + P.Shared, words[home + P.Shared]! | bitOf(signal))
   }
 
   // Threads
@@ -1820,8 +1846,7 @@ export class Kernel {
   private leaveFirst(row: number, status: number): void {
     this.set(row + P.FirstLeft, 1)
     this.set(row + P.Worker, NONE)
-    // With a next program, the row has the mask of that one already.
-    if (status !== THREAD_OVER || this.words[row + P.After] !== Job.None) return
+    if (status !== THREAD_OVER) return
     this.set(row + P.Thread, 0)
     this.set(row + P.Blocked, ALL_SIGNALS)
   }
@@ -1873,6 +1898,7 @@ export class Kernel {
     for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
     this.set(row + P.Shared, 0)
+    this.set(row + P.Blocked, words[row + P.AfterMask]!)
     this.set(row + P.Thread, MAIN_THREAD)
     // What waited for a handler of the program before has none now.
     this.settle(row)
@@ -1900,7 +1926,9 @@ export class Kernel {
     this.set(row + P.Job, Job.None)
     this.set(row + P.After, job.kind)
     this.set(row + P.AfterIn, worker + 1)
-    this.set(row + P.Blocked, words[own + P.Blocked]!)
+    this.set(row + P.AfterMask, words[own + P.Blocked]!)
+    // The program goes on as this thread, so what waits for it alone goes with it. For all others it is lost.
+    this.set(row + P.Shared, words[row + P.Shared]! | words[own + P.Pending]!)
     name?.()
     this.dismiss(home, 0, LEAVING)
   }
