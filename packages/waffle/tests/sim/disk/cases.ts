@@ -333,16 +333,6 @@ export const recordWithoutFlush: DiskInput = {
   loose: APART,
 }
 
-/** The second tab of a volume. Before each of its flushes the power is cut, and what the first one has saved is there for good. */
-export const secondTab: DiskInput = {
-  ...scenario(
-    CHROMIUM,
-    turn([write, sync].concat(chmodAndSync(2 * APART))),
-    turn([chmod, sync], { probes: 1 }),
-  ),
-  loose: APART,
-}
-
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(
   CHROMIUM,

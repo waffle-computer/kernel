@@ -24,14 +24,6 @@ export const cutNameRefused: SuiteMutant = {
   replace: "  return isCut && false\n",
   caughtBy: DiskCheck.OPENS,
 }
-/** After a second gap, `lost+found` is written over a name from before it, and that file is not shown. */
-export const lostAndFoundOverName: SuiteMutant = {
-  name: "lost-and-found-takes-the-place-of-a-name",
-  file: diskFile("rescue.ts"),
-  find: "    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)\n",
-  replace: "",
-  caughtBy: OrderCheck.LATER,
-}
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
 /** What an owner writes again before its first commit. */

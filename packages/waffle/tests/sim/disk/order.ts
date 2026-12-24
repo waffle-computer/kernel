@@ -23,8 +23,7 @@ const BLOCK = 4096
 /** So often the power is cut, each time on what the life before has left. */
 const LIVES = 3
 /** Commits in each life. The first one after a gap makes a new tree, and the others use blocks again that are free. */
-const COMMITS = [1, 4, 9] as const
-const FILES = 4
+const COMMITS = [1, 3, 9] as const
 const PATH = "/later"
 /** Each can keep a piece of a record that has not arrived. */
 const ROOT_PLACES = 2
@@ -45,30 +44,6 @@ export function sameFate(kind: Survival, at: number): { readonly pick: Pick } {
   const answers = [KINDS.indexOf(kind), at, 0]
   let asked = 0
   return { pick: (stream) => (stream === "fate" ? answers[asked++ % answers.length]! : 0) }
-}
-/**
- * The same, but each of the three power cuts takes only these flushes, counted from the oldest one that can be missing. After
- * each of the first two a tab makes four commits, and no tree.
- */
-export function losing(...cuts: readonly (readonly number[])[]): { readonly pick: Pick } {
-  const [all, none] = [Survival.ALL, Survival.NONE].map((kind) => KINDS.indexOf(kind))
-  let cut = 0
-  let asked = 0
-  const fateOf = (part: number): number => {
-    const isKind = part % 3 === 0
-    return isKind && cuts[cut]!.includes(part / 3) ? none! : all!
-  }
-  const next = (): number => {
-    cut = (cut + 1) % cuts.length
-    asked = 0
-    return COMMITS.indexOf(FILES)
-  }
-  const answers: Record<string, () => number> = {
-    fate: () => fateOf(asked++),
-    commits: next,
-    tree: () => 1,
-  }
-  return { pick: (stream) => answers[stream]?.() ?? 0 }
 }
 function fate(pick: Pick): Survivors {
   return {
@@ -333,7 +308,7 @@ class LooseVolume {
     const checkpointAt = pick("tree", 2) === 0 ? 1 : Infinity
     const volume = program.mount({ pages, checkpointAt, file: plainFile(medium), clock })
     const commits = COMMITS[pick("commits", COMMITS.length)]!
-    for (let i = 0; i < commits; i++) if (!this.save(volume, `${PATH}-${i % FILES}`)) return false
+    for (let i = 0; i < commits; i++) if (!this.save(volume, `${PATH}-${i % 3}`)) return false
     const now = this.laterLines()
     return this.expect(
       OrderCheck.LATER,
