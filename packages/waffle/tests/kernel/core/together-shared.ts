@@ -107,15 +107,16 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     case 11:
     case 12: {
       if (!canLock()) return call("close", fd)
-      const isWrong = dice.rarely(30)
+      const chosen = dice.rarely(30) ? dice.of(WRONG_NUMBERS) : dice.of(COMMANDS)
+      const canWait = chosen === Command.SET_WAIT || chosen === Command.SET_WAIT_FILE
+      // The other places can move while the call waits. TypeScript looks there again then, and Rust and Linux don't.
+      const places = canWait ? [Whence.SET] : [Whence.SET, Whence.SET, Whence.CUR, Whence.END]
       return call(
         "lock",
         fd,
-        isWrong ? dice.of(WRONG_NUMBERS) : dice.of(COMMANDS),
+        chosen,
         dice.rarely(40) ? dice.of(WRONG_NUMBERS) : dice.of(MODES),
-        dice.rarely(40)
-          ? dice.of(WRONG_NUMBERS)
-          : dice.of([Whence.SET, Whence.SET, Whence.CUR, Whence.END]),
+        dice.rarely(40) ? dice.of(WRONG_NUMBERS) : dice.of(places),
         dice.rarely(40) ? dice.of([-10, NO_END, NO_END - 1]) : dice.of(PLACES),
         dice.of(LENGTHS),
         dice.rarely(40) ? GUEST_PAGES * PAGE - 23 : OUT,

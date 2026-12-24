@@ -211,11 +211,15 @@ fn tell(me: Caller, row: &Lock) {
         NOBODY
     };
     let mode = row.mode().raw().get() as u32;
-    let (start, end) = (row.start().get(), row.end().get());
-    let length = if end == NO_END { 0 } else { end - start + 1 };
     let stage = me.area().stage();
     stage.put_word(0, mode);
     stage.put_word(4, pid.0 as u32);
+    tell_range(me, row.start().get(), row.end().get());
+}
+#[inline(always)]
+fn tell_range(me: Caller, start: i64, end: i64) {
+    let length = if end == NO_END { 0 } else { end - start + 1 };
+    let stage = me.area().stage();
     stage.put_long(8, start as u64);
     stage.put_long(16, length as u64);
 }
@@ -229,6 +233,8 @@ fn begin_change(me: Locked, caller: Caller, wanted: Wanted) {
         give_up(me, wanted.place, wanted.owner, Loss::FlockBut(wanted.mode));
     }
 }
+/// Meanwhile somebody may move the position or the end of the file. The range stays what it was when the call began, as on Linux, so
+/// the caller hears here which one that is.
 #[inline(always)]
 fn wait_for(
     me: Locked,
@@ -247,6 +253,7 @@ fn wait_for(
         me.set(wait.pid(), Some(own));
         me.set(wait.blocker(), blocker);
     }
+    tell_range(caller, wanted.start, wanted.end);
     let seen = wait_in(me, caller, file, waiters_of(wanted.place));
     Err(Stop::NotYet(seen))
 }

@@ -3,6 +3,7 @@ use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, errno_of};
+use abi::StopOf;
 use abi::layout::{Errno, LockKind, LockMode, Whence};
 use abi::locks::{ASKS, LockAsk, RECORD_BYTES};
 
@@ -60,10 +61,10 @@ struct Asked {
 impl Asked {
     /// Whether a lock is in the way, which only `Get` asks.
     #[inline(always)]
-    fn ask(&self) -> Here<u32> {
+    fn ask(mut self) -> Here<u32> {
         turns(0)?;
         Tries::new(Handled::Restarts).until_over(|how| {
-            kernel::lock(
+            let reply = kernel::lock(
                 caller(),
                 self.fd,
                 self.kind,
@@ -73,8 +74,20 @@ impl Asked {
                 self.start,
                 self.length,
                 how,
-            )
+            );
+            let is_from_start = self.whence == Whence::Set as i32;
+            if !is_from_start && let Err(StopOf::NotYet(_)) = reply.result() {
+                self.stay();
+            }
+            reply
         })
+    }
+    /// It waits for the bytes that it means now, which the kernel has left on the stage.
+    #[inline(always)]
+    fn stay(&mut self) {
+        self.whence = Whence::Set as i32;
+        self.start = kernel::take_long(caller(), 8) as i64;
+        self.length = kernel::take_long(caller(), 16) as i64;
     }
 }
 

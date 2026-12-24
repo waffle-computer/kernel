@@ -55,6 +55,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "another thread takes the last descriptor while an open of a FIFO waits",
   "another thread starts a program while an open of a FIFO waits",
   "a thread leaves while its lock on bytes waits, and its process goes on",
+  "a range counted from the position or the end stays while its lock waits",
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
   "another thread closes the descriptor while a lock on bytes waits",
@@ -1196,6 +1197,31 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`a wait for its byte, ${isFirst}`, last, undefined)
       f.isWhole(h)
     }
+  },
+  "a range counted from the position or the end stays while its lock waits"(f) {
+    const h = new Hand(false)
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    const second = new Program(h)
+    second.by = secondThread(h)
+    const { pid } = h.task
+    const [FILE_BYTES, AT] = [4096, 50]
+    program.seekTo(0, AT)
+    for (const [whence, start, size] of [
+      [Whence.CUR, AT, FILE_BYTES],
+      [Whence.END, FILE_BYTES + LITTLE, FILE_BYTES + LITTLE],
+    ] as const) {
+      f.equal("the other has all", other.lock(0, Command.SET, WRITE), 0)
+      onFirstWait(program, () => {
+        second.seekTo(0, size)
+        writes(f, second, 0, NEW)
+        f.equal("unlock", other.lock(0, Command.SET, NONE_THERE), 0)
+      })
+      f.equal("a wait", program.lock(0, Command.SET_WAIT, WRITE, 0, 10, whence), 0)
+      f.equal("which bytes", inTheWay(other), `${WRITE} ${pid} ${start} 10`)
+      f.equal("give them up", program.lock(0, Command.SET, NONE_THERE), 0)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "fd_lock")
   },
   "another thread closes the descriptor while a lock on bytes waits"(f) {
     const h = new Hand(false)
