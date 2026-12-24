@@ -200,17 +200,21 @@ test(
 test(
   "a program waits for the address of its adapter, which can come after it",
   async () => {
+    const seen: string[] = []
     const { start, ended, send } = await open({
       adapters: [],
-      wanted: played((caller) => {
+      wanted: played((caller, { adapter }) => {
+        seen.push(adapter)
         caller.begins()
         caller.end(0, 0)
       }),
     })
     const pid = start(LANE)
     await Bun.sleep(SETTLE_MS)
+    expect(seen).toEqual([])
     send({ adapter: ADAPTER })
     expect(await ended()).toEqual([pid, exited(0)])
+    expect(seen).toEqual([ADAPTER.url])
   },
   HANG_MS,
 )

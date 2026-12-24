@@ -84,14 +84,20 @@ const startCases: readonly PageCase[] = [
   },
   {
     name: "the same bytes as a program of the system: only the registered file has the adapter",
-    right: [REFUSED, "exited 0"],
-    got: (place) =>
-      withOptions(place, { onError: () => {} }, async (own) => {
+    right: [REFUSED, "exited 0", ["it is here"]],
+    async got(place) {
+      const heard: string[] = []
+      const onError = (error: unknown): void =>
+        void heard.push(/it is here|$/.exec(String(error))![0])
+      return withOptions(place, { onError }, async (own) => {
         own.runtime.registerAdapter("throwing", moduleOf("throw new Error('it is here')"))
         const source = await bytesAt("/programs/echo.wasm")
         own.runtime.registerProgram("/opt/echo", { adapter: "throwing", source })
-        return [await endOf(own, "/opt/echo"), await endOf(own, "/usr/bin/echo")]
-      }),
+        const ends = [await endOf(own, "/opt/echo"), await endOf(own, "/usr/bin/echo")]
+        await until(() => heard.length > 0)
+        return [...ends, heard]
+      })
+    },
   },
   {
     name: "Workers that run already hear of a new program with an adapter",
