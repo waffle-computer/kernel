@@ -139,6 +139,12 @@ function pageTypes(p: Program, keys: string): void {
 }
 
 type Child = ReturnType<typeof child>
+/** A child waits for a line, and now there is one. It hasn't looked yet. */
+function firstInLine(p: Program): void {
+  terminal(p)
+  as(p, child(p), () => p.read(SLAVE, 100))
+  type(p, "one\r")
+}
 /** The first thread of `task` has left, and the only other one has nobody who begins it. So a signal ends the process at once. */
 function leavesOne(p: Program, task: Child): void {
   as(p, task, () => thread(p, false))
@@ -549,6 +555,35 @@ const READING: Cases = {
     prepare: (p) => {
       terminal(p)
       neverWaits(p, SLAVE)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read a line that somebody else has waited for": {
+    prepare: firstInLine,
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "read a line that somebody else has waited for, without waiting": {
+    prepare: (p) => {
+      firstInLine(p)
+      neverWaits(p, SLAVE)
+    },
+    call: (p) => p.read(SLAVE, 100),
+  },
+  "stop the first who waits for a line, and leave it to the next": {
+    prepare: (p) => {
+      firstInLine(p)
+      as(p, child(p), () => p.read(SLAVE, 100))
+    },
+    call: (p) => p.call("kill", p.children[0]!.pid, Signal.STOP),
+  },
+  "look for a line again while the program is stopped": {
+    prepare: (p) => {
+      terminal(p)
+      const task = child(p)
+      as(p, task, () => p.read(SLAVE, 100))
+      p.call("kill", task.pid, Signal.STOP)
+      type(p, "one\r")
+      p.as(task)
     },
     call: (p) => p.read(SLAVE, 100),
   },

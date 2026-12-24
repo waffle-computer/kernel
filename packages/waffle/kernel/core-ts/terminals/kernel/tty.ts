@@ -45,7 +45,12 @@ export enum Y {
    * short text would land in the middle of a long one. Linux has a lock for that, `tty->atomic_write_lock`.
    */
   Writer = Owner + 1,
-  END = Writer + 1,
+  /**
+   * The thread whose `read` has waited longest, counted the same. Others get nothing until that is over, whoever wakes first. On
+   * Linux a `read` has `atomic_read_lock` for that.
+   */
+  Reader = Writer + 1,
+  END = Reader + 1,
 }
 if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
 export enum Master {
@@ -310,19 +315,23 @@ export class Terminals implements FileType {
     return this.kernel.update(() => {
       const terminal = this.kernel.fileWord(file, F.Target)
       const begun = this.readOf(slot)
-      const count = this.get(terminal, Y.Master) === Master.NOBODY ? this.readHungUp(terminal, into, begun !== 0) : this.readOn(slot, terminal, begun, nonblocking, into, state)
-      if (count === NOTHING) return nonblocking ? this.endRead(slot, -Errno.AGAIN) : this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)
-      return this.endRead(slot, count)
+      const count = this.get(terminal, Y.Master) === Master.NOBODY ? this.readHungUp(slot, terminal, into, begun !== 0) : this.readOn(slot, terminal, begun, nonblocking, into, state)
+      if (count !== NOTHING) return this.endRead(slot, terminal, count)
+      if (nonblocking) return this.endRead(slot, terminal, -Errno.AGAIN)
+      if (this.get(terminal, Y.Reader) === 0) this.put(terminal, Y.Reader, slot + 1)
+      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)
     })
   }
   private readOn(slot: number, terminal: number, begun: number, nonblocking: boolean, into: Uint8Array, state: ReadState): number {
+    // Woken all the same, it must not get before the others again.
+    if (begun === 0 && this.kernel.isStopped(slot)) return this.kernel.block(slot)
     const held = begun === 0 ? this.background(slot, terminal, Signal.TTIN, -Errno.IO) : 0
     if (held !== 0) return held
     const line = this.line(terminal)
     const read = begun || readFrom(line)
     if (begun === 0 && !line.isLineMode && line.key(Cc.MIN) === 0) state.until = performance.now() + line.key(Cc.TIME) * TENTH_MS
     const isLate = performance.now() >= state.until
-    const count = line.read(into, nonblocking || isLate ? 1 : leastOf(read))
+    const count = this.isFirst(slot, terminal) ? line.read(into, nonblocking || isLate ? 1 : leastOf(read)) : NOTHING
     if (count !== NOTHING) {
       this.goOn(terminal)
       return count
@@ -341,18 +350,28 @@ export class Terminals implements FileType {
     const call = this.kernel.proc(slot, P.TtyCall)
     return (call & TtyCall.KIND) === (TtyCall.READS as number) ? call : 0
   }
-  private endRead(slot: number, result: number): number {
-    if (this.readOf(slot) !== 0) this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+  private endRead(slot: number, terminal: number, result: number): number {
+    if (this.readOf(slot) === 0) return result
+    this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
+    if (this.get(terminal, Y.Reader) !== slot + 1) return result
+    this.put(terminal, Y.Reader, 0)
+    // Of what is left after some bytes, `goOn` has told the others.
+    if (result <= 0) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
     return result
   }
   /** Its `read` is over without an answer, or a handler runs in the middle of it. */
   forgetRead(slot: number): void {
-    if (this.readOf(slot) !== 0) this.kernel.update(() => this.endRead(slot, 0))
+    if (this.readOf(slot) !== 0) this.kernel.update(() => this.callLeft(slot))
+  }
+  /** Whether nobody else has waited longer. */
+  private isFirst(slot: number, terminal: number): boolean {
+    const reader = this.get(terminal, Y.Reader)
+    return reader === 0 || reader === slot + 1
   }
   /** A read that was waiting gets what there is, or an error. A new one gets the end of the file. */
-  private readHungUp(terminal: number, into: Uint8Array, waits: boolean): number {
+  private readHungUp(slot: number, terminal: number, into: Uint8Array, waits: boolean): number {
     if (!waits) return 0
-    const count = this.line(terminal).read(into, 1)
+    const count = this.isFirst(slot, terminal) ? this.line(terminal).read(into, 1) : NOTHING
     return count === NOTHING ? -Errno.IO : count
   }
   /** The time runs only between bytes, and each begins it anew. */
@@ -409,11 +428,15 @@ export class Terminals implements FileType {
   }
   /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too, and a `read` begins anew. */
   private callLeft(slot: number): void {
-    const call = this.callOf(slot)
-    if (call === TtyCall.NOTHING) return
+    if (this.callOf(slot) === TtyCall.NOTHING) return
     this.kernel.set(procRow(slot) + P.TtyCall, TtyCall.NOTHING)
-    if (call !== TtyCall.WRITES) return
-    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) if (this.isWriting(slot, terminal)) this.passOn(terminal)
+    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
+      if (this.isWriting(slot, terminal)) this.passOn(terminal)
+      if (this.get(terminal, Y.Reader) !== slot + 1) continue
+      // There may be something to read that the others had to leave.
+      this.put(terminal, Y.Reader, 0)
+      this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
+    }
   }
   private passOn(terminal: number): void {
     if (this.get(terminal, Y.Writer) === 0) return
@@ -782,6 +805,9 @@ export class Terminals implements FileType {
       const writer = this.get(terminal, Y.Writer) - 1
       if (writer >= 0 && (words[procRow(writer) + P.State] !== ProcState.Running || this.kernel.isStopped(writer))) wrong.push(`terminal ${terminal}: row ${writer} holds up all others who write`)
       if (writer >= 0 && this.callOf(writer) !== TtyCall.WRITES) wrong.push(`terminal ${terminal}: row ${writer} doesn't say that it writes`)
+      const reader = this.get(terminal, Y.Reader) - 1
+      if (reader >= 0 && (words[procRow(reader) + P.State] !== ProcState.Running || this.kernel.isStopped(reader))) wrong.push(`terminal ${terminal}: row ${reader} holds up all others who read`)
+      if (reader >= 0 && this.readOf(reader) === 0) wrong.push(`terminal ${terminal}: row ${reader} doesn't say that it reads`)
       const line = this.line(terminal)
       if (line.waiting < 0 || line.visible < 0 || line.room < 0 || line.readable < 0) wrong.push(`terminal ${terminal}: waiting ${line.waiting}, visible ${line.visible}, room ${line.room}, readable ${line.readable}`)
     }

@@ -360,6 +360,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
+  "who waits first gets the line, whoever looks first"(f) {
+    const h = new Hand(false)
+    const [one, other] = [new Program(h), new Program(h)]
+    const [master, slave] = one.terminal(PtyFlag.NOCTTY)
+    byChild(h, other)
+    onWaits(one, () => {
+      f.equal("type", other.writeText(master, "line\r"), 0)
+      f.equal("the other one", other.readText(slave), "waits")
+    })
+    f.equal("read", one.readText(slave), "line\n")
+    f.equal("type the next", other.writeText(master, "next\r"), 0)
+    f.equal("the other one again", other.readText(slave), "next\n")
+    f.equal("who has the turn", terminalsOf(h.world.kernel).get(FIRST, Y.Reader), 0)
+    f.equal("what the calls leave", left(h, h.task), NOTHING_LEFT)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
   "a hang-up ends a read and a write that wait"(f) {
     const h = new Hand(false)
     const [reader, writer, typist] = [new Program(h), new Program(h), new Program(h)]

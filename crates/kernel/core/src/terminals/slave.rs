@@ -15,6 +15,7 @@ use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::WaitList;
 use ground::tables::processes::{Process, Signal};
 use ground::tables::terminals::{AtTerminal, Needs, Settings, Terminal};
+use ground::word::{OrZero, Word};
 
 /// A writer who waits goes on when there is this much room, so that it isn't woken for each byte that somebody reads.
 const WRITER_ROOM: u32 = ring::OUT / 2;
@@ -58,13 +59,21 @@ pub fn read(
     let row = terminal.row();
     let begun = begun(me, step);
     let is_hung_up = is_hung_up(row);
-    let there = there(row);
+    let there = if is_free(row.reader(), me) {
+        there(row)
+    } else {
+        0
+    };
     if begun.is_none() {
         // What a call has got already it may keep.
         if step.is_later() && (there == 0 || !step.has_more()) || is_hung_up {
             return Ok(0);
         }
         if !step.is_later() {
+            // Woken all the same, it must not get before the others again.
+            if is_stopped(me) {
+                return Err(Stop::NotYet(wait_alone(me.slot)));
+            }
             in_foreground(locked, me, file, Signal::TTIN, WhenDeaf::Fails)?;
         }
     }
@@ -86,7 +95,7 @@ pub fn read(
             return Ok(0);
         }
         let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
-        remember(locked, me.thread, needs, until);
+        remember(locked, me, row, needs, until);
         return Err(look_again_at(me, seen, until));
     }
     let is_line = is_line_mode(settings);
@@ -98,6 +107,10 @@ pub fn read(
         || step.is_later() && begun.is_none()
         || file.row().flags().get().is_nonblocking();
     if is_over {
+        // Whoever waits hears of what is left from `go_on`.
+        if row.reader().is(Some(me.slot)) {
+            locked.set(row.reader(), None);
+        }
         forget(locked, me.thread);
         keep(locked, me, file, step);
     } else {
@@ -108,7 +121,7 @@ pub fn read(
         let until = now
             .filter(|_| needs.tenths > 0)
             .map(|now| later(now, needs.tenths));
-        remember(locked, me.thread, left, until);
+        remember(locked, me, row, left, until);
         hold(locked, me, file);
     }
     take(locked, me, row, count, is_line && count == there);
@@ -173,8 +186,18 @@ fn take(locked: Locked, me: Caller, row: &Terminal, count: u32, ends_line: bool)
     // Before anybody types into the room that this leaves.
     row.save(locked, shown_end(row));
 }
+/// Nobody has this turn, or the caller has it.
 #[inline(always)]
-fn remember(locked: Locked, thread: &Process, needs: Needs, until: Option<Moment>) {
+fn is_free(turn: &Word<OrZero<Slot>>, me: Caller) -> bool {
+    turn.is(None) || turn.is(Some(me.slot))
+}
+/// The `read` goes on later. It is the first in the line if nobody else is.
+#[inline(always)]
+fn remember(locked: Locked, me: Caller, row: &Terminal, needs: Needs, until: Option<Moment>) {
+    let thread = me.thread;
+    if row.reader().is(None) {
+        locked.set(row.reader(), Some(me.slot));
+    }
     let reads = AtTerminal::Reads(needs);
     if !thread.at_terminal().is(reads) {
         locked.set(thread.at_terminal(), reads);
@@ -212,7 +235,7 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
         in_foreground(locked, me, file, Signal::TTOU, WhenDeaf::GoesOn)?;
     }
     let is_mine = row.writer().is(Some(me.slot));
-    if !is_mine && !row.writer().is(None) {
+    if !is_free(row.writer(), me) {
         let seen = wait_if_it_may(locked, me, file, row.room_wait())?;
         return Err(Stop::NotYet(seen));
     }
@@ -307,15 +330,15 @@ pub fn end_call(locked: Locked, thread: Slot) {
 }
 #[inline(never)]
 fn leave_terminal(locked: Locked, thread: Slot) {
-    let row = thread.row();
-    let has_turn = row.at_terminal().is(AtTerminal::Writes);
-    forget(locked, row);
-    if !has_turn {
-        return;
-    }
+    forget(locked, thread.row());
     for terminal in TerminalId::first(TerminalId::MOST).map(TerminalId::row) {
         if terminal.writer().is(Some(thread)) {
             pass_on(locked, terminal);
+        }
+        if terminal.reader().is(Some(thread)) {
+            // There may be something to read that the others had to leave.
+            locked.set(terminal.reader(), None);
+            wake_waiters(locked, terminal.read_wait());
         }
     }
 }
