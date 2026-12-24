@@ -7,7 +7,7 @@ import { isRecord, MAX_STRING, MAX_STRINGS } from "../abi/exec-request.ts"
 import { E2BIG, EFAULT, Gathered, type GuestMemory } from "../abi/wire.ts"
 
 const POINTER_BYTES = 4
-const RECORD_BYTES = 28
+const RECORD_BYTES = 36
 /** The first three, which is all that `exec` has. */
 const EXEC_BYTES = 12
 /** Where the record has pointers, see `abi/exec-request.ts`. */
