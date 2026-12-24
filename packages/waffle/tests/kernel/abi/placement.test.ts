@@ -156,6 +156,19 @@ test("a handler ends a call that seldom waits, and one that may be made again go
   expect(await Promise.all(results)).toEqual([CUT, 112])
 })
 
+test("a call that was woken gets its result, and the handler of a signal that came meanwhile runs after it", async () => {
+  const proc: Proc = { name: "a" }
+  const { signal, seat, calls } = oneSignal(proc)
+  signal.isDue = false
+  const placement = jspiPlacement<Proc>(calls, waiting, 256)
+  const spec = once(100, { restart: Restart.NOHAND })
+  const result = run(placement.blocking(seat, spec))(1, 2)
+  signal.isDue = true
+  proc.wake!()
+  expect(await result).toBe(112)
+  expect(signal.handled).toBe(1)
+})
+
 for (const isSpent of [false, true])
   test(`a quiet call leaves the signal for later, ${isSpent ? "after a turn of others" : "at once"}`, async () => {
     const { signal, seat, calls } = oneSignal({ name: "a" }, isSpent)
