@@ -14,8 +14,14 @@ pub fn readiness(me: Locked, socket: SocketId, want: Want) -> Ready {
     let reads = Ready::READ.only_if(want.reads());
     let writes = Ready::WRITE.only_if(want.writes());
     let state = row.state().get();
+    let shut = row.shut().get();
+    let ends = Ready::END.only_if(want.ends());
     if state == Some(SocketState::Listening) {
-        return reads.only_if(row.first().get().is_some());
+        let is_deaf = shut.has(Shut::READ);
+        return reads
+            .only_if(is_deaf || row.first().get().is_some())
+            .and(ends.only_if(is_deaf))
+            .and(Ready::HANGUP.only_if(is_deaf && shut.has(Shut::WRITE)));
     }
     let error = Ready::ERROR.only_if(row.error().get().is_some());
     let has_come = row.incoming().get().is_some_and(has_bytes);
@@ -27,10 +33,8 @@ pub fn readiness(me: Locked, socket: SocketId, want: Want) -> Ready {
         Some(SocketState::Connecting) => return Ready::NOTHING,
         _ => {}
     }
-    let shut = row.shut().get();
     let is_mute = shut.has(Shut::WRITE);
     let has_ended = shut.has(Shut::READ) || row.incoming().get().is_none_or(is_over);
-    let ends = Ready::END.only_if(want.ends());
     error
         .and(writes.only_if(want.writes() && takes_more(me, row, is_mute)))
         .and(reads.only_if(has_ended || has_come))

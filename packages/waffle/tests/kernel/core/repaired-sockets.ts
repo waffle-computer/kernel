@@ -1,6 +1,6 @@
 /** The cases of `repaired.ts` about sockets: who hears of a change, and what a call says that others have ended. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Message } from "../../../kernel/abi/socket-wire.ts"
+import { Message, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import {
@@ -11,8 +11,8 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Errno } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
-import { forErrors, toWrite } from "./polling.ts"
-import { inet } from "./socket-steps.ts"
+import { forErrors, toRead, toWrite } from "./polling.ts"
+import { inet, unix } from "./socket-steps.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 import { Watching } from "./watching.ts"
 
@@ -34,6 +34,9 @@ function ends(talker: Talker, domain: Domain): readonly [number, number] {
   talker.f.equal("accept", talker.accept(listener), 0)
   return [client, talker.told]
 }
+const addressFor = (domain: Domain): Uint8Array => (domain === Domain.UNIX ? unix("\0there") : HERE)
+const otherFor = (domain: Domain): Uint8Array =>
+  domain === Domain.UNIX ? unix("\0elsewhere") : inet(5001)
 /** Nothing more has room in it. */
 function fill(talker: Talker, fd: number): void {
   talker.f.equal("fill", talker.send(fd, ONE, TOO_MUCH, Message.DONTWAIT), 0)
@@ -104,6 +107,58 @@ export const socketCases: Cases = {
     onWakes(waiter, sends)
     f.equal("poll", waiter.program.poll(forErrors(fd)), 0)
     f.equal("what poll says", waiter.program.heard, "1 err")
+    f.isWhole(h)
+  },
+  ...ofBoth("a shutdown of a listener ends an accept and a poll of another thread", (f, domain) => {
+    const [h, server, other] = two(f)
+    const address = addressFor(domain)
+    const [listener, polled] = [server.listener(address), server.listener(otherFor(domain))]
+    onWakes(server, () => other.must("shutdown", listener, Shut.READ))
+    f.equal("accept", server.accept(listener), Errno.INVAL)
+    f.equal("the next accept", server.accept(listener), Errno.INVAL)
+    f.equal("connect", server.connect(server.socket(domain), address), NetErrno.CONNREFUSED)
+    onWakes(server, () => other.must("shutdown", polled, Shut.READ))
+    f.equal("poll", server.program.poll(toRead(polled)), 0)
+    f.equal("what poll says", server.program.heard, domain === Domain.UNIX ? "1 in" : "1 hup")
+    f.isWhole(h)
+  }),
+  "a listener of the internet that was shut down is as before its listen"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const listener = talker.listener(HERE, 4)
+    const client = talker.socket()
+    f.equal("connect", talker.connect(client, HERE), 0)
+    talker.must("shutdown", listener, Shut.WRITE)
+    f.equal("poll after a shutdown for writing", talker.program.poll(toRead(listener)), 0)
+    f.equal("what that says", talker.program.heard, "1 in")
+    talker.must("shutdown", listener, Shut.READ)
+    f.equal("the client that waited", talker.receive(client), NetErrno.CONNRESET)
+    f.equal("shutdown again", talker.net("shutdown", listener, Shut.READ), NetErrno.NOTCONN)
+    f.equal("SO_ACCEPTCONN", talker.option(listener, SocketOption.ACCEPTCONN), 0)
+    f.equal("its port", talker.name(listener, "getsockname"), HERE.join())
+    talker.must("listen", listener, 4)
+    f.equal("connect to the new listener", talker.connect(talker.socket(), HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.isWhole(h)
+  },
+  "a listener of this computer that was shut down keeps those who wait"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const address = addressFor(Domain.UNIX)
+    const listener = talker.listener(address, 4)
+    const [client, late] = [talker.socket(Domain.UNIX), talker.socket(Domain.UNIX)]
+    f.equal("connect", talker.connect(client, address), 0)
+    talker.must("shutdown", listener, Shut.BOTH)
+    f.equal("poll for errors", talker.program.poll(forErrors(listener)), 0)
+    f.equal("what that says", talker.program.heard, "1 hup")
+    f.equal("accept", talker.accept(listener), 0)
+    const taken = talker.told
+    f.equal("send", talker.send(client, ONE), 0)
+    talker.receives(taken, ONE, 100)
+    f.equal("accept once nobody waits", talker.accept(listener), Errno.INVAL)
+    f.equal("SO_ACCEPTCONN", talker.option(listener, SocketOption.ACCEPTCONN), 1)
+    talker.must("listen", listener, 4)
+    f.equal("connect after another listen", talker.connect(late, address), NetErrno.CONNREFUSED)
     f.isWhole(h)
   },
 }

@@ -132,8 +132,7 @@ impl Try {
             }
             None => Some(gateway_of(self.me).ok_or(Errno::ENETUNREACH)?),
         };
-        let listener =
-            listener.filter(|listener| listener.row().state().is(SocketState::Listening));
+        let listener = listener.filter(|listener| takes_connections(listener.row()));
         let Some(listener) = listener else {
             return Err(self.refuse(me, row).into());
         };
@@ -283,6 +282,11 @@ fn hear_of_connection(me: Locked, row: &Socket) -> Result<(), Errno> {
     me.set(row.marks(), marks.without(Marks::FRESH));
     Ok(())
 }
+/// It listens, and nobody has shut it down.
+#[inline(always)]
+fn takes_connections(row: &Socket) -> bool {
+    row.state().is(SocketState::Listening) && !row.shut().get().has(Shut::READ)
+}
 /// Who takes the connections of this process to other computers.
 #[inline(never)]
 fn gateway_with(number: i32) -> Option<SocketId> {
@@ -333,6 +337,11 @@ pub extern "C" fn accept(caller: u32, fd: i32, ways: i32, how: u32) -> Reply {
             return Err(errno.into());
         }
         let Some(first) = row.first().get() else {
+            // On Linux too only a call that could wait hears that nobody will come.
+            let may_wait = !file.row().flags().get().is_nonblocking();
+            if may_wait && row.shut().get().has(Shut::READ) {
+                return Err(Errno::EINVAL.into());
+            }
             let limit = row.receive_limit();
             return Err(wait(locked, me, file, step, row.wait(), limit));
         };

@@ -227,9 +227,31 @@ fn give(me: Locked, caller: u32, socket: SocketId, ways: Ways) -> Packed<Result<
 pub extern "C" fn shutdown(caller: u32, fd: i32, how: i32) -> Answer {
     with_socket(caller, fd, |me, _, socket| {
         let how = Shut::from_program(how).ok_or(Errno::EINVAL)?;
-        end_directions(me, socket.row(), how).map_err(Refusal::from)
+        let row = socket.row();
+        if row.state().is(SocketState::Listening) {
+            end_listening(me, row, how);
+            return Ok(());
+        }
+        end_directions(me, row, how).map_err(Refusal::from)
     })
     .into()
+}
+/// A listener that is not to read any more. One of the internet is as before its `listen` then, without those who waited for it. A
+/// local one keeps them, but nobody else gets in, also when it listens again.
+#[inline(always)]
+fn end_listening(me: Locked, row: &Socket, how: Shut) {
+    if row.domain().is(Domain::Unix) {
+        me.set(row.shut(), row.shut().get().and(how));
+        wake_waiters(me, row.wait());
+    } else if how.has(Shut::READ) {
+        end_waiting(me, row);
+        me.set(row.first(), None);
+        me.set(row.last(), None);
+        me.set(row.queued(), 0);
+        me.set(row.state(), SocketState::New);
+        tell_listeners(me, row);
+        wake_waiters(me, row.wait());
+    }
 }
 #[inline(always)]
 fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
@@ -265,6 +287,13 @@ fn end_directions(me: Locked, row: &Socket, how: Shut) -> Result<(), Errno> {
 /// Nobody has the socket open any more. The connections that wait to be accepted end with it.
 pub fn close(me: Locked, socket: SocketId) {
     let row = socket.row();
+    end_waiting(me, row);
+    wake_waiters(me, row.wait());
+    end(me, row, false);
+}
+/// Nobody will accept the connections that wait for this one.
+#[inline(never)]
+fn end_waiting(me: Locked, row: &Socket) {
     let mut waiting = row.first().get();
     for _ in 0..SocketId::MOST {
         let Some(connection) = waiting else {
@@ -273,8 +302,6 @@ pub fn close(me: Locked, socket: SocketId) {
         waiting = connection.row().next().get();
         end(me, connection.row(), true);
     }
-    wake_waiters(me, row.wait());
-    end(me, row, false);
 }
 #[inline(never)]
 fn end(me: Locked, row: &Socket, is_reset: bool) {
