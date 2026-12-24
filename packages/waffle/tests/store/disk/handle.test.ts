@@ -1177,8 +1177,6 @@ test("a file that was given up while the page had no time comes back, and nothin
   expect(file.reopened).toBe(1)
 })
 
-/** So many pages that a volume from `endLost` has no room for all of them, and has for one. */
-const SIZES_AFTER_LOSS: Sizes = { ...SIZES, pages: 640 }
 /** A volume whose file lost its end in a crash, and with it only zeros. The first save makes it whole. `gone` large files are deleted. */
 function endLost(gone: number): MemoryFile {
   const file = new MemoryFile()
@@ -1200,21 +1198,28 @@ function endLost(gone: number): MemoryFile {
   left.flush()
   return left
 }
-/** With one page changed the file has to grow before the next save. That page fits into it as it is, but not what may come later. */
-function tightAfterLoss(): MemoryFile {
+/**
+ * With one page changed the file has to grow before the next save. That page fits into it as it is, but not what may come
+ * later. Which of these volumes is like that depends on where the store puts its blocks.
+ */
+function tightAfterLoss(): { memory: MemoryFile; sizes: Sizes } {
   for (let gone = 3; gone < 14; gone++) {
     const memory = endLost(gone)
-    const size = memory.getSize()
-    const { store, disk } = mounted(new MemoryFile(memory), SIZES_AFTER_LOSS)
-    if (size % SEGMENT === 0 || disk.isTight) continue
-    put(store, "/new", 2, 1)
-    if (disk.isTight && disk.space.isEnough(0, 1)) return memory
+    if (memory.getSize() % SEGMENT === 0) continue
+    for (let pages = 128; pages <= 1024; pages += 64) {
+      const sizes: Sizes = { ...SIZES, pages }
+      const { store, disk } = mounted(new MemoryFile(memory), sizes)
+      if (disk.isTight) continue
+      put(store, "/new", 2, 1)
+      if (disk.isTight && disk.space.isEnough(0, 1)) return { memory, sizes }
+    }
   }
   throw new Error("no such volume")
 }
 
 test("the first save after opening waits until the page has time, because it can make the file longer", async () => {
-  const file = new AskingFile(tightAfterLoss())
+  const { memory, sizes } = tightAfterLoss()
+  const file = new AskingFile(memory)
   const size = file.memory.getSize()
   const program: Program = function* (system) {
     const { disk, w } = system
@@ -1234,7 +1239,7 @@ test("the first save after opening waits until the page has time, because it can
     put(store, "/new", 2, 1)
     store.askSync()
   }
-  const how = await run(file, program, undefined, { sizes: SIZES_AFTER_LOSS, before })
+  const how = await run(file, program, undefined, { sizes, before })
   expect(how).toBe(FINISHED)
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
 })

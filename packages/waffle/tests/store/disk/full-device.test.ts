@@ -178,7 +178,8 @@ test(
     while (put(store, `/new${count}`, 50, PIECE) === 0 && store.sync() === 0) count++
     expect(count).toBeGreaterThan(0)
     file.room = Infinity
-    expect(store.sync()).toBe(0)
+    // As the disk Worker does it by itself from time to time. A program asks for that only when something has changed.
+    expect(disk.commit()).toBe(0)
     for (let i = 0; i < 64; i++) {
       expect(put(store, `/later${i}`, 60, PIECE)).toBe(0)
       expect(store.sync()).toBe(0)
