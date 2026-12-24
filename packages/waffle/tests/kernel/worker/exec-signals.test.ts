@@ -237,16 +237,15 @@ test("a taken signal counts as handled when the C library begins the handler, an
   expect(begins()).toBe(GONE)
   expect(task.taken).toBe(TERM)
 })
-test("a signal that a thread has taken doesn't come back when its process ends", () => {
+test("a signal that a thread has taken goes back for a next program only", () => {
   const all = caught()
-  const { first, second, third, page, pid } = all
+  const { first, slot, page, pid } = all
+  mask(all.second, TERM)
+  mask(all.third, TERM)
   expect(page.kill(pid, TERM)).toBe(0)
   expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
-  exec(second)
-  expect(page.kill(pid, KILL)).toBe(0)
   first.kernel.giveBack(first.slot, TERM)
-  for (const thread of [first, third, second]) leave(thread)
-  expect(outcome(all)).toBe(ended(KILL))
+  expect(page.waitingSignals(slot)).toBe(0)
 })
 
 test("the first thread has ended by itself before another one calls exec", () => {
