@@ -9,6 +9,8 @@ import { type Rivalry, Turn } from "../lock-rival.ts"
 import { lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
 
 const LINES = 50
+/** More than a terminal takes to open when the system runs and the lock is free. */
+const OPENING_STEPS = 60
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
@@ -161,6 +163,28 @@ test("a size that is set before the terminal is open is the one it gets", async 
     const { terminals } = addedTo(worker)
     const size = [T.Rows, T.Columns].map((word) => terminals.get(0, word))
     expect(size).toEqual([37, 111])
+  })
+})
+test("a size or an end that comes while the terminal opens is not forgotten", async () => {
+  await withPrograms({}, async ({ runtime, worker }) => {
+    const { terminals } = addedTo(worker)
+    await runtime.filesystem.ready()
+    for (let steps = 0; steps < OPENING_STEPS; steps++) {
+      const closed = runtime.openTerminal()
+      const resized = runtime.openTerminal()
+      for (let step = 0; step < steps; step++) await Promise.resolve()
+      closed.close()
+      resized.resize(100, 10 + steps)
+      type(resized, "x")
+      await new Looking(resized).until("x")
+      await Bun.sleep(1)
+      const rows = Array.from({ length: MAX_TERMINALS }, (_, at) => at)
+        .filter((at) => terminals.isOpen(at))
+        .map((at) => terminals.get(at, T.Rows))
+      expect(rows).toEqual([10 + steps])
+      resized.close()
+      await Bun.sleep(1)
+    }
   })
 })
 test("a terminal that is closed before it is open, or whose runtime ends, leaves none in the kernel", async () => {
