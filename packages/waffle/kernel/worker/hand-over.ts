@@ -14,26 +14,39 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
   return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
+/** Behind five numbers. A limit has 64 bits, more than fit into a number. */
+const LIMITS_AT = 5 * Float64Array.BYTES_PER_ELEMENT
 /** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
 export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
-  const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
-  const numbers = new Float64Array(
-    [0, toShared(alarm), alarmEvery, entry?.number ?? 0, entry?.argument ?? 0].concat(rows),
-  )
-  numbers[0] = numbers.byteLength
-  return new Uint8Array(numbers.buffer)
+  const rows = Array.from(limits, ([which, [soft, hard]]) => [BigInt(which), soft, hard]).flat()
+  const bytes = new Uint8Array(LIMITS_AT + rows.length * BigUint64Array.BYTES_PER_ELEMENT)
+  new Float64Array(bytes.buffer).set([
+    bytes.length,
+    toShared(alarm),
+    alarmEvery,
+    entry?.number ?? 0,
+    entry?.argument ?? 0,
+  ])
+  new BigUint64Array(bytes.buffer, LIMITS_AT).set(rows)
+  return bytes
 }
 /** Gives it to the process here, and answers the bytes after it. */
 export function unpackState(data: Uint8Array, p: Task): Uint8Array {
   const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
-  const [, alarm, every, number, argument, ...rows] = new Float64Array(
-    data.slice(0, length).buffer,
-  ) as unknown as [number, number, number, number, number, ...number[]]
+  const { buffer } = data.slice(0, length)
+  const [, alarm, every, number, argument] = new Float64Array(buffer) as unknown as [
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
   p.alarm = ofShared(alarm)
   p.alarmEvery = every
   if (number > 0) p.entry = { number, argument }
+  const rows = new BigUint64Array(buffer, LIMITS_AT)
   for (let at = 0; at < rows.length; at += 3)
-    p.limits.set(rows[at]!, [rows[at + 1]!, rows[at + 2]!])
+    p.limits.set(Number(rows[at]!), [rows[at + 1]!, rows[at + 2]!])
   return data.subarray(length)
 }
 /** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
