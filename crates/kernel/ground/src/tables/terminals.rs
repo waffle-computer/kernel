@@ -9,7 +9,7 @@ use crate::abi::layout::{
 };
 use crate::abi::stored::Stored;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, Slot, TerminalId};
+use crate::ids::{BlockId, PipeId, Slot, TerminalId};
 use crate::lock::Locked;
 use crate::rows::{piece, row, row_at};
 use crate::tables::global;
@@ -22,6 +22,8 @@ const WORD: u32 = 4;
 row! {
     Terminal at terminal, terminal::WORDS, aligned 4 {
         is_used: Word<bool> = STATE;
+        /// Of the simple kind: the pipe with what was typed.
+        input_pipe: Word<PipeId> = INPUT;
         /// The group that may read, or 0.
         foreground: Word<Pid> = FOREGROUND;
         /// The session that it controls, or 0.

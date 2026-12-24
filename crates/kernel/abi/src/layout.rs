@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1911762851;
+pub const VERSION: i32 = 1289107716;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -870,6 +870,11 @@ pub mod epoll_bit {
     pub const ONESHOT: i32 = 1073741824;
     pub const ET: i32 = -2147483648;
 }
+crate::numbered! { EpollControl
+    Add = 1,
+    Del = 2,
+    Mod = 3,
+}
 pub mod socket {
     pub const STATE: u32 = 0;
     pub const DOMAIN: u32 = 4;
@@ -1187,6 +1192,21 @@ pub mod signal_mode {
     pub const CRITICAL_EXIT_DISPATCH: i32 = 8;
     pub const ABORT: i32 = 9;
     pub const MASK: i32 = 255;
+}
+crate::numbered! { Subscription
+    Clock = 0,
+    FdRead = 1,
+    FdWrite = 2,
+    FdState = 3,
+    FdRdhup = 4,
+}
+pub mod poll {
+    pub const SUBSCRIPTION_BYTES: i32 = 48;
+    pub const EVENT_BYTES: i32 = 32;
+    pub const REVENTS_MARK: i32 = 32768;
+    pub const REVENTS_SHIFT: i32 = 8;
+    pub const RDHUP_MARK: i32 = 16384;
+    pub const HANGUP: i32 = 1;
 }
 pub mod wire {
     pub const FT_CHAR: i32 = 2;

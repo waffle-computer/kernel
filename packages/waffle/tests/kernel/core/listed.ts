@@ -42,6 +42,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "type an interrupt after half a line",
     "print a line",
   ],
+  poll: [
+    "poll that has to wait for each kind of file",
+    "poll of a timer that is due",
+    "poll of an epoll that watches a signal",
+  ],
   open_master: ["make a terminal"],
   open_peer: ["open the other side of a terminal"],
   set_terminal: ["set a terminal, and throw its input away", "give the terminal of a session up"],

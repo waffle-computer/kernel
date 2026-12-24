@@ -1,7 +1,7 @@
 //! `read` and `write` of the programs that run in a terminal.
 use super::line::{finished_lines, is_line_mode, readable};
 use super::notes::{go_on, show};
-use super::screen::{has, print, shown_end};
+use super::screen::{can_write, has, print, shown_end};
 use super::sessions::{WhenDeaf, in_foreground};
 use crate::calls::Caller;
 use crate::held::{Step, keep};
@@ -12,6 +12,7 @@ use abi::{Refusal, Stop};
 use ground::ids::{FileId, Slot, TerminalId};
 use ground::lock::Locked;
 use ground::tables::area::STAGE_BYTES;
+use ground::tables::files::WaitList;
 use ground::tables::processes::{Process, Signal};
 use ground::tables::terminals::{Arrivals, AtTerminal, Terminal};
 
@@ -294,7 +295,7 @@ fn is_stopped(me: Caller) -> bool {
 }
 /// Says that somebody waits until there is so much room.
 #[inline(always)]
-pub fn want(locked: Locked, row: &Terminal, least: u32) {
+fn want(locked: Locked, row: &Terminal, least: u32) {
     let wanted = row.wanted();
     let before = wanted.get();
     if before == 0 || least < before {
@@ -309,6 +310,31 @@ fn pass_on(locked: Locked, row: &Terminal) {
         locked.set(row.writer(), None);
         wake_waiters(locked, row.room_wait());
     }
+}
+
+// For whoever asks whether it is ready
+
+/// Nobody types or looks any more.
+#[inline(always)]
+pub fn is_hung_up(row: &Terminal) -> bool {
+    row.master().is(Master::Nobody)
+}
+/// As on Linux, nobody can print while somebody else does, whatever room there is.
+#[inline(always)]
+pub fn can_print(row: &Terminal) -> bool {
+    can_write(row) && row.writer().is(None)
+}
+/// The list of those who want to print. It is woken when they can.
+#[inline(always)]
+pub fn wait_to_print(locked: Locked, terminal: TerminalId) -> &'static WaitList {
+    const LEAST: u32 = 2;
+    let row = terminal.row();
+    want(locked, row, LEAST);
+    // The page may have made room before it could see that. Then the note wakes whoever waits, once the lock is free.
+    if can_write(row) {
+        terminal.note(locked);
+    }
+    row.room_wait()
 }
 
 // The end of a call

@@ -40,10 +40,12 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { pipe, read, wait, waits, write } from "./programs.ts"
+import { eventsOf } from "./eventful.ts"
+import { toRead, toWrite } from "./polling.ts"
+import { pipe, poll, read, wait, waits, write } from "./programs.ts"
 import { TERMINAL_STOPS } from "./terminals.ts"
 import { Timing } from "./timers.ts"
-import { epollsOf, Watching } from "./watching.ts"
+import { Watching } from "./watching.ts"
 
 class Stopped extends Error {}
 
@@ -196,7 +198,7 @@ const single: Readonly<Record<string, Stop>> = {
       going(h, () => watching.sleepOn(outer), child(h))
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
+      eventsOf(h.world)
       write(h, 1, 100)
     },
     wakes: true,
@@ -213,7 +215,7 @@ const single: Readonly<Record<string, Stop>> = {
       }
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
+      eventsOf(h.world)
       read(h, 0, 5000)
     },
     wakes: true,
@@ -229,8 +231,7 @@ const single: Readonly<Record<string, Stop>> = {
       timing.set(timer, -1, LONG_MS)
     },
     call: (h) => {
-      epollsOf(h.world.kernel)
-      new Timing(h)
+      eventsOf(h.world)
       read(h, 0, TIMER_BYTES)
     },
     wakes: true,
@@ -242,8 +243,65 @@ const single: Readonly<Record<string, Stop>> = {
       thread(h, true)
     },
     call: (h) => {
-      new Timing(h)
+      eventsOf(h.world)
       waits(() => read(h, 0, TIMER_BYTES))
+    },
+  },
+  "poll that finds something": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 100)
+    },
+    call: (h) => poll(h, toRead(0), toWrite(1)),
+    quiet: true,
+  },
+  "poll that has to wait for each kind of file": {
+    prepare: (h) => {
+      pipe(h)
+      pipe(h)
+      write(h, 3, BLOCK_BYTES)
+      const { events, signals } = eventsOf(h.world)
+      const { slot } = h.task
+      events.create(slot, 0, false, false, false)
+      signals.create(slot, 1 << Signal.INT, false, false)
+      const [timing, watching] = [new Timing(h), new Watching(h)]
+      timing.set(timing.create(), LONG_MS)
+      watching.control(watching.create(), Ctl.ADD, 0)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      // An `eventfd`, a `signalfd`, a `timerfd` and an epoll.
+      const others = [4, 5, 6, 7].map(toRead)
+      waits(() => poll(h, toRead(0), toWrite(3), ...others))
+    },
+  },
+  "poll of a timer that is due": {
+    prepare: (h) => {
+      const [timing, watching] = [new Timing(h), new Watching(h)]
+      const timer = timing.create()
+      going(h, () => waits(() => read(h, timer, TIMER_BYTES)), child(h))
+      watching.control(watching.create(), Ctl.ADD, timer)
+      timing.set(timer, -1, LONG_MS)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      poll(h, toRead(0))
+    },
+    wakes: true,
+  },
+  "poll of an epoll that watches a signal": {
+    prepare: (h) => {
+      const { slot, pid } = h.task
+      const { kernel } = h.world
+      const fd = eventsOf(h.world).signals.create(slot, 1 << Signal.INT, false, false)
+      const watching = new Watching(h)
+      watching.control(watching.create(), Ctl.ADD, fd)
+      kernel.changeMask(slot, 0, 1 << Signal.INT)
+      kernel.kill(pid, Signal.INT)
+    },
+    call: (h) => {
+      eventsOf(h.world)
+      poll(h, toRead(1))
     },
   },
   "write into a pipe that grows for somebody who waits": {
@@ -643,8 +701,8 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && KEEPS_FIRST.includes(name))
     for (const durable of [false, true]) {
-      const tried = tryAll(name, { ...stop, several }, durable, ({ kernel }) =>
-        epollsOf(kernel).audit(),
+      const tried = tryAll(name, { ...stop, several }, durable, (world) =>
+        eventsOf(world).epolls.audit(),
       )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,

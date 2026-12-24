@@ -80,8 +80,12 @@ rows_of! {
     EpollId below feature::MAX_EPOLLS;
     /// A file that an `epoll` watches.
     WatchId below feature::MAX_WATCHES;
+    /// An `eventfd`.
+    EventId below feature::MAX_EVENTS;
     /// A `timerfd`.
     TimerId below feature::MAX_TIMERS;
+    /// A `signalfd`.
+    SignalFileId below feature::MAX_SIGNAL_FILES;
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.

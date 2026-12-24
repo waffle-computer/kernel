@@ -2,7 +2,10 @@
 use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId};
+use crate::ids::{
+    BlockId, EpollId, EventId, FileId, HandleId, PipeId, SignalFileId, Slot, TerminalId, TimerId,
+    WatchId,
+};
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OrMinusOne, OrZero, Word};
 use core::num::NonZeroU32;
@@ -16,11 +19,14 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe, a timer or a terminal.
+        /// What it is open on: a handle of the store, a pipe, or whatever else its kind says.
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
-        timer: Word<TimerId> = TARGET;
         terminal: Word<TerminalId> = TARGET;
+        event: Word<EventId> = TARGET;
+        timer: Word<TimerId> = TARGET;
+        signals: Word<SignalFileId> = TARGET;
+        epoll: Word<EpollId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// How many want to hear of it as long as it is open.

@@ -146,6 +146,7 @@ pub enum Call {
     Pipe = 9,
     Wait = 10,
     Sleep = 11,
+    Poll = 12,
     Terminal = 13,
     OpenTerminal = 14,
 }

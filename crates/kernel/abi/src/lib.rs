@@ -6,6 +6,7 @@
 
 #[allow(dead_code)]
 pub mod layout;
+pub mod questions;
 pub mod stored;
 pub mod times;
 use layout::{Errno, answer};

@@ -1,5 +1,7 @@
 //! `read` and `write` of a program that has the side that types and looks.
+use super::line::waiting;
 use super::notes::go_on;
+use super::screen::visible;
 use crate::calls::Caller;
 use crate::held::{Step, keep};
 use crate::waits::wait_if_it_may;
@@ -38,6 +40,15 @@ pub fn read(locked: Locked, me: Caller, file: FileId, bytes: u32, step: Step) ->
     locked.savepoint();
     go_on(locked, terminal);
     Ok(count)
+}
+/// Whether there is something to look at, and whether there is room for keys.
+#[inline(always)]
+pub fn has_output(row: &Terminal) -> bool {
+    visible(row) > 0
+}
+#[inline(always)]
+pub fn takes_keys(row: &Terminal) -> bool {
+    waiting(row) < ring::RAW
 }
 /// Whether a program has had the other side open, and none has now.
 #[inline(always)]

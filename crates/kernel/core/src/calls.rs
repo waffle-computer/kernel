@@ -116,6 +116,13 @@ pub enum Behind {
     /// The side of a terminal for the programs that run in it, and the one that types and looks.
     Tty,
     Master,
+    /// An `eventfd`.
+    Event,
+    /// A `timerfd`.
+    Timer,
+    /// A `signalfd`.
+    Signals,
+    Epoll,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
 }
@@ -138,12 +145,12 @@ impl Behind {
             FileKind::Terminal => Behind::Terminal,
             FileKind::Tty => Behind::Tty,
             FileKind::Master => Behind::Master,
+            FileKind::Event => Behind::Event,
+            FileKind::Timer => Behind::Timer,
+            FileKind::Signal => Behind::Signals,
+            FileKind::Epoll => Behind::Epoll,
             FileKind::Free
             | FileKind::Socket
-            | FileKind::Event
-            | FileKind::Timer
-            | FileKind::Signal
-            | FileKind::Epoll
             | FileKind::Fifo
             | FileKind::Inotify => Behind::Elsewhere,
         }

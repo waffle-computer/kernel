@@ -13,7 +13,7 @@ use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe};
+use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
 
 const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
@@ -34,6 +34,36 @@ fn ring(pipe: PipeId) -> &'static Bytes {
         .block()
         .get()
         .map_or(pipe.small_ring(), BlockId::bytes)
+}
+
+// What `poll` asks
+
+#[inline(always)]
+pub fn has_bytes(pipe: PipeId) -> bool {
+    held(pipe.row()) != 0
+}
+/// Nobody writes into it any more.
+#[inline(always)]
+pub fn is_over(pipe: PipeId) -> bool {
+    pipe.row().writers().is(0)
+}
+/// Nobody reads from it any more.
+#[inline(always)]
+pub fn is_broken(pipe: PipeId) -> bool {
+    pipe.row().readers().is(0)
+}
+/// Whether it takes a small write as a whole.
+#[inline(always)]
+pub fn has_room(me: Locked, pipe: PipeId) -> bool {
+    let row = pipe.row();
+    row.bytes().get() - held(row) >= PIPE_BUF || row.block().is(None) && has_spare_block(me)
+}
+/// The list of those who wait until it does. It is woken then, because somebody wants to know.
+#[inline(always)]
+pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
+    let row = pipe.row();
+    ask_for_room(me, row, PIPE_BUF);
+    row.write_wait()
 }
 
 // Reading and writing

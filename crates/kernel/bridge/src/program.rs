@@ -72,7 +72,7 @@ impl Span {
     }
     /// The first `bytes` of them. This one goes on behind those.
     #[inline(always)]
-    fn split_off(&mut self, bytes: u32) -> Span {
+    pub fn split_off(&mut self, bytes: u32) -> Span {
         let first = Span {
             at: self.place(bytes),
             bytes,
@@ -107,6 +107,7 @@ macro_rules! loads {
 }
 loads! {
     byte: u8, u32 = "i32.load8_u";
+    half: u16, u32 = "i32.load16_u";
     word: u32, u32 = "i32.load";
     long: u64, u64 = "i64.load";
 }
@@ -129,6 +130,7 @@ macro_rules! stores {
 }
 stores! {
     put_byte: u8, u32 = "i32.store8";
+    put_half: u16, u32 = "i32.store16";
     put_word: u32, u32 = "i32.store";
     put_long: u64, u64 = "i64.store";
 }
