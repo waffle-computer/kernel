@@ -25,6 +25,7 @@ import { AT_CWD, idle, newTask, USERS, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
+import { eventsOf } from "./eventful.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
@@ -189,7 +190,8 @@ function costsOf(calls: CombinedCalls): Costs {
   const core = kernel.core as RustCore | undefined
   const forkAndEnd = (): number => {
     if (!core) kernel.end(kernel.fork(task.slot), 0)
-    else if (!core.end(core.fork(task.slot)!, 0)) throw new Error("the end is not made in Rust")
+    else if (core.end(core.fork(task.slot)!, 0) === undefined)
+      throw new Error("the end is not made in Rust")
     return 0
   }
   const made = program.text("/open/made")
@@ -257,6 +259,7 @@ function costsOf(calls: CombinedCalls): Costs {
 const BLOCK = 0
 /** The same for the calls that wait for several files. Their pipe is another one, because each write to it tells an `epoll`. */
 function eventCostsOf(calls: CombinedCalls): Costs {
+  eventsOf({ kernel: calls.kernel, calls })
   const task = newTaskIn(calls)
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())
