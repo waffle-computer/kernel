@@ -1239,6 +1239,34 @@ test("the first save after opening waits until the page has time, because it can
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
 })
 
+test("room for deletions is set aside a second after the last sync, and the file grows for it only after an answer", async () => {
+  const file = new AskingFile(new MemoryFile())
+  let waited = 0
+  const how = await run(file, function* (system) {
+    const { store, disk } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    const from = performance.now()
+    const works = spyOn(disk, "setAside")
+    // Whoever syncs again and again never meets it.
+    for (let i = 0; performance.now() - from < 1500; i++) {
+      put(store, "/a", i)
+      yield* sync(system)
+    }
+    expect(works).not.toHaveBeenCalled()
+    const last = performance.now()
+    while (works.mock.calls.length === 0) yield
+    waited = performance.now() - last
+    while (disk.lacksAside) yield
+    put(store, "/a", 7)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(7)
+  })
+  expect(how).toBe(FINISHED)
+  expect(waited).toBeGreaterThan(900)
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
 test("a full disk does not keep the file open when the browser cannot answer, and nobody is told that it is full", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = run(file, function* (system) {

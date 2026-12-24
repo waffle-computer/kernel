@@ -1,4 +1,5 @@
 import { StoreErrno as Errno, PAGE } from "../../kernel/core.ts"
+import { BlockSet } from "./block-set.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 
 export const SEGMENT_BLOCKS = 256
@@ -21,14 +22,16 @@ const SPARE = 2
 const AHEAD = 4
 /** Empty segments that contents may not take: only a whole one can take more log, and without that no file can be deleted. */
 const RESERVE = 2
-/** So many more are written once, ahead of time. */
-const KEPT = 0
+/**
+ * So many more are set aside for a device that is full, see `Aside`. That is as much as the pages in memory usually are. So
+ * when all of them have changed, they can still be saved, and a deletion with them.
+ */
+export const ASIDE = 16
 /** A log is in one segment and has the next one already. As long as it does not, contents may not take that one either. */
 const FOR_LOG = 2 + RESERVE
 
-const ZEROS = new Uint8Array(SEGMENT)
-
 export const SegmentUse = { EMPTY: 0, CONTENTS: 1, LOG: 2 } as const
+export type SegmentUse = (typeof SegmentUse)[keyof typeof SegmentUse]
 
 /** The disk did not take a write. Nothing that was saved has changed, so the commit can be tried again. */
 export class NotWritten extends Error {
@@ -49,12 +52,6 @@ const notWritten = (error: unknown): unknown =>
     ? error
     : new NotWritten(isFull(error) ? Errno.NOSPC : Errno.IO, error)
 
-function bitsIn(word: number): number {
-  let count = 0
-  for (let left = word; left !== 0; left &= left - 1) count++
-  return count
-}
-
 /**
  * What is said to be in use, or free, is not. A mount can find that in a map and a log that do not belong together. After
  * that it is a mistake in this code.
@@ -72,8 +69,7 @@ export interface Run {
  * written to them, so that a full disk shows itself here.
  */
 export class Space {
-  private used = new Int32Array(0)
-  private usedIn = new Uint16Array(0)
+  private readonly used = new BlockSet(SEGMENT_BLOCKS)
   private uses = new Uint8Array(0)
   segments = 0
   empty = 0
@@ -90,18 +86,22 @@ export class Space {
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
   contents = 0
-  /** A bit for each block that was freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
-  private late = new Int32Array(0)
+  /** Blocks that were freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
+  private readonly late = new BlockSet(SEGMENT_BLOCKS)
   private isTreeOnItsWay = false
-  /** A bit for each block that was written, now or before this mount. The device has room for those, whatever comes. */
-  private written = new Int32Array(0)
+  /** Blocks that were written once, as far as this mount knows. Those have a place on the device, however full it is. */
+  readonly written = new BlockSet(SEGMENT_BLOCKS)
+  /** Empty segments of which every block was. */
+  private whole = 0
+  /** Those of them that say so in their first block, see `Aside`. */
+  readonly marked = new Set<number>()
   /**
-   * Why the device has refused a write where the file had nothing yet. It lets a file get longer than it has room for. Until it
+   * Why the device has refused a write where the file had nothing yet: it lets a file get longer than it has room for. Until it
    * takes such a write, only blocks count that were written before.
    */
   private refusal = 0
-  /** It has refused something in this save already. One try for each is enough. */
-  private wasAsked = false
+  /** It has refused something in this save already. One try for each save is enough. */
+  private wasRefused = false
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
 
@@ -109,12 +109,13 @@ export class Space {
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)
+    this.wrote(0, ROOT_BLOCKS)
   }
 
   /** Each save says whether it has to do with the file as long as it is. */
   beginSave(mustFit: boolean): void {
     this.mustFit = mustFit
-    this.wasAsked = false
+    this.wasRefused = false
   }
   /** False while nobody can wait until the file has grown. Then it grows only for what has no other place. */
   get mayGrow(): boolean {
@@ -122,27 +123,35 @@ export class Space {
   }
 
   private resize(segments: number): void {
+    for (const blocks of [this.used, this.late, this.written]) blocks.reach(segments)
     if (segments > this.uses.length) {
-      const room = Math.max(segments, this.uses.length * 2, 16)
-      const [used, usedIn, uses] = [this.used, this.usedIn, this.uses]
-      this.used = new Int32Array(room * BIT_WORDS)
-      this.used.set(used)
-      const { late } = this
-      this.late = new Int32Array(room * BIT_WORDS)
-      this.late.set(late)
-      const { written } = this
-      this.written = new Int32Array(room * BIT_WORDS)
-      this.written.set(written)
-      this.usedIn = new Uint16Array(room)
-      this.usedIn.set(usedIn)
-      this.uses = new Uint8Array(room)
+      const { uses } = this
+      this.uses = new Uint8Array(Math.max(segments, uses.length * 2, 16))
       this.uses.set(uses)
     }
-    if (segments < this.segments)
-      this.written.fill(0, segments * BIT_WORDS, this.segments * BIT_WORDS)
+    for (let end = segments; end < this.segments; end++) {
+      if (this.written.isWhole(end)) this.whole--
+      this.marked.delete(end)
+    }
+    this.written.cut(segments)
     this.empty += segments - this.segments
     this.segments = segments
     this.most = Math.max(this.most, segments)
+  }
+  useOf(segment: number): SegmentUse {
+    return this.uses[segment] as SegmentUse
+  }
+  private setUse(segment: number, use: SegmentUse): void {
+    const isWhole = this.written.isWhole(segment) ? 1 : 0
+    if (this.useOf(segment) === SegmentUse.EMPTY) {
+      this.empty--
+      this.whole -= isWhole
+      this.marked.delete(segment)
+    }
+    this.uses[segment] = use
+    if (use !== SegmentUse.EMPTY) return
+    this.empty++
+    this.whole += isWhole
   }
   /** The browser gives this site so many bytes more. */
   learnMost(bytesLeft: number): void {
@@ -153,7 +162,7 @@ export class Space {
   fit(): void {
     const segments = Math.floor(this.file.getSize() / SEGMENT)
     let end = this.segments
-    while (end > segments && this.uses[end - 1] === SegmentUse.EMPTY) end--
+    while (end > segments && this.useOf(end - 1) === SegmentUse.EMPTY) end--
     this.resize(end)
   }
 
@@ -181,77 +190,43 @@ export class Space {
     }
   }
 
-  /** Another owner may have changed what is there, or nobody asked for long. The next write shows how it is now. */
+  /** The device has no room for a block where the file had nothing yet. */
+  get isDeviceFull(): boolean {
+    return this.refusal !== 0
+  }
+  /** The next write there shows how it is now. */
   forgetRefusal(): void {
     this.refusal = 0
   }
-  private isWritten(block: number): boolean {
-    return (this.written[block >> 5]! & (1 << (block & 31))) !== 0
-  }
-  private isWhole(segment: number): boolean {
-    for (let i = segment * BIT_WORDS; i < (segment + 1) * BIT_WORDS; i++)
-      if (this.written[i] !== -1) return false
-    return true
-  }
-  /** Empty segments that can be written for sure. */
-  private get whole(): number {
-    let count = 0
-    for (let segment = 0; segment < this.segments; segment++)
-      if (this.uses[segment] === SegmentUse.EMPTY && this.isWhole(segment)) count++
-    return count
-  }
-  /** Free blocks of that kind. */
-  private get writtenFree(): number {
-    let count = 0
-    for (let i = 0; i < this.segments * BIT_WORDS; i++)
-      if (this.uses[Math.floor(i / BIT_WORDS)] !== SegmentUse.LOG)
-        count += bitsIn(this.written[i]! & ~this.used[i]!)
-    return count
-  }
-  private get emptyLeft(): number {
-    return this.refusal === 0 ? this.empty : this.whole
-  }
   /** Is there room on the device again? One write where nothing was yet shows it. */
   private probe(): void {
-    if (this.wasAsked) throw new NotWritten(this.refusal, "the device is full")
+    if (this.wasRefused) throw new NotWritten(this.refusal, "the device is full")
     let block = ROOT_BLOCKS
     while (block < this.segments * SEGMENT_BLOCKS && !this.isHollow(block)) block++
     if (block === this.segments * SEGMENT_BLOCKS) this.grow()
-    this.write(ZEROS.subarray(0, PAGE), block)
+    this.write(new Uint8Array(PAGE), block)
   }
   private isHollow(block: number): boolean {
-    const isLog = this.uses[Math.floor(block / SEGMENT_BLOCKS)] === SegmentUse.LOG
-    return !isLog && !this.isUsed(block) && !this.isWritten(block)
+    const isLog = this.useOf(Math.floor(block / SEGMENT_BLOCKS)) === SegmentUse.LOG
+    return !isLog && !this.isUsed(block) && !this.written.has(block)
   }
-  /**
-   * Write one more segment that the log or a tree could need once the device is full, in all of the blocks where nothing was yet.
-   * Without those no file could be deleted then. False when there is none.
-   */
-  fill(): boolean {
-    const segment = this.refusal === 0 ? this.nextToFill() : undefined
-    if (segment === undefined) return false
-    for (let i = 0; i < SEGMENT_BLOCKS;) {
-      const from = i
-      while (i < SEGMENT_BLOCKS && !this.isWritten(segment * SEGMENT_BLOCKS + i)) i++
-      if (i > from)
-        this.write(ZEROS.subarray(0, (i - from) * PAGE), segment * SEGMENT_BLOCKS + from)
-      else i++
-    }
-    return true
+
+  /** Free blocks that were written once. */
+  private get writtenFree(): number {
+    let count = 0
+    for (let segment = 0; segment < this.segments; segment++)
+      if (this.useOf(segment) !== SegmentUse.LOG)
+        count += this.written.countIn(segment) - this.used.countIn(segment)
+    return count
   }
-  private nextToFill(): number | undefined {
-    const hasReserve = this.whole >= this.reserve + KEPT
-    for (let segment = 0; segment < this.segments; segment++) {
-      const use = this.uses[segment]
-      const isNeeded = use === SegmentUse.LOG || (use === SegmentUse.EMPTY && !hasReserve)
-      if (isNeeded && !this.isWhole(segment)) return segment
-    }
-    return undefined
+  /** Empty segments that can be taken now. */
+  private get emptyNow(): number {
+    return this.isDeviceFull ? this.whole : this.empty
   }
 
   /** Blocks that contents can still get without the file growing. */
   get free(): number {
-    if (this.refusal !== 0)
+    if (this.isDeviceFull)
       return this.writtenFree - Math.min(this.whole, this.reserve) * SEGMENT_BLOCKS
     const inUse = this.segments - this.empty - this.logs
     return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
@@ -259,7 +234,7 @@ export class Space {
 
   /** Blocks that nothing uses, also those that the file does not have yet. */
   get unused(): number {
-    if (this.refusal !== 0) return this.writtenFree
+    if (this.isDeviceFull) return this.writtenFree
     return (this.most - this.logs) * SEGMENT_BLOCKS - this.contents
   }
 
@@ -268,12 +243,12 @@ export class Space {
   }
   /** The log could soon need an empty segment that is not there. */
   get isShortOfSegments(): boolean {
-    return this.emptyLeft < this.reserve
+    return this.emptyNow < this.reserve
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number, more = 0): number {
     try {
-      if (this.refusal !== 0 && !this.hasRoom(blocks, more)) this.probe()
+      if (this.isDeviceFull && !this.hasRoom(blocks, more)) this.probe()
       while (!this.hasRoom(blocks, more)) this.grow()
       return 0
     } catch (error) {
@@ -283,19 +258,40 @@ export class Space {
   }
   /** The same, as it is now. `more`: so many empty segments beside all that. */
   hasRoom(blocks: number, more = 0): boolean {
-    return this.free >= blocks + more * SEGMENT_BLOCKS && this.emptyLeft >= this.reserve + more
+    return this.free >= blocks + more * SEGMENT_BLOCKS && this.emptyNow >= this.reserve + more
   }
   /** `written` blocks can be written and `blocks` more promised, and the file stays as long as it is, also when the free ones are far apart. */
   isEnough(blocks: number, written: number): boolean {
     return this.hasRoom(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS))
   }
+  /** The same without what is set aside. */
+  isAhead(blocks: number, written: number): boolean {
+    const aside = Math.min(ASIDE, Math.max(0, this.whole - this.reserve))
+    return this.hasRoom(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS) + aside)
+  }
   /** Grow until that is so, and for some time after. 0, or the errno that kept the file from growing. */
   growAhead(blocks: number, written: number): number {
     return this.ensure(blocks, SPARE + Math.ceil(written / SEGMENT_BLOCKS) + AHEAD)
   }
+  /** All that is to be set aside can be, and saves still find `blocks` free ones and what they need beside those. */
+  hasRoomAside(blocks: number): boolean {
+    return this.hasRoom(blocks, SPARE + ASIDE)
+  }
+  /** Make the file longer for that, all at once or not at all. If the browser refuses, a smaller piece may still do for a save. */
+  growForAside(blocks: number): void {
+    const more = SPARE + AHEAD + ASIDE
+    const lacking = Math.ceil((blocks + more * SEGMENT_BLOCKS - this.free) / SEGMENT_BLOCKS)
+    const segments = this.segments + Math.max(0, lacking, this.reserve + more - this.empty)
+    try {
+      this.file.truncate(segments * SEGMENT)
+    } catch (error) {
+      throw notWritten(error)
+    }
+    this.resize(segments)
+  }
 
   isUsed(block: number): boolean {
-    return (this.used[block >> 5]! & (1 << (block & 31))) !== 0
+    return this.used.has(block)
   }
 
   /** `count` blocks that a mount found in the log are in use, in whatever segments they are. */
@@ -304,24 +300,19 @@ export class Space {
       const n = Math.min(count - done, SEGMENT_BLOCKS - ((block + done) % SEGMENT_BLOCKS))
       this.cover(Math.floor((block + done) / SEGMENT_BLOCKS))
       this.mark(block + done, n)
-      this.noteWritten(block + done, n)
+      this.wrote(block + done, n)
       done += n
     }
   }
   /** From the map: all blocks of a segment at once. */
   markSegment(segment: number, bits: Int32Array): void {
-    let count = 0
-    for (const word of bits) count += bitsIn(word)
-    if (count === 0) return
+    if (bits.every((word) => word === 0)) return
     this.cover(segment)
-    this.used.set(bits, segment * BIT_WORDS)
-    for (const [i, word] of bits.entries()) this.written[segment * BIT_WORDS + i]! |= word
-    if (segment === 0) count -= ROOT_BLOCKS
-    this.usedIn[segment]! += count
-    this.contents += count
-    if (this.uses[segment] !== SegmentUse.EMPTY) return
-    this.uses[segment] = SegmentUse.CONTENTS
-    this.empty--
+    const before = this.used.countIn(segment)
+    this.used.addBits(segment, bits)
+    this.written.addBits(segment, bits)
+    this.contents += this.used.countIn(segment) - before
+    if (this.useOf(segment) === SegmentUse.EMPTY) this.setUse(segment, SegmentUse.CONTENTS)
   }
   private cover(segment: number): void {
     if (segment >= this.segments) this.resize(segment + 1)
@@ -335,10 +326,10 @@ export class Space {
     const segment = Math.floor(block / SEGMENT_BLOCKS)
     if ((block + 1) * PAGE > this.file.getSize()) return false
     this.cover(segment)
-    if (this.uses[segment] === SegmentUse.LOG) return false
+    if (this.useOf(segment) === SegmentUse.LOG) return false
     if (this.isUsed(block)) this.shared.add(block)
     else this.mark(block, 1)
-    this.noteWritten(block, 1)
+    this.wrote(block, 1)
     return true
   }
   isShared(block: number): boolean {
@@ -347,49 +338,40 @@ export class Space {
   /** The same for a segment of their log. */
   keepLog(segment: number): boolean {
     this.cover(segment)
-    if (this.uses[segment] !== SegmentUse.EMPTY) return false
+    if (this.useOf(segment) !== SegmentUse.EMPTY) return false
     this.foundLog(segment)
     return true
   }
 
   /** The bits of every segment that has no log, as they are now. */
   picture(): Int32Array {
-    return this.used.slice(0, this.segments * BIT_WORDS)
+    return this.used.picture(this.segments)
   }
 
   /** `count` blocks of one segment are in use for contents. */
   mark(block: number, count: number): void {
     const segment = Math.floor(block / SEGMENT_BLOCKS)
-    if (segment >= this.segments || this.uses[segment] === SegmentUse.LOG)
+    if (segment >= this.segments || this.useOf(segment) === SegmentUse.LOG)
       throw new Misfit(`block ${block} is not one for contents`)
-    if (this.uses[segment] === SegmentUse.EMPTY) {
-      this.uses[segment] = SegmentUse.CONTENTS
-      this.empty--
-    }
-    for (let i = block; i < block + count; i++) {
-      if (this.isUsed(i)) throw new Misfit(`block ${i} is used twice`)
-      this.used[i >> 5]! |= 1 << (i & 31)
-    }
-    this.usedIn[segment]! += count
+    if (this.useOf(segment) === SegmentUse.EMPTY) this.setUse(segment, SegmentUse.CONTENTS)
+    for (let i = block; i < block + count; i++)
+      if (!this.used.add(i)) throw new Misfit(`block ${i} is used twice`)
     this.contents += count
   }
 
   release(block: number): void {
     if (this.shared.delete(block)) return
     const segment = Math.floor(block / SEGMENT_BLOCKS)
-    if (block < ROOT_BLOCKS || !this.isUsed(block))
+    if (block < ROOT_BLOCKS || !this.used.delete(block))
       throw new Misfit(`block ${block} was not in use`)
-    this.used[block >> 5]! &= ~(1 << (block & 31))
-    if (this.isTreeOnItsWay) this.late[block >> 5]! |= 1 << (block & 31)
+    if (this.isTreeOnItsWay) this.late.add(block)
     this.contents--
-    if (--this.usedIn[segment]! > 0) return
-    this.uses[segment] = SegmentUse.EMPTY
-    this.empty++
+    if (this.used.countIn(segment) === 0) this.setUse(segment, SegmentUse.EMPTY)
   }
 
   /** From now on, note which blocks are freed. */
   beginTree(): void {
-    this.late.fill(0)
+    this.late.cut()
     this.isTreeOnItsWay = true
   }
   /** The tree has all its blocks, or will not be written. */
@@ -415,7 +397,7 @@ export class Space {
     const least = Math.min(wanted, SHORT_RUN)
     const here =
       this.hand < this.segments * SEGMENT_BLOCKS ? Math.floor(this.hand / SEGMENT_BLOCKS) : 0
-    if (this.uses[here] === SegmentUse.CONTENTS) {
+    if (this.useOf(here) === SegmentUse.CONTENTS) {
       const next = this.runIn(here, this.hand % SEGMENT_BLOCKS, wanted, least, isForTree)
       if (next) return next
     }
@@ -433,14 +415,14 @@ export class Space {
     }
   }
 
+  /** An empty segment for contents or a tree, and one that nothing was written to before what is set aside. */
   private takeEmpty(reserve: number, isForTree: boolean): number {
-    if (this.refusal === 0) {
-      while (this.empty <= reserve) this.grow()
-      return this.pickEmpty(isForTree, isForTree || this.whole > this.reserve + KEPT) ?? this.grow()
-    }
-    const segment = this.whole > reserve ? this.pickEmpty(isForTree, true) : undefined
-    if (segment === undefined) throw new NotWritten(this.refusal, "the device is full")
-    return segment
+    while (!this.isDeviceFull && this.empty <= reserve) this.grow()
+    const wantsWhole = this.whole > this.reserve + ASIDE
+    const segment = this.emptyNow > reserve ? this.pickEmpty(isForTree, wantsWhole) : undefined
+    if (segment !== undefined) return segment
+    if (this.isDeviceFull) throw new NotWritten(this.refusal, "the device is full")
+    return this.grow()
   }
 
   /**
@@ -448,7 +430,7 @@ export class Space {
    * then fill the rest of it, and the log might never get it back.
    */
   private savesSegments(isForTree: boolean): boolean {
-    if (this.refusal !== 0) return this.whole <= this.reserve
+    if (this.isDeviceFull) return this.whole <= this.reserve
     return this.empty <= this.reserve && (isForTree || this.isAtLimit || !this.mayGrow)
   }
 
@@ -461,7 +443,8 @@ export class Space {
   ): Run | undefined {
     for (let i = 0; i < this.segments; i++) {
       const segment = (from + i) % this.segments
-      if (this.uses[segment] !== SegmentUse.CONTENTS || this.usedIn[segment]! > fullest) continue
+      if (this.useOf(segment) !== SegmentUse.CONTENTS || this.used.countIn(segment) > fullest)
+        continue
       const run = this.runIn(segment, 0, wanted, least, isForTree)
       if (run) return run
     }
@@ -470,26 +453,20 @@ export class Space {
 
   /**
    * Others take the segments first that the tree may not have, so that what was kept for it is still there. After that it
-   * counts whether something was written in all of the segment before.
+   * counts whether all of the segment was written once.
    */
   private pickEmpty(isForTree: boolean, wantsWhole: boolean): number | undefined {
     let best: number | undefined
     let highest = -1
     for (let segment = 0; segment < this.segments && highest < 3; segment++) {
-      if (this.uses[segment] !== SegmentUse.EMPTY) continue
-      const isWhole = this.isWhole(segment)
-      const isLate = this.isLate(segment)
-      if ((isLate && isForTree) || (!isWhole && this.refusal !== 0)) continue
+      if (this.useOf(segment) !== SegmentUse.EMPTY) continue
+      const isWhole = this.written.isWhole(segment)
+      const isLate = this.isTreeOnItsWay && this.late.countIn(segment) > 0
+      if ((isLate && isForTree) || (!isWhole && this.isDeviceFull)) continue
       const rank = (isLate !== isForTree ? 2 : 0) + (isWhole === wantsWhole ? 1 : 0)
       if (rank > highest) [best, highest] = [segment, rank]
     }
     return best
-  }
-  private isLate(segment: number): boolean {
-    if (!this.isTreeOnItsWay) return false
-    for (let i = segment * BIT_WORDS; i < (segment + 1) * BIT_WORDS; i++)
-      if (this.late[i] !== 0) return true
-    return false
   }
 
   /** The first free run of at least `least` blocks in a segment, and at most `wanted` of it. */
@@ -503,8 +480,8 @@ export class Space {
     const base = segment * SEGMENT_BLOCKS
     let count = 0
     for (let i = from; i < SEGMENT_BLOCKS; i++) {
-      const isLate = isForTree && (this.late[(base + i) >> 5]! & (1 << (i & 31))) !== 0
-      const isRefused = this.refusal !== 0 && !this.isWritten(base + i)
+      const isLate = isForTree && this.late.has(base + i)
+      const isRefused = this.isDeviceFull && !this.written.has(base + i)
       if (isLate || isRefused || this.isUsed(base + i)) {
         if (count >= least) return { block: base + i - count, count }
         count = 0
@@ -522,24 +499,22 @@ export class Space {
     return segment
   }
 
-  /** One that a mount finds. Whoever took it has written all of it. */
+  /** One that a mount finds. Whoever took it was to write all of it, see `Aside`. */
   foundLog(segment: number): void {
     this.markLog(segment)
-    this.noteWritten(segment * SEGMENT_BLOCKS, SEGMENT_BLOCKS)
+    this.wrote(segment * SEGMENT_BLOCKS, SEGMENT_BLOCKS)
   }
   markLog(segment: number): void {
     this.cover(segment)
-    if (this.uses[segment] !== SegmentUse.EMPTY)
+    if (this.useOf(segment) !== SegmentUse.EMPTY)
       throw new Misfit(`segment ${segment} is not free for a log`)
-    this.uses[segment] = SegmentUse.LOG
-    this.empty--
+    this.setUse(segment, SegmentUse.LOG)
     this.logs++
   }
 
   freeSegment(segment: number): void {
-    if (this.uses[segment] !== SegmentUse.LOG) throw new Error(`segment ${segment} has no log`)
-    this.uses[segment] = SegmentUse.EMPTY
-    this.empty++
+    if (this.useOf(segment) !== SegmentUse.LOG) throw new Error(`segment ${segment} has no log`)
+    this.setUse(segment, SegmentUse.EMPTY)
     this.logs--
   }
 
@@ -550,37 +525,42 @@ export class Space {
   writeAt(from: Uint8Array, at: number): void {
     const block = Math.floor(at / PAGE)
     const count = Math.ceil((at + from.length) / PAGE) - block
-    const isNew = !this.areWritten(block, count)
+    const isNew = !this.wereWritten(block, count)
     try {
       writeAll(this.file, from, at)
     } catch (error) {
-      this.wasAsked = true
       // Browsers have the same error for a full device and for a broken one. What follows is right for both.
-      if (error instanceof NotWritten && isNew) this.refusal = error.errno
+      if (error instanceof NotWritten && isNew) this.noteRefusal(error.errno)
       throw error
     }
     if (!isNew) return
     this.refusal = 0
-    this.noteWritten(block, count)
+    this.wrote(block, count)
   }
-  private areWritten(block: number, count: number): boolean {
-    for (let i = block; i < block + count; i++) if (!this.isWritten(i)) return false
+  private noteRefusal(errno: number): void {
+    this.wasRefused = true
+    this.refusal = errno
+  }
+  private wereWritten(block: number, count: number): boolean {
+    for (let i = block; i < block + count; i++) if (!this.written.has(i)) return false
     return true
   }
-  private noteWritten(block: number, count: number): void {
-    for (let i = block; i < block + count; i++) this.written[i >> 5]! |= 1 << (i & 31)
-  }
-  get isRefusing(): boolean {
-    return this.refusal !== 0
+  /** These have a place on the device now, or have had one before. All are in one segment. */
+  wrote(block: number, count: number): void {
+    const segment = Math.floor(block / SEGMENT_BLOCKS)
+    const wasWhole = this.written.isWhole(segment)
+    for (let i = block; i < block + count; i++) this.written.add(i)
+    const isWhole = this.written.isWhole(segment)
+    if (isWhole && !wasWhole && this.useOf(segment) === SegmentUse.EMPTY) this.whole++
   }
 
   /** When most of the file is empty, give empty segments at its end back, but keep `blocks` free. */
   shrink(blocks: number): void {
-    const kept = this.reserve + Math.ceil(blocks / SEGMENT_BLOCKS) + SPARE + AHEAD
+    const kept = this.reserve + Math.ceil(blocks / SEGMENT_BLOCKS) + SPARE + AHEAD + ASIDE
     if (this.empty < kept + Math.max(8, this.segments >> 1)) return
     let end = this.segments
     let spare = this.empty - kept
-    while (end > 1 && spare > 0 && this.uses[end - 1] === SegmentUse.EMPTY) {
+    while (end > 1 && spare > 0 && this.useOf(end - 1) === SegmentUse.EMPTY) {
       end--
       spare--
     }

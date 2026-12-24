@@ -19,6 +19,7 @@ import {
   Words,
   type PageLoader,
 } from "../../kernel/core.ts"
+import { Aside } from "./aside.ts"
 import { Answers } from "./answers.ts"
 import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
@@ -43,6 +44,8 @@ const GATHERED_WORDS = SEGMENT / 8
 const HELD_MOST = APART * GATHERED_BLOCKS
 /** Wait this long before the file is asked to grow again, or a flush is made ahead, after that did not work. */
 const PAUSE_MS = 1000
+/** The same for room that is only there in case the device gets full. */
+const ASIDE_AGAIN_MS = 60_000
 
 /** What a mount found, or made. */
 export interface Volume {
@@ -117,6 +120,7 @@ export class SharedDisk {
     this.bytes = new Uint8Array(memory, base)
     this.lock = new SharedLock(this.w, owner)
     this.space = volume.space
+    this.aside = new Aside(this.space)
     this.index = volume.index
     this.log = volume.log
     this.root = volume.root
@@ -251,10 +255,15 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
     this.space.beginSave(mustFit)
-    const { isRefusing } = this.space
+    const wasFull = this.space.isDeviceFull
     this.guarded(() => this.saveAll(isSync))
     // The device has no room where the file had nothing yet. Perhaps there is enough where something was.
-    if (this.space.isRefusing && !isRefusing) this.guarded(() => this.saveAll(isSync))
+    if (this.space.isDeviceFull && !wasFull)
+      this.guarded(() => {
+        // Nobody may have asked yet what an earlier owner has set aside.
+        this.aside.look(Infinity)
+        this.saveAll(isSync)
+      })
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
       this.guarded(() => {
@@ -502,8 +511,8 @@ export class SharedDisk {
   /** The next save could make the file grow. */
   get isTight(): boolean {
     // A longer file does not help on a full device. The next save asks whether it still is.
-    if (performance.now() < this.growAt || this.space.isRefusing) return false
-    return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
+    if (performance.now() < this.growAt || this.space.isDeviceFull) return false
+    return !this.space.isAhead(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
   }
   /**
    * The next save has room in the file as it is. Not the first one, which can make the file longer. Nor one when nobody may
@@ -764,29 +773,53 @@ export class SharedDisk {
     // The blocks of an old tree may be free with it.
     this.tellRoom()
   }
+
+  /**
+   * Room on the device is missing for what a deletion needs once the device is full, see `Aside`. Only an owner who has saved
+   * something, and has nothing more to save now, sees to that.
+   */
+  get lacksAside(): boolean {
+    if (!this.isProven || !this.isOurs || !this.hasTakenOver || this.hasChanges) return false
+    if (this.isRefused || this.w[Head.FAILED] !== 0 || this.space.isDeviceFull) return false
+    return !this.aside.isDone && performance.now() >= this.asideAt
+  }
+  private readonly aside: Aside
+  private asideAt = 0
+  /** The file has to be longer for that. */
+  get needsRoomAside(): boolean {
+    return this.aside.needsRoom && !this.space.hasRoomAside(this.promised)
+  }
+  growForAside(): void {
+    this.tryAside(() => this.space.growForAside(this.promised))
+  }
+  /** One piece of it, on the disk when this returns. */
+  setAside(): void {
+    this.tryAside(() => void (this.aside.step() && this.flush()))
+  }
+  /** Without room for it everything goes on as before, and nobody has to hear of that. */
+  private tryAside(work: () => void): void {
+    this.guarded(() => {
+      try {
+        work()
+      } catch (error) {
+        if (!(error instanceof NotWritten)) throw error
+        this.asideAt = performance.now() + ASIDE_AGAIN_MS
+      }
+    })
+  }
+
   /** False when there is nothing to do for the tree on disk. */
   private advance(): boolean {
-    const hasTree = this.trees.isWriting || this.begin()
+    if (!this.trees.isWriting && !this.begin()) return false
     // It is written, and the commit that is due soon flushes it as well.
-    if (hasTree && this.trees.isWritten && (this.isGathering || isDirty(this.w))) return false
+    if (this.trees.isWritten && this.hasChanges) return false
     try {
-      if (!hasTree) return this.fill()
       this.stepTree()
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
       this.isProven = false
     }
     return true
-  }
-  /** Room on the device for what a later deletion needs. */
-  private fill(): boolean {
-    if (!this.isOurs || !this.hasTakenOver) return false
-    try {
-      return this.space.fill()
-    } catch (error) {
-      if (!(error instanceof NotWritten)) throw error
-      return false
-    }
   }
   private stepTree(): void {
     const started = performance.now()

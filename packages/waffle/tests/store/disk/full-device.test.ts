@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   check,
   checkDisk,
@@ -9,13 +9,14 @@ import {
   type SharedStore,
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
-import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { ASIDE, SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { type Mounted, mounted } from "../mounted.ts"
 
 /** A device that is full itself. It says so only when something is written where the file has nothing yet, not when the file gets longer. */
 
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
 const HANG_MS = 60_000
 
 class SparseFile extends MemoryFile {
@@ -58,14 +59,22 @@ function pagesOf(store: SharedStore, path: string, value: number): number {
   return count
 }
 const PIECE = 128
-/** 8 MiB in files of half a MiB, all saved. */
-function filled(file: SparseFile): Mounted {
+const OLD = 16
+/** What the disk Worker does while nobody waits. */
+function setAside(disk: SharedDisk): void {
+  while (disk.lacksAside)
+    if (disk.needsRoomAside) disk.growForAside()
+    else disk.setAside()
+}
+/** 8 MiB in files of half a MiB, all saved, and some time after that. */
+function filled(file: MemoryFile): Mounted {
   const mount = mounted(file, SIZES)
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < OLD; i++) {
     expect(put(mount.store, `/old${i}`, 1 + i, PIECE)).toBe(0)
     expect(mount.store.sync()).toBe(0)
   }
   while (mount.disk.step());
+  setAside(mount.disk)
   return mount
 }
 const afterCut = (file: MemoryFile): SharedStore =>
@@ -73,9 +82,25 @@ const afterCut = (file: MemoryFile): SharedStore =>
     file.crashed(() => false),
     SIZES,
   ).store
+const numbers = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
+function deleteOld(store: SharedStore, count: number): void {
+  for (let i = 0; i < count; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+}
+const oldIn = (store: SharedStore): number[] =>
+  numbers(OLD).map((i) => pagesOf(store, `/old${i}`, 1 + i))
+const without = (count: number): number[] => numbers(OLD).map((i) => (i < count ? -1 : PIECE))
+const zeros = (from: Uint8Array): boolean => from.every((byte) => byte === 0)
+/** Bytes of zeros that `work` writes. No file here has any. */
+function zerosWritten(file: MemoryFile, work: () => void): number {
+  const writes = spyOn(file, "write")
+  work()
+  const count = writes.mock.calls.reduce((sum, [from]) => sum + (zeros(from) ? from.length : 0), 0)
+  writes.mockRestore()
+  return count
+}
 
 test(
-  "a file can be deleted on a device that is full",
+  "files can be deleted on a device that is full",
   () => {
     const file = new SparseFile()
     const { store, disk } = filled(file)
@@ -85,10 +110,22 @@ test(
       expect(store.sync()).toBe(0)
     }
     expect(check(store).concat(checkDisk(store, disk))).toEqual([])
-    const after = afterCut(file)
-    expect(Array.from({ length: 16 }, (_, i) => pagesOf(after, `/old${i}`, 1 + i))).toEqual(
-      Array.from({ length: 16 }, (_, i) => (i < 8 ? -1 : PIECE)),
-    )
+    expect(oldIn(afterCut(file))).toEqual(without(8))
+  },
+  HANG_MS,
+)
+
+test(
+  "the same right after the volume was opened again",
+  () => {
+    const file = new SparseFile()
+    filled(file)
+    file.room = 0
+    const { store, disk } = mounted(file, SIZES)
+    deleteOld(store, 8)
+    expect(store.sync()).toBe(0)
+    expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+    expect(oldIn(afterCut(file))).toEqual(without(8))
   },
   HANG_MS,
 )
@@ -99,7 +136,7 @@ test(
     const file = new SparseFile()
     const { store, disk } = filled(file)
     file.room = 0
-    for (let i = 0; i < 8; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+    deleteOld(store, 8)
     expect(store.sync()).toBe(0)
     for (let i = 0; i < 4; i++) {
       expect(put(store, `/new${i}`, 50 + i, PIECE)).toBe(0)
@@ -116,16 +153,121 @@ test(
   "deleting makes room while something waits that does not fit",
   () => {
     const file = new SparseFile()
-    const { store } = filled(file)
+    const { store, disk } = filled(file)
     file.room = 0
     let errno = 0
     let count = 0
     for (; errno === 0 && count < 200; count++)
       errno = put(store, `/new${count}`, 50, PIECE) || store.sync()
     expect(errno).toBe(-Errno.NOSPC)
-    console.log("files that fit", count - 1, "of pages", PIECE, SEGMENT_BLOCKS)
-    for (let i = 0; i < 8; i++) expect(store.unlink(ROOT_INO, `/old${i}`)).toBe(0)
+    deleteOld(store, 8)
     expect(store.sync()).toBe(0)
+    expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+    expect(oldIn(afterCut(file))).toEqual(without(8))
+  },
+  HANG_MS,
+)
+
+test(
+  "once the device has room again, everything goes on as before",
+  () => {
+    const file = new SparseFile()
+    const { store, disk } = filled(file)
+    file.room = 0
+    while (put(store, "/new", 50, PIECE) === 0 && store.sync() === 0)
+      expect(store.link(ROOT_INO, "/new", `/again${disk.commits}`)).toBe(0)
+    file.room = Infinity
+    expect(store.sync()).toBe(0)
+    for (let i = 0; i < 64; i++) {
+      expect(put(store, `/later${i}`, 60, PIECE)).toBe(0)
+      expect(store.sync()).toBe(0)
+    }
+    expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+    expect(oldIn(afterCut(file))).toEqual(without(0))
+  },
+  HANG_MS,
+)
+
+test("whoever only reads sets nothing aside, and nobody does before the first save", () => {
+  const file = new SparseFile()
+  const { store, disk } = mounted(file, SIZES)
+  expect(disk.lacksAside).toBe(false)
+  expect(put(store, "/a", 1, 1)).toBe(0)
+  expect(disk.lacksAside).toBe(false)
+  expect(store.sync()).toBe(0)
+  expect(disk.lacksAside).toBe(true)
+  const next = mounted(file, SIZES)
+  expect(pagesOf(next.store, "/a", 1)).toBe(1)
+  expect(next.store.sync()).toBe(0)
+  while (next.disk.step());
+  expect(next.disk.lacksAside).toBe(false)
+})
+
+test(
+  "it is written once, and not again by the next tab",
+  () => {
+    const file = new SparseFile()
+    const first = mounted(file, SIZES)
+    expect(put(first.store, "/a", 1, 1) || first.store.sync()).toBe(0)
+    const size = zerosWritten(file, () => setAside(first.disk))
+    expect(size).toBeGreaterThan(ASIDE * SEGMENT)
+    expect(size).toBeLessThan((ASIDE + 5) * SEGMENT)
+    const { store, disk } = mounted(file, SIZES)
+    expect(put(store, "/a", 2, 1) || store.sync()).toBe(0)
+    expect(disk.lacksAside).toBe(true)
+    expect(zerosWritten(file, () => setAside(disk))).toBe(0)
+    expect(disk.lacksAside).toBe(false)
+  },
+  HANG_MS,
+)
+
+test(
+  "a volume that grows does not write everything twice",
+  () => {
+    const file = new SparseFile()
+    const { store, disk } = filled(file)
+    const written = zerosWritten(file, () => {
+      for (let i = 0; i < 128; i++) {
+        expect(put(store, `/new${i}`, 50, PIECE)).toBe(0)
+        expect(store.sync()).toBe(0)
+        if (disk.isTight) disk.growAhead()
+        while (disk.step());
+        setAside(disk)
+      }
+    })
+    expect(file.getSize()).toBeGreaterThan(64 * SEGMENT)
+    expect(written).toBeLessThan(4 * SEGMENT)
+  },
+  HANG_MS,
+)
+
+/** Files of half a MiB that fit after the first ones, with or without room set aside. */
+function fitting(file: MemoryFile, hasAside: boolean): number {
+  const { store, disk } = mounted(file, SIZES)
+  expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
+  if (hasAside) setAside(disk)
+  let count = 0
+  while ((put(store, `/new${count}`, 50, PIECE) || store.sync()) === 0) count++
+  expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+  return count
+}
+
+test.each([4, 12, 40])(
+  "with a device that has room for %i MiB, nobody hears of it, and just as much fits",
+  (mib) => {
+    const [plain, other] = [new SparseFile(), new SparseFile()]
+    plain.room = other.room = mib * SEGMENT_BLOCKS
+    expect(fitting(other, true)).toBeGreaterThanOrEqual(fitting(plain, false))
+  },
+  HANG_MS,
+)
+
+test.each([12, 20, 40])(
+  "with a quota of %i MiB, nobody hears of it, and just as much fits",
+  (mib) => {
+    const [plain, other] = [new MemoryFile(), new MemoryFile()]
+    plain.limit = other.limit = mib * SEGMENT
+    expect(fitting(other, true)).toBe(fitting(plain, false))
   },
   HANG_MS,
 )

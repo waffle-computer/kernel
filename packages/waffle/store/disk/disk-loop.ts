@@ -24,6 +24,8 @@ import { Flag } from "./head-values.ts"
 const QUIET_MS = 40
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
+/** Room for deletions is set aside when no program has synced for this long. */
+const ASIDE_AFTER_MS = 1000
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
 /** While the browser has not answered yet, look this often whether it has, and whether the file is to be given up. */
@@ -204,10 +206,18 @@ class DiskLoop {
     // Whoever has just synced may do so again, and would wait for this too.
     const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
     if (calmMs <= 0) return disk.freeSome()
-    const limitMs = Math.min(leftMs, calmMs, Math.max(0, this.askAgainAt - now))
+    const asideMs = disk.lacksAside ? this.syncedAt + ASIDE_AFTER_MS - now : Infinity
+    if (asideMs <= 0) return this.setAside()
+    const limitMs = Math.min(leftMs, calmMs, asideMs, Math.max(0, this.askAgainAt - now))
     if (!this.asking) return this.rest(wake, limitMs)
     this.tellUnsaved()
     await Promise.race([this.asking, this.wokenOrLate(wake, limitMs)])
+  }
+
+  private async setAside(): Promise<void> {
+    const { disk } = this.job
+    if (disk.needsRoomAside) await this.growFirst(() => disk.growForAside())
+    else disk.setAside()
   }
 
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
@@ -222,13 +232,13 @@ class DiskLoop {
    * So the file grows only when the browser has just answered, which in WebKit takes the page too. False if the file has to go
    * first, or has ended.
    */
-  private async growFirst(): Promise<boolean> {
-    const { disk, file } = this.job
+  private async growFirst(grow = () => this.job.disk.growAhead()): Promise<boolean> {
+    const { file } = this.job
     // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
     const isAnswered = await this.workUntil(this.ask(), trustedUntil)
     if (!isAnswered || this.isGivenUp || file.isLost) return false
-    disk.growAhead()
+    grow()
     return true
   }
 
