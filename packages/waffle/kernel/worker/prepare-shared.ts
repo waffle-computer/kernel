@@ -117,13 +117,14 @@ export function prepareShared(
   if (strict) module.replace(Section.TABLE, smallTables(module).concat(new Uint8Array(calls)))
   else module.append(Section.TABLE, calls)
   if (extra) module.append(Section.GLOBAL, ...extra.globals.map(({ first }) => counter(first)))
-  const first = firstMemory(module, imported.initial)
-  // Bytes that the engine itself puts into the memory would be missing in the next run.
-  const again = !functions.lasting && first !== undefined && first.bytes.length === 0
+  const pages = imported.initial
+  // Without an answer there may be some, and where they are is known only when an instance is made.
+  const { length } = firstMemory(module, pages) ?? { length: 1 }
   return {
     bytes: module.bytes,
-    first: { pages: imported.initial, from: 0, bytes: new Uint8Array(0), length: 0 },
-    again,
+    first: { pages, from: 0, bytes: new Uint8Array(0), length },
+    // Bytes that the engine itself puts into the memory would be missing in the next run.
+    again: !functions.lasting && length === 0,
     shared: true,
     long: functions.long,
   }

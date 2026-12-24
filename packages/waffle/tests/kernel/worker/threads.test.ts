@@ -10,6 +10,7 @@ import {
   joins,
   leaves,
   NO_THREAD,
+  printsOnce,
   spawnsLater,
   startsForever,
   takesName,
@@ -83,6 +84,13 @@ test("one program with threads after the other in one process, and one without",
     "sh -c 'exec /work/a'; echo $?; sh -c 'exec /work/b'; echo $?; sh -c 'exec echo c'",
   )
   expect(out).toBe(`${JOINED}\n3\nc\n`)
+})
+test("a program begins with its own bytes in its memory, whoever had that before", async () => {
+  const out = await beside(
+    { a: printsOnce, b: joins },
+    "/work/a; /work/a; /work/b; echo $?; /work/a",
+  )
+  expect(out).toBe(`a\na\n${JOINED}\na\n`)
 })
 test("a program whose file is written again gets no more threads", async () => {
   const programs = { a: spawnsLater, other: joins }

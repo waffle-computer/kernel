@@ -470,6 +470,8 @@ export abstract class Host implements Lifecycle {
     // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
     image.exports.__waffle_clear(before * PAGE, had * PAGE)
     memory.size.value = size
+    // The bytes that came with the instance are gone now as well. Another one brings them again.
+    if (program.first.length > 0) return this.threadImage(program, memory)
     if (pages === 0) fillMemory(image)
     return image
   }

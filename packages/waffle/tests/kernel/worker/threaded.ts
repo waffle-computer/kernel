@@ -164,6 +164,19 @@ export const spawnsLater = threaded({
     { at: LETTER, bytes: words(NEWLINE) },
   ],
 })
+/** Prints a line that the engine has put into its memory, and then writes over all that is there. */
+export const printsOnce = threaded({
+  imports: [EXIT, SPAWN, moves("fd_write")],
+  main: [1, LIST, 1, MOVED]
+    .flatMap(constant)
+    .concat(call(2), DROP, constant(0), constant(1), constant(1 << 16))
+    .concat(Op.MISC, Misc.MEMORY_FILL, 0, exit(constant(0))),
+  thread: [],
+  data: [
+    { at: LIST, bytes: words(LETTER, 2) },
+    { at: LETTER, bytes: Uint8Array.of(97, NEWLINE) },
+  ],
+})
 /** Grows by `pages` until it gets no more. Its status is how many times it did. */
 export const growsShared = (pages: number): Uint8Array<ArrayBuffer> =>
   threaded({
