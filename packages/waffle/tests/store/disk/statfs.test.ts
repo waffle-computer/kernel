@@ -107,9 +107,10 @@ class QuotaFile extends MemoryFile implements OpenFile {
   asked = 0
   isCurrent = async (): Promise<boolean> => true
   reopen = async (): Promise<boolean> => true
-  async bytesLeft(): Promise<number> {
-    this.asked++
-    return this.limit - this.getSize()
+  bytesLeft(): Promise<number> {
+    // Whoever asks without end never lets this test go on.
+    if (++this.asked > 100) throw new Error("the browser is asked again and again")
+    return Promise.resolve(this.limit - this.getSize())
   }
 }
 const FINISHED = "the program has finished"

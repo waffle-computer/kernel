@@ -158,9 +158,9 @@ test("a new volume whose first root records are both missing opens empty, and sa
   expect(() => volume(other)).toThrow("not a volume")
 })
 
-/** One file full of ones, and a sync after every `each` pages. */
+/** One file full of ones, and a sync after every `each` pages. They all have to fit into memory until then. */
 function largeFile(file: MemoryFile, pages: number, each: number): void {
-  const { store } = volume(file)
+  const { store } = mounted(file, { ...SIZES, pages: 1024 })
   const h = store.open(ROOT_INO, "/large", NEW, 0o644)
   for (let page = 0; page < pages; page += each) {
     const bytes = new Uint8Array(Math.min(each, pages - page) * PAGE).fill(1)
