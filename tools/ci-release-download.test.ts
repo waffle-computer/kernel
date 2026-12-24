@@ -457,7 +457,9 @@ const nodeReleases = [
   },
 ]
 /** Archives with programs that only say their version. */
-async function toolArchives(root: string): Promise<{ node: Uint8Array; bun: Uint8Array }> {
+async function toolArchives(
+  root: string,
+): Promise<Record<"node" | "bun", Uint8Array<ArrayBuffer>>> {
   const fixture = join(root, "fixture")
   await mkdir(join(fixture, "node/bin"), { recursive: true })
   await mkdir(join(fixture, "bun-linux-x64"), { recursive: true })
