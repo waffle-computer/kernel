@@ -3,12 +3,14 @@ import { type Case, lines } from "../case.ts"
 
 const NO_PLACES = "the C library of the released programs refuses to ask for a group or a session"
 
-const OLD_EXECVP = "execvp of the released programs says ENOENT when the last entry of PATH is a file"
+const OLD_EXECVP =
+  "execvp of the released programs says ENOENT when the last entry of PATH is a file"
 
 const NO_FLAG_AT_ANOTHER_NUMBER =
   "close-on-exec at another number than the opened one closes the file for the child"
 
-const NO_SCRIPT = "posix_spawnp starts no script, and says ENOENT when the last entry of PATH is a file"
+const NO_SCRIPT =
+  "posix_spawnp starts no script, and says ENOENT when the last entry of PATH is a file"
 
 const SEARCHES = lines(
   "PATH=none:good tool: good/tool",
