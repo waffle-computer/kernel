@@ -7,7 +7,18 @@ import type {
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import { APP_BASE, App, Domain, Kernel, newAddress, P, SocketType } from "../../../core.ts"
+import {
+  APP_BASE,
+  App,
+  Domain,
+  Kernel,
+  MAX_SOCKETS,
+  newAddress,
+  P,
+  Socket,
+  SocketState,
+  SocketType,
+} from "../../../core.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
@@ -231,4 +242,11 @@ test("a listener has the address and the family that it was bound to, and one wi
     const file = files.get(route.port)!
     await until(() => sockets.accept(slot, file, false, true, true) >= 0)
   }
+  // And in its own family: of two connections with IPv6, both ends have it.
+  const withIpv6 = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket).filter(
+    (socket) =>
+      sockets.get(socket, Socket.State) === SocketState.CONNECTED &&
+      sockets.get(socket, Socket.Domain) === Domain.INET6,
+  )
+  expect(withIpv6.length).toBe(4)
 })
