@@ -30,6 +30,7 @@ const IMAGE = new SystemImage({
     paths: i === 0 ? [path, "/bin/sh"] : [path],
     at: i,
     size: 1,
+    isPrepared: true,
   })),
   bytes: new SharedArrayBuffer(PROGRAMS.length),
 })

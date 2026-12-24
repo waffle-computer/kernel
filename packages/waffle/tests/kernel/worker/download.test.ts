@@ -56,14 +56,14 @@ const server = Bun.serve({
 })
 afterAll(() => server.stop(true))
 
-function boot(newRequest?: () => WaitingRequest): StartHost {
+function boot(newRequest?: () => WaitingRequest, Host = StartHost): StartHost {
   const at = kernelLayout({})
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, 1)
   installNow(files, new SystemImage(imageOf(PROGRAMS)))
   addFeatures()
-  const host = new StartHost(
+  const host = new Host(
     new Kernel(memory, at, 0),
     files,
     PROGRAMS,
@@ -131,18 +131,51 @@ class Refusing extends Unreachable {
 test.each([
   ["there is no network", Unreachable],
   ["the server says no", Refusing],
-])(
-  "a copy of a program can't begin while its original can't be had, because %s",
-  async (_, request) => {
-    const host = boot(() => new request())
+])("the bytes of a program can't be had when %s", (_, Request) => {
+  const host = boot(() => new Request())
+  expect(() => host.calls.image.bytesOf(0)).toThrow(TypeError)
+})
+test(
+  "a copy of a program needs what its original needs, and none of its bytes",
+  async () => {
+    const host = boot(() => new Unreachable())
     host.files.putNow("/copy", new Uint8Array(bytes), 0o755)
     const { start, ended, kernel } = pageOn(host)
-    const pid = start("/copy")
+    answer = UNAVAILABLE
+    const failed = start("/copy")
+    const [over, status] = await ended()
+    expect([over, startErrnoOf(status)]).toEqual([failed, Errno.IO])
+    expect(appCount(kernel, failed)).toBe(0)
+    expect(kernel.audit()).toEqual([])
+    answer = OK
+    for (const path of ["/copy", "/usr/bin/seven"]) {
+      const pid = start(path)
+      expect(await ended()).toEqual([pid, exited(7)])
+    }
+    // The first one failed, and the original has what its copy brought.
+    expect(asked).toBe(2)
+  },
+  HANG_MS,
+)
+
+/** Its first start breaks off in the middle. */
+class BreaksOnce extends StartHost {
+  private isBroken = false
+  override exec(...given: Parameters<StartHost["exec"]>): number {
+    if (this.isBroken) return super.exec(...given)
+    this.isBroken = true
+    throw new TypeError("no network")
+  }
+}
+test(
+  "a start that breaks off says why, and the Worker goes on",
+  async () => {
+    const { start, ended, kernel } = pageOn(boot(undefined, BreaksOnce))
+    const pid = start("/usr/bin/seven")
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
     expect(appCount(kernel, pid)).toBe(0)
     expect(kernel.audit()).toEqual([])
-    // The Worker goes on.
     const next = start("/usr/bin/seven")
     expect(await ended()).toEqual([next, exited(7)])
   },
