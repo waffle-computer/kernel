@@ -56,8 +56,7 @@ export class ServerList {
   ): RuntimeNetworkListener {
     const known = this.last.find(({ route }) => route.generation === generation)
     if (known && isSameOwner(known.owner, owner)) return known
-    const route =
-      known?.route ?? Object.freeze({ runtimeId: this.runtimeId, port, generation })
+    const route = known?.route ?? Object.freeze({ runtimeId: this.runtimeId, port, generation })
     return Object.freeze({ route, owner, address, family })
   }
 
@@ -106,7 +105,10 @@ export class ServerList {
   }
 }
 
-function isSameOwner(one: RuntimeNetworkListenerOwner, other: RuntimeNetworkListenerOwner): boolean {
+function isSameOwner(
+  one: RuntimeNetworkListenerOwner,
+  other: RuntimeNetworkListenerOwner,
+): boolean {
   if (one.kind === PAGE || other.kind === PAGE) return one.kind === other.kind
   return one.pid === other.pid && one.job === other.job
 }

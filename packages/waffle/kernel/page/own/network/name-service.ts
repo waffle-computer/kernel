@@ -1,0 +1,59 @@
+/** Finds the addresses of a name for the page in the same places as the C library does for a program. */
+import { readQuery } from "../../../../browser/net/dns-message.ts"
+import type { ConnectSource } from "../../../../browser/net/lookup/address-order.ts"
+import type { DnsExchange } from "../../../../browser/net/lookup/dns-send.ts"
+import { inetNtop } from "../../../../browser/net/lookup/inet-text.ts"
+import { type LookupRequest, lookupName } from "../../../../browser/net/lookup/name-lookup.ts"
+import type { NetworkEgress } from "../../../../browser/net/outbound.ts"
+import { Errno } from "../../../../vfs/errno.ts"
+import { Questions } from "../../../sockets/questions.ts"
+import type { RuntimeNetworkLookupResult } from "../../types/network.ts"
+import type { Contents } from "../files/contents.ts"
+import { isErrno } from "../files/steps.ts"
+
+const HOSTS = "/etc/hosts"
+const MOST_HOSTS = 1 << 20
+/** Also in the form that an IPv4 address has among those of IPv6. */
+const LOOPBACK = /^(::1$|(::ffff:)?127\.)/
+
+export class NameService {
+  private readonly questions = new Questions()
+
+  constructor(private readonly contents: Contents) {}
+
+  /** The lookup ends early when `stop` is aborted. What it rejects with then says nothing. */
+  find(
+    request: LookupRequest,
+    egress: NetworkEgress | undefined,
+    stop: AbortSignal,
+  ): Promise<RuntimeNetworkLookupResult[]> {
+    const exchange: DnsExchange = (message, signal) => {
+      const { query } = readQuery(message, false) ?? {}
+      if (!query) throw new Error("the lookup asks something that is no question")
+      return this.questions.ask(query, message, egress, signal)
+    }
+    const hosts = (): Promise<Uint8Array> => this.hosts()
+    return lookupName(request, { hosts, exchange, source: sourceFor(egress) }, stop)
+  }
+
+  /** Like the C library, it goes on without the file when there is none or it can't be opened. Any other failure is thrown. */
+  private async hosts(): Promise<Uint8Array> {
+    const none = new Uint8Array(0)
+    try {
+      const file = (await this.contents.read(HOSTS, MOST_HOSTS)) ?? none
+      if (file instanceof Uint8Array) return file
+    } catch (error) {
+      if (isErrno(error, Errno.ENOTDIR, Errno.EACCES, Errno.EISDIR)) return none
+      throw error
+    }
+    throw new Error(`the contents of ${HOSTS} are not here yet`)
+  }
+}
+
+/** A program reaches this computer in any case, and others when it has a way out for datagrams. That has no address in here. */
+function sourceFor(egress: NetworkEgress | undefined): ConnectSource {
+  return (address) => {
+    if (LOOPBACK.test(inetNtop(address))) return address
+    return egress?.datagram && new Uint8Array(address.length)
+  }
+}
