@@ -49,22 +49,22 @@ pub struct Tries {
 /// What there is to know about a call between two tries. In one register, because [`go_on`] takes it and gives it back.
 mod state {
     /// The bits of `layout::step`.
-    pub const HOW: u32 = 0xff;
+    pub const HOW: u32 = 0x1ff;
     /// What there is to do when the call is over: let go of the open file that its thread keeps for it, and of its question to
     /// the disk.
-    pub const FILE: u32 = 1 << 8;
-    pub const QUESTION: u32 = 1 << 9;
+    pub const FILE: u32 = 1 << 9;
+    pub const QUESTION: u32 = 1 << 10;
     pub const LEFT: u32 = FILE | QUESTION;
     /// Every handler ends it, and not only one without `SA_RESTART`.
-    pub const ENDS: u32 = 1 << 10;
-    pub const IS_FOR_CHILD: u32 = 1 << 11;
+    pub const ENDS: u32 = 1 << 11;
+    pub const IS_FOR_CHILD: u32 = 1 << 12;
     /// The kernel has told a limit, which is in `until` since then.
-    pub const IS_LIMITED: u32 = 1 << 12;
+    pub const IS_LIMITED: u32 = 1 << 13;
     /// From here on is how often it has waited for the disk.
     pub const ONE_LOAD: u32 = 1 << 16;
 }
 // The highest bit of `layout::step`.
-const _: () = assert!(step::HANDLES <= state::HOW);
+const _: () = assert!(step::SPLIT <= state::HOW);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
