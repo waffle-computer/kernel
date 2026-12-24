@@ -29,6 +29,12 @@ export class Findings {
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
 
+/** Somebody wants to hear of `change` from now on. Only TypeScript tells such things, so calls go on there. */
+export function hearOf({ world: { files } }: Hand, change: number): void {
+  files.witness = { tell() {}, tellOpen() {}, tellGone() {}, spread() {} }
+  files.w[Head.WATCHED] = change
+}
+
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {
   private readonly w: Int32Array

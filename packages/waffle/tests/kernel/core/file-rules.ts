@@ -11,7 +11,7 @@ import { clock, copyOf, differences, stopClock, tablesOf, WORKER } from "../worl
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, runCases } from "./findings.ts"
+import { type Cases, ColdFile, hearOf, runCases } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -81,8 +81,6 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
   }
 }
 /** What the last read has brought. */
-/** Somebody wants to hear of every read from now on. TypeScript tells it, so a call goes on there. */
-const watchReads = (h: Hand): void => void (h.world.files.w[Head.WATCHED] = Change.READ)
 const numbersOf = ({ moved = 0, view }: Program): Uint32Array =>
   new Uint32Array(view.buffer, BUFFER, moved / Uint32Array.BYTES_PER_ELEMENT)
 
@@ -588,7 +586,7 @@ const cases: Cases = {
       f.equal("the child reads", child.read(fd), 0)
       f.equal("from there on", numbersOf(child)[0], (WANTED + parks * THEIRS) / WORD)
       parks++
-      watchReads(h)
+      hearOf(h, Change.READ)
     }
     reader.list([BUFFER, WANTED])
     f.equal("read", reader.read(fd), 0)
@@ -608,7 +606,7 @@ const cases: Cases = {
       let parks = 0
       reader.onPark = () => {
         pages[parks++]!.answer()
-        watchReads(h)
+        hearOf(h, Change.READ)
         if (parks < waits.length) return
         const { calls } = h.world
         const errno = calls.letGo(child.by!, calls.truncate(child.by!, fd, left))

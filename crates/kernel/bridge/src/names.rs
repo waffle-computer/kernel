@@ -133,6 +133,7 @@ pub extern "C" fn path_symlink(
     bytes: u32,
 ) -> Done {
     if Span::of(text, text_bytes).is_none() {
+        turns(0);
         return finish(Call::Symlink, 0, Errno::EFAULT as i32);
     }
     let made = with_both(path, bytes, text, text_bytes, |path, text| {

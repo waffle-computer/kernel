@@ -52,7 +52,6 @@ import {
   Task,
   fiveCalls,
   type FiveCalls,
-  Locks,
 } from "./core.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
