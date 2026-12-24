@@ -168,18 +168,17 @@ fn leave(me: Locked, slot: Slot, status: Status) {
 /// Whoever takes the last thread away ends the process.
 pub fn finish_when_left(me: Locked, home: Slot) {
     let row = home.row();
-    if !row.threads().is(0) || !row.first_left().get() {
-        return;
+    if row.threads().is(0) && row.first_left().get() {
+        finish(me, home, Status::NONE);
     }
-    // A process that ends here with this one can send it a signal. That must not end it once more in the middle of this.
-    me.set(row.first_left(), false);
-    finish(me, home, Status::NONE);
 }
 /// Nobody runs the program of this process any more. If this Worker is ended before it is through, whoever buries it goes on from here.
 fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();
     let told = row.exit().get();
     me.set(row.worker(), Lives::In(me.worker()));
+    // Closing its files can send it a signal, and that must not end it once more in the middle of this.
+    me.set(row.first_left(), false);
     end_process(me, home, told.unwrap_or(status));
 }
 /// The row stays, because it is also the one of the process.

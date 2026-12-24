@@ -468,6 +468,18 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(me.slot, 0)
     f.isWhole(h)
   },
+  "a process that ends after its first thread is not left by that any more"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const process = childOf(h, h.task)
+    const last = thread(h, process, true)
+    kernel.end(process.slot, THREAD_OVER)
+    f.equal("while the other runs", kernel.proc(process.slot, P.FirstLeft), 1)
+    kernel.end(last, 0)
+    f.equal("how it ends", kernel.proc(process.slot, P.State), ProcState.Zombie)
+    f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
+    f.isWhole(h)
+  },
   "fork of a thread that was told to end"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
