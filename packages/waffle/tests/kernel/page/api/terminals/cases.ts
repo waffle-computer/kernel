@@ -148,7 +148,7 @@ const cases: readonly PageCase[] = [
   },
   {
     name: "every key is answered, also while another terminal prints without a pause",
-    right: ["abcdefghij", signaled(HUP), exited(0)],
+    right: ["abcdefghij", exited(0)],
     async got(place) {
       const loud = begin(place, ["forever"])
       const drained = loud.screen.end()
@@ -163,7 +163,9 @@ const cases: readonly PageCase[] = [
       loud.terminal.close()
       await drained
       type(quiet.terminal, "q")
-      return [answers, await exitOf(loud.command), await exitOf(quiet.command)]
+      // On Linux the signal ends it. Here its next write may fail before that, and then it ends by itself with 1.
+      await exitOf(loud.command)
+      return [answers, await exitOf(quiet.command)]
     },
   },
   {
