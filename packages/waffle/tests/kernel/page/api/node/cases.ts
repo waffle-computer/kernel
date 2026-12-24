@@ -1,9 +1,10 @@
 /** What a runtime does in Node and Bun that a page doesn't, or does in another way. */
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
+import { Worker as Thread } from "node:worker_threads"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { ENV, type PageCase, Place, textOf } from "../case.ts"
+import { DASH, ENV, type PageCase, Place, textOf } from "../case.ts"
 
 /** Compiled programs beside those of the system, by name. */
 export const outside: Record<string, string> = {}
@@ -22,7 +23,7 @@ function enlarged(program: Uint8Array): Uint8Array {
   return large
 }
 async function runs(
-  { runtime }: Place,
+  { runtime }: Pick<Place, "runtime">,
   path: string,
   ...args: readonly string[]
 ): Promise<unknown> {
@@ -39,6 +40,47 @@ async function refusal(place: Place, options: RuntimeOptions): Promise<string> {
   )
   await runtime.dispose()
   return `${error.name}: ${error.message}`
+}
+
+const RUNTIMES = 30
+/** The engines first keep some memory for what comes next. */
+const WARM = 10
+const FILE_BYTES = 16 << 20
+const MIB = 1 << 20
+/** Together, the runtimes after the first ten hold twenty such files. */
+const MOST_MIB = 160
+/** How much memory this process has more, in MiB, at its least after ten more runtimes. */
+async function growth(): Promise<number> {
+  const used: number[] = []
+  const file = new Uint8Array(FILE_BYTES).fill(1)
+  for (let i = 0; i < RUNTIMES; i++) {
+    const { runtime } = new Place()
+    await runtime.filesystem.writeFile("/tmp/file", file)
+    await runtime.run(DASH, ["-c", "cat /tmp/file | wc -c"], { env: ENV })
+    await runtime.dispose()
+    used.push(process.memoryUsage.rss() / MIB)
+  }
+  return Math.min(...used.slice(-WARM)) - Math.min(...used.slice(WARM, -WARM))
+}
+
+/** The clock of this process, which its runtime hands to all threads. */
+const now = (): number => performance.timeOrigin + performance.now()
+/** Two of them may be apart by the steps in which an engine counts. */
+const CLOSE_MS = 0.2
+const LATE_MS = 10_000
+
+export interface Second {
+  /** The suite's file, as the first thread has it. */
+  readonly setup: string
+}
+/** Reads and writes the same file as the case below, in a runtime of its own. `host.ts` calls it in a second thread. */
+export async function second(): Promise<unknown> {
+  const { runtime } = new Place()
+  const before = await runtime.filesystem.readText("/tmp/whose")
+  await runtime.filesystem.writeFile("/tmp/whose", "second")
+  const [said] = (await runs({ runtime }, DASH, "-c", "cat /tmp/whose")) as [string]
+  await runtime.dispose()
+  return [before ?? "nothing", said]
 }
 
 export const hostCases: readonly PageCase[] = [
@@ -110,6 +152,54 @@ export const hostCases: readonly PageCase[] = [
       await runtime.dispose()
       await ended
       return ["ended", runtime.disposed ? "disposed" : "alive"]
+    },
+  },
+  {
+    name: "programs in several threads see one clock, which is the one of this process",
+    right: [],
+    async got({ runtime }) {
+      const wrong: unknown[] = []
+      const expect = (what: string, value: number, least: number, most: number): void => {
+        if (!(value >= least - CLOSE_MS && value <= most + CLOSE_MS))
+          wrong.push([what, least, value, most])
+      }
+      const sh = async (script: string): Promise<string> =>
+        textOf((await runtime.run(DASH, ["-c", script], { env: ENV })).stdout.bytes)
+      let least = now()
+      for (const script of ["clock says", "clock says | cat", "cat /dev/null | clock says"]) {
+        const told = Number((await sh(script)).split(" ")[0]) / 1e6
+        expect(script, told, least, now())
+        least = told
+      }
+      // The shortest way of a time through a pipe, in microseconds.
+      const took = Number(await sh("clock sends 200 | clock receives")) / 1000
+      expect("through a pipe", took, 0, LATE_MS)
+      return wrong
+    },
+  },
+  {
+    name: "another thread has a runtime of its own at the same time",
+    right: { second: ["nothing", "second"], first: ["first", 0] },
+    async got(place) {
+      await place.runtime.filesystem.writeFile("/tmp/whose", "first")
+      const thread = new Thread(process.argv[1]!, {
+        workerData: { setup: process.argv[2]! } satisfies Second,
+      })
+      const answer = Promise.withResolvers<unknown>()
+      thread.once("message", answer.resolve)
+      thread.once("error", answer.reject)
+      const got = await answer.promise
+      await thread.terminate()
+      return { second: got, first: await runs(place, DASH, "-c", "cat /tmp/whose") }
+    },
+  },
+  {
+    name: "memory doesn't grow with the runtimes that have ended",
+    right: "it doesn't",
+    async got(place) {
+      await place.runtime.dispose()
+      const more = await growth()
+      return more < MOST_MIB ? "it doesn't" : `${more.toFixed()} MiB more`
     },
   },
 ]

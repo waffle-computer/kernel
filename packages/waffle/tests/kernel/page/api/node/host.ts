@@ -3,6 +3,7 @@
  * another. The groups' cases are the ones that a page runs, but for those that need its disk or its server.
  */
 import { readFile } from "node:fs/promises"
+import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-image.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
@@ -10,7 +11,7 @@ import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
-import { hostCases, outside } from "./cases.ts"
+import { hostCases, outside, type Second, second } from "./cases.ts"
 import { threadCases } from "./thread-cases.ts"
 
 /** What the suite writes into a file for this process. */
@@ -30,7 +31,8 @@ export interface Answer {
   readonly error?: string
 }
 
-const setup = JSON.parse(await readFile(process.argv[2]!, "utf8")) as HostSetup
+const setupFile = isMainThread ? process.argv[2]! : (workerData as Second).setup
+const setup = JSON.parse(await readFile(setupFile, "utf8")) as HostSetup
 const bytesOf = async (id: string): Promise<Uint8Array> =>
   new Uint8Array(await readFile(setup.files[id]!))
 Place.start = startWithPrograms(() => loadImage(setup.rows, bytesOf))
@@ -88,10 +90,14 @@ const ops = {
   leave: async (): Promise<void> => void setTimeout(() => process.disconnect(), 0),
 }
 const tell = (answer: Answer): void => void process.send!(answer)
-process.on("message", ({ id, op, name }: Question) => {
-  ops[op](name).then(
-    (value) => tell({ id, value }),
-    (error: unknown) => tell({ id, error: String(error) }),
-  )
-})
-tell({ id: -1 })
+function listen(): void {
+  process.on("message", ({ id, op, name }: Question) => {
+    ops[op](name).then(
+      (value) => tell({ id, value }),
+      (error: unknown) => tell({ id, error: String(error) }),
+    )
+  })
+  tell({ id: -1 })
+}
+if (isMainThread) listen()
+else parentPort!.postMessage(await second())

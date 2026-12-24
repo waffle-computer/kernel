@@ -33,7 +33,13 @@ export const startWithPrograms =
     }
     try {
       const machine = await startSystem(around, onError, life, supplies)
-      const stop = (): Promise<boolean> => machine.stop().finally(whenEnded)
+      const stop = async (): Promise<boolean> => {
+        try {
+          return await machine.stop()
+        } finally {
+          await whenEnded()
+        }
+      }
       return { ...machine, stop }
     } catch (error) {
       await whenEnded()

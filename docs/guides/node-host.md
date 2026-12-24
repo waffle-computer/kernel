@@ -34,6 +34,9 @@ Bun can't stop a thread that computes in WebAssembly and never looks for signals
 look for them. If a thread is still there after 5 seconds, `dispose()` settles without it, and the
 error is reported.
 
+If you bundle your own code for Node or Bun, leave `@waffle-os/runtime` out of the bundle. Its
+threads load their files from the installed package.
+
 | Option | On Node and in Bun |
 | --- | --- |
 | `filesystem: { storage: "opfs" }` | Fails with `StorageUnavailableError`. Only a page has that storage. |

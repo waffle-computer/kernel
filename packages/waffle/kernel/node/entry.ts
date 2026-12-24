@@ -59,7 +59,9 @@ Object.defineProperties(globalThis, {
   ),
   onmessage: {
     get: () => onMessage.get(),
-    set: (listener: ((event: MessageEvent) => unknown) | null) => onMessage.set(listener),
+    set(listener: ((event: MessageEvent) => unknown) | null) {
+      onMessage.set(listener)
+    },
     configurable: true,
   },
   addEventListener: own(events.addEventListener.bind(events)),

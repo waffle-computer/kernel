@@ -8,12 +8,13 @@ import type { BunPlugin, Subprocess } from "bun"
 import type { Answer, HostSetup, Question } from "../page/api/node/host.ts"
 import { MANIFEST } from "../hosts/programs.ts"
 import { guestOf } from "../runner/guests.ts"
-import { kernelGuests } from "../runner/kernel-guests.ts"
+import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
 import { programFile } from "../runner/programs.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { checkOutput, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
 const SCRIPT = join(PACKAGE, "tests/kernel/page/api/node/host.ts")
@@ -146,10 +147,15 @@ async function hostCalls(run: TestRun): Promise<void> {
     await host.ready
   }
   const names = (await host.ask<string[]>("names")).filter((name) => !NEEDS_DISK.includes(name))
-  const cases = names.map((name) => ({
+  const calls = names.map((name) => ({
     name,
     work: () => host.ask<string | undefined>("run", name),
   }))
+  const programs = (await olderPrograms()).map((program) => ({
+    name: `run: ${program.name}`,
+    work: () => checkOutput(program, (path) => host.ask<string>("start", path)),
+  }))
+  const cases = calls.concat(programs)
   const last = { name: "the process ends by itself after all runtimes", work: () => host.leave() }
   for (const { name, work } of run.choose(cases.concat(last)))
     if (!(await run.test(name, work, { limitMs: HANG_MS, describe: () => host.ask("describe") })))
@@ -163,10 +169,14 @@ const suite: Suite = {
   parts: Object.values(Host),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
-  guests: () =>
-    kernelGuests(...APART)
-      .map((guest) => ({ ...guest, isApart: true }))
-      .concat(["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) => guestOf(join(API, file)))),
+  guests: async () =>
+    guestsApart(...APART).concat(
+      kernelGuests("clock"),
+      ["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) =>
+        guestOf(join(API, file)),
+      ),
+      (await olderPrograms()).map(({ guest }) => guest),
+    ),
   build,
   run: hostCalls,
 }

@@ -43,7 +43,9 @@ test("who only looks gets an answer at once, and leaves nothing behind", async (
   expect(await isTaken(all, NAME)).toBe(true)
   await giveBack()
   expect(await isTaken(all, NAME)).toBe(false)
-  await (await holdLock(all, NAME))()
+  await (
+    await holdLock(all, NAME)
+  )()
 })
 test("who gives up waiting is told so, and the next one gets the lock", async () => {
   const all = locks()
@@ -74,15 +76,18 @@ test("the lock that a page keeps is taken for others until it lets go", async ()
 })
 
 /** One who asks as a thread does, with messages. `end` is the thread's end. */
-function threadAt(ask: Ask): { ask: (number: number, more?: object) => void; told: ToThread[]; proxy: Proxy } {
+function threadAt(ask: Ask): {
+  ask: (number: number, more?: object) => void
+  told: ToThread[]
+  proxy: Proxy
+} {
   const told: ToThread[] = []
   const proxy = new Proxy(ask, (answer) => void told.push(answer))
   const wish = { lock: NAME, isShared: false, ifAvailable: false }
   return {
     told,
     proxy,
-    ask: (number, more) =>
-      proxy.hear({ number, wish: { ...wish, ...more } } satisfies FromThread),
+    ask: (number, more) => proxy.hear({ number, wish: { ...wish, ...more } } satisfies FromThread),
   }
 }
 test("the end of a thread gives back what it had, and takes back what it waited for", async () => {

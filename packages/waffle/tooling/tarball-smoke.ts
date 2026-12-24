@@ -309,6 +309,7 @@ async function packedConsumerSuite(
     ],
     { cwd: consumerDirectory, signal },
   )
+  await hostConsumer(consumerDirectory, signal)
   await mkdir(join(consumerDirectory, "src"))
   await writeFile(
     join(consumerDirectory, "vite.config.ts"),
@@ -335,6 +336,27 @@ async function packedConsumerSuite(
   const installed = join(consumerDirectory, "node_modules/@waffle-os/runtime")
   await assertPackedStackTrace(consumerDirectory, installed, packageRoot, (command, args) =>
     runCommand(command, args, { cwd: consumerDirectory, signal }),
+  )
+}
+
+/** Uses a runtime from the installed files, and ends by itself. Its program is the smallest there is: a `_start` that returns. */
+const hostRuntimeScript = `
+  import { createRuntime } from "@waffle-os/runtime";
+  import { installPrograms } from "@waffle-os/runtime/programs";
+  const HEX = "0061736d0100000001040160000003020100050301000107130206" + "6d656d6f72790200065f737461727400000a040102000b";
+  const runtime = createRuntime();
+  const program = { path: "/usr/bin/smallest", source: async () => Uint8Array.from(Buffer.from(HEX, "hex")) };
+  await installPrograms(runtime, [{ name: "smallest", programs: [program] }]);
+  await runtime.filesystem.writeFile("/work/file", "kept");
+  const text = await runtime.filesystem.readText("/work/file");
+  const { exit } = await runtime.run(program.path);
+  await runtime.dispose();
+  if (text !== "kept" || exit?.status !== 0) throw new Error("runtime without a page: " + JSON.stringify({ text, exit }));
+`
+async function hostConsumer(directory: string, signal: AbortSignal): Promise<void> {
+  await writeFile(join(directory, "host-runtime.mjs"), hostRuntimeScript)
+  await Promise.all(
+    ["node", "bun"].map((host) => consumerCommand(directory, host, ["host-runtime.mjs"], signal)),
   )
 }
 

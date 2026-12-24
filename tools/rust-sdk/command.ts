@@ -1,20 +1,23 @@
 import assert from "node:assert/strict"
 import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
-import type { Runtime } from "../../packages/waffle/index.ts"
+import { createRuntime, type Runtime } from "../../packages/waffle/index.ts"
+import { defineProgramPackage, installPrograms } from "../../packages/waffle/programs/index.ts"
 
-/** What a command has to do when it runs. */
-type Exercise = (runtime: Runtime) => Promise<void>
-
-/**
- * Checks that the runtime can start this command: it asks for no import that the runtime doesn't have.
- *
- * It doesn't run the command. `createRuntime()` needs a page, and these tests are in Bun. The runs stay
- * written down and typed, and `exercise` is called again once a runtime starts in Bun.
- */
+/** Installs the command in a runtime of its own, for as long as `exercise` takes. The runtime must have all that it imports. */
 export async function withCommand(
-  _path: string,
+  path: string,
   bytes: Uint8Array<ArrayBuffer>,
-  _exercise: Exercise,
+  exercise: (runtime: Runtime) => Promise<void>,
 ): Promise<void> {
   assert.deepEqual(inspectDefaultLauncherAbi(bytes, { rewritten: false }), { valid: true })
+  const runtime = createRuntime()
+  try {
+    await runtime.filesystem.mkdirp("/work")
+    await installPrograms(runtime, [
+      defineProgramPackage({ name: "rust", programs: [{ path, source: async () => bytes }] }),
+    ])
+    await exercise(runtime)
+  } finally {
+    await runtime.dispose()
+  }
 }

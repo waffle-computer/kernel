@@ -50,7 +50,10 @@ export class HostWorker extends EventTarget implements Worker {
       }),
     )
   }
-  postMessage(message: unknown, given?: readonly Transferable[] | StructuredSerializeOptions): void {
+  postMessage(
+    message: unknown,
+    given?: readonly Transferable[] | StructuredSerializeOptions,
+  ): void {
     this.thread.postMessage(message, transferOf(given) as Parameters<Thread["postMessage"]>[1])
   }
   terminate(): void {
