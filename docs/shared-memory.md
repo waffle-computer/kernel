@@ -158,7 +158,7 @@ Root adoption constructs the charged pipe registry and publishes it into `transp
 
 ## Inspect the page
 
-`runtime.sharedMemory.snapshot()` returns tracked holders, their declared sizes and states, available capacity, awaiting-collection bytes, bytes that stopped counting before collection, and debt. `effectiveBudgetBytes` is the admission cap after counted contradictions. The cap and contradiction history survive runtime disposal and later declarations, including the default. `check(plan)` is advisory and allocates nothing.
+`runtime.sharedMemory.snapshot()` returns tracked holders, their declared sizes and states, available capacity, awaiting-collection bytes, bytes that stopped counting before collection, and debt. `effectiveBudgetBytes` is the admission cap after counted contradictions. The cap and contradiction history survive runtime disposal and later declarations, including the default. `check(plan)` is advisory and allocates nothing. On [the new kernel](status.md#this-checkout-is-between-two-kernels), `check` counts 256 MiB for each program with threads, because every one of them gets a memory of that size. It says no although a memory of an ended program is free, which the next program would take without a new charge. A program's own private memory isn't in the snapshot.
 
 ### Filesystem connections
 
