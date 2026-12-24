@@ -1,7 +1,18 @@
 /** Terminals with real programs in a real browser: long output, slow readers, keys and sizes that come meanwhile, and the end. */
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { count } from "../files/leftovers.ts"
-import { begin, exitOf, GLASS, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
+import {
+  begin,
+  ENDS_OF_A_START,
+  endOf,
+  exitOf,
+  GLASS,
+  lettersOf,
+  Looking,
+  messageOf,
+  type,
+  typeAll,
+} from "./looking.ts"
 import { pageTests } from "./page-tests.ts"
 
 const MB = 1_000_000
@@ -9,8 +20,20 @@ const CTRL_C = "\x03"
 const CTRL_D = "\x04"
 const [HUP, INT] = [1, 2]
 const MOST_TERMINALS = 32
-/** So much output waits in the kernel at most. */
 const PROMPT = "$ "
+/** The steps of a start on the page are fewer. */
+const START_ROUNDS = 40
+/** What `glass over` prints for each: what it has waited for, what its read answers, and that it is a terminal. */
+const ENDS_OF_INPUT = {
+  off: "0 1\n",
+  quiet: "0 1\n",
+  other: "0 1\n",
+  raw: "0 1\n",
+  nonblock: "0 1\n",
+  poll: "in 1 out 1 hup 0, 0 1\n",
+  epoll: "in 1 hup 0, 0 1\n",
+  child: "0 1\n",
+}
 const SETTLE_LOOKS = 100
 const LOOK_MS = 20
 const exited = (code: number): object => ({ kind: "exited", code, status: code })
@@ -217,6 +240,47 @@ const cases: readonly PageCase[] = [
       const withInput = await about({ stdin: new Uint8Array(1) })
       const withoutErrors = await about({ stderr: "closed" })
       return [all.said, withInput.said, withoutErrors.said, all.exit]
+    },
+  },
+  {
+    name: "the input of terminal: true is over, whatever a program does with its settings",
+    right: Object.values(ENDS_OF_INPUT),
+    async got({ runtime }) {
+      const said: string[] = []
+      for (const how of Object.keys(ENDS_OF_INPUT)) {
+        const { stdout, exit } = await runtime.run(GLASS, ["over", how], {
+          terminal: true,
+          deadlineMs: 5000,
+          stdout: { limitBytes: 100 },
+        })
+        const { kind } = exit ?? { kind: "never began" }
+        said.push(kind === "exited" ? textOf(stdout.bytes) : `${kind}: ${textOf(stdout.bytes)}`)
+      }
+      return said
+    },
+  },
+  {
+    name: "a command ends when its terminal closes while it starts, and the next terminal is free",
+    right: { ends: ENDS_OF_A_START, strays: [] },
+    async got({ runtime }) {
+      const ends = new Set<string>()
+      const strays: string[] = []
+      for (let round = 0; round < START_ROUNDS; round++) {
+        const first = runtime.openTerminal()
+        type(first, "x")
+        await new Looking(first).until("x")
+        const command = runtime.spawn(GLASS, ["stray"], { terminal: first })
+        for (let step = 0; step < round; step++) await Promise.resolve()
+        first.close()
+        const second = runtime.openTerminal()
+        const screen = new Looking(second)
+        ends.add(await endOf(command))
+        await runtime.run(GLASS, ["letters", "3"], { terminal: second })
+        const before = await screen.until("abc")
+        if (before !== "") strays.push(before)
+        second.close()
+      }
+      return { ends: Array.from(ends).toSorted(), strays }
     },
   },
   {

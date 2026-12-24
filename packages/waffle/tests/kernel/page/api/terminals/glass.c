@@ -1,10 +1,14 @@
 /* What programs do with a terminal. The first argument says what. */
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -37,6 +41,11 @@ static int letters(long count) {
 static int forever(void) {
   while (!put(piece, PIECE));
   return 1;
+}
+/* Prints, and does nothing more until a signal ends it. */
+static int stray(void) {
+  put("stray", 5);
+  for (;;) pause();
 }
 static int raw(void) {
   struct termios now;
@@ -98,6 +107,45 @@ static int about(void) {
   return 3;
 }
 
+/* Says what a read finds, and whether it is still a terminal. */
+static int end_of(int fd) {
+  char byte;
+  long got = read(fd, &byte, 1);
+  printf("%ld %d\n", got, isatty(fd));
+  return 0;
+}
+/* Its terminal has input that is over. It changes what could keep that from it, and reads the end. */
+static int over(const char *how) {
+  struct termios now;
+  if (tcgetattr(0, &now)) return 1;
+  now.c_cc[VEOF] = 0;
+  if (!strcmp(how, "other")) now.c_cc[VEOF] = 'e';
+  if (!strcmp(how, "quiet")) now.c_iflag &= ~IMAXBEL;
+  if (!strcmp(how, "raw")) cfmakeraw(&now), now.c_cc[VMIN] = 1;
+  if (tcsetattr(0, TCSANOW, &now)) return 1;
+  /* Whoever feeds the terminal has time to do so. */
+  usleep(50000);
+  if (!strcmp(how, "nonblock") && fcntl(0, F_SETFL, O_NONBLOCK)) return 1;
+  if (!strcmp(how, "poll")) {
+    struct pollfd one = {.fd = 0, .events = POLLIN | POLLOUT};
+    if (poll(&one, 1, -1) != 1) return 1;
+    printf("in %d out %d hup %d, ", !!(one.revents & POLLIN), !!(one.revents & POLLOUT), !!(one.revents & POLLHUP));
+  }
+  if (!strcmp(how, "epoll")) {
+    struct epoll_event one = {.events = EPOLLIN};
+    int all = epoll_create1(0);
+    if (epoll_ctl(all, EPOLL_CTL_ADD, 0, &one) || epoll_wait(all, &one, 1, -1) != 1) return 1;
+    printf("in %d hup %d, ", !!(one.events & EPOLLIN), !!(one.events & EPOLLHUP));
+  }
+  if (strcmp(how, "child")) return end_of(0);
+  /* It leads a session without a terminal, and takes this one. Then another process finds it by its name. */
+  char *const args[] = {"glass", "over-by-name", 0};
+  pid_t pid;
+  int status;
+  if (ioctl(0, TIOCSCTTY, 0) || posix_spawn(&pid, "/usr/bin/glass", 0, 0, args, 0)) return 1;
+  return waitpid(pid, &status, 0) != pid || status;
+}
+
 int main(int count, char **args) {
   if (count < 2) return 1;
   const char *what = args[1];
@@ -110,5 +158,8 @@ int main(int count, char **args) {
   if (!strcmp(what, "keys")) return keys();
   if (!strcmp(what, "paste")) return paste(atol(more));
   if (!strcmp(what, "about")) return about();
+  if (!strcmp(what, "stray")) return stray();
+  if (!strcmp(what, "over")) return over(more);
+  if (!strcmp(what, "over-by-name")) return end_of(open("/dev/tty", O_RDWR));
   return 1;
 }

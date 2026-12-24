@@ -6,9 +6,10 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Errno, G, type KernelLayout, MAX_TERMINALS, T } from "../../../core.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
-import { lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
+import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
 
 const LINES = 50
+const CLOSED = "closed"
 /** More than a terminal takes to open when the system runs and the lock is free. */
 const OPENING_STEPS = 60
 const decoder = new TextDecoder()
@@ -225,6 +226,51 @@ test("a terminal that closes while its command waits for the start fails the com
     expect(await messageOf(result)).toBe("Terminal is closed")
   })
 })
+test("a terminal waits for keys again after one whose input was over had its row", async () => {
+  const waits: Play = async (side) => (decoder.decode(await side.read()) === "later\n" ? 0 : 1)
+  await withPrograms({ waits }, async ({ runtime }) => {
+    // Nobody types at this one, so its program reads the end at once.
+    const { exit } = await runtime.run("/bin/waits", [], { terminal: true })
+    expect(exit).toMatchObject({ kind: "exited", code: 1 })
+    const terminal = runtime.openTerminal()
+    const command = runtime.spawn("/bin/waits", [], { terminal })
+    await Bun.sleep(20)
+    type(terminal, "later\n")
+    expect((await command.result).exit).toMatchObject({ kind: "exited", code: 0 })
+  })
+})
+for (const [what, stdio] of [
+  ["on it", {}],
+  ["with nothing open", { stdin: CLOSED, stdout: CLOSED, stderr: CLOSED }],
+] as const)
+  test(`a terminal that closes at any step of a start ends the command, ${what}, and the next one stays free`, async () => {
+    const strays: Play = async (side, { sleep }) => {
+      if (!("stdin" in stdio)) await side.write(encoder.encode("stray"))
+      return sleep()
+    }
+    const ends = new Set<string>()
+    await withPrograms({ strays, prints }, async ({ runtime, worker }) => {
+      for (let steps = 0; steps < OPENING_STEPS; steps++) {
+        const first = runtime.openTerminal()
+        type(first, "x")
+        await new Looking(first).until("x")
+        const command = runtime.spawn("/bin/strays", [], { terminal: first, ...stdio })
+        for (let step = 0; step < steps; step++) await Promise.resolve()
+        first.close()
+        const second = runtime.openTerminal()
+        const screen = new Looking(second)
+        ends.add(await endOf(command))
+        // It would be busy if the first command had come to it.
+        const next = runtime.spawn("/bin/prints", [], { terminal: second })
+        expect(await screen.until("0\r\n")).toBe("")
+        expect((await next.result).exit).toMatchObject({ kind: "exited", code: 0 })
+        second.close()
+        await Bun.sleep(0)
+      }
+      expect(openIn(worker)).toBe(0)
+    })
+    expect(Array.from(ends).toSorted()).toEqual(ENDS_OF_A_START)
+  }, 60_000)
 test("a runtime that can't start says so to everybody who uses its terminal", async () => {
   const runtime = createRuntime({}, () => Promise.reject(new Error("no room")))
   const terminal = runtime.openTerminal()
