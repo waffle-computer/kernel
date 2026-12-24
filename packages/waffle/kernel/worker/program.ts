@@ -352,7 +352,8 @@ export function forget({ bytes }: Snapshot): void {
 export const heldBy = ({ ranges }: Snapshot): number =>
   Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
 
-function direct<T>(call: () => T): T {
+/** Calls functions of a program that aren't part of what it does. */
+export function direct<T>(call: () => T): T {
   host.calling = true
   try {
     return call()
