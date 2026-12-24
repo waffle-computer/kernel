@@ -6,8 +6,8 @@ import type { TestRun } from "../runner/test-run.ts"
 
 /** It starts a program with `posix_spawn`, and prints how that ends. */
 const STARTER = "late"
-/** The others are checked first, in another Worker. Without that it is luck whether anybody sleeps meanwhile, and with this size it came to that. */
-const SMALL = 0
+/** The others are checked in another Worker first. This one is only hashed, and that has to last longer than its Worker looks around before it sleeps. */
+const HASHED_BYTES = 4 * 1024 * 1024
 const LIMIT_MS = 20_000
 
 /** Makes the program `NAME` of a case, which ends with this status. */
@@ -22,7 +22,7 @@ const PROGRAMS: Readonly<Record<string, Prepare>> = {
   "one that the page has written": (page, name, status) =>
     putAt(page, `/work/${name}`, ending(status)),
   "one that the page vouches for": async (page, name, status) => {
-    const bytes = ending(status, SMALL)
+    const bytes = ending(status, HASHED_BYTES)
     await page.call("vouch", Array.from(bytes))
     return putAt(page, `/work/${name}`, bytes)
   },
