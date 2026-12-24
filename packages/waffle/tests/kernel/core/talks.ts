@@ -193,6 +193,26 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "bind", "connect")
   },
+  "a device with the number that a listener of the internet has come to is no socket"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { files } = h.world
+    // The number of the device is where a socket's file has the number of the socket, and this is the first one.
+    files.waited(files.node(ROOT_INO, "/open/device", FileType.CHAR, 0o666, () => 1))
+    const device = newStat()
+    f.equal("stat", files.stat(ROOT_INO, "/open/device", true, device), 0)
+    const number = files.identityOf(device.row)
+    // A server that begins anew so often has the same row each time.
+    for (let begun = 1; begun < number; begun++) talker.program.close(talker.listener(inet(PORT)))
+    f.equal("the row of the last one", talker.listener(inet(PORT)), 0)
+    f.equal(
+      `connect to file ${number}`,
+      talker.connect(talker.socket(Domain.UNIX), unix("/open/device")),
+      NetErrno.CONNREFUSED,
+    )
+    f.isWhole(h)
+    isInRust(f, h, "connect")
+  },
   "an accepted socket has the options and the time limits of its listener"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)

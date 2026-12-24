@@ -64,9 +64,13 @@ fn find_file(quiet: Quiet, me: Caller, bytes: u32) -> Result<SocketId, Refusal> 
     if !question.who.may(file, file.mode().get(), may::WRITE) {
         return Err(Errno::EACCES.into());
     }
-    // No other file ever gets this number, so whatever else has a word here is refused too.
+    // Whatever else has a word here is refused too, because no other file ever gets this number. But a listener of the internet
+    // counts in that word of its row, and may have come to the same one.
     SocketId::from_word(file.aux().get())
-        .filter(|socket| socket.row().inode().is(number_of(file)))
+        .filter(|socket| {
+            let row = socket.row();
+            row.domain().is(Domain::Unix) && row.inode().is(number_of(file))
+        })
         .ok_or(Errno::ECONNREFUSED.into())
 }
 
