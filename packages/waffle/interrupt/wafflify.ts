@@ -63,7 +63,7 @@ export class WafflifyMemoryError extends RangeError {
 export const mib = (bytes: number) => Math.ceil(bytes / MIB)
 
 /** The memory one companion synthesis call on prepared `source` gets. */
-function wafflifyCompanionPages(source: Uint8Array): WasmPages {
+export function wafflifyCompanionPages(source: Uint8Array): WasmPages {
   checkInput(source)
   const bytes = wafflifyCompanionMemoryBytes(source.byteLength)
   if (bytes > WAFFLIFY_MAXIMUM_BYTES)

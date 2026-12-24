@@ -51,6 +51,8 @@ pub enum TargetOrdinals<'a> {
     All,
     /// A specific subset of `Lazy` closure ordinals (sorted and deduplicated internally).
     Subset(&'a [u32]),
+    /// Every `Lazy` closure ordinal that is not in this list, which names lazy ones only.
+    Except(&'a [u32]),
 }
 
 /// Splitting and outlining limits for companion synthesis.
@@ -646,32 +648,37 @@ fn measure_bodies(wasm: &[u8]) -> (usize, u32) {
 }
 
 fn resolve_targets(map: &RewindMap, targets: TargetOrdinals<'_>) -> Result<Vec<u32>, LazyError> {
+    let is_lazy = |entry: &ClosureEntry| matches!(entry.kind, ClosureKind::Lazy);
+    let all = (0..).zip(&map.closures).filter(|(_, entry)| is_lazy(entry));
+    let all = all.map(|(ordinal, _)| ordinal);
     match targets {
-        TargetOrdinals::All => Ok(map
-            .closures
-            .iter()
-            .enumerate()
-            .filter_map(|(ordinal, entry)| {
-                matches!(entry.kind, ClosureKind::Lazy).then_some(ordinal as u32)
-            })
-            .collect()),
-        TargetOrdinals::Subset(slice) => {
-            let mut out = Vec::from(slice);
-            out.sort_unstable();
-            out.dedup();
-            for &ordinal in &out {
-                let entry = map.closures.get(ordinal as usize).ok_or_else(|| {
-                    LazyError::new(format!("target ordinal {ordinal} out of range"))
-                })?;
-                if !matches!(entry.kind, ClosureKind::Lazy) {
-                    return Err(LazyError::new(format!(
-                        "target ordinal {ordinal} is not a lazy closure function"
-                    )));
-                }
-            }
-            Ok(out)
+        TargetOrdinals::All => Ok(all.collect()),
+        TargetOrdinals::Subset(slice) => named_targets(map, slice),
+        TargetOrdinals::Except(slice) => {
+            let named = named_targets(map, slice)?;
+            let left = all.filter(|ordinal| named.binary_search(ordinal).is_err());
+            Ok(left.collect())
         }
     }
+}
+
+/// The ordinals sorted and without duplicates, or why one of them has no copy.
+fn named_targets(map: &RewindMap, ordinals: &[u32]) -> Result<Vec<u32>, LazyError> {
+    let mut out = Vec::from(ordinals);
+    out.sort_unstable();
+    out.dedup();
+    for &ordinal in &out {
+        let entry = map
+            .closures
+            .get(ordinal as usize)
+            .ok_or_else(|| LazyError::new(format!("target ordinal {ordinal} out of range")))?;
+        if !matches!(entry.kind, ClosureKind::Lazy) {
+            return Err(LazyError::new(format!(
+                "target ordinal {ordinal} is not a lazy closure function"
+            )));
+        }
+    }
+    Ok(out)
 }
 
 struct ScannedMain<'a> {

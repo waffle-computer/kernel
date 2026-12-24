@@ -847,3 +847,34 @@ fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
     };
     assert!(error.message.starts_with(refusal), "{}", error.message);
 }
+
+/// The two files of copies that a program build writes have every copy once, and nothing else.
+#[test]
+fn two_companions_have_each_copy_once() {
+    let input = module(include_str!("fixtures/threaded.wat"));
+    let mut options = ProcessOptions::default();
+    options.interrupt.profile = Profile::Supervised;
+    let program = process(&input, &options).expect("process").bytes;
+    let made = |targets| {
+        wafflify::lazy::synthesize_companion(&program, targets, &SynthesisOptions::default())
+    };
+    let all = made(TargetOrdinals::All).expect("all copies");
+    let (first, others) = all.ordinals.split_at(1);
+    let usual = made(TargetOrdinals::Subset(first)).expect("the usual copies");
+    let rest = made(TargetOrdinals::Except(first)).expect("all others");
+    assert_eq!(usual.ordinals, first);
+    assert_eq!(rest.ordinals, others);
+    assert_eq!(
+        made(TargetOrdinals::Except(&[])).expect("all").bytes,
+        all.bytes
+    );
+
+    let unknown = [u32::MAX];
+    for targets in [
+        TargetOrdinals::Subset(&unknown),
+        TargetOrdinals::Except(&unknown),
+    ] {
+        let error = made(targets).err().expect("no such function");
+        assert!(error.to_string().contains("out of range"), "{error}");
+    }
+}
