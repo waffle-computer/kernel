@@ -229,7 +229,7 @@ class DiskLoop {
     // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
     const isAnswered = await this.workUntil(this.ask(), trustedUntil)
-    if (!isAnswered || this.isGivenUp || file.isLost || this.hasToWait()) return false
+    if (!isAnswered || this.isGivenUp || file.isLost) return false
     disk.growAhead()
     return true
   }
