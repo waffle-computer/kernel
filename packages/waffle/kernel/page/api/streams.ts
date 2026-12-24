@@ -22,6 +22,8 @@ type Sink = CommandOptions["stdout"]
 export interface Streams {
   /** Descriptors of the page that the program gets as 0, 1 and 2. */
   readonly given: readonly [number, number, number]
+  /** The terminal that the program's session gets. */
+  readonly terminal?: number
   /** The program has them now, or never will. */
   handedOver(): Promise<void>
   /** Settled when `over` is and both outputs have ended. Rejects with what a callback or the input's source has thrown. */

@@ -9,7 +9,7 @@ import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-const GUESTS = ["commands/tree"].map((path) =>
+const GUESTS = ["commands/tree", "terminals/glass"].map((path) =>
   guestOf(join(import.meta.dir, "../page/api", `${path}.c`)),
 )
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */

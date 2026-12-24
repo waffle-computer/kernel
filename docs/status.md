@@ -30,7 +30,8 @@ pages here still describe the release. Install it from npm to use what they show
 | Works now                                                               | Not built yet                                                                                              |
 | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `createRuntime()`, `dispose()` and `probeRuntimeSupport()`              | A runtime in Node or Bun, see below                                                                        |
-| `run()` and commands with input, output and error streams               | A command's `terminal` option and `openTerminal()`                                                         |
+| `run()` and commands with input, output and error streams               | `boot()`, `joinWorkspace()` and `shareTerminal()`                                                          |
+| `openTerminal()` and a command's `terminal` option                      |                                                                                                            |
 | Whole files by path: every `filesystem` call except those on the right  | `filesystem.root()`, `filesystem.reconcile()` and every `mounts` call                                      |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                |
 | Files in memory or OPFS                                                 | Sharing a workspace between tabs                                                                           |

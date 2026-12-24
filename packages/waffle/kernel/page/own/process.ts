@@ -27,23 +27,15 @@ import {
   WOULD_BLOCK,
 } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
+import { KernelError } from "./kernel-error.ts"
 import type { Notices } from "./notices.ts"
+import type { PageTerminals } from "./terminals.ts"
 
 /** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
 const EMPTY = new Uint8Array(0)
 /** Whoever has the lock for longer never gives it back. */
 const LOCK_LIMIT_MS = 1_000
-
-export class KernelError extends Error {
-  constructor(
-    readonly errno: number,
-    what: string,
-    cause?: unknown,
-  ) {
-    super(`${what}: errno ${errno}`, { cause })
-  }
-}
 
 export type StartPlan = Omit<StartRequest, "uid" | "gid">
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
@@ -101,6 +93,7 @@ export class PageProcess {
   /** Something has changed since the last look for programs that are over. */
   private mustCollect = false
   private isStopped = false
+  private loading: Promise<PageTerminals> | undefined
 
   private constructor(
     private readonly kernel: Kernel,
@@ -226,6 +219,21 @@ export class PageProcess {
   private pipeOf(fd: number): number {
     const file = this.kernel.file(this.slot, fd)
     return file < 0 ? NONE : this.kernel.fileWord(file, F.Target)
+  }
+
+  // Terminals
+
+  /** What makes and holds them. A page that has none never loads it. */
+  terminals(): Promise<PageTerminals> {
+    this.loading ??= this.loadTerminals()
+    // Whoever comes after a failure tries again.
+    this.loading.catch(() => (this.loading = undefined))
+    return this.loading
+  }
+  private async loadTerminals(): Promise<PageTerminals> {
+    const { kernel, slot, notices } = this
+    const { PageTerminals } = await import("./terminals.ts")
+    return new PageTerminals({ kernel, slot, notices, change: (work) => this.change(work) })
   }
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.

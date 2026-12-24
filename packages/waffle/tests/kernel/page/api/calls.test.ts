@@ -15,7 +15,6 @@ const later: Record<string, () => unknown> = {
   display: () => runtime.display(),
   media: () => runtime.media(),
   network: () => runtime.network(),
-  openTerminal: () => runtime.openTerminal(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "filesystem.root": () => filesystem.root("/"),
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
@@ -46,5 +45,4 @@ test("an option that would do nothing is refused at once", () => {
     { filesystem: { onBusy: "wait" } },
   ]
   for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
-  expect(() => runtime.spawn("/bin/x", [], { terminal: true })).toThrow(NotBuiltYet)
 })

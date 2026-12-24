@@ -1,0 +1,307 @@
+/** Terminals with real programs in a real browser: long output, slow readers, keys and sizes that come meanwhile, and the end. */
+import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { count } from "../files/leftovers.ts"
+import {
+  begin,
+  exitOf,
+  GLASS,
+  lettersOf,
+  Looking,
+  messageOf,
+  type,
+  typeAll,
+} from "./looking.ts"
+import { pageTests } from "./page-tests.ts"
+
+const MB = 1_000_000
+const CTRL_C = "\x03"
+const CTRL_D = "\x04"
+const [HUP, INT] = [1, 2]
+const MOST_TERMINALS = 32
+const PROMPT = "$ "
+const SETTLE_LOOKS = 100
+const LOOK_MS = 20
+const exited = (code: number): object => ({ kind: "exited", code, status: code })
+const signaled = (code: number): object => ({ kind: "signaled", code, status: 128 + code })
+
+/** A shell that a person uses. */
+async function shell({ runtime }: Place) {
+  const terminal = runtime.openTerminal()
+  const screen = new Looking(terminal)
+  const command = runtime.spawn(DASH, ["-i"], { terminal, env: { ...ENV, PS1: PROMPT } })
+  await screen.until(PROMPT)
+  return {
+    terminal,
+    screen,
+    command,
+    /** What a command prints. */
+    async say(line: string): Promise<string> {
+      type(terminal, `${line}\n`)
+      await screen.until("\r\n")
+      return screen.until(PROMPT)
+    },
+  }
+}
+
+const cases: readonly PageCase[] = [
+  {
+    name: "a shell runs programs, and a signal from the keyboard ends only those",
+    right: ["one two\r\n", "^C\r\n", "still here\r\n", exited(0)],
+    async got(place) {
+      const { terminal, screen, command, say } = await shell(place)
+      const first = await say("echo one two")
+      type(terminal, "sh -c 'echo now; sleep 100'\n")
+      await screen.until("\r\nnow\r\n")
+      type(terminal, CTRL_C)
+      const interrupted = await screen.until(PROMPT)
+      const second = await say("echo still here")
+      type(terminal, CTRL_D)
+      return [first, interrupted, second, await exitOf(command)]
+    },
+  },
+  {
+    name: "10 MB that nobody reads wait in the program, and are whole later",
+    right: ["still running", "whole", exited(0)],
+    async got(place) {
+      const { screen, command } = begin(place, ["letters", `${10 * MB}`])
+      const isOver = command.result.then(() => "over")
+      const early = await Promise.race([isOver, sleep(500).then(() => "still running")])
+      return [early, await screen.letters(10 * MB), await exitOf(command)]
+    },
+  },
+  {
+    name: "40 MB come as fast as they can, and the page does other things meanwhile",
+    right: ["whole", exited(0), true],
+    async got(place) {
+      const { screen, command } = begin(place, ["letters", `${40 * MB}`])
+      let turns = 0
+      const timer = setInterval(() => turns++, 1)
+      const read = await screen.letters(40 * MB)
+      clearInterval(timer)
+      return [read, await exitOf(command), turns > 10]
+    },
+  },
+  {
+    name: "whoever reads slowly gets everything",
+    right: ["whole", exited(0)],
+    async got(place) {
+      const { screen, command } = begin(place, ["letters", `${3 * MB}`])
+      return [await screen.letters(3 * MB, () => sleep(5)), await exitOf(command)]
+    },
+  },
+  {
+    name: "a program hears of each new size while it prints",
+    right: ["30 by 100", "37 by 111", exited(0)],
+    async got(place) {
+      const { terminal, screen, command } = begin(place, ["sizes", "37"])
+      await screen.until("xyz")
+      terminal.resize(100, 30)
+      await screen.until("<")
+      const first = await screen.until(">")
+      terminal.resize(111, 37)
+      await screen.until("<")
+      return [first, await screen.until(">"), await exitOf(command)]
+    },
+  },
+  {
+    name: "Ctrl-C ends a program that prints without a pause, and the terminal is free again",
+    right: ["^C", signaled(INT), exited(0)],
+    async got(place) {
+      const { terminal, screen, command } = begin(place, ["forever"])
+      for (let seen = 0; seen < 2 * MB;) seen += (await screen.reader.read()).value!.length
+      type(terminal, CTRL_C)
+      await screen.until("^C")
+      const exit = await exitOf(command)
+      const next = place.runtime.spawn(GLASS, ["sizes", "24"], { terminal })
+      // The first one has left a full queue.
+      await screen.until("xyzabcdef")
+      terminal.resize(90, 24)
+      await screen.until("<24 by 90>")
+      return ["^C", exit, await exitOf(next)]
+    },
+  },
+  {
+    name: "a program that prints hears that its terminal is closed, and the output ends",
+    right: ["ended", exited(5), "hung up"],
+    async got(place) {
+      const { terminal, screen, command } = begin(place, ["until-hung-up", "/tmp/note"])
+      await screen.until("xyz")
+      terminal.close()
+      const end = await screen.end()
+      const exit = await exitOf(command)
+      return [end, exit, await place.runtime.filesystem.readText("/tmp/note")]
+    },
+  },
+  {
+    name: "a closed terminal ends a program that waits for somebody to read",
+    right: signaled(HUP),
+    async got(place) {
+      const { terminal, screen, command } = begin(place, ["forever"])
+      await screen.reader.read()
+      await sleep(100)
+      terminal.close()
+      return exitOf(command)
+    },
+  },
+  {
+    name: "a long paste arrives whole at a program that shows nothing of it",
+    right: ["whole", exited(0)],
+    async got(place) {
+      const { terminal, screen, command } = begin(place, ["paste", `${MB}`])
+      await screen.until("ready")
+      const said = screen.until("whole").then(() => "whole")
+      await typeAll(terminal, lettersOf(MB))
+      return [await said, await exitOf(command)]
+    },
+  },
+  {
+    name: "every key is answered, also while another terminal prints without a pause",
+    right: ["abcdefghij", signaled(HUP), exited(0)],
+    async got(place) {
+      const loud = begin(place, ["forever"])
+      const drained = loud.screen.end()
+      const quiet = begin(place, ["keys"])
+      await quiet.screen.until("ready")
+      let answers = ""
+      for (const key of "abcdefghij") {
+        type(quiet.terminal, key)
+        await quiet.screen.until(key)
+        answers += key
+      }
+      loud.terminal.close()
+      await drained
+      type(quiet.terminal, "q")
+      return [answers, await exitOf(loud.command), await exitOf(quiet.command)]
+    },
+  },
+  {
+    name: "of two commands that start at once the first one has the terminal",
+    right: [exited(0), "Terminal is busy with another command"],
+    async got({ runtime }) {
+      const terminal = runtime.openTerminal()
+      // The first one also needs a pipe, so it takes longer.
+      const first = runtime.run(GLASS, ["letters", "1"], { terminal, stdin: new Uint8Array(1) })
+      const second = runtime.run(GLASS, ["letters", "1"], { terminal })
+      const refused = await messageOf(second)
+      return [(await first).exit, refused]
+    },
+  },
+  {
+    name: "a program that isn't there leaves the terminal free",
+    right: ["start-failed", exited(0)],
+    async got({ runtime }) {
+      const terminal = runtime.openTerminal()
+      const { exit } = await runtime.run("/bin/nothing", [], { terminal })
+      const next = await runtime.run(GLASS, ["letters", "1"], { terminal })
+      return [exit?.kind, next.exit]
+    },
+  },
+  {
+    name: "a command with its own input has the terminal for the rest",
+    right: ["011 10\r\nerror\r\n", exited(3)],
+    async got({ runtime }) {
+      const terminal = runtime.openTerminal()
+      const screen = new Looking(terminal)
+      const stdin = new Uint8Array(1)
+      const { exit } = await runtime.run(GLASS, ["about"], { terminal, stdin })
+      const said = await screen.until("error\r\n")
+      return [`${said}error\r\n`, exit]
+    },
+  },
+  {
+    name: "terminal: true makes terminals of all three, and keeps both outputs apart",
+    right: [["111 00\n", "error\n"], ["011 10\n", "error\n"], ["110 00\n", ""], exited(3)],
+    async got({ runtime }) {
+      const about = async (options: object) => {
+        const options_ = { terminal: true, ...options }
+        const { exit, stdout, stderr } = await runtime.run(GLASS, ["about"], options_)
+        return { exit, said: [textOf(stdout.bytes), textOf(stderr.bytes)] }
+      }
+      const all = await about({})
+      const withInput = await about({ stdin: new Uint8Array(1) })
+      const withoutErrors = await about({ stderr: "closed" })
+      return [all.said, withInput.said, withoutErrors.said, all.exit]
+    },
+  },
+  {
+    name: "terminal: true gives every byte of a long output to its callback",
+    right: [5 * MB, 5 * MB, exited(0)],
+    async got({ runtime }) {
+      let heard = 0
+      const onChunk = (bytes: Uint8Array): undefined => void (heard += bytes.length)
+      const stdout = { limitBytes: 6 * MB, onChunk }
+      const args = ["letters", `${5 * MB}`]
+      const result = await runtime.run(GLASS, args, { terminal: true, stdout })
+      return [result.stdout.bytes.length, heard, result.exit]
+    },
+  },
+  {
+    name: "terminals and commands on them leave nothing in the kernel",
+    right: {},
+    got: (place) =>
+      place.left(async () => {
+        const { runtime } = place
+        for (let round = 0; round < 40; round++) {
+          const { terminal, screen, command } = begin(place, ["letters", "10"])
+          await screen.letters(10)
+          await command.result
+          terminal.close()
+        }
+        await runtime.run(GLASS, ["about"], { terminal: true })
+        await runtime.run("/bin/nothing", [], { terminal: true })
+        await runtime.spawn(GLASS, ["forever"], { terminal: true }).kill()
+      }),
+  },
+  {
+    name: "there is an end to how many terminals a page has, and a closed one makes room",
+    right: ["all are open", "no terminal: errno 51", "no terminal: errno 51", "open"],
+    async got({ runtime }) {
+      const all = Array.from({ length: MOST_TERMINALS }, () => runtime.openTerminal())
+      const use = async (terminal: (typeof all)[number]): Promise<string> => {
+        const screen = new Looking(terminal)
+        type(terminal, "x")
+        await screen.until("x")
+        return "open"
+      }
+      const states = await Promise.all(all.map(use))
+      const more = runtime.openTerminal()
+      const refused = await messageOf(more.output.getReader().read())
+      const written = await messageOf(more.writable())
+      all[7]!.close()
+      const isAll = states.every((state) => state === "open")
+      return [isAll ? "all are open" : states, refused, written, await use(runtime.openTerminal())]
+    },
+  },
+  {
+    name: "nothing is left of any terminal after dispose()",
+    right: ["ended", "ended", "Runtime is disposed", { workers: 0, timers: 0 }],
+    async got(place) {
+      await place.runtime.dispose()
+      const counting = count()
+      try {
+        const seen = await endBusy(new Place())
+        for (let look = 0; look < SETTLE_LOOKS; look++) {
+          const { workers, timers } = counting.left
+          if (workers + timers === 0) break
+          await counting.unseen(() => sleep(LOOK_MS))
+        }
+        return seen.concat(counting.left)
+      } finally {
+        counting.stop()
+      }
+    },
+  },
+]
+/** Ends a runtime while one terminal is read, one isn't, and one waits for room. Answers what those hear who wait. */
+async function endBusy(own: Place): Promise<unknown[]> {
+  const read = begin(own, ["forever"])
+  await read.screen.until("xyz")
+  begin(own, ["forever"])
+  const idle = own.runtime.openTerminal()
+  while (idle.write(new Uint8Array(100_000)) > 0);
+  const room = messageOf(idle.writable())
+  const ends = [read.screen.end(), new Looking(idle).end()]
+  await own.runtime.dispose()
+  return [...(await Promise.all(ends)), await room]
+}
+export const terminalCases: readonly PageCase[] = cases.concat(pageTests)

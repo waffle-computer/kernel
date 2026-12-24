@@ -205,6 +205,8 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 export interface Made {
   readonly runtime: Runtime
   readonly files: Files
+  /** The tables as the programs see them. */
+  readonly worker: Kernel
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
 }
@@ -241,5 +243,5 @@ export function makeRuntime(
       },
     }
   })
-  return { runtime, files, started: worker.started }
+  return { runtime, files, worker: own, started: worker.started }
 }
