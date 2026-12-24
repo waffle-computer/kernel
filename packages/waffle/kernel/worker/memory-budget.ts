@@ -6,7 +6,7 @@
 import { ENOMEM } from "../abi/wire.ts"
 import { type Kernel, NONE, type Task } from "../core.ts"
 import { startErrno } from "./fork-errno.ts"
-import { dropLarge, type Image, pagesOf, type Program, sizeOf } from "./program.ts"
+import { dropLarge, type Image, PAGE, pagesOf, type Program, sizeOf } from "./program.ts"
 import { grow } from "./shared-images.ts"
 
 /** In pages of 64 KiB. */
@@ -30,6 +30,20 @@ export class MemoryBudget {
   made(pages: number, make: () => Image): Image {
     if (!this.reserve(pages, this.mostFor(pages)))
       throw new RangeError("the programs of this page have no memory left")
+    return this.counted(pages, make)
+  }
+  /** The same in a `memory` that another program has left. It is counted already. */
+  madeIn(memory: WebAssembly.Memory, pages: number, make: () => Image): Image {
+    const has = memory.buffer.byteLength / PAGE
+    const missing = Math.max(0, pages - has)
+    const isRoom = this.reserve(missing, this.mostFor(pages))
+    return this.counted(isRoom ? has + missing : has, () => {
+      if (!isRoom) throw new RangeError("the programs of this page have no memory left")
+      memory.grow(missing)
+      return make()
+    })
+  }
+  private counted(pages: number, make: () => Image): Image {
     try {
       return make()
     } catch (error) {
@@ -132,6 +146,7 @@ export class Room {
     pages: number,
     mostTries = TRIES,
   ): Image | undefined {
+    program.runs++
     for (let tries = 0; ; tries++) {
       try {
         return this.supply.make(program, p, pages)
