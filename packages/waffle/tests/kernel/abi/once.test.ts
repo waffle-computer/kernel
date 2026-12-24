@@ -365,6 +365,8 @@ test("of a path longer than any may be no more is read than of the longest, and 
 })
 
 test("a program is started as the request said when it was read", () => {
+  const SETPGROUP = 2
+  const SETSID = 128
   const scene = new Scene()
   const { guest } = scene
   const list = (...texts: string[]): number =>
@@ -389,9 +391,11 @@ test("a program is started as the request said when it was read", () => {
     actions,
     scene.longs(1n),
     scene.longs(2n),
+    SETPGROUP | SETSID,
+    7,
   )
   guest.begin()
-  const asked = readAnySpawn(guest, record, 28, () => false)
+  const asked = readAnySpawn(guest, record, 36, () => false)
   expect(guest.twice.size).toBe(0)
   const text = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
   const { argv, environ, ...rest } = asked as {
@@ -404,6 +408,8 @@ test("a program is started as the request said when it was read", () => {
     search: "/bin:/usr/bin",
     signalMask: 1n,
     signalDefault: 2n,
+    beginsSession: true,
+    group: 7,
     fileActions: [{ path: "/tmp/out", fd: 1 }, { path: "/home" }],
   })
   const json = JSON.stringify({
