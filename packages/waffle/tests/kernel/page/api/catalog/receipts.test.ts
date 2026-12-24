@@ -29,7 +29,9 @@ test("Workers know the programs of the option once the runtime has started", asy
 })
 test("a runtime without the option knows none, also after one with it", async () => {
   await numbersIn(start([await receiptFor(FIRST)]))
+  await endWorlds()
   expect(await numbersIn(new World())).toEqual([NONE, NONE])
+  await endWorlds()
   expect(await numbersIn(start([]))).toEqual([NONE, NONE])
 })
 test("a receipt that is no good fails the call, before anything starts", async () => {
@@ -79,5 +81,6 @@ test("more programs than the kernel can know fail the start", async () => {
   expect(String(await failureOf(runtime.run("/bin/x")))).toBe(
     "RangeError: preparedReceipts has more programs than the kernel can know",
   )
+  await endWorlds()
   await numbersIn(start(receipts.slice(1)))
 })

@@ -112,7 +112,6 @@ const broken: readonly PageCase[] = [
   },
   {
     name: "a start in a site whose storage broke in a clear says STORAGE_RESTART_REQUIRED",
-    known: "errors of the start have no codes yet",
     engines: [Engine.Chromium],
     async work(t, volume) {
       const [failed, isBroken] = await startInBrokenSite(t, volume)
@@ -197,17 +196,11 @@ async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told):
   t.check("a start after a second clear works", failed === null, failed)
   await expectUsable(t, page, volume)
 }
-const IN_SILENCE =
-  "the end of a runtime whose file takes long to close doesn't look whether it is gone"
 const during = PLACES.map((place): PageCase => ({
   name: `a clear during a start (${place}) ends it or gives it an empty volume, and no file of a new tab is lost in silence`,
-  known: COMPARED.has(place) ? IN_SILENCE : undefined,
-  knownIn: Engine.Chromium,
   work: (t, volume) => clearedDuring(t, volume, place, 1),
 })).concat({
   name: "two clears during one start end it or give it an empty volume, and no file of a new tab is lost in silence",
-  known: IN_SILENCE,
-  knownIn: Engine.Chromium,
   work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
 })
 

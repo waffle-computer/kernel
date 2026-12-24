@@ -401,8 +401,9 @@ saying the page was hidden while the filesystem was opening.
 Disposing a parked runtime completes without taking its storage back. Waiting requests fail with
 `ECANCELED`, and the workspace keeps what the park committed. Writes the kernel applied in memory
 while parked, which no sync made durable, are dropped, as a crash after the park would drop them.
-The same holds when disposal begins during a reattach: the runtime stays parked, and
-`onOwnershipLost` does not fire, whatever the reattach finds.
+When disposal begins during a reattach, it waits until the storage is back, which takes a moment, and
+saves what was written since. If another owner has written to the workspace meanwhile, the storage
+does not come back, and the runtime ends as a parked one does.
 
 ## Workspace presence
 
@@ -571,7 +572,10 @@ checkpoint are lost. Reload the page and create a new runtime, which formats a f
 
 A page that writes nothing reaches no checkpoint, so a runtime with a persistent root also checks its
 storage each time the window gets the focus, as it does when the user comes back from the browser's
-settings, its site information or the developer tools.
+settings, its site information or the developer tools. It also keeps an empty IndexedDB database open,
+because browsers close its connection within milliseconds of a clear. A page without `indexedDB` has no
+such early sign. While idle, it notices the clear only with its next save or when its window is used
+again, and Firefox does not finish the clear before that.
 
 Page script cannot remove a live volume: Chromium, Firefox and WebKit refuse to remove a directory
 while a sync handle is open below it, with `NoModificationAllowedError`. Clear site data can. A
@@ -597,7 +601,9 @@ attempt to delete. If the site has another root by then, it deletes nothing and 
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already
-in progress. Close the site's tabs before clearing data.
+in progress. Close the site's tabs before clearing data. A page that loses its files this way can't
+close its volume either. Its `dispose()` waits for `shutdownTimeoutMs`, rejects with `OWNER_LOST`
+and lets the next page have the volume.
 
 When the initial root listing fails with `InvalidStateError`, Waffle compares root handles without
 listing again. If they match, the open reports `STORAGE_RESTART_REQUIRED`, including through the
