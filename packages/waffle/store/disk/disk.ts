@@ -651,7 +651,7 @@ export class SharedDisk {
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
     this.trees.flushed(this.loss)
-    if (hasRoom) this.space.shrink(this.at.pages)
+    if (hasRoom) this.space.shrink(this.promised)
     return true
   }
 
@@ -816,11 +816,15 @@ export class SharedDisk {
    */
   private hurryTree(): boolean {
     if (!this.lacksSegments && !this.log.isLong) return true
+    if (this.trees.isWriting || this.trees.hasOutdated) this.finishTree()
+    // That one gave back only the log before its own place. A new one gives back what has come since.
+    if (this.w[Head.FAILED] === 0 && this.begin()) this.finishTree()
+    return this.w[Head.FAILED] === 0
+  }
+  private finishTree(): void {
     const { trees } = this
-    if (!trees.isWriting && !trees.hasOutdated && !this.begin()) return true
     while (trees.isWriting && this.w[Head.FAILED] === 0) this.stepTree()
     this.flushForRoom(() => !trees.hasOutdated)
-    return this.w[Head.FAILED] === 0
   }
 
   /** A whole segment that the log no longer needs would help. */
