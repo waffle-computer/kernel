@@ -1,4 +1,5 @@
 /** Random programs that work with files and names, for `together.ts`. */
+import { Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
@@ -177,14 +178,27 @@ function through(
   }
 }
 
+const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boolean): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const found = new Stat()
+  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, follows, found))
+  return errno === 0 && found.size === 0
+}
 const open: Make = (now) => {
   const { dice, directory, path } = now
   const follows = dice.rarely(5) ? 0 : FOLLOW
   const flags = flagsFrom(dice)
   const rights = dice.of([READS, WRITES, READS | WRITES, READS | WRITES])
   const appends = dice.rarely(5) ? FdFlag.APPEND : 0
-  const args = [directory, follows, PATH, path.length, flags, rights, 0, appends, 0o666, OUT]
-  return call(now, "open", args, path, putText(path))
+  const openWith = (some: number): Step => {
+    const args = [directory, follows, PATH, path.length, some, rights, 0, appends, 0o666, OUT]
+    return call(now, "open", args, path, putText(path))
+  }
+  const step = openWith(flags)
+  if ((flags & Open.TRUNC) === 0) return step
+  // Rust gives an empty file new times when a program empties it, as Linux does. TypeScript doesn't.
+  const without = openWith(flags & ~Open.TRUNC)
+  return { ...step, run: (at) => (isEmpty(at, now, follows !== 0) ? without : step).run(at) }
 }
 const stat: Make = (now) => {
   const { dice, directory, path } = now

@@ -56,7 +56,10 @@ const AT_END = OPENED_COUNT + 4
 /** How many pages of the cache this Worker has taken since the disk Worker has saved everything, and which time that was. */
 const TAKEN = AT_END + 4
 const TAKEN_SINCE = TAKEN + 4
-const BYTES = Math.ceil((TAKEN_SINCE + 4) / ALIGNED) * ALIGNED
+/** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
+const LOOK_AT = Math.ceil((TAKEN_SINCE + 4) / 8) * 8
+const LIMIT = LOOK_AT + 8
+const BYTES = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
@@ -76,6 +79,8 @@ export const AREA = {
   AT_END,
   TAKEN,
   TAKEN_SINCE,
+  LOOK_AT,
+  LIMIT,
   COUNT,
   PATH_BYTES,
   LONGEST_PATH,

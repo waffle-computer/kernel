@@ -1,6 +1,6 @@
 //! `sigprocmask`.
 use crate::program::Span;
-use crate::turns::{Call, caller, mask_turns, missed, taken};
+use crate::turns::{Call, Done, caller, mask_turns, missed, returns, returns_quietly, taken};
 use abi::Numbered;
 use abi::layout::{MaskChange, wire};
 
@@ -36,13 +36,19 @@ fn for_program(blocked: u32) -> u64 {
 }
 
 #[unsafe(export_name = "runtime_proc.signal_mask")]
-pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> i32 {
-    if change(how, set, old).is_none() {
+pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
+    let result = if change(how, set, old).is_some() {
+        taken(Call::Mask);
+        wire::SUCCESS
+    } else {
         missed(Call::Mask, 0, 0);
-        return slow::signal_mask(how, set, old);
+        slow::signal_mask(how, set, old)
+    };
+    if how & wire::NO_DISPATCH == 0 {
+        returns(result)
+    } else {
+        returns_quietly(result)
     }
-    taken(Call::Mask);
-    wire::SUCCESS
 }
 /// `set` and `old` are 0 when the program has none. Nothing when this is for the import that was there before.
 #[inline(always)]

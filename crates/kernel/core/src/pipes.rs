@@ -4,7 +4,7 @@
 use crate::calls::{Caller, begin};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
-use crate::waits::{wait_in, wake_waiters};
+use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::bytes::Bytes;
@@ -12,7 +12,7 @@ use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe, WaitList};
+use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe};
 use ground::tables::global;
 
 const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
@@ -74,11 +74,11 @@ pub fn read(
         let there = held(row);
         if there == 0 {
             let is_over = row.writers().is(0) || step.is_later();
-            return if is_over {
-                Ok(0)
-            } else {
-                Err(wait(locked, me, file, row.read_wait()))
-            };
+            if is_over {
+                return Ok(0);
+            }
+            let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
+            return Err(Stop::NotYet(seen));
         }
         let count = there.min(bytes).min(STAGE_BYTES);
         let stage = me.area().stage();
@@ -96,14 +96,6 @@ pub fn read(
         }
         Ok(count)
     })
-}
-/// The call cannot go on now. This puts the caller on the list, if it may wait.
-#[inline(always)]
-fn wait(locked: Locked, me: Caller, file: FileId, list: &WaitList) -> Stop {
-    if file.row().flags().get().is_nonblocking() {
-        return Errno::EAGAIN.into();
-    }
-    wait_in(locked, me, file, list)
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
@@ -130,11 +122,9 @@ pub fn write(
         let room = row.bytes().get() - there;
         let least = if step.is_whole() { bytes } else { 1 };
         if room < least {
-            let stop = wait(locked, me, file, row.write_wait());
-            if let Stop::NotYet(_) = stop {
-                ask_for_room(locked, row, bytes.min(PIPE_BUF));
-            }
-            return Err(stop);
+            let seen = wait_if_it_may(locked, me, file, row.write_wait())?;
+            ask_for_room(locked, row, bytes.min(PIPE_BUF));
+            return Err(Stop::NotYet(seen));
         }
         let count = room.min(bytes);
         let stage = me.area().stage();

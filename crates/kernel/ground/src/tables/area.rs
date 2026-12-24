@@ -3,6 +3,7 @@
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
 use crate::abi::layout::{Errno, area, kept, kernel};
 use crate::abi::stored::Stored;
+use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
@@ -47,6 +48,9 @@ row! {
         /// How many pages this Worker has taken since the disk Worker has saved everything for the time that is said here.
         taken: Own<u32> = TAKEN;
         taken_since: Own<i32> = TAKEN_SINCE;
+        /// What comes with the answers `LOOK_AT` and `LIMITED`.
+        look_at: Own<Moment> = LOOK_AT;
+        limit: Own<Milliseconds> = LIMIT;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;

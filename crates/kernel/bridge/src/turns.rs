@@ -1,5 +1,15 @@
-//! Who is calling, and how often a program may call before it has to look at the clock. The host has all of it in globals.
+//! Who is calling, how often a program may call before it has to look at the clock, and how a call returns to its program. The host
+//! has the first two in globals.
+use crate::host;
 use core::arch::{asm, global_asm};
+
+mod kernel {
+    // SAFETY: the kernel's module offers a function with this type. It takes a number, and answers 0 or 1.
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub safe fn is_called(caller: u32) -> bool;
+    }
+}
 
 // `current` says who is calling: the process's row, and its Worker's number above that. The host sets it when a process enters
 // the instance. A program gets functions from this module and never the global.
@@ -78,12 +88,39 @@ pub fn turns_after(bytes: u32) -> Option<()> {
         None
     }
 }
+
+/// What an export of this module returns to its program. Nobody makes one but the functions below, and they first run the signal
+/// handlers that are due. So no call returns before a handler that waits has run, and nobody who writes one can forget it.
+///
+/// What a call tells the program has to be in its memory by then: a handler may look at it, and may never come back.
+#[repr(transparent)]
+#[must_use]
+pub struct Done(i32);
 /// Ends a call that needed no JavaScript, with its result.
 #[inline(always)]
-pub fn finish(call: Call, path_bytes: u32, result: i32) -> i32 {
-    taken(call);
+pub fn finish(call: Call, path_bytes: u32, result: i32) -> Done {
     set_budget(budget() - units(path_bytes));
-    result
+    taken(call);
+    returns(result)
+}
+/// The import that was there before makes this call. For one with a path, that and its length.
+#[inline(always)]
+pub fn elsewhere(call: Call, path: u32, bytes: u32, make: impl FnOnce() -> i32) -> Done {
+    missed(call, path, bytes);
+    returns(make())
+}
+/// The end of every call. Whether something waits for the program is in the tables, and somebody may have sent it during the call.
+#[inline(always)]
+pub fn returns(result: i32) -> Done {
+    if kernel::is_called(caller()) {
+        host::run_handlers();
+    }
+    Done(result)
+}
+/// The end of a call with which the program says that no handler may run now, because it is about to call one, or has just done so.
+#[inline(always)]
+pub fn returns_quietly(result: i32) -> Done {
+    Done(result)
 }
 /// Counts a change of the signal mask. Nothing when it is time to give way once.
 #[inline(always)]
@@ -122,7 +159,7 @@ pub fn taken(_call: Call) {
     #[cfg(feature = "checked")]
     tell(_call as i32, 0, 0, 0);
 }
-/// The import that was there before makes this call. For one with a path, that and its length.
+/// The same for one that did, and where its path is.
 #[inline(always)]
 pub fn missed(_call: Call, _path: u32, _bytes: u32) {
     #[cfg(feature = "checked")]

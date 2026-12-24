@@ -1,9 +1,10 @@
-//! `epoll`: what each one watches, and which of that has something to tell.
-use crate::abi::layout::{epoll, epoll_bit, feature, link, watch};
-use crate::ids::{EpollId, WatchId};
+//! `epoll`: what each one watches, and which of that has something to tell. And `timerfd`.
+use crate::abi::layout::{epoll, epoll_bit, feature, link, timer, watch};
+use crate::abi::times::Milliseconds;
+use crate::ids::{EpollId, TimerId, WatchId};
 use crate::rows::{Field, row, row_at};
 use crate::tables::files::WaitList;
-use crate::word::{OrZero, Word};
+use crate::word::{OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
 
@@ -80,5 +81,26 @@ impl Events {
     #[inline(always)]
     pub fn is_any(self) -> bool {
         self.0 & !Events::WAYS != 0
+    }
+}
+
+row! {
+    /// A timer that a program reads. Nobody watches the clock for it: whoever waits for it looks again when it is due.
+    Timer at timer, timer::WORDS, aligned 8 {
+        /// When its time comes next.
+        due: Word<OrNever> = DUE;
+        /// How long after that the one after it comes, or no time at all when there is none.
+        period: Word<Milliseconds> = PERIOD;
+        /// How often its time has come since somebody has read it.
+        ticks: Word<i32> = TICKS;
+        wait: WaitList = WAIT;
+    }
+}
+const _: () = assert!(feature::TIMER_BASE % 2 == 0);
+impl TimerId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Timer {
+        // SAFETY: every memory has `MAX_TIMERS` rows there, aligned as checked above, and the number of a timer is below that.
+        unsafe { row_at(feature::TIMER_BASE as u32 * WORD, self.index()) }
     }
 }

@@ -2,18 +2,25 @@
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../core.ts"
+import { AT_CWD } from "../world.ts"
 
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
+const FS = "runtime_fs"
 const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
   [WASI, "path_rename"],
+  [WASI, "fd_close"],
+  [FS, "path_filestat_ext"],
+  [PROC, "fd_dup"],
+  [PROC, "signal_mask"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   [PROC, "clock_nanosleep"],
@@ -23,10 +30,16 @@ const WANTED = [
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
 const LIST = 0
-const OUT = 256
+/** The count of a read or a write, and the two ends of a pipe. */
+export const OUT = 256
 const SEEK_OUT = 264
 const TIME = 272
 const TIME_LEFT = 288
+const MASK = 304
+const PATH = 512
+const STAT = 1024
+/** Where the size is in what `stat` tells. */
+const STAT_SIZE = STAT + 32
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
 const PIECE_BYTES = 8
@@ -104,6 +117,27 @@ export class Program {
   }
   pipe(flags = 0): number | undefined {
     return this.call(PROC, "pipe2", OUT, flags)
+  }
+  close(fd: number): number | undefined {
+    return this.call(WASI, "fd_close", fd)
+  }
+  dup(fd: number, target: number): number | undefined {
+    return this.call(PROC, "fd_dup", fd, target, 0)
+  }
+  stat(path: string): number | undefined {
+    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))
+    this.view.setBigInt64(STAT_SIZE, -1n, true)
+    return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
+  }
+  /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
+  get size(): number | undefined {
+    const size = this.view.getBigInt64(STAT_SIZE, true)
+    return size === -1n ? undefined : Number(size)
+  }
+  /** Changes the mask, for the signals whose bits `set` has. */
+  mask(how: number, set: bigint): number | undefined {
+    this.view.setBigUint64(MASK, set, true)
+    return this.call(PROC, "signal_mask", how, MASK, 0)
   }
   read(fd: number): number | undefined {
     return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)

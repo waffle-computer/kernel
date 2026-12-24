@@ -48,7 +48,11 @@ impl Ending for Stop {
     fn takes_back(self) -> bool {
         match self {
             Stop::Refused(_) => true,
-            Stop::NotYet(_) | Stop::FromDisk(_) => false,
+            Stop::NotYet(_)
+            | Stop::FromDisk(_)
+            | Stop::LookAt(_)
+            | Stop::Limited(_)
+            | Stop::LimitedOnce(_) => false,
         }
     }
 }

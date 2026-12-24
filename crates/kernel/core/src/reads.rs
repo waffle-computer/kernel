@@ -11,6 +11,7 @@ use crate::held::{Step, keep, opened};
 use crate::loads::ask_for;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
+use crate::timers;
 use abi::layout::{Device, FileKind, FileType, told};
 use abi::{Refusal, Reply, Stop};
 use ground::bytes::Bytes;
@@ -26,7 +27,7 @@ const TRIES: u32 = 64;
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    me.reply(read_to_stage(&mut outside, me, fd, bytes, Step(how)))
+    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
 }
 #[inline(always)]
 fn read_to_stage(
@@ -36,17 +37,19 @@ fn read_to_stage(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
-    let row = opened(me, fd, step)?.row();
-    let kind = row.kind().get();
-    if kind != Some(FileKind::Regular) && kind != Some(FileKind::Device) {
-        return pipes::read(outside, me, fd, bytes, step);
+    let file = opened(me, fd, step)?;
+    let row = file.row();
+    match row.kind().get() {
+        Some(FileKind::Regular | FileKind::Device) => {}
+        Some(FileKind::Timer) => return timers::read(outside, me, fd, bytes, step),
+        _ => return pipes::read(outside, me, fd, bytes, step),
     }
     // Whoever watches files wants to hear of reads.
     let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
     if !is_usual {
         return Err(Refusal::NotHere.into());
     }
-    if kind == Some(FileKind::Device) {
+    if row.kind().is(FileKind::Device) {
         return Ok(read_device(me, row.aux().get(), bytes)?);
     }
     read_file(outside, me, fd, bytes, step)

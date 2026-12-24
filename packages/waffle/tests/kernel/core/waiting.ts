@@ -4,7 +4,10 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, Open } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import type { Waits } from "../../../kernel/core/waits.ts"
+import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
+import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
@@ -13,19 +16,32 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, ColdFile, type Findings, runCases, thread } from "./findings.ts"
-import { Asleep, BUFFER, Program } from "./program.ts"
+import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
+import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
 const SHORT_SLEEP_MS = 20
+const TIMER_BYTES = 8
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
+/**
+ * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. And a handler
+ * ends a call that waits for the disk. That core is a copy that goes when the last call is in Rust, so it stays as it is.
+ */
+const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
+  "a handler is due, and runs before a call comes back",
+  "every call that Rust has asks for handlers when it is over",
+])
+/** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
+const BUDGETS = [1000, 0] as const
 
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A second thread of the first process. */
@@ -77,6 +93,58 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.equal(`${name}, calls in TypeScript`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
 }
+const HANDLERS = "handlers"
+/** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
+type Bare = (budget: number, first?: number) => readonly string[]
+/** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
+async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
+  const module = await WebAssembly.compile(await coreFile("plain/bridge.wasm"))
+  const names = WebAssembly.Module.exports(module)
+    .filter(({ kind }) => kind === "function")
+    .map(({ name }) => name)
+  let said: string[] = []
+  const says = (what: string) => (): number => {
+    said.push(what)
+    return 0
+  }
+  const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
+  const waits: Record<string, WebAssembly.ImportValue> = {}
+  for (const { module: from, name } of WebAssembly.Module.imports(module))
+    if (from === "host") waits[name] = says(name === "called" ? HANDLERS : name)
+  for (const whole of names) {
+    const [from, name] = whole.split(".") as [string, string]
+    imports[from] = { ...imports[from], [name]: says("TypeScript") }
+  }
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const core = h.world.kernel.core as RustCore
+  core.beside(memory, imports, budget, waits as unknown as Waits).enter(h.task.slot)
+  const bare = (whole: string): Bare => {
+    const [from, name] = whole.split(".") as [string, string]
+    const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
+    // A text becomes a number of whatever type the argument has.
+    const rest = Array.from({ length: call.length }, () => "0")
+    return (most, first = 0) => {
+      budget.value = most
+      said = []
+      call(...rest.with(0, String(first)))
+      return said
+    }
+  }
+  return Object.fromEntries(names.map((name) => [name, bare(name)]))
+}
+/** The next read is of a timer. */
+function readsTimer(program: Program, fd: number, bytes = TIMER_BYTES): number | undefined {
+  program.list([BUFFER, bytes])
+  return program.read(fd)
+}
+/** How often the timer was due, as the last read brought it. */
+const ticksOf = (program: Program): number => Number(program.view.getBigUint64(BUFFER, true))
+/** Until when the program sleeps, in milliseconds from now on. */
+const sleepsFor = (task: Task): number => task.deadline - performance.now()
+/** Time goes on while a test runs. */
+const isAbout = (milliseconds: number, wanted: number): boolean =>
+  milliseconds > wanted - 10_000 && milliseconds <= wanted
 const textOf = (told: Told): string => told.map(([events, fd]) => `${events} of ${fd}`).join()
 
 const FILES = { old: "/open/old", other: "/open/other" } as const
@@ -255,7 +323,6 @@ const cases: Readonly<Record<string, Case>> = {
     const PAGES = 4
     const read = (program: Program, fd: number): number | undefined => program.read(fd)
     const write = (program: Program, fd: number): number | undefined => program.write(fd)
-    // TypeScript makes the long writes.
     for (const [name, call, cold] of [
       ["read", read, 0],
       ["read", read, PAGES - 1],
@@ -267,6 +334,8 @@ const cases: Readonly<Record<string, Case>> = {
       program.fill(OLD)
       program.list([BUFFER, PAGES * PAGE])
       f.equal("the file", program.write(fd), 0)
+      // TypeScript has made that long write.
+      if (h.world.kernel.core instanceof CheckedCore) h.world.kernel.core.tally.clear()
       const file = new ColdFile(h, "/open/cold", cold)
       const handled = handles(h, program, RAN)
       let waits = 0
@@ -295,6 +364,63 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       isInRust(f, h, `fd_${name}`)
     }
+  },
+  "a handler is due, and runs before a call comes back"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const { size: bytes } = h.look("/etc/passwd")
+    let found: unknown
+    let look = (): unknown => undefined
+    const handled = handles(h, program, RAN, () => void (found = look()))
+    const has = (what: string, want: number, call: () => number | undefined): void => {
+      const before = handled()
+      send(h)
+      f.equal(what, call(), want)
+      f.equal(`handlers that ran before ${what} came back`, handled() - before, 1)
+    }
+    look = () => program.view.getUint32(OUT + 4, true)
+    has("pipe2", 0, () => program.pipe())
+    f.equal("the second end that the handler finds", found, 1)
+    look = () => program.size
+    has("stat", 0, () => program.stat("/etc/passwd"))
+    f.equal("the size that the handler finds", found, bytes)
+    look = () => h.world.calls.close(h.task, 5)
+    has("dup", 5, () => program.dup(1, 5))
+    f.equal("close of the copy in the handler", found, 0)
+    look = () => undefined
+    has("close", 0, () => program.close(1))
+    has("close of nothing", Errno.BADF, () => program.close(1))
+    has("stat of nothing", Errno.NOENT, () => program.stat("/none"))
+    const epoll = new Watching(h).create()
+    has("a close that TypeScript makes", 0, () => program.close(epoll))
+    has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
+    f.isWhole(h)
+  },
+  // Whoever adds a call adds nothing here.
+  async "every call that Rust has asks for handlers when it is over"(f) {
+    const h = new Hand(false)
+    handles(h, new Program(h), RAN)
+    const offered = await besideAlone(h)
+    const isEnd = (said: readonly string[]): boolean =>
+      said.at(-1) === HANDLERS && said.indexOf(HANDLERS) === said.length - 1
+    for (const [name, call] of Object.entries(offered)) {
+      f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
+      send(h)
+      for (const budget of BUDGETS) {
+        const said = call(budget)
+        f.isTrue(`${name} with a budget of ${budget}: ${said.join()}`, isEnd(said))
+      }
+      h.world.kernel.claimSignal(h.task.slot)
+    }
+    f.isTrue("there are no calls", Object.keys(offered).length > 0)
+    send(h)
+    const mask = offered["runtime_proc.signal_mask"]!
+    f.equal(
+      "a mask for which none may run",
+      mask(BUDGETS[0], NO_DISPATCH).includes(HANDLERS),
+      false,
+    )
+    f.isWhole(h)
   },
   "a sleep is over with its time"(f) {
     const h = new Hand(false)
@@ -352,6 +478,138 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits", waits, 4)
     f.isWhole(h)
   },
+  "a read waits until a timer is due"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    let waits = 0
+    program.onPark = () => void waits++
+    const begin = performance.now()
+    timing.set(timer, SHORT_SLEEP_MS)
+    f.equal("read", readsTimer(program, timer), 0)
+    f.isTrue("it was over too soon", performance.now() - begin > SHORT_SLEEP_MS - 0.01)
+    f.isTrue("it did not wait", waits > 0)
+    f.equal("its count", program.moved, TIMER_BYTES)
+    f.equal("how often it was due", ticksOf(program), 1)
+    const waitsAgain = onFirstWait(program, () => {
+      f.equal("a timer that is off: until when it waits", h.task.deadline, Infinity)
+      timing.set(timer, -1)
+    })
+    f.equal("read once it is set again", readsTimer(program, timer), 0)
+    f.equal("waits until it is set again", waitsAgain(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "somebody sets a timer while a read waits for it"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    timing.set(timer, LONG_SLEEP_MS)
+    const sleeps: number[] = []
+    const sets = [() => timing.set(timer, LONG_SLEEP_MS / 2), () => timing.set(timer, undefined)]
+    const last = (): void => timing.set(timer, -1)
+    program.onPark = () => {
+      sleeps.push(sleepsFor(h.task))
+      const set = sets.shift() ?? last
+      set()
+    }
+    f.equal("read", readsTimer(program, timer), 0)
+    f.equal("how often it was due", ticksOf(program), 1)
+    const [first = 0, second = 0, third = 0] = sleeps
+    f.equal("waits", sleeps.length, 3)
+    f.isTrue(`first it sleeps for ${first} ms`, isAbout(first, LONG_SLEEP_MS))
+    f.isTrue(`then for ${second} ms`, isAbout(second, LONG_SLEEP_MS / 2))
+    f.equal("then for ever", third, Infinity)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "a read takes what another one waits for, and tells it that the timer was due"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [program, waiter, timing] = [new Program(h), new Program(h), new Timing(h)]
+    const other = (waiter.by = secondThread(h))
+    const timer = timing.create()
+    const begin = performance.now()
+    timing.set(timer, SHORT_SLEEP_MS)
+    const deadlines: number[] = []
+    waiter.onPark = () => {
+      deadlines.push(other.deadline)
+      if (deadlines.length > 1) throw new Asleep("it waits again")
+      while (performance.now() - begin <= SHORT_SLEEP_MS);
+      const wakes = kernel.proc(other.slot, P.Wake)
+      f.equal("the read that comes by", readsTimer(program, timer), 0)
+      f.equal("how often it was due", ticksOf(program), 1)
+      f.isTrue("nobody woke the other one", kernel.proc(other.slot, P.Wake) !== wakes)
+    }
+    f.equal("the read that waited", readsTimer(waiter, timer), undefined)
+    f.equal("waits", deadlines.length, 2)
+    f.equal("until when it waits now that the timer is off", deadlines[1], Infinity)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "a timer with a period counts what nobody has read"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    // Three periods and a half after it was due first.
+    timing.set(timer, -3.5 * LONG_SLEEP_MS, LONG_SLEEP_MS)
+    f.equal("read", readsTimer(program, timer, LITTLE), 0)
+    f.equal("its count", program.moved, TIMER_BYTES)
+    f.equal("how often it was due", ticksOf(program), 4)
+    let sleeps = 0
+    const waits = onFirstWait(program, () => {
+      sleeps = sleepsFor(h.task)
+      timing.set(timer, -1)
+    })
+    f.equal("the next read", readsTimer(program, timer), 0)
+    f.equal("waits", waits(), 1)
+    f.isTrue(`it sleeps for ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS / 2))
+    f.equal("too little room", readsTimer(program, timer, TIMER_BYTES - 1), Errno.INVAL)
+    const other = timing.create(true)
+    f.equal("a timer that nobody waits for", readsTimer(program, other), Errno.AGAIN)
+    timing.set(other, -1)
+    f.equal("and once it is due", readsTimer(program, other), 0)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "an epoll watches one of many timers"(f) {
+    const h = new Hand(false)
+    const [program, timing, watching] = [new Program(h), new Timing(h), new Watching(h)]
+    const timers = Array.from({ length: 8 }, () => timing.create())
+    for (const timer of timers) timing.set(timer, LONG_SLEEP_MS)
+    const [first = 0, ...others] = timers
+    const epoll = watching.create()
+    watching.control(epoll, Ctl.ADD, first, Ready.In)
+    timing.set(first, -1)
+    f.equal("news of it", textOf(watching.told(epoll)), `${Ready.In} of ${first}`)
+    for (const timer of others) {
+      let sleeps = 0
+      program.onPark = () => {
+        sleeps = sleepsFor(h.task)
+        throw new Asleep("it waits")
+      }
+      f.equal(`read of timer ${timer}`, readsTimer(program, timer), undefined)
+      f.isTrue(`timer ${timer} is due in ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS))
+    }
+    f.isWhole(h)
+  },
+  "a handler runs while a read waits for a timer"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    timing.set(timer, LONG_SLEEP_MS)
+    let handled = handles(h, program, RAN_AND_RESTARTS, () => timing.set(timer, -1))
+    onFirstWait(program, () => send(h))
+    f.equal("read with SA_RESTART", readsTimer(program, timer), 0)
+    f.equal("handlers that ran", handled(), 1)
+    timing.set(timer, LONG_SLEEP_MS)
+    handled = handles(h, program, RAN)
+    onFirstWait(program, () => send(h))
+    f.equal("read without it", readsTimer(program, timer), Errno.INTR)
+    f.equal("handlers that ran then", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
   "an epoll hears of what a pipe's calls do"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
@@ -402,7 +660,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(chosen, coreFile)
-/** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
-const NOT_IN_TYPESCRIPT =
-  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on"
-await runCases(cases, (name) => chosen === Core.TYPESCRIPT && name === NOT_IN_TYPESCRIPT)
+await runCases(cases, (name) => chosen === Core.TYPESCRIPT && ONLY_IN_RUST.has(name))

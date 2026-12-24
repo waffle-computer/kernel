@@ -4,6 +4,17 @@
  * before it makes a world, and asks for `strayStores` at its end. `saveReached` says which lines it came to, so that `listed.ts`
  * can name those that no test has come to.
  */
+import {
+  F,
+  FILE_BASE,
+  I as Pipe,
+  MAX_FILES,
+  MOST_PIPES,
+  MOST_PROCS,
+  P,
+  PIPE_BASE,
+  PROC_BASE,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import { type CombinedCalls, Head } from "../core.ts"
@@ -48,6 +59,8 @@ const NOT_WRITTEN_DOWN: Reasons = {
 const WRITTEN = /^(lock::set|undo::put)$/
 /** These take only a field of a row that is free, or a hint, or store once more what is there. The compiler sees to that. */
 const NEEDS_NO_NOTE = /^((lock|undo|change)::fill|lock::fill_from|free::clear|lock::confirm)$/
+/** This one stores what is there already, so an undo has nothing to bring back. */
+const CONFIRMS = "lock::confirm"
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
   "processes::be_born": "what `/proc` tells about a process that has not begun",
@@ -79,6 +92,29 @@ function isFill(site: Site): boolean {
   return owner in FILLS || (owner in FILLS_BYTES && site.within[0]!.startsWith("bytes::"))
 }
 
+/** A table whose rows say themselves whether they are free: 0 in the word `state` does. */
+interface Rows {
+  readonly first: number
+  readonly words: number
+  readonly count: number
+  readonly state: number
+}
+/** The tables for `Fresh::of`. Whoever gives a new one `HasState` adds it here. */
+const ROWS: readonly Rows[] = [
+  { first: PROC_BASE, words: P.WORDS, count: MOST_PROCS, state: P.State },
+  { first: FILE_BASE, words: F.WORDS, count: MAX_FILES, state: F.Kind },
+  { first: PIPE_BASE, words: Pipe.WORDS, count: MOST_PIPES, state: Pipe.State },
+]
+/** Where the row with this word says whether it is free. */
+function stateOf(word: number): number | undefined {
+  const table = ROWS.find(
+    ({ first, words, count }) => word >= first && word < first + words * count,
+  )
+  if (!table) return undefined
+  const { first, words, state } = table
+  return first + Math.floor((word - first) / words) * words + state
+}
+
 /** What stores and may not. */
 export const strayStores = new Set<string>()
 const reached = new Set<number>()
@@ -101,11 +137,17 @@ export async function checkStores(core: string | undefined): Promise<void> {
     const { areas, undo } = addressesOf(tables, at) as unknown as Record<string, number>
     const list = undo! >> 2
     const isMine = (): boolean => (words[lock]! & LOCK_NUMBER) === kernel.worker + 1
-    const isWrittenDown = (word: number): boolean => {
+    /** What a word said when this change began, if that is written down. */
+    const before = (word: number): number | undefined => {
       const entries = Math.abs(words[count]!)
       for (let entry = 0; entry < entries; entry++)
-        if (words[list + entry * 2] === word) return true
-      return false
+        if (words[list + entry * 2] === word) return words[list + entry * 2 + 1]!
+      return undefined
+    }
+    /** This change has freed the row itself, so an undo has to bring back all of it. */
+    const isLost = (word: number, { within }: Site): boolean => {
+      const state = within.includes(CONFIRMS) ? undefined : stateOf(word)
+      return state !== undefined && (before(state) ?? 0) !== 0
     }
     /** The lock, and the list itself. */
     const isOwn = (word: number): boolean =>
@@ -122,8 +164,9 @@ export async function checkStores(core: string | undefined): Promise<void> {
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return
       }
-      if (isOwn(word) || isWrittenDown(word) || isIn(NOT_WRITTEN_DOWN, site) || isFill(site)) return
-      say("something that is not written down")
+      if (isOwn(word) || before(word) !== undefined || isIn(NOT_WRITTEN_DOWN, site)) return
+      if (!isFill(site)) say("something that is not written down")
+      else if (isLost(word, site)) say("into a row that the same change has freed")
     }
   }
 }

@@ -5,7 +5,7 @@
  */
 import { BLOCK, type Calls, GONE } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
-import { Jspi, jspiPlacement } from "../../../kernel/abi/placement.ts"
+import { Jspi, jspiPlacement, Restart } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Clock, FdFlag, Open, Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
@@ -86,6 +86,8 @@ const IMPORTS = {
 const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
+/** After these the TypeScript core comes back at once. In Rust no call does so while something waits for the program: a handler, a stop or its end. */
+const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(["close", "open", "pipe", "dup"])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -121,6 +123,8 @@ interface Runner {
   readonly place: Place
   readonly worker: World
   readonly calls: Readonly<Record<Name, (...args: number[]) => Promise<number>>>
+  /** Does what waits for the program. */
+  readonly settle: () => Promise<number>
   /** A call that is not over. */
   busy: boolean
   /** Which that was, or the last one. */
@@ -199,6 +203,14 @@ export class Side {
       said: "",
       hasFailed: false,
       handled: [],
+      settle: Jspi.promising(
+        placement.blocking(place.seat, {
+          arity: 0,
+          restart: Restart.NOINTR,
+          interrupted: () => 0,
+          call: () => (calls.gone(task) ? GONE : 0),
+        }),
+      ),
       calls: Object.fromEntries(
         NAMES.map((name) => [
           name,
@@ -241,7 +253,10 @@ export class Side {
       runner.busy = false
       runner.said = said
     }
-    runner.calls[name](...(given as number[])).then(
+    const isOver = runner.worker.kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
+    const call = runner.calls[name](...(given as number[]))
+    const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
+    whole.then(
       (result) => over(String(result)),
       (error) => {
         over(error === LEAVE ? "left" : (error as Error).name)

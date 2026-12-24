@@ -5,6 +5,7 @@
 import { AREA } from "../../../kernel/core/area.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
+import { sharedNow } from "../../../kernel/core-ts/combined/kernel/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
@@ -45,7 +46,14 @@ function instanceOf(
   const { exports } = new WebAssembly.Instance(code, {
     kernel: { memory: tables },
     at: addressesOf(tables, at),
-    host: { now: () => Date.now(), woken: nothing, ring: nothing, notes: nothing, spend: nothing },
+    host: {
+      now: () => Date.now(),
+      moment: sharedNow,
+      woken: nothing,
+      ring: nothing,
+      notes: nothing,
+      spend: nothing,
+    },
     sim: { ...transparent(tables, before) },
   })
   return exports as unknown as Checks

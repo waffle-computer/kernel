@@ -23,6 +23,7 @@ export const KERNEL: Allowed = {
     "kernel.memory",
     "at.*",
     "host.now",
+    "host.moment",
     "host.woken",
     "host.ring",
     "host.notes",

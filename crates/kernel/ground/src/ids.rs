@@ -80,6 +80,8 @@ rows_of! {
     EpollId below feature::MAX_EPOLLS;
     /// A file that an `epoll` watches.
     WatchId below feature::MAX_WATCHES;
+    /// A `timerfd`.
+    TimerId below feature::MAX_TIMERS;
 }
 impl WorkerId {
     /// The Worker for programs without the tables. No other one has this number.

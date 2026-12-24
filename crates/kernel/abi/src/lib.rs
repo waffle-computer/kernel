@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 pub mod layout;
 pub mod stored;
+pub mod times;
 use layout::{Errno, answer};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
@@ -117,11 +118,18 @@ impl Refusal {
     }
 }
 /// What a wake word said when somebody began to wait. They may go on once it says something else.
+///
+/// Nobody makes one but `waits` in `core`: a word that is read at any other moment misses whoever wakes the caller before that.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct Seen(pub u32);
+pub struct Seen(u32);
 impl Seen {
-    /// What a word said that has changed since. To wait with this is over at once.
+    /// Only for the wake word of the caller, at the moment when it begins to wait. `clippy.toml` has this on its list.
+    #[inline(always)]
+    pub const fn at_the_start_of_a_wait(word: u32) -> Seen {
+        Seen(word)
+    }
+    /// What the word said when it has changed since. To wait with this is over at once.
     #[inline(always)]
     pub const fn over(self) -> Seen {
         Seen(self.0.wrapping_sub(1))
@@ -137,6 +145,13 @@ pub enum StopOf<E> {
     NotYet(Seen),
     /// The same, and the disk Worker is what it waits for.
     FromDisk(Seen),
+    /// As `NotYet`, but nobody changes the wake word when the moment comes that the caller's Worker has in its area. The step is made
+    /// again then too, and that is all: the time of the call itself isn't over.
+    LookAt(Seen),
+    /// As `NotYet`, for a call with a [`Limit`](times::Limit), whose time is in the area. A handler with `SA_RESTART` lets it go on.
+    Limited(Seen),
+    /// The same, but every handler ends it.
+    LimitedOnce(Seen),
 }
 pub type Stop = StopOf<Errno>;
 impl From<Refusal> for Stop {
@@ -183,16 +198,6 @@ impl From<Refusal> for Answer {
     #[inline(always)]
     fn from(refusal: Refusal) -> Answer {
         Answer(refusal.number())
-    }
-}
-impl From<Stop> for Answer {
-    #[inline(always)]
-    fn from(stop: Stop) -> Answer {
-        match stop {
-            Stop::Refused(refusal) => refusal.into(),
-            Stop::NotYet(_) => Answer(answer::NOT_YET),
-            Stop::FromDisk(_) => Answer(answer::FROM_DISK),
-        }
     }
 }
 impl<T: Small> From<Result<T, Refusal>> for Answer {
@@ -253,54 +258,43 @@ impl Reply {
     pub const fn with(answer: Answer, value: u32) -> Reply {
         Reply((answer.0 as u32 as u64) << 32 | value as u64)
     }
-    /// What a call that can wait answers. With `is_called` its program has to do something before the call returns: run a signal
-    /// handler, stop or leave. That means nothing when the call is not over.
-    #[inline(always)]
-    pub fn of(result: Result<u32, Stop>, is_called: bool) -> Reply {
-        let word = if is_called {
-            answer::CALLED
-        } else {
-            answer::DONE
-        };
-        match result {
-            Ok(value) => Reply::with(Answer(word), value),
-            Err(Stop::NotYet(seen)) => Reply::with(Answer(answer::NOT_YET), seen.0),
-            Err(Stop::FromDisk(seen)) => Reply::with(Answer(answer::FROM_DISK), seen.0),
-            Err(Stop::Refused(refusal)) => Reply::with(refusal.into(), word as u32),
-        }
-    }
     /// The answer and the number that comes with it, for a call that says more than that.
     #[inline(always)]
     pub const fn words(self) -> (Answer, u32) {
         (Answer((self.0 >> 32) as i32), self.0 as u32)
-    }
-    /// Whether the program has to do something before a call returns that is over now.
-    #[inline(always)]
-    pub const fn is_called(self) -> bool {
-        let answer = (self.0 >> 32) as i32;
-        let is_errno = answer < 0 && answer > answer::NOT_YET;
-        answer == answer::CALLED || is_errno && self.0 as u32 == answer::CALLED as u32
     }
     /// As whoever made the call takes it.
     #[inline(always)]
     pub const fn result(self) -> Result<u32, StopOf<Failure>> {
         let value = self.0 as u32;
         let answer = Answer((self.0 >> 32) as i32);
-        match answer.0 {
-            answer::NOT_YET => return Err(StopOf::NotYet(Seen(value))),
-            answer::FROM_DISK => return Err(StopOf::FromDisk(Seen(value))),
-            _ => {}
-        }
-        match answer.result() {
-            Ok(_) => Ok(value),
-            Err(refusal) => Err(StopOf::Refused(refusal)),
-        }
+        let refusal = match answer.result() {
+            Ok(_) => return Ok(value),
+            Err(refusal) => refusal,
+        };
+        Err(match answer.0 {
+            answer::NOT_YET => StopOf::NotYet(Seen(value)),
+            answer::FROM_DISK => StopOf::FromDisk(Seen(value)),
+            answer::LOOK_AT => StopOf::LookAt(Seen(value)),
+            answer::LIMITED => StopOf::Limited(Seen(value)),
+            answer::LIMITED_ONCE => StopOf::LimitedOnce(Seen(value)),
+            _ => StopOf::Refused(refusal),
+        })
     }
 }
-impl From<Result<u32, Refusal>> for Reply {
+impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
     #[inline(always)]
-    fn from(result: Result<u32, Refusal>) -> Reply {
-        Reply::of(result.map_err(Stop::Refused), false)
+    fn from(result: Result<u32, E>) -> Reply {
+        let (answer, word) = match result.map_err(E::into) {
+            Ok(value) => (answer::DONE, value),
+            Err(Stop::Refused(refusal)) => (refusal.number(), 0),
+            Err(Stop::NotYet(Seen(word))) => (answer::NOT_YET, word),
+            Err(Stop::FromDisk(Seen(word))) => (answer::FROM_DISK, word),
+            Err(Stop::LookAt(Seen(word))) => (answer::LOOK_AT, word),
+            Err(Stop::Limited(Seen(word))) => (answer::LIMITED, word),
+            Err(Stop::LimitedOnce(Seen(word))) => (answer::LIMITED_ONCE, word),
+        };
+        Reply::with(Answer(answer), word)
     }
 }
 

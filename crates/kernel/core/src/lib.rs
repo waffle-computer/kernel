@@ -21,6 +21,7 @@ mod processes;
 mod reads;
 mod signals;
 mod stat;
+mod timers;
 mod waits;
 mod writes;
 
