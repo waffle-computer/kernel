@@ -138,7 +138,6 @@ const SIGNALS: Cases = {
     call: (p) => p.call("signal_mask", 7, signals(1)),
   },
   "uncover a signal that is handled": {
-    notInRust: true,
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
@@ -147,7 +146,6 @@ const SIGNALS: Cases = {
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
   "uncover a signal that is ignored": {
-    notInRust: true,
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
@@ -156,7 +154,6 @@ const SIGNALS: Cases = {
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
   "uncover a signal that is deadly": {
-    notInRust: true,
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
@@ -451,10 +448,11 @@ const THREADS: Cases = {
   },
   "the last call of a thread that has to end": {
     prepare: (p) => {
-      thread(p)
+      p.kernel.setRunning(thread(p), true)
       p.kernel.kill(p.task.pid, Signal.TERM)
     },
-    call: retire,
+    // Rust ends the thread at the end of this call, and TypeScript with its next one.
+    call: (p) => void retire(p),
   },
   "the last call of a thread, made by the first": { call: (p) => p.leave() },
 }

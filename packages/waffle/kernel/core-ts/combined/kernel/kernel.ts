@@ -2515,7 +2515,7 @@ export class Kernel {
   }
   /** An image file that was opened for writing has bytes of its own now. */
   dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
-    return this.change(this, this.dupLocked, slot, fd, target, exact, cloexec)
+    return this.core?.dup(slot, fd, target, exact, cloexec) ?? this.change(this, this.dupLocked, slot, fd, target, exact, cloexec)
   }
   private dupLocked(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
     const file = this.file(slot, fd)
@@ -2583,7 +2583,7 @@ export class Kernel {
   }
 
   close(slot: number, fd: number): number {
-    return this.change(this, this.closeOpen, slot, fd)
+    return this.core?.close(slot, fd) ?? this.change(this, this.closeOpen, slot, fd)
   }
   private closeOpen(slot: number, fd: number): number {
     if (this.file(slot, fd) < 0) return -Errno.BADF

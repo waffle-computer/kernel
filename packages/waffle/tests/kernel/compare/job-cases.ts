@@ -258,7 +258,9 @@ const THREADS: Cases = {
     call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "one thread too many": {
-    prepare: (p) => p.kernel.setProc(p.task.slot, P.Threads, MAX_THREADS),
+    prepare: (p) => {
+      while (p.kernel.proc(p.task.slot, P.Threads) < MAX_THREADS) thread(p, false)
+    },
     call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread when all rows are used": {
@@ -327,8 +329,10 @@ const EXEC: Cases = {
     },
     call: (p) => p.kernel.prepareExec(p.task.slot),
   },
-  "say what runs": { call: (p) => p.kernel.runs(p.task.slot, NEXT) },
+  // Readers take no lock for this. TypeScript writes it down between two of its steps, and Rust can be stopped within it.
+  "say what runs": { isInPieces: true, call: (p) => p.kernel.runs(p.task.slot, NEXT) },
   "say what runs with a long name and many arguments": {
+    isInPieces: true,
     call: (p) =>
       p.kernel.runs(p.task.slot, {
         path: `/${"directory/".repeat(3)}a-program-with-a-name`,
@@ -337,9 +341,12 @@ const EXEC: Cases = {
       }),
   },
   "say what runs with a path that is too long": {
+    isInPieces: true,
     call: (p) => p.kernel.runs(p.task.slot, { ...NEXT, path: `/${"p".repeat(300)}` }),
   },
   "begin a program as one of several threads": {
+    // It says what runs too.
+    isInPieces: true,
     prepare: (p) => {
       const { slot, pid, home } = second(p)
       thread(p, false)
@@ -357,10 +364,7 @@ const EXEC: Cases = {
   },
   "the last thread leaves for the next program": { prepare: replaced, call: goesOn },
   "the last thread leaves for a program that somebody can start": {
-    prepare: (p) => {
-      comes(p, Job.Exec)
-      replaced(p)
-    },
+    prepare: (p) => replaced(p, () => comes(p, Job.Exec)),
     call: goesOn,
   },
   "the last thread leaves for a program that one Worker can start": {

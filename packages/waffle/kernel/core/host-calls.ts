@@ -1,5 +1,5 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
-import type { JobRequest } from "../core-ts/combined/kernel/kernel.ts"
+import type { JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
@@ -49,6 +49,8 @@ export interface KernelExports {
   reserve(caller: number, bytes: number): number
   release_blocks(caller: number, first: number, bytes: number): number
   prepare_exec(caller: number): number
+  close(caller: number, fd: number): number
+  dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
   runs(caller: number, pathBytes: number, argumentBytes: number): number
   release_memory(caller: number): number
@@ -124,6 +126,16 @@ export abstract class HostCalls {
   /** `undefined` when TypeScript has to do it. */
   prepareExec(slot: number): true | undefined {
     return this.call("prepare_exec", this.caller(slot)) === undefined ? undefined : true
+  }
+
+  /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
+  close(slot: number, fd: number): number | undefined {
+    return this.call("close", this.caller(slot), fd)
+  }
+  /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
+  dup(...[slot, fd, target, exact, closesWithExec]: Parameters<Kernel["dup"]>): number | undefined {
+    const how = [Number(exact), Number(closesWithExec)] as const
+    return this.call("dup", this.caller(slot), fd, target, ...how)
   }
 
   /** A call that is all in Rust. */

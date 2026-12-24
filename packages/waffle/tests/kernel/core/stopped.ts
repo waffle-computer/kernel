@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
 import { FdFlag, Open, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
@@ -51,6 +52,7 @@ import {
 } from "../world.ts"
 import {
   closeAtExec,
+  closesAtExec,
   fill,
   joinApp,
   kill,
@@ -120,6 +122,13 @@ function going(h: Hand, act: (task: Task) => void, task: Task): void {
   h.world.seat.proc = task
   act(task)
   h.world.seat.proc = proc
+}
+
+/** A thread waits for what comes through a pipe, which is empty. */
+function readsInVain(h: Hand): void {
+  pipe(h)
+  const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+  going(h, () => waits(() => read(h, 0, 100)), reader)
 }
 
 /** Somebody else takes all blocks that are to be had. What comes back gives them back. */
@@ -658,6 +667,14 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
   },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
+  "ask in a thread whether a file closes at exec": {
+    prepare: (h) => {
+      h.open("/etc")
+      thread(h, true)
+    },
+    call: (h) => closesAtExec(h, 0),
+    quiet: true,
+  },
   "write a file at the end from now on": {
     prepare: (h) => void h.open("/home/u/file"),
     call: (h) => setFlags(h, 0, FdFlag.APPEND),
@@ -669,6 +686,28 @@ const single: Readonly<Record<string, Stop>> = {
   "move a file to the number of another": {
     prepare: (h) => void [h.open("/etc"), h.open("/open/a")],
     call: (h) => renumber(h, 0, 1),
+  },
+  "close the end of a pipe that a thread waits for": {
+    prepare: readsInVain,
+    call: (h) => h.world.five.close(1),
+    wakes: true,
+  },
+  "copy a file onto the end of a pipe that a thread waits for": {
+    prepare: (h) => {
+      readsInVain(h)
+      h.open("/etc")
+    },
+    call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
+    wakes: true,
+  },
+  "copy one end of a pipe onto the other": {
+    prepare: (h) => void pipe(h),
+    call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
+  },
+  "begin a program that a pipe is closed for": {
+    prepare: (h) => void pipe(h, 1),
+    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    several: true,
   },
   "another umask": { call: (h) => umask(h, 0o077) },
   "wait for a word": { call: (h) => waits(() => waitAt(h, WORD)) },
@@ -725,16 +764,24 @@ const single: Readonly<Record<string, Stop>> = {
       for (const fd of [h.open("/etc"), h.open("/open/a")]) closeAtExec(h, fd)
       h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
     },
+    // It may close many files, each for itself.
+    several: true,
     call: (h) => h.world.kernel.prepareExec(h.task.slot),
   },
+  // Whoever writes something down for readers that take no lock can't take it back, in this case and in the next two: what a
+  // process runs, the program of a thread, and the size of a memory.
   "begin a program in one of two threads": {
+    several: true,
     prepare: (h) => {
       LAST.at = thread(h, true)
     },
     call: (h) => h.world.kernel.replace(LAST.at, START, NEXT),
     wakes: true,
   },
-  "another thread": { call: (h) => h.world.kernel.spawnThread(h.task.slot, 0, 0) },
+  "another thread": {
+    several: true,
+    call: (h) => h.world.kernel.spawnThread(h.task.slot, 0, 0),
+  },
   "hold the other threads": {
     prepare: (h) => void thread(h, true),
     call: (h) => h.world.kernel.holdThreads(h.task.slot),
@@ -749,6 +796,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
   "a memory that this Worker has made": {
+    several: true,
     call: (h) => h.world.kernel.addMemory(h.task.slot, 100),
   },
   "give a memory back": {

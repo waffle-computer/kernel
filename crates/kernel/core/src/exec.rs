@@ -1,7 +1,7 @@
 //! `exec`: a process goes on with another program. JavaScript finds the file and compiles it. With one thread the process begins
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::{Caller, begin};
-use crate::ends::{can_anybody_end, can_drop, dismiss, drop_file, end_process};
+use crate::ends::{can_anybody_end, can_drop, dismiss, end_process, put_descriptor};
 use crate::jobs::{Request, place, place_in, set_job};
 use crate::memories::free_memory;
 use crate::signals::settle;
@@ -39,9 +39,8 @@ fn can_begin(quiet: Quiet, process: &Process) -> bool {
 fn begin_program(me: Locked, process: &Process) {
     for fd in 0..process.fd_high().get() {
         let place = process.fds().at(fd);
-        if let Some(descriptor) = place.get().filter(|it| it.closes_with_exec()) {
-            me.set(place, None);
-            drop_file(me, Descriptor::file(descriptor));
+        if place.get().is_some_and(Descriptor::closes_with_exec) {
+            put_descriptor(me, place, None);
             me.savepoint();
         }
     }

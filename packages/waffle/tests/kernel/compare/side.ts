@@ -39,7 +39,7 @@ const THEN = 1_700_000_000_000
 const NOW = THEN + 1_000_000_001
 /** No more than the cases need, because all tables are compared after each step. */
 const PAGES = 64
-const PROCESSES = 32
+const PROCESSES = 48
 /** Counters that say how much work it was, and nothing about the system. */
 const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
 

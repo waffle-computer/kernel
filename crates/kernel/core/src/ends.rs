@@ -105,7 +105,8 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         return true;
     };
     let row = file.row();
-    if !row.watches().is(0) {
+    // Whoever lets go of a file may give up locks on it, and that is not for here.
+    if !row.watches().is(0) || global::locks().get() {
         return false;
     }
     match Behind::of(row.kind().get()) {
@@ -139,6 +140,23 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Terminal => {}
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
+    }
+}
+/// Puts `next` in the place of a descriptor, and closes what was there. Every descriptor that closes goes through here, with `close`,
+/// `dup2`, `exec` or the end of a process, but for the short way in `files.rs`. So what a process gives up with a descriptor belongs
+/// here. `can_drop` has said that the old file can close here.
+///
+/// The number leads to the new file, and that has its holder, before the old one closes. So no other thread finds the number empty.
+/// And closing may take several savepoints, where each open file has to have as many holders as it counts. One that has none and
+/// isn't free is closed by whoever clears up after this Worker.
+pub fn put_descriptor(me: Locked, place: &Word<OrZero<Descriptor>>, next: Option<Descriptor>) {
+    let old = place.get();
+    if let Some(next) = next {
+        me.add(next.file().row().refs(), 1);
+    }
+    me.set(place, next);
+    if let Some(old) = old {
+        drop_file(me, old.file());
     }
 }
 /// As `close` does it. The words written down before it stay so.
@@ -287,10 +305,9 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     unqueue(me, row);
     for fd in 0..row.fd_high().get() {
-        let descriptor = row.fds().at(fd);
-        if let Some(open) = descriptor.get() {
-            me.set(descriptor, None);
-            drop_file(me, open.file());
+        let place = row.fds().at(fd);
+        if !place.is(None) {
+            put_descriptor(me, place, None);
             me.savepoint();
         }
     }
