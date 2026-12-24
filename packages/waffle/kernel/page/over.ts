@@ -1,13 +1,6 @@
 /** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
-import {
-  endEverybody,
-  forceStop,
-  Over,
-  programsLeft,
-  type Kernel,
-  G,
-} from "../core.ts"
+import { endEverybody, forceStop, Over, programsLeft, type Kernel, G } from "../core.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { exitOf } from "./own/exits.ts"
 import type { BootOutcome } from "./types/boot.ts"

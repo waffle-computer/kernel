@@ -1,5 +1,7 @@
 /** A booted system: its process number 1, its terminals and its end. */
 import { G, type Kernel, NONE, Over } from "../../../core.ts"
+import { AsRoot } from "../../own/as-root.ts"
+import { makeConsole } from "../../own/console.ts"
 import type { PageProcess } from "../../own/process.ts"
 import type { Size } from "../../own/terminals.ts"
 import { stopByForce, whenOver } from "../../over.ts"
@@ -22,7 +24,8 @@ export async function bootSystem(
   const console = terminals.add(size)
   const start = async (): Promise<Kernel> => {
     await page.installed
-    const { kernel, process } = await page.started
+    const { kernel, files, process } = await page.started
+    await makeConsole(new AsRoot(files))
     await startFirst(page, process, console, executable, command)
     return kernel
   }

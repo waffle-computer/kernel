@@ -87,7 +87,7 @@ export class HeldTerminal {
       const { process } = await this.page.started
       const rest = await (await process.terminals()).drain(screen)
       // These bytes were printed before the rest.
-      await this.pulled
+      await this.pulled.catch(() => {})
       for (const piece of rest) this.output?.enqueue(piece)
       this.end(new Error(Over.CLOSED))
     } catch (error) {
@@ -131,8 +131,14 @@ export class HeldTerminal {
   }
   private async pull(): Promise<void> {
     const screen = await this.opened
-    const bytes = await screen?.read()
-    if (bytes) this.output?.enqueue(bytes)
+    try {
+      const bytes = await screen?.read()
+      if (bytes) this.output?.enqueue(bytes)
+    } catch (error) {
+      // The stream has the error, and takes nothing more.
+      this.output = undefined
+      throw error
+    }
   }
   private resize(size: Size): void {
     if (this.over) return
