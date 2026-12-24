@@ -43,19 +43,18 @@ beforeEach(async () => {
     workers.push(worker)
     return worker as unknown as Worker
   }
-  // The Worker for lanes is there too, and takes no programs.
   const booting = System.boot({
     workers: WORKERS,
     locks: new PlayedLocks(),
     sources: { program, lanes: program },
-    host: { lanes: ["none"] },
     onError: (error) => failures.push(error),
   })
-  for (let count = 1; count <= 2; count++) {
-    await arrival(count)
-    workers[count - 1]!.onmessage!({ data: { ready: true } })
-  }
+  await begins(1)
   system = await booting
+  // The Worker for lanes is there too, and takes no programs.
+  const opening = system.openLanes()
+  await begins(2)
+  await opening
   first = new Kernel(system.memory, system.at, HOME)
   first.begin()
   self = system.kernel.createHost(PAGE_OWNER)
@@ -70,6 +69,11 @@ afterEach(async () => {
 })
 async function arrival(count: number): Promise<void> {
   while (workers.length < count) await Bun.sleep(1)
+}
+/** The one that comes as number `count` says that it is ready. */
+async function begins(count: number): Promise<void> {
+  await arrival(count)
+  workers[count - 1]!.onmessage!({ data: { ready: true } })
 }
 /** The page starts so many programs at once. */
 const queue = (count: number): number[] =>
