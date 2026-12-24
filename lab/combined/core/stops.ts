@@ -8,7 +8,7 @@ import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/ke
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { Hand } from "./cases.ts"
-import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
+import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, putBack, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
@@ -171,8 +171,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     } catch (error) {
       const [left] = relics
       if (!(error instanceof Stopped) || !left) throw error
-      live.kernel.set(left.kernel)
-      live.store.set(left.store)
+      putBack(live, left)
       return true
     }
   }

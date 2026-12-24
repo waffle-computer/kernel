@@ -7,7 +7,8 @@ import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.t
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { P, Signal } from "../core.ts"
+import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { F, P, Signal } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { childOf, thread } from "./findings.ts"
@@ -29,8 +30,8 @@ function programOf(h: Hand, isOther = false): EventProgram {
   if (isOther) program.by = childOf(h, h.task)
   return program
 }
-export function sleeps(answer: unknown): void {
-  if (answer !== undefined) throw new Error(`it didn't have to wait: ${String(answer)}`)
+export function sleeps(answer: string | number | bigint | undefined): void {
+  if (answer !== undefined) throw new Error(`it didn't have to wait: ${answer}`)
 }
 export function works(...answers: readonly (number | undefined)[]): void {
   for (const answer of answers)
@@ -42,6 +43,11 @@ function move(program: EventProgram, how: "read" | "write", fd: number, bytes: n
 }
 function setDue(program: EventProgram, timer: number): void {
   works(program.setTime(timer, DUE, TimerFlag.ABSTIME))
+}
+/** Its time comes while others wait for it, and nobody has looked since. */
+function comesDue({ world: { kernel }, task }: Hand, timer: number): void {
+  const row = TIMER_BASE + kernel.fileWord(kernel.file(task.home, timer), F.Target) * Timer.WORDS
+  new Float64Array(kernel.memory)[(row + Timer.Due) / 2] = PAST_MS
 }
 /** Each kind of file that an `epoll` can watch, and one that watches them all. Only the `eventfd` has something, its `count`. */
 export function watchAll(h: Hand, count: number): EventProgram {
@@ -124,12 +130,11 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "set a timer that somebody waits for": {
     prepare: (h) => {
       const program = programOf(h)
-      works(program.timerfd(Clock.MONOTONIC), program.setTime(FIRST, inMs(LONG_MS)))
+      works(program.timerfd(Clock.MONOTONIC), program.setTime(FIRST, inMs(LONG_MS, 4e12)))
       works(program.epoll(), program.watch(SECOND, FIRST))
       sleeps(programOf(h, true).take(FIRST))
       sleeps(programOf(h, true).wait(SECOND, -1))
-      setDue(program, FIRST)
-      sleeps(programOf(h, true).wait(SECOND, -1))
+      comesDue(h, FIRST)
     },
     call: (h) => works(programOf(h).setTime(FIRST, inMs(LONG_MS, 7), TimerFlag.ABSTIME, false)),
     wakes: true,

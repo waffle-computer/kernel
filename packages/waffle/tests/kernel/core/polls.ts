@@ -7,7 +7,7 @@ import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, P, Signal, Task } from "../core.ts"
+import { Disposition, Errno, P, Signal } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -19,7 +19,7 @@ import {
   isInRust,
   onWaits,
   runCases,
-  thread,
+  secondThread,
 } from "./findings.ts"
 import { type Asked, atMoment, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
@@ -60,11 +60,6 @@ function eventWith(h: Hand, low: number, high = 0): number {
 }
 const signalFile = (h: Hand, signal: Signal): number =>
   eventsOf(h.world).signals.create(h.task.slot, 1 << signal, false, false)
-function secondThread(h: Hand): Task {
-  const slot = thread(h, h.task, true)
-  h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
-}
 /** That this poll has to wait, and after how many milliseconds it would look again. */
 function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked: Asked[]): void {
   let sleeps = 0

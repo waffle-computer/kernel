@@ -74,6 +74,9 @@ const FILLS_BYTES: Reasons = {
   "notices::records::make_room":
     "the head of a block, at which nobody looks while it is the last one",
   "notices::records::note": "room in a block that its row does not count yet",
+  "notices::records::put_head": "the same",
+  "notices::telling::each_piece": "the same",
+  "notices::telling::put_path": "the same",
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::put_in": "room in a pipe that its row does not count yet",
 }

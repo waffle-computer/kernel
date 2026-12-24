@@ -3,7 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FD_CLOEXEC, G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { F, FD_CLOEXEC, G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
@@ -28,8 +28,9 @@ import {
   isInRust,
   onWaits,
   runCases,
-  thread,
+  secondThread,
 } from "./findings.ts"
+import { toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
@@ -337,7 +338,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no more", program.wait(epoll, 0), 0)
     f.equal("no more events", program.told, "")
     onWaits(program, () => readsFile(f, other, file))
-    f.equal("a poll", program.poll({ fd, events: Ready.In }), 0)
+    f.equal("a poll", program.poll(toRead(fd)), 0)
+    f.equal("the record after it", program.news(fd), "1:1 a")
     isGood(f, h, "inotify_init1", "inotify_add_watch", "epoll_ctl", "epoll_pwait", "poll_oneoff")
   },
   "a wait for news"(f) {
@@ -391,14 +393,23 @@ const cases: Readonly<Record<string, Case>> = {
   "another thread closes the descriptor of a wait"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
+    const [other, reader] = [new WatchProgram(h), new WatchProgram(h)]
+    const file = h.open("/open/a")
+    reader.by = childOf(h, h.task)
     const fd = program.inotify()!
     program.observe(fd, "/open", Change.READ)
-    thread(h, h.task, true)
-    h.task.threaded = true
-    f.equal("it waits", program.news(fd), undefined)
-    f.equal("closed", program.close(fd), 0)
-    f.equal("the wait keeps it", kernel.proc(h.task.slot, P.Uses) !== 0, true)
-    f.isWhole(h)
+    const watching = kernel.file(h.task.home, fd)
+    other.by = secondThread(h)
+    const waits = onWaits(program, () => {
+      f.equal("close", other.close(fd), 0)
+      readsFile(f, reader, file)
+    })
+    f.equal("the wait goes on with its file", program.news(fd), "1:1 a")
+    f.equal("waits", waits(), 1)
+    f.equal("the file is closed afterwards", kernel.fileWord(watching, F.Kind), 0)
+    f.equal("a file that the thread keeps", kernel.proc(h.task.slot, P.Uses), 0)
+    f.equal("nobody wants to hear any more", wantedOf(h), 0)
+    isGood(f, h)
   },
 }
 /** Another file in a directory that has no short path. */

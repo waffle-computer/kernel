@@ -35,6 +35,7 @@ import {
   differences,
   newWorker,
   OTHER,
+  putBack,
   restore,
   type Tables,
   tablesOf,
@@ -676,8 +677,7 @@ async function tryEnd(
     } catch (error) {
       const [relic] = relics
       if (!(error instanceof Stopped) || !relic) throw error
-      live.kernel.set(relic.kernel)
-      live.store.set(relic.store)
+      putBack(live, relic)
       return true
     }
   }
@@ -718,7 +718,11 @@ const KEEPS_FIRST = [
   "write in a thread that has to wait",
   "read in a thread that has to wait",
   "read of a timer that has to wait",
+  "read an eventfd in a thread that has to wait",
+  "read what has changed in a thread that has to wait",
 ].concat(SOCKETS_KEEP_FIRST)
+/** Whoever watches a file hears of a read in a change of its own. */
+const TELLS_APART = ["read a file that is watched", "tell of a change in the next block"]
 /** An event that TypeScript has told is a change of its own. */
 const TELLS_ONE_BY_ONE = [
   "epoll tells of all kinds of files",
@@ -726,6 +730,7 @@ const TELLS_ONE_BY_ONE = [
   "epoll tells once",
   "epoll that has to wait",
 ]
+const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(TELLS_APART, TELLS_ONE_BY_ONE))
 
 /** What the kernel does after a Worker that is lost, and has no name for outside of it. */
 interface Finishing {
@@ -750,8 +755,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const isInRust = new Hand(false).world.kernel.core !== undefined
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
-    const several =
-      stop.several ?? (!isInRust && KEEPS_FIRST.concat(TELLS_ONE_BY_ONE).includes(name))
+    const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
     for (const durable of [false, true]) {
       const tried = tryAll(name, { ...stop, several }, durable, (world) =>
         eventsOf(world).epolls.audit().concat(eventsOf(world).files.audit()),

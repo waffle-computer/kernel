@@ -17,6 +17,7 @@ import {
   copyOf,
   newWorker,
   OTHER,
+  putBack,
   restore,
   stopClock,
   type Tables,
@@ -125,8 +126,7 @@ function isStoppedAt(stop: number, doomed: World): boolean {
     return false
   } catch (error) {
     if (!(error instanceof Stopped)) throw error
-    live.kernel.set(relic!.kernel)
-    live.store.set(relic!.store)
+    putBack(live, relic!)
     return true
   } finally {
     left = Infinity

@@ -2,7 +2,7 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import { copyOf, differences, restore, type Tables } from "../world.ts"
+import { copyOf, differences, putBack, restore, type Tables } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
 import { comparable, Side, type Version } from "./side.ts"
@@ -73,8 +73,7 @@ function endAt(side: Side, step: number): boolean {
     return false
   } catch (error) {
     if (!(error instanceof Stopped) || !relic) throw error
-    live.kernel.set(relic.kernel)
-    live.store.set(relic.store)
+    putBack(live, relic)
     return true
   }
 }

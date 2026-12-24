@@ -16,6 +16,7 @@ import {
   ROOT_INO,
   SOURCE_WORDS,
   auditFiles,
+  BLOCK_BYTES,
   type BellOf,
   CombinedCalls,
   type Lifecycle,
@@ -32,6 +33,7 @@ import {
   MAX_FILES,
   MAX_SOCKETS,
   MAX_TERMINALS,
+  ModuleRows as features,
   MOST_PROCS,
   P,
   PIPE_BASE,
@@ -52,7 +54,6 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
-import * as features from "../../kernel/core-ts/terminals/kernel/rows.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
 export const AT_CWD = -2
@@ -322,22 +323,52 @@ export interface Tables {
   readonly at: KernelLayout
   readonly kernel: Int32Array
   readonly store: Int32Array
+  /** Those blocks of the kernel that have the rows of watches on files. */
+  readonly watches: readonly Int32Array[]
+}
+const BLOCK_WORDS = BLOCK_BYTES / WORD_BYTES
+const { FileWatch, Watching, WATCHING_BASE } = features
+/** So many rows were used, of which some may be free again. */
+const watchWords = (kernel: Int32Array): number =>
+  kernel[WATCHING_BASE + Watching.High]! * FileWatch.WORDS
+function watchBlocks(words: Int32Array, at: KernelLayout): Int32Array[] {
+  const count = Math.ceil(watchWords(words) / BLOCK_WORDS)
+  const first = WATCHING_BASE + Watching.Blocks
+  return Array.from(words.subarray(first, first + count), (block) => {
+    const from = at.blockBytes / WORD_BYTES + (block - 1) * BLOCK_WORDS
+    return words.subarray(from, from + BLOCK_WORDS)
+  })
 }
 export function tablesOf({ words, at }: World): Tables {
   return {
     at,
     kernel: words.subarray(0, at.ringBytes / WORD_BYTES),
     store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS),
+    get watches() {
+      return watchBlocks(words, at)
+    },
   }
 }
-export function copyOf({ at, kernel, store }: Tables): Tables {
-  return { at, kernel: kernel.slice(), store: store.slice() }
+export function copyOf({ at, kernel, store, watches }: Tables): Tables {
+  return {
+    at,
+    kernel: kernel.slice(),
+    store: store.slice(),
+    watches: watches.map((block) => block.slice()),
+  }
 }
-let restored = 0
-/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
-export function restore(into: Tables, { kernel, store }: Tables): void {
+/** Puts a copy of the tables back as it is. */
+export function putBack(into: Tables, { kernel, store, watches }: Tables): void {
   into.kernel.set(kernel)
   into.store.set(store)
+  // Now these are the blocks that the copy had.
+  into.watches.forEach((block, i) => block.set(watches[i]!))
+}
+let restored = 0
+/** The same, but version words go on, so that nobody takes what it remembers from in between for right. */
+export function restore(into: Tables, from: Tables): void {
+  putBack(into, from)
+  const { store } = from
   restored += 2
   const { at } = into
   into.store[Head.NAMES]! += restored
@@ -348,7 +379,7 @@ export function restore(into: Tables, { kernel, store }: Tables): void {
 
 interface Table {
   readonly name: string
-  readonly of: "kernel" | "store"
+  readonly of: "kernel" | "store" | "watches"
   readonly from: number
   readonly rows: number
   readonly words: number
@@ -452,8 +483,18 @@ function isVersion(at: Layout, word: number): boolean {
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
  * the disk was told, and a time that was taken and not used.
  */
+/** The rows of watches on files that were used, one behind the other. */
+function watchRows({ kernel, watches }: Tables): Int32Array {
+  const rows = new Int32Array(watchWords(kernel))
+  for (const [i, block] of watches.entries()) {
+    const from = i * BLOCK_WORDS
+    rows.set(block.subarray(0, rows.length - from), from)
+  }
+  return rows
+}
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
+  const [watchesA, watchesB] = [watchRows(a), watchRows(b)]
   const [freeA, freeB] = undone
     ? [freeNames(a), freeNames(b)]
     : [new Set<number>(), new Set<number>()]
@@ -561,6 +602,15 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       words: PROC_BASE - features.WATCHING_BASE,
     },
     {
+      name: "watch on a file",
+      of: "watches",
+      from: 0,
+      rows: Math.min(watchesA.length, watchesB.length) / FileWatch.WORDS,
+      words: FileWatch.WORDS,
+      idle: [FileWatch.Number, FileWatch.Inode, FileWatch.Mask, FileWatch.NextHere],
+      isFree: (table, row) => table[row + FileWatch.Owner] === 0,
+    },
+    {
       name: "store head",
       of: "store",
       from: 0,
@@ -617,7 +667,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
   ]
   const bad: string[] = []
   for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
-    const [one, two] = [a[of], b[of]]
+    const [one, two] = of === "watches" ? [watchesA, watchesB] : [a[of], b[of]]
     for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
       if (one[word] === two[word]) continue
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue

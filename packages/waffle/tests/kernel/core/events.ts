@@ -11,7 +11,7 @@ import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Flag, TimerClockName, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Disposition, Errno, F, P, Signal, Task } from "../core.ts"
+import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -24,7 +24,7 @@ import {
   isInRust,
   onWaits,
   runCases,
-  thread,
+  secondThread,
 } from "./findings.ts"
 import { BUFFER } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -429,9 +429,8 @@ const cases: Readonly<Record<string, Case>> = {
   "a signal that a thread has sent"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
-    const slot = thread(h, h.task, true)
-    h.task.threaded = true
-    program.by = new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
+    program.by = secondThread(h)
+    const { slot } = program.by
     const signals = setOf(Signal.INT)
     for (const each of [slot, h.task.slot])
       kernel.changeMask(each, MaskChange.Block, 1 << Signal.INT)
@@ -467,9 +466,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const { kernel } = h.world
     const other = new EventProgram(h)
-    const slot = thread(h, h.task, true)
-    h.task.threaded = true
-    other.by = new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
+    other.by = secondThread(h)
     const [fd, copy] = [program.eventfd(0)!, 1]
     program.dup(fd, copy)
     const file = kernel.file(h.task.home, fd)

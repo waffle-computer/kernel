@@ -41,6 +41,12 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
   if (runs) kernel.finishJob(kernel.nextJob())
   return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
 }
+/** Another thread of the process that calls, as somebody who can make calls too. From now on both keep the files that they use. */
+export function secondThread(h: Hand): Task {
+  const slot = thread(h, h.task, true)
+  h.task.threaded = true
+  return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
+}
 
 /** That no call of these names needed the TypeScript core. */
 export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
