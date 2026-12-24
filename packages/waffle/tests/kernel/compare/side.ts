@@ -18,6 +18,7 @@ import {
   broken,
   clock,
   copyOf,
+  joinWaiting,
   makeWorld,
   newWorker,
   OTHER,
@@ -64,6 +65,7 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  joinWaiting(tables)
   return tables
 }
 

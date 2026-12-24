@@ -6,7 +6,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { P, Task } from "../core.ts"
+import { Job, P, Task } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -21,6 +21,10 @@ const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
 /** Signals in a mask of the tables. */
 const maskOf = (...signals: readonly number[]): number =>
   signals.reduce((mask, one) => mask | (1 << one), 0)
+
+/** What a thread starts. */
+const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+const NEXT = { path: "/bin/next", args: new Uint8Array(4), name: "next" }
 
 /** A child in a group of its own, so that its parent can stop it, with two threads that hold back these signals. */
 function twoThreads(h: Hand, ...held: readonly number[]): Task {
@@ -89,6 +93,33 @@ const cases: Cases = {
     kill(h, child.pid, Rare.SYS)
     h.world.kernel.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, Signal.TERM, 0)
+    f.isWhole(h)
+  },
+  "a signal waits once for the only thread and once for its process"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const mask = maskOf(Signal.INT)
+    signal(h, Signal.INT, SignalMode.HANDLE)
+    world.kernel.changeMask(task.slot, MaskChange.Block, mask)
+    threadKill(h, FIRST_THREAD, Signal.INT)
+    kill(h, task.pid, Signal.INT)
+    world.kernel.changeMask(task.slot, MaskChange.Unblock, mask)
+    const handled = [1, 2, 3].map(() => world.kernel.claimSignal(task.slot))
+    f.equal("what the handlers are called for", handled.join(), [Signal.INT, Signal.INT, 0].join())
+    f.isWhole(h)
+  },
+  "what waits for the first thread alone ends with it when another one starts a program"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const { kernel } = world
+    const both = [Signal.INT, Signal.TERM]
+    kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    threadKill(h, FIRST_THREAD, Signal.INT)
+    const second = thread(h, task, true)
+    kill(h, task.pid, Signal.TERM)
+    kernel.replace(second, START, NEXT)
+    for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
+    f.equal("what waits for the next program", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
   },
   "what a program ignores from now on doesn't wait any longer"(f) {

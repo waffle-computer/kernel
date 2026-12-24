@@ -129,8 +129,8 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
-    me.set(row.pending(), row.shared().get());
-    me.set(row.shared(), SignalSet::NONE);
+    // `replace` has put the own ones of the thread that goes on to those of the process.
+    me.set(row.pending(), SignalSet::NONE);
     me.set(row.blocked(), row.after_mask().get());
     me.set(row.thread(), kernel::MAIN_THREAD);
     // What waited for a handler of the program before has none now.

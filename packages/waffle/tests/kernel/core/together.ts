@@ -55,6 +55,7 @@ import {
   differences,
   furnish,
   idle,
+  joinWaiting,
   newTask,
   newWorker,
   type Tables,
@@ -515,6 +516,7 @@ export class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
+    joinWaiting(tables)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
     return tables
   }

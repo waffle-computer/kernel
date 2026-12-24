@@ -71,13 +71,7 @@ pub fn send(me: Locked, home: Slot, signal: Signal) {
     }
     // As on Linux: the first thread takes it unless it blocks it, and then any other. If all do, it waits for one.
     let taker = threads_of(me.quiet(), home).find(|slot| !slot.row().blocked().get().has(signal));
-    let is_alone = row.threads().is(0) && !row.first_left().get();
-    let keeps = if is_alone {
-        row.pending()
-    } else {
-        row.shared()
-    };
-    send_to(me, taker.unwrap_or(home), signal, keeps);
+    send_to(me, taker.unwrap_or(home), signal, row.shared());
 }
 /// The threads of the process are leaving for its next program, and take no more signals. As on Linux: what the mask of that
 /// program holds back waits for it, and all else does what it does without a handler.

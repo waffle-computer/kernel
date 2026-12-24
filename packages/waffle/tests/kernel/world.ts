@@ -418,6 +418,19 @@ function isVersion(at: Layout, word: number): boolean {
 }
 
 /**
+ * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
+ * TypeScript only while there is a second thread. `core/repaired.ts` has the cases for it.
+ */
+export function joinWaiting({ kernel: words, at }: Tables): void {
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    if (words[row + P.Home] !== slot) continue
+    words[row + P.Shared]! |= words[row + P.Pending]!
+    words[row + P.Pending] = 0
+  }
+}
+
+/**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
  * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
  * the disk was told, and a time that was taken and not used.
