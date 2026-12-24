@@ -1,5 +1,6 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
+import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { playDisk } from "../faults/hold-disk.ts"
 import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import {
@@ -19,7 +20,7 @@ let holdDisk: (() => void) | undefined
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
   async open(volume: string, options: TabOptions = {}) {
-    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...options })
+    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options })
     tab = opened
     // `followPage` does this for a page of a product. Here the script says when somebody looks.
     opened.setHidden(false)
@@ -28,7 +29,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Hidden in the middle of its start, before it leads. */
   async openAndHide(volume: string, options: TabOptions = {}) {
-    tab = await Tab.open(volume, { guests: GUEST_NAMES, ...options })
+    tab = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options })
     await tab.until(TabState.STARTING)
     tab.setHidden(true)
     return tab.state

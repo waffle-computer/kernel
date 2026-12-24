@@ -1,0 +1,82 @@
+//! For tests only: a second module on the tables that the kernel's module works on, made of the same ground. A late part of the
+//! kernel, such as `/proc`, can be a module like this one.
+#![no_std]
+
+use abi::layout::{ProcessState, caller};
+use abi::{Answer, Refusal, Reply};
+use ground::ids::{Slot, WorkerId};
+use ground::lock::{self, Locked, Outside};
+use ground::say;
+use ground::tables::global;
+use ground::text::Text;
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+/// The start of a call that takes the lock.
+#[inline(always)]
+#[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
+fn begin(worker: u32) -> (WorkerId, Outside) {
+    (WorkerId::at(worker), Outside::at_the_start())
+}
+/// Repairs what the Worker `gone` left half done, and gives its lock back. Answers how many words were put back, or a number that
+/// is no count when the lock is somebody else's.
+///
+/// # Safety
+///
+/// The caller must ensure that the Worker `gone` has stopped for good. A test ends it first, as a page does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn take_over(worker: u32, gone: u32) -> i32 {
+    const NOT_THEIRS: i32 = i32::MIN;
+    let (worker, mut outside) = begin(worker);
+    // SAFETY: by the contract of this function `gone` has stopped. `worker` is at the start of its call, so without the lock.
+    unsafe { lock::take_over(&mut outside, worker, WorkerId::at(gone)) }.unwrap_or(NOT_THEIRS)
+}
+/// Changes a word that nothing else uses and stops before it is finished, with the lock taken: what a Worker leaves that is ended
+/// there.
+#[unsafe(no_mangle)]
+pub extern "C" fn stop_half_way(worker: u32, value: i32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    // `move`, because the compiler doesn't inline what never comes back, and would pass `value` over a stack.
+    lock::with(&mut outside, worker, move |locked| -> Result<(), Refusal> {
+        locked.set(global::demand(), value);
+        ground::trap()
+    })
+    .into()
+}
+/// Every process as a line on the stage, all from one moment. Answers how many bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn processes(caller: u32) -> Reply {
+    let (worker, mut outside) = begin(caller >> caller::SLOT_BITS);
+    lock::with(&mut outside, worker, |locked| {
+        let text = Text::begin(worker);
+        write_all(locked, text);
+        Ok::<u32, Refusal>(text.bytes())
+    })
+    .into()
+}
+/// A text whose two parts say that they are longer than any can be. Answers how long all of it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn endless_text(worker: u32, first: u32, second: u32) -> u32 {
+    let text = Text::begin(WorkerId::at(worker));
+    text.part(u64::MAX, first);
+    text.part(u64::MAX, second);
+    text.bytes()
+}
+fn write_all(_: Locked, text: Text) {
+    for slot in Slot::first(Slot::MOST) {
+        let row = slot.row();
+        if row.state().is(ProcessState::Free) {
+            continue;
+        }
+        say!(text, "process ");
+        text.number(row.pid().get().0 as u64);
+        if let Some(parent) = row.parent().get() {
+            say!(text, " of the parent in row ");
+            text.number(parent.index() as u64);
+        }
+        text.byte(b'\n');
+    }
+}

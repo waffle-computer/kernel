@@ -81,6 +81,36 @@ export default cases
 3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
+## A call in both versions of the core
+
+While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+
+```ts
+"rename a file onto another": {
+  prepare: (p) => open(p.as(OWNER), "/open/a"),
+  call: (p) => p.call("path_rename", CWD, "/open/a", CWD, "/open/b"),
+},
+```
+
+`p.call` takes the name of any import in `kernel/lane/shapes.ts` and its arguments. Texts and results get their place in the program's memory by themselves. What only the host asks for is on `p.kernel`.
+
+Each case runs as it is, with a shared memory and with a disk. Both answers must be the same, and so must the program's memory, all tables, what is in the pipes and who was woken. Then, but for the program with a shared memory, the Worker ends at each step of the call, in both versions, and another Worker clears up. Rust may leave only tables that TypeScript can leave too. `isLost` is for the end of a process: there the other Worker ends all programs of the lost one.
+
+```sh
+bun scripts/build-kernel.ts /tmp/core                                           # the Rust modules, as they are and for tests
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   # some cases, in seconds
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,compare bun,browsers   # everything
+LAB_CORE_MODULES=/tmp/core LAB_CORE=rust bun tests/kernel/run.ts scripts webkit    # any other suite, on pages with the core in Rust
+```
+
+- Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
+- `the preparations differ already` means that a call in `prepare` is wrong, and not the one that is tried.
+- A case sees no other Worker that changes something during the call.
+- `notInRust` marks a case that Rust leaves to TypeScript. Such a case only shows that nothing is left behind by that. Take the mark away when you port the call. The suite fails when a mark is missing, and when one is no longer true.
+- A call that has to wait can't tell who answered it. Look at the module yourself there.
+
+When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.ts` and what `hosts/core-*.ts` and `runner/` have for them go with it.
+
 ## Safari
 
 `safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
@@ -103,7 +133,8 @@ export default cases
 ## In CI
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 to 8 minutes there, WebKit and Bun in the other and take 5.
-- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
+- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
+- **When something of the core changes:** `contract` and `compare` in Bun, and the unit tests with real programs on the Rust core.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
 
@@ -127,6 +158,7 @@ bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT       # tw
 bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat         # only rows with one of these words
 bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # finds smaller losses
 bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
+LAB_CORE=rust bun tests/kernel/run.ts speed chromium new before=COMMIT      # both sides with the core in Rust, each with its own
 ```
 
 | Form  | Finds a loss of | Ends within                                  |

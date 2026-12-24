@@ -1685,4 +1685,5 @@ function cli(args: string[]) {
   for (const path of args) verifyWasiGuest(resolve(path), options)
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === helper) cli(process.argv.slice(2))
+// Node resolves links in `import.meta.url` but not in `process.argv[1]`, and installers link packages.
+if (process.argv[1] && realpathSync(process.argv[1]) === helper) cli(process.argv.slice(2))
