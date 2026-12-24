@@ -1,6 +1,6 @@
 /** Random programs that work with files and names, for `together.ts`. */
 import { Stat } from "../../../kernel/abi/calls.ts"
-import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
@@ -216,27 +216,68 @@ const stat: Make = (now) => {
   const args = [directory, follows, PATH, path.length, BUFFER, STAT_BYTES]
   return call(now, "stat", args, path, putText(path))
 }
-function move(now: Now, name: "read" | "write"): Step {
-  const { dice, index, fd } = now
+/** What a call says of bytes in the program's memory, and how it puts them there. */
+function pieceFrom({ dice, index }: Now, isWritten: boolean): readonly [length: number, Fill] {
   const at = BUFFER + dice.below(9)
   const length = Math.min(dice.of(LENGTHS), GUEST_PAGES * PAGE - at)
   const fill: Fill = (bytes, view) => {
     view.setUint32(IOVS, at, true)
     view.setUint32(IOVS + 4, length, true)
-    if (name === "read") return
+    if (!isWritten) return
     for (let i = 0; i < length; i++) bytes[at + i] = index + i + (i >>> 8)
   }
-  return call(now, name, [fd, IOVS, 1, OUT], `${length} bytes`, fill)
+  return [length, fill]
+}
+function move(now: Now, name: "read" | "write"): Step {
+  const [length, fill] = pieceFrom(now, name === "write")
+  return call(now, name, [now.fd, IOVS, 1, OUT], `${length} bytes`, fill)
+}
+function moveAt(now: Now, name: "pread" | "pwrite"): Step {
+  const place = now.dice.of(PLACES)
+  const [length, fill] = pieceFrom(now, name === "pwrite")
+  return call(now, name, [now.fd, IOVS, 1, place, OUT], `${length} bytes`, fill)
 }
 const seek: Make = (now) => {
   const place = now.dice.of(PLACES)
   if (now.dice.rarely(4)) return call(now, "seek", [now.fd, place % FIRST_MAP, Whence.END, OUT])
   return call(now, "seek", [now.fd, place, Whence.SET, OUT])
 }
+const ftruncate: Make = (now) => call(now, "ftruncate", [now.fd, now.dice.of(PLACES)])
 const truncate: Make = (now) => {
-  const { fd } = now
-  const size = now.dice.of(PLACES)
-  return through(now, `truncate(${fd}, ${size})`, (calls, task) => calls.truncate(task, fd, size))
+  const { dice, directory, path } = now
+  const args = [directory, PATH, path.length, dice.of(PLACES)]
+  return call(now, "truncate", args, path, putText(path))
+}
+/** From some name on, into some room. */
+const readdir: Make = (now) => {
+  const room = Math.min(now.dice.of(LENGTHS), GUEST_PAGES * PAGE - BUFFER)
+  return call(now, "readdir", [now.fd, BUFFER, room, now.dice.of([0, 0, 1, 2, 5, 30]), OUT])
+}
+const readlink: Make = (now) => {
+  const { dice, directory, path } = now
+  const args = [directory, PATH, path.length, BUFFER, dice.of([5, 100, PAGE]), OUT]
+  return call(now, "readlink", args, path, putText(path))
+}
+const access: Make = (now) => {
+  const { dice, directory, path } = now
+  const args = [directory, PATH, path.length, dice.below(8), FOLLOW]
+  return call(now, "access", args, path, putText(path))
+}
+const TIMES = [1_234_567_890_123, 9_876_543_210_987] as const
+const timesFrom = (dice: Dice): number =>
+  dice.of([
+    SetTime.ATIME | SetTime.MTIME,
+    SetTime.ATIME_NOW | SetTime.MTIME_NOW,
+    SetTime.ATIME | SetTime.MTIME_NOW,
+    SetTime.MTIME,
+    0,
+  ])
+const futimens: Make = (now) => call(now, "futimens", [now.fd, ...TIMES, timesFrom(now.dice)])
+const utimensat: Make = (now) => {
+  const { dice, directory, path } = now
+  const follows = dice.rarely(3) ? 0 : FOLLOW
+  const args = [directory, follows, PATH, path.length, ...TIMES, timesFrom(dice)]
+  return call(now, "utimensat", args, path, putText(path))
 }
 /** Where a call finds its second text. */
 const OTHER = 2 * PAGE
@@ -285,12 +326,13 @@ const withTwoPaths =
   }
 const chdir: Make = (now) =>
   through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))
+const MODES = [0o777, 0o666, 0o644, 0o600, 0o400, 0o1777, 0] as const
 const chmod: Make = (now) => {
-  const mode = now.dice.of([0o777, 0o666, 0o644, 0o600, 0o400, 0])
-  return through(now, `chmod(${now.path}, ${mode.toString(8)})`, (calls, task) =>
-    calls.chmod(task, now.directory, now.path, true, mode),
-  )
+  const { dice, directory, path } = now
+  const args = [directory, PATH, path.length, FOLLOW, dice.of(MODES)]
+  return call(now, "chmod", args, path, putText(path))
 }
+const fchmod: Make = (now) => call(now, "fchmod", [now.fd, now.dice.of(MODES)])
 const close: Make = (now) => call(now, "close", [now.fd])
 /** A child has the positions of its parent. */
 const fork: Make = (now) => {
@@ -318,7 +360,16 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [3, seek],
   [3, close],
   [1, (now) => call(now, "dup", [now.fd, now.dice.below(12), now.dice.below(4)])],
+  [1, ftruncate],
   [1, truncate],
+  [1, (now) => moveAt(now, "pread")],
+  [1, (now) => moveAt(now, "pwrite")],
+  [2, (now) => call(now, "fstat", [now.fd, BUFFER, STAT_BYTES])],
+  [2, readdir],
+  [1, readlink],
+  [1, access],
+  [1, futimens],
+  [1, utimensat],
   [2, withPath("unlink")],
   [1, symlink],
   [1, withTwoPaths("link")],
@@ -327,6 +378,7 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [1, withPath("rmdir")],
   [1, chdir],
   [1, chmod],
+  [1, fchmod],
   [1, fork],
   [1, startThread],
   [1, exit],

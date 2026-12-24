@@ -1,25 +1,44 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
-import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { SetTime, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { P, type Task } from "../core.ts"
+import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, type World } from "../world.ts"
 
 const GUEST_PAGES = 2
+/** `OUT` has room for what `fstat` tells. */
 const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
+/** Up to the texts. */
+const BUFFER_BYTES = 61_440
 /** Where the texts of a call are. */
 const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
+const FS = "runtime_fs"
 const WANTED = [
+  [FS, "fd_filestat_ext"],
+  [FS, "fd_filestat_set_mode"],
+  [FS, "path_access"],
+  [FS, "path_filestat_set_mode"],
+  [FS, "path_truncate"],
+  [FS, "sync"],
+  [WASI, "fd_filestat_set_size"],
+  [WASI, "fd_filestat_set_times"],
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
   [WASI, "fd_read"],
+  [WASI, "fd_readdir"],
+  [WASI, "fd_seek"],
+  [WASI, "fd_sync"],
   [WASI, "fd_write"],
   [WASI, "path_create_directory"],
+  [WASI, "path_filestat_set_times"],
   [WASI, "path_link"],
+  [WASI, "path_readlink"],
   [WASI, "path_remove_directory"],
   [WASI, "path_rename"],
   [WASI, "path_symlink"],
@@ -64,13 +83,14 @@ function placeOf(world: World): Place {
   places.set(world, place)
   return place
 }
-export function made(h: Hand, module: string, name: string, ...args: number[]): number {
+type Arg = number | bigint
+export function made(h: Hand, module: string, name: string, ...args: readonly Arg[]): number {
   const place = placeOf(h.world)
   place.seat.proc = h.task
   place.beside?.enter(h.task.slot)
-  return (place.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
+  return (place.imports[module]![name] as unknown as (...args: readonly Arg[]) => number)(...args)
 }
-function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
+function put(h: Hand, lengths: readonly number[]): void {
   const {
     guest: { view },
   } = placeOf(h.world)
@@ -78,16 +98,39 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
     view.setUint32(IOVS + i * 8, BUFFER, true)
     view.setUint32(IOVS + i * 8 + 4, length, true)
   })
+}
+function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
+  put(h, lengths)
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
 }
-/** Writes `length` bytes that are not zero. */
-export function fill(h: Hand, fd: number, length: number): number {
+function movesAt(
+  h: Hand,
+  name: "fd_pread" | "fd_pwrite",
+  fd: number,
+  position: number,
+  length: number,
+): number {
+  put(h, [length])
+  return made(h, WASI, name, fd, IOVS, 1, BigInt(position), OUT)
+}
+/** Bytes that are not zero. */
+function someBytes(h: Hand, length: number): void {
   const {
     guest: { bytes },
   } = placeOf(h.world)
   for (let i = 0; i < length; i++) bytes[BUFFER + i] = 1 + (i % 251)
+}
+/** Writes `length` bytes that are not zero. */
+export function fill(h: Hand, fd: number, length: number): number {
+  someBytes(h, length)
   return write(h, fd, length)
 }
+export function fillAt(h: Hand, fd: number, position: number, length: number): number {
+  someBytes(h, length)
+  return movesAt(h, "fd_pwrite", fd, position, length)
+}
+export const readAt = (h: Hand, fd: number, position: number, length: number): number =>
+  movesAt(h, "fd_pread", fd, position, length)
 /** What the last read brought, of one piece. */
 export function bytesOf(h: Hand): Uint8Array {
   const {
@@ -125,6 +168,35 @@ export const link = (h: Hand, from: string, to: string): number =>
   made(h, WASI, "path_link", AT_CWD, 0, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
 export const rename = (h: Hand, from: string, to: string): number =>
   made(h, WASI, "path_rename", AT_CWD, ...text(h, 0, from), AT_CWD, ...text(h, 1, to))
+
+// ---- What a file is ----
+
+export const fstat = (h: Hand, fd: number): number =>
+  made(h, FS, "fd_filestat_ext", fd, OUT, STAT_BYTES)
+export const chmod = (h: Hand, path: string, mode: number): number =>
+  made(h, FS, "path_filestat_set_mode", AT_CWD, ...text(h, 0, path), FOLLOW, mode)
+export const fchmod = (h: Hand, fd: number, mode: number): number =>
+  made(h, FS, "fd_filestat_set_mode", fd, mode)
+export const access = (h: Hand, path: string, mode: number): number =>
+  made(h, FS, "path_access", AT_CWD, ...text(h, 0, path), mode, FOLLOW)
+const TIMES = [1_234_567_890_123n, 9_876_543_210_987n, SetTime.ATIME | SetTime.MTIME] as const
+export const setTimes = (h: Hand, path: string): number =>
+  made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES)
+export const setTimesOpen = (h: Hand, fd: number): number =>
+  made(h, WASI, "fd_filestat_set_times", fd, ...TIMES)
+export const seek = (h: Hand, fd: number, offset: number): number =>
+  made(h, WASI, "fd_seek", fd, BigInt(offset), Whence.SET, OUT)
+export const resize = (h: Hand, fd: number, size: number): number =>
+  made(h, WASI, "fd_filestat_set_size", fd, BigInt(size))
+export const truncate = (h: Hand, path: string, size: number): number =>
+  made(h, FS, "path_truncate", AT_CWD, ...text(h, 0, path), BigInt(size))
+export const readlink = (h: Hand, path: string): number =>
+  made(h, WASI, "path_readlink", AT_CWD, ...text(h, 0, path), BUFFER, BUFFER_BYTES, OUT)
+export const save = (h: Hand, fd: number): number => made(h, WASI, "fd_sync", fd)
+export const saveAll = (h: Hand): number => made(h, FS, "sync")
+/** Lists what is behind `cookie`. */
+export const list = (h: Hand, fd: number, cookie = 0): number =>
+  made(h, WASI, "fd_readdir", fd, BUFFER, BUFFER_BYTES, BigInt(cookie), OUT)
 
 /** Makes a call that has to wait, and leaves it there. */
 export function waits(call: () => number): void {

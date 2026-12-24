@@ -8,7 +8,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Head, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { Disposition, Errno, P, Signal, Task } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
@@ -432,6 +432,51 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       isInRust(f, h, `fd_${name}`)
     }
+  },
+  "a call that saves waits for the disk, and a handler without SA_RESTART does not end it"(f) {
+    const ways = {
+      fd_sync: (program: Program, fd: number) => program.sync(fd),
+      fd_datasync: (program: Program, fd: number) => program.datasync(fd),
+      sync: (program: Program) => program.syncAll(),
+    } as const
+    for (const [name, save] of Object.entries(ways))
+      for (const errno of [0, Errno.IO]) {
+        const h = new Hand(true)
+        const program = new Program(h)
+        const { w } = h.world.files
+        const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
+        writes(f, program, fd, OLD)
+        const handled = handles(h, program, RAN)
+        let waits = 0
+        program.onPark = () => {
+          f.equal(
+            `${name}: how often somebody has asked`,
+            w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]!,
+            1,
+          )
+          if (++waits === 1) return send(h)
+          w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+          w[Head.SYNC_ERRNO] = errno
+          h.world.kernel.wakeDiskWaiters()
+        }
+        const want = name === "sync" ? 0 - errno : errno
+        f.equal(`${name} that ends with ${errno}`, save(program, fd), want)
+        f.equal(`${name}, its waits`, waits, 2)
+        f.equal(`${name}, handlers that ran`, handled(), 1)
+        f.isWhole(h)
+        isInRust(f, h, name)
+      }
+  },
+  // Nobody wakes a call for what was over before it could wait.
+  "the disk has saved everything before a call can wait for that"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    const { w } = h.world.files
+    const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
+    writes(f, program, fd, OLD)
+    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]! + 1
+    f.equal("fd_sync", program.sync(fd), 0)
+    f.isWhole(h)
   },
   "a handler is due, and runs before a call comes back"(f) {
     const h = new Hand(false)

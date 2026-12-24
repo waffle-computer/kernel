@@ -2,7 +2,7 @@
 use crate::program::Path;
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free};
+use crate::{Here, errno_of, once_free, with_path};
 use abi::Answer;
 
 mod kernel {
@@ -61,16 +61,6 @@ mod slow {
     }
 }
 
-/// A call with one path.
-#[inline(always)]
-fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
-    turns(bytes)?;
-    let path = Path::of(path, bytes)?;
-    once_free(|| {
-        path.send();
-        call(path)
-    })
-}
 /// A call with two, or with a path and a text.
 #[inline(always)]
 fn with_both(

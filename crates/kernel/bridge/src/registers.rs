@@ -15,6 +15,9 @@ global_asm!(
     ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
     ".import_module stat, kernel",
     ".import_name stat, stat",
+    ".functype fstat (i32, i32) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
+    ".import_module fstat, kernel",
+    ".import_name fstat, fstat",
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
@@ -24,6 +27,21 @@ global_asm!(
     ".functype remove (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module remove, kernel",
     ".import_name remove, remove",
+    ".functype chmod (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module chmod, kernel",
+    ".import_name chmod, chmod",
+    ".functype access (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module access, kernel",
+    ".import_name access, access",
+    ".functype readlink (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module readlink, kernel",
+    ".import_name readlink, readlink",
+    ".functype truncate_at (i32, i32, i64, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module truncate_at, kernel",
+    ".import_name truncate_at, truncate_at",
+    ".functype set_times_at (i32, i32, i32, i32, v128, v128, v128, v128, i32, i64, i64) -> (i32)",
+    ".import_module set_times_at, kernel",
+    ".import_name set_times_at, set_times_at",
     ".functype rename (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
     ".import_module rename, kernel",
     ".import_name rename, rename",
@@ -110,6 +128,15 @@ pub struct Found {
     pub modified: u64,
     pub changed: u64,
 }
+/// The results of `stat` and `fstat`, from the operand stack.
+macro_rules! take_found {
+    () => {
+        concat!(
+            "local.set {changed}\nlocal.set {modified}\nlocal.set {accessed}\nlocal.set {size}\n",
+            "local.set {links}\nlocal.set {owner}\nlocal.set {ids}\nlocal.set {answer}",
+        )
+    };
+}
 /// The fields mean nothing when the answer is an error.
 #[inline(always)]
 pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
@@ -128,14 +155,7 @@ pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
             "local.get {path}", "v128.load 32:p2align=0",
             "local.get {path}", "v128.load 48:p2align=0",
             "call stat",
-            "local.set {changed}",
-            "local.set {modified}",
-            "local.set {accessed}",
-            "local.set {size}",
-            "local.set {links}",
-            "local.set {owner}",
-            "local.set {ids}",
-            "local.set {answer}",
+            take_found!(),
             caller = in(local) caller(), directory = in(local) directory, follow = in(local) follow,
             bytes = in(local) path.bytes(), path = in(local) path.start(),
             answer = out(local) answer, ids = out(local) ids, owner = out(local) owner, links = out(local) links,
@@ -155,6 +175,36 @@ pub fn stat(directory: i32, follow: i32, path: Path) -> (Answer, Found) {
             changed,
         },
     )
+}
+/// The same for an open file.
+#[inline(always)]
+pub fn fstat(fd: i32) -> (Answer, Found) {
+    let (answer, ids, owner, links): (i32, u64, u64, u64);
+    let (size, accessed, modified, changed): (u64, u64, u64, u64);
+    // SAFETY: the call takes numbers and has the type that is declared above. This takes all of its results from the operand
+    // stack.
+    unsafe {
+        asm!(
+            "local.get {caller}",
+            "local.get {fd}",
+            "call fstat",
+            take_found!(),
+            caller = in(local) caller(), fd = in(local) fd,
+            answer = out(local) answer, ids = out(local) ids, owner = out(local) owner, links = out(local) links,
+            size = out(local) size, accessed = out(local) accessed, modified = out(local) modified, changed = out(local) changed,
+            options(nostack),
+        )
+    };
+    let found = Found {
+        ids,
+        owner,
+        links,
+        size,
+        accessed,
+        modified,
+        changed,
+    };
+    (Answer::from_number(answer), found)
 }
 /// `how` as the kernel's `open` has it.
 #[inline(always)]
@@ -229,6 +279,56 @@ with_path! {
     mkdir;
     /// The number says whether it is a directory.
     remove;
+    /// The number is the mode.
+    chmod;
+    /// The number is as the kernel's `access` has it.
+    access;
+    /// The number means nothing.
+    readlink;
+}
+#[inline(always)]
+pub fn truncate_at(directory: i32, size: i64, path: Path) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {directory}", "local.get {size}", "local.get {bytes}",
+            head_of!("path"),
+            "call truncate_at",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, size = in(local) size,
+            bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
+}
+/// `which` has bits of `layout::set_time`.
+#[inline(always)]
+pub fn set_times_at(
+    directory: i32,
+    follow: i32,
+    path: Path,
+    which: i32,
+    accessed: i64,
+    modified: i64,
+) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}", "local.get {directory}", "local.get {follow}", "local.get {bytes}",
+            head_of!("path"),
+            "local.get {which}", "local.get {accessed}", "local.get {modified}",
+            "call set_times_at",
+            "local.set {answer}",
+            caller = in(local) caller(), directory = in(local) directory, follow = in(local) follow,
+            bytes = in(local) path.bytes(), path = in(local) path.start(), which = in(local) which,
+            accessed = in(local) accessed, modified = in(local) modified, answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
 }
 /// Calls with two paths, each with the directory where it starts.
 macro_rules! with_two_paths {

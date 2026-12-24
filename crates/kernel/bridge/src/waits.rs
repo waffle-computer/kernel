@@ -108,6 +108,12 @@ impl Tries {
         self.handled = Handled::Ends;
     }
 
+    /// The call has done a part, and nothing ends it before it is through.
+    #[inline(always)]
+    pub fn goes_on(&mut self) {
+        self.how |= step::LATER;
+    }
+
     /// What the next try says about itself.
     #[inline(always)]
     pub fn how(&self) -> u32 {

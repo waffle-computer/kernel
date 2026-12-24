@@ -67,26 +67,39 @@ export const GUEST_PAGES = 4
 export const [IOVS, OUT, TIME, PATH, BUFFER] = [0, 256, 384, 512, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
+const FS = "runtime_fs"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
 const IMPORTS = {
   read: [WASI, "fd_read", "iiii"],
   write: [WASI, "fd_write", "iiii"],
   close: [WASI, "fd_close", "i"],
   flags: [WASI, "fd_fdstat_set_flags", "ii"],
-  open: ["runtime_fs", "path_open_mode", "iiiiiIIiii"],
+  open: [FS, "path_open_mode", "iiiiiIIiii"],
   pipe: [PROC, "pipe2", "ii"],
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
   mask: [PROC, "signal_mask", "iii"],
-  stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
+  stat: [FS, "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
-  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  mkdir: [FS, "path_create_directory_mode", "iiii"],
   rmdir: [WASI, "path_remove_directory", "iii"],
   unlink: [WASI, "path_unlink_file", "iii"],
   symlink: [WASI, "path_symlink", "iiiii"],
   link: [WASI, "path_link", "iiiiiii"],
   rename: [WASI, "path_rename", "iiiiii"],
+  fstat: [FS, "fd_filestat_ext", "iii"],
+  chmod: [FS, "path_filestat_set_mode", "iiiii"],
+  fchmod: [FS, "fd_filestat_set_mode", "ii"],
+  utimensat: [WASI, "path_filestat_set_times", "iiiiIIi"],
+  futimens: [WASI, "fd_filestat_set_times", "iIIi"],
+  access: [FS, "path_access", "iiiii"],
+  readdir: [WASI, "fd_readdir", "iiiIi"],
+  readlink: [WASI, "path_readlink", "iiiiii"],
+  ftruncate: [WASI, "fd_filestat_set_size", "iI"],
+  truncate: [FS, "path_truncate", "iiiI"],
+  pread: [WASI, "fd_pread", "iiiIi"],
+  pwrite: [WASI, "fd_pwrite", "iiiIi"],
 } as const
 /** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }

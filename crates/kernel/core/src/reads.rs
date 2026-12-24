@@ -12,7 +12,7 @@ use crate::loads::ask_for;
 use crate::pages::{Halt, page_index, page_offset, place_of};
 use crate::pipes;
 use crate::timers;
-use abi::layout::{Device, FileKind, FileType, told};
+use abi::layout::{Device, Errno, FileKind, FileType, told};
 use abi::{Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{FileId, InodeId, PageId};
@@ -54,6 +54,58 @@ fn read_to_stage(
     }
     read_file(outside, me, fd, bytes, step)
 }
+/// `pread`: from `position` on, and the position of the open file stays where it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
+    let (me, mut outside) = begin(caller);
+    read_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
+}
+#[inline(always)]
+fn read_at_place(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    position: f64,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    let row = opened(me, fd, step)?.row();
+    let is_usual = row.flags().get().may_read() && head().watched().get() & told::READ == 0;
+    if !is_usual {
+        return Err(Refusal::NotHere.into());
+    }
+    match row.kind().get() {
+        Some(FileKind::Regular) => {}
+        Some(FileKind::Device) => return Ok(read_device(me, row.aux().get(), bytes)?),
+        Some(FileKind::Directory) => return Err(Errno::EISDIR.into()),
+        Some(FileKind::PipeRead | FileKind::Terminal) => return Err(Errno::ESPIPE.into()),
+        _ => return Err(Refusal::NotHere.into()),
+    }
+    for _ in 0..TRIES {
+        let copied = if me.is_alone() {
+            Reader::of(opened(me, fd, step)?)?.look_at(me, position, bytes)
+        } else {
+            lock::with(outside, me.worker, |locked| {
+                let file = opened(me, fd, step)?;
+                if !file.row().kind().is(FileKind::Regular) {
+                    return Err(Halt::Refused(Refusal::NotHere));
+                }
+                keep(locked, me, file, step);
+                Reader::of(file)?.copy_file(me.area().stage(), position, bytes)
+            })
+        };
+        match copied {
+            Ok(count) => return Ok(count),
+            Err(Halt::Refused(refusal)) => return Err(refusal.into()),
+            Err(Halt::Torn) => {}
+            Err(Halt::Cold(page)) => {
+                let count = pages_from(page, position, bytes);
+                return Err(ask_for(outside, me, fd, step, page, count));
+            }
+        }
+    }
+    Err(Refusal::NotHere.into())
+}
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]
 fn read_device(me: Caller, number: i32, bytes: u32) -> Result<u32, Refusal> {
@@ -89,7 +141,7 @@ fn read_file(
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
             Err(Halt::Torn) => {}
             Err(Halt::Cold(page)) => {
-                let count = Reader::of(file)?.pages_from(page, bytes);
+                let count = pages_from(page, Reader::of(file)?.position.get(), bytes);
                 return Err(ask_for(outside, me, fd, step, page, count));
             }
         }
@@ -97,6 +149,16 @@ fn read_file(
     Err(Refusal::NotHere.into())
 }
 
+/// On so many pages is what a read of `bytes` from `position` on wants, from the page `first` on.
+#[inline(always)]
+fn pages_from(first: u32, position: f64, bytes: u32) -> u32 {
+    /// The disk is asked for so much of a file at once. The pages of more might not fit in memory together.
+    const LONGEST: u32 = 1 << 20;
+    const MOST: u32 = LONGEST / PAGE_BYTES;
+    let last = page_index(position + (bytes.min(LONGEST) - 1) as f64);
+    // Another thread may have moved the position.
+    (last.saturating_sub(first) + 1).min(MOST)
+}
 /// The file behind an open file.
 #[derive(Clone, Copy)]
 pub struct Reader {
@@ -119,40 +181,37 @@ impl Reader {
     pub fn is_file(self) -> bool {
         self.row.mode().get().is(FileType::File)
     }
-    /// On so many pages is what a read of `bytes` wants, from the page `first` on.
-    #[inline(always)]
-    fn pages_from(self, first: u32, bytes: u32) -> u32 {
-        /// The disk is asked for so much of a file at once. The pages of more might not fit in memory together.
-        const LONGEST: u32 = 1 << 20;
-        const MOST: u32 = LONGEST / PAGE_BYTES;
-        let last = page_index(self.position.get() + (bytes.min(LONGEST) - 1) as f64);
-        // Another thread may have moved the position.
-        (last.saturating_sub(first) + 1).min(MOST)
-    }
     /// Without the lock: nobody else has this open file.
     #[inline(always)]
     fn step_alone(self, me: Caller, bytes: u32) -> Result<u32, Halt> {
+        let position = self.position.get();
+        let count = self.look_at(me, position, bytes)?;
+        self.position.without_lock().put(position + count as f64);
+        Ok(count)
+    }
+    /// Without the lock too. Whoever asks makes sure that nobody closes the file meanwhile.
+    #[inline(always)]
+    fn look_at(self, me: Caller, position: f64, bytes: u32) -> Result<u32, Halt> {
         let seen = self.row.seq().load();
-        let copied = if self.is_file() {
-            self.copy(me.area().stage(), bytes)
-        } else {
-            Err(Halt::Refused(Refusal::NotHere))
-        };
+        let copied = self.copy_file(me.area().stage(), position, bytes);
         me.area().fence().settle_loads();
         // What was read holds together only if nothing has changed since then.
         if seen & 1 != 0 || self.row.seq().load() != seen {
             return Err(Halt::Torn);
         }
-        let count = copied?;
-        self.position
-            .without_lock()
-            .put(self.position.get() + count as f64);
-        Ok(count)
+        copied
     }
-    /// Copies what one step brings to `stage`, unless a page of it is only on disk. Marks the pages as used.
     #[inline(always)]
-    fn copy(self, stage: &Bytes, bytes: u32) -> Result<u32, Halt> {
-        let from = self.position.get();
+    fn copy_file(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
+        if self.is_file() {
+            self.copy(stage, from, bytes)
+        } else {
+            Err(Halt::Refused(Refusal::NotHere))
+        }
+    }
+    /// Copies what one step brings from `from` on to `stage`, unless a page of it is only on disk. Marks the pages as used.
+    #[inline(always)]
+    fn copy(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
         let left = self.row.size().get() - from;
         // A position is a number for JavaScript, so it could be none.
         if left <= 0.0 || left.is_nan() {
@@ -212,9 +271,10 @@ fn step_shared(
         if step.is_later() && reader.position.get() != last.get() {
             return Ok(0);
         }
-        let count = reader.copy(me.area().stage(), bytes)?;
+        let from = reader.position.get();
+        let count = reader.copy(me.area().stage(), from, bytes)?;
         keep(locked, me, file, step);
-        let position = reader.position.get() + count as f64;
+        let position = from + count as f64;
         locked.set(reader.position, position);
         last.put(position);
         Ok(count)

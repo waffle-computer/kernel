@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
 import { Open, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
@@ -50,15 +51,30 @@ import {
   WORKER,
 } from "../world.ts"
 import {
+  access,
+  chmod,
+  fchmod,
   fill,
   joinApp,
+  fillAt,
+  fstat,
   link,
+  list,
   mkdir,
   pipe,
   read,
+  readAt,
+  readlink,
   rename,
+  resize,
   rmdir,
+  save,
+  saveAll,
+  seek,
+  setTimes,
+  setTimesOpen,
   symlink,
+  truncate,
   unlink,
   wait,
   waits,
@@ -120,6 +136,16 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
+}
+/** Without a disk there is nothing to save, and so nothing to wait for. */
+const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
+/** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
+function fillFarApart(h: Hand, path: string): void {
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+    openAt(h, path, SECOND_MAPPED + i * PAGE_WORDS * PAGE)
+    fill(h, 0, 1)
+    h.world.five.close(0)
+  }
 }
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
@@ -527,15 +553,8 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => unlink(h, "/open/a"),
   },
   "unlink of a file whose bytes are not here": { call: (h) => unlink(h, "/bin/tool") },
-  // One step looks at so many places of the maps, and nearly all of these are holes.
   "unlink of a file that takes several steps": {
-    prepare: (h) => {
-      for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
-        openAt(h, "/open/a", SECOND_MAPPED + i * PAGE_WORDS * PAGE)
-        fill(h, 0, 1)
-        h.world.five.close(0)
-      }
-    },
+    prepare: (h) => fillFarApart(h, "/open/a"),
     call: (h) => unlink(h, "/open/a"),
     several: true,
   },
@@ -547,6 +566,83 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => rmdir(h, "/open/d/more"),
   },
+  fstat: { prepare: (h) => void h.open("/open/a"), call: (h) => fstat(h, 0), quiet: true },
+  "fstat of a file that others have": {
+    prepare: (h) => {
+      h.open("/open/a")
+      thread(h, true)
+    },
+    call: (h) => fstat(h, 0),
+    quiet: true,
+  },
+  access: { call: (h) => access(h, "/homel/file", 0), quiet: true },
+  chmod: { call: (h) => chmod(h, "/homel/file", 0o600) },
+  "chmod of a directory": { call: (h) => chmod(h, "/home/u", 0o700) },
+  fchmod: { prepare: (h) => void h.open("/open/a"), call: (h) => fchmod(h, 0, 0o600) },
+  utimensat: { call: (h) => setTimes(h, "/homel/file") },
+  futimens: { prepare: (h) => void h.open("/open/a"), call: (h) => setTimesOpen(h, 0) },
+  seek: { prepare: (h) => void h.open("/open/a"), call: (h) => seek(h, 0, 700) },
+  "seek in a file that others have": {
+    prepare: (h) => {
+      h.open("/open/a")
+      thread(h, true)
+    },
+    call: (h) => seek(h, 0, 700),
+  },
+  pread: {
+    prepare: (h) => void h.open("/home/u/file"),
+    call: (h) => readAt(h, 0, 1000, 5000),
+    quiet: true,
+  },
+  // Its open file is kept from one step to the next.
+  "pread of several steps in a thread": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 2 * AREA.STAGE_BYTES)
+      thread(h, true)
+    },
+    call: (h) => readAt(h, 0, 5, 2 * AREA.STAGE_BYTES - 100),
+    several: true,
+  },
+  pwrite: {
+    prepare: (h) => void openAt(h, "/home/u/file", 0),
+    call: (h) => fillAt(h, 0, 1000, 8192),
+  },
+  "ftruncate to less": {
+    prepare: (h) => void openAt(h, "/home/u/file", 0),
+    call: (h) => resize(h, 0, 5000),
+  },
+  "ftruncate to more": {
+    prepare: (h) => {
+      openAt(h, "/home/u/file", 0)
+      resize(h, 0, 5000)
+    },
+    call: (h) => resize(h, 0, 9000),
+  },
+  "ftruncate of a file that takes several steps, in a thread": {
+    prepare: (h) => {
+      fillFarApart(h, "/open/a")
+      openAt(h, "/open/a", 0)
+      thread(h, true)
+    },
+    call: (h) => resize(h, 0, 1),
+    several: true,
+  },
+  truncate: { call: (h) => truncate(h, "/homel/file", 100) },
+  "truncate of a file that takes several steps": {
+    prepare: (h) => fillFarApart(h, "/open/a"),
+    call: (h) => truncate(h, "/open/a", 1),
+    several: true,
+  },
+  list: { prepare: (h) => void h.open("/open"), call: (h) => list(h, 0, 4) },
+  // First it asks the disk Worker, and then its thread goes onto the list.
+  "fsync that has to wait": {
+    prepare: (h) => void openAt(h, "/open/a", 0),
+    call: (h) => savesOr(h, () => save(h, 0)),
+    several: true,
+  },
+  "sync that has to wait": { call: (h) => savesOr(h, () => saveAll(h)), several: true },
+  readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
     call: (h) => wait(h),

@@ -1,0 +1,329 @@
+//! What an open file is, and what a program changes of a file besides its names and bytes: the mode and the times.
+use crate::calls::{Behind, Caller, Given, begin, with_paths};
+use crate::files::find;
+use crate::inodes::{Times, dirty_inode};
+use crate::names::unwatched;
+use crate::path::Who;
+use crate::pipes::held;
+use crate::stat::{Head64, read_row};
+use abi::layout::{Errno, FileType, file_system, may, set_time, terminal_device};
+use abi::{Answer, Refusal};
+use core::arch::wasm32::v128;
+use ground::edit::{Edit, Names, edit};
+use ground::host;
+use ground::ids::{FileId, InodeId};
+use ground::lock::{self, Outside};
+use ground::tables::area::{Found, Loaded};
+use ground::tables::files::File;
+use ground::tables::processes::{Gid, Uid};
+use ground::tables::store::Inode;
+
+/// As `stat_into`, for an open file.
+#[unsafe(no_mangle)]
+pub extern "C" fn fstat_into(caller: u32, fd: i32) -> Loaded {
+    let (me, mut outside) = begin(caller);
+    fstat(&mut outside, me, fd).into()
+}
+#[inline(always)]
+fn fstat(outside: &mut Outside, me: Caller, fd: i32) -> Result<&'static Found, Refusal> {
+    // Nobody else can close it then. Only its inode may be changing.
+    if me.is_alone()
+        && let Some(told) = tell(me, fd)?
+    {
+        return Ok(told);
+    }
+    lock::with(outside, me.worker, |_| {
+        tell(me, fd)?.ok_or(Refusal::NotHere)
+    })
+}
+/// Nothing when somebody was changing the file.
+#[inline(always)]
+fn tell(me: Caller, fd: i32) -> Result<Option<&'static Found>, Refusal> {
+    let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file();
+    let row = file.row();
+    let out = me.area().out();
+    match Behind::of(row.kind().get()) {
+        Behind::Store => {
+            let inode = inode_behind(row)?;
+            let before = inode.row().seq().load();
+            if !read_row(me.area(), out, inode, before) {
+                return Ok(None);
+            }
+        }
+        Behind::Pipe(_) => {
+            let bytes = held(row.pipe().get().row());
+            tell_nameless(out, file, file_system::PIPES, FileType::Fifo);
+            out.size().put(bytes as i64);
+        }
+        Behind::Terminal => {
+            tell_nameless(out, file, file_system::TERMINALS, FileType::Char);
+            let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
+            out.device().put(device as u32);
+        }
+        Behind::Elsewhere => return Err(Refusal::NotHere),
+    }
+    Ok(Some(out))
+}
+/// A file that has no name anywhere. Its number is that of its row, and it has no times.
+#[inline(always)]
+fn tell_nameless(out: &Found, file: FileId, system: i32, kind: FileType) {
+    const PRIVATE: u32 = 0o600;
+    const TYPE: u32 = 16;
+    const SYSTEM: u32 = 24;
+    out.file().put(1 + file.index() as i32);
+    out.mode()
+        .put((system as u32) << SYSTEM | (kind as u32) << TYPE | PRIVATE);
+    out.uid().put(Uid::ROOT);
+    out.gid().put(Gid::ROOT);
+    out.links().put(1);
+    out.device().put(0);
+    out.size().put(0);
+    out.accessed().put(0);
+    out.modified().put(0);
+    out.changed().put(0);
+}
+/// The inode of the store that a file is open on. `NotHere` for one of `/proc`.
+#[inline(always)]
+pub fn inode_behind(file: &File) -> Result<InodeId, Refusal> {
+    let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
+    let inode = handle.inode().get();
+    inode
+        .filter(|inode| !inode.is_computed())
+        .ok_or(Refusal::NotHere)
+}
+
+// Modes
+
+/// `chmod`. It follows a link at the end of the path.
+#[unsafe(no_mangle)]
+pub extern "C" fn chmod(
+    caller: u32,
+    directory: i32,
+    mode: u32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> Answer {
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
+    with_paths(caller, |outside, me| {
+        let ms = host::now(outside);
+        edit(outside, me.worker, |edit| {
+            let question = given.by(me)?;
+            let inode = find(edit.quiet(), question)?;
+            set_mode(edit, question.who, inode, mode, ms)
+        })
+    })
+}
+/// `fchmod`
+#[unsafe(no_mangle)]
+pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let ms = host::now(&outside);
+    edit(&mut outside, me.worker, |edit| {
+        let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        if file.flags().get().is_path_only() {
+            return Err(Errno::EBADF.into());
+        }
+        match Behind::of(file.kind().get()) {
+            Behind::Store => {}
+            Behind::Pipe(_) | Behind::Terminal => return Err(Errno::ESPIPE.into()),
+            Behind::Elsewhere => return Err(Refusal::NotHere),
+        }
+        set_mode(edit, Who::of(me.process), inode_behind(file)?, mode, ms)
+    })
+    .into()
+}
+#[inline(always)]
+fn set_mode(
+    edit: Edit,
+    who: Who,
+    inode: InodeId,
+    permissions: u32,
+    ms: f64,
+) -> Result<(), Refusal> {
+    const SEARCH: u32 = 0o111;
+    unwatched()?;
+    let row = inode.row();
+    if !owns(who, row) {
+        return Err(Errno::EPERM.into());
+    }
+    let old = row.mode().get();
+    let new = old.permitting(permissions);
+    if old.is(FileType::Dir) && (old.bits() ^ new.bits()) & SEARCH != 0 {
+        edit.open_names(Names::Stay, inode, inode);
+    } else {
+        edit.open(inode);
+    }
+    edit.set(row.mode(), new);
+    edit.set(row.changed(), Times::take(edit.quiet(), ms).latest);
+    dirty_inode(edit, inode);
+    Ok(())
+}
+#[inline(always)]
+fn owns(who: Who, row: &Inode) -> bool {
+    who.uid == Uid::ROOT || row.uid().is(who.uid)
+}
+
+// Times
+
+/// What a program wants for the two times of a file that it can set.
+#[derive(Clone, Copy)]
+struct NewTimes {
+    /// Of the bits in `layout::set_time`.
+    which: i32,
+    accessed: i64,
+    modified: i64,
+}
+impl NewTimes {
+    #[inline(always)]
+    fn has(self, what: i32) -> bool {
+        self.which & what != 0
+    }
+    /// What the time of the last read becomes, if it changes.
+    #[inline(always)]
+    fn accessed(self, now: i64) -> Option<i64> {
+        if self.has(set_time::ATIME_NOW) {
+            return Some(now);
+        }
+        self.has(set_time::ATIME).then_some(self.accessed)
+    }
+    #[inline(always)]
+    fn modified(self, now: i64) -> Option<i64> {
+        if self.has(set_time::MTIME_NOW) {
+            return Some(now);
+        }
+        self.has(set_time::MTIME).then_some(self.modified)
+    }
+    /// Whoever may write a file may do that, and everything else is for its owner.
+    #[inline(always)]
+    fn are_both_now(self) -> bool {
+        self.has(set_time::ATIME_NOW) && self.has(set_time::MTIME_NOW)
+    }
+}
+/// `futimens`
+#[unsafe(no_mangle)]
+pub extern "C" fn set_times(
+    caller: u32,
+    fd: i32,
+    which: i32,
+    accessed: i64,
+    modified: i64,
+) -> Answer {
+    let new = NewTimes {
+        which,
+        accessed,
+        modified,
+    };
+    let (me, mut outside) = begin(caller);
+    let ms = host::now(&outside);
+    edit(&mut outside, me.worker, |edit| {
+        let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+        match Behind::of(file.kind().get()) {
+            Behind::Store => {}
+            Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EBADF.into()),
+            Behind::Elsewhere => return Err(Refusal::NotHere),
+        }
+        give_times(edit, Who::of(me.process), inode_behind(file)?, new, ms)
+    })
+    .into()
+}
+/// `utimensat`
+#[unsafe(no_mangle)]
+pub extern "C" fn set_times_at(
+    caller: u32,
+    directory: i32,
+    follow: i32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+    which: i32,
+    accessed: i64,
+    modified: i64,
+) -> Answer {
+    let new = NewTimes {
+        which,
+        accessed,
+        modified,
+    };
+    let given = Given::new(directory, follow != 0, bytes, Head64(a, b, c, d));
+    with_paths(caller, |outside, me| {
+        let ms = host::now(outside);
+        edit(outside, me.worker, |edit| {
+            let question = given.by(me)?;
+            let inode = find(edit.quiet(), question)?;
+            give_times(edit, question.who, inode, new, ms)
+        })
+    })
+}
+#[inline(always)]
+fn give_times(edit: Edit, who: Who, inode: InodeId, new: NewTimes, ms: f64) -> Result<(), Refusal> {
+    unwatched()?;
+    const ANY: i32 = set_time::ATIME | set_time::ATIME_NOW | set_time::MTIME | set_time::MTIME_NOW;
+    if !new.has(ANY) {
+        return Ok(());
+    }
+    let row = inode.row();
+    if !owns(who, row) {
+        if !new.are_both_now() {
+            return Err(Errno::EPERM.into());
+        }
+        if !who.may(row, row.mode().get(), may::WRITE) {
+            return Err(Errno::EACCES.into());
+        }
+    }
+    edit.open(inode);
+    let times = Times::take(edit.quiet(), ms);
+    edit.set(row.changed(), times.latest);
+    if let Some(accessed) = new.accessed(times.now) {
+        edit.set(row.accessed(), accessed);
+    }
+    if let Some(modified) = new.modified(times.now) {
+        edit.set(row.modified(), modified);
+    }
+    dirty_inode(edit, inode);
+    Ok(())
+}
+
+// Whether somebody may use a file
+
+/// `access`. `wanted` has bits as `layout::may` has them, and above them whether to follow a link at the end of the path.
+#[unsafe(no_mangle)]
+pub extern "C" fn access(
+    caller: u32,
+    directory: i32,
+    wanted: i32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> Answer {
+    const FOLLOW: i32 = 8;
+    let given = Given::new(directory, wanted & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    with_paths(caller, |outside, me| {
+        lock::with(outside, me.worker, |locked| {
+            let question = given.by(me)?;
+            let inode = find(locked.quiet(), question)?;
+            may_use(question.who, inode.row(), wanted)
+        })
+    })
+}
+#[inline(always)]
+fn may_use(who: Who, row: &Inode, wanted: i32) -> Result<(), Refusal> {
+    const ANY_RUN: u32 = 0o111;
+    let mode = row.mode().get();
+    if wanted & may::SEARCH == 0 || mode.is(FileType::Dir) {
+        return Ok(());
+    }
+    let may_run =
+        mode.is(FileType::File) && mode.bits() & ANY_RUN != 0 && who.may(row, mode, may::SEARCH);
+    if may_run {
+        Ok(())
+    } else {
+        Err(Errno::EACCES.into())
+    }
+}

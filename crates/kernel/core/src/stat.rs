@@ -312,7 +312,7 @@ fn is_terminal(row: &Inode) -> bool {
 }
 /// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
-fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
+pub fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
     /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
     const VOLUME: u32 = 24;
     const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;

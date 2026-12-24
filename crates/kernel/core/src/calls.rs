@@ -1,11 +1,11 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
 use crate::files::{self, Wanted};
-use crate::path::{SLASH, Who};
+use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
-use abi::{Answer, Numbered, Refusal, Reply};
+use abi::{Answer, Numbered, Refusal, Reply, Small};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
@@ -200,6 +200,15 @@ pub struct Given {
     pub path: Head64,
 }
 impl Given {
+    #[inline(always)]
+    pub fn new(directory: i32, follow: bool, bytes: u32, path: Head64) -> Given {
+        Given {
+            directory,
+            follow,
+            bytes,
+            path,
+        }
+    }
     /// What it asks now. Under the lock it stays so.
     #[inline(always)]
     pub fn by(self, me: Caller) -> Result<Question, Refusal> {
@@ -231,6 +240,18 @@ impl Given {
             me.start(self.directory)
         }
     }
+}
+
+/// A whole call that finds files by their paths. What links on the way have said counts at its end.
+#[inline(always)]
+pub fn with_paths<T: Small>(
+    caller: u32,
+    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let made = make(&mut outside, me);
+    charge_links(&outside, me.area());
+    made.into()
 }
 
 /// Where the fields are, or a negative answer.

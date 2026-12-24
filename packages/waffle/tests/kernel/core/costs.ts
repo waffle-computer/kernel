@@ -27,16 +27,25 @@ import { callerOf, type Made, type Turns } from "./caller.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
+  [FS, "fd_filestat_ext"],
+  [FS, "fd_filestat_set_mode"],
+  [FS, "path_access"],
   [FS, "path_filestat_ext"],
+  [FS, "path_filestat_set_mode"],
   [FS, "path_open_mode"],
   [FS, "path_create_directory_mode"],
   [WASI, "path_link"],
+  [WASI, "path_readlink"],
   [WASI, "path_remove_directory"],
   [WASI, "path_rename"],
   [WASI, "path_symlink"],
   [WASI, "path_unlink_file"],
   [WASI, "fd_close"],
+  [WASI, "fd_filestat_set_size"],
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
   [WASI, "fd_read"],
+  [WASI, "fd_readdir"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
   [PROC, "fd_dup"],
@@ -126,6 +135,8 @@ const STAT_BYTES = 96
 const FOLLOW = 1
 const [READ, READ_WRITE] = [0x2n, 0x42n]
 const MODE = 0o666
+/** So many names need less than half of that room. */
+const [NAMES, LIST_BYTES] = [100, 8 * KIB] as const
 /** Everything that is timed, by its name. */
 function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<string, Turns>>] {
   const { files, kernel } = calls
@@ -196,8 +207,29 @@ function costsOf(calls: CombinedCalls): readonly [Program, Readonly<Record<strin
     program.call("path_rename", AT_CWD, ...from, AT_CWD, ...to)
   const unlink = (path: readonly [number, number]): Made =>
     program.call("path_unlink_file", AT_CWD, ...path)
+  const link = program.text("/open/link")
+  program.once(program.call("path_symlink", ...here, AT_CWD, ...link))
+  for (let i = 0; i < NAMES; i++) files.putNow(`/open/many/name-${i}`, new Uint8Array(1), MODE)
+  const many = opened("/open/many", Open.DIRECTORY)
+  const list = program.room(LIST_BYTES)
+  // Others go on from the position of a file, and rely on its size.
+  const [sought, sized] = [opened("/open/file"), opened("/open/sized", Open.CREAT, READ_WRITE)]
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
+    fstat: { calls: [program.call("fd_filestat_ext", file, out, STAT_BYTES)] },
+    access: { calls: [program.call("path_access", AT_CWD, ...here, 0, FOLLOW)] },
+    chmod: { calls: [program.call("path_filestat_set_mode", AT_CWD, ...here, FOLLOW, MODE)] },
+    fchmod: { calls: [program.call("fd_filestat_set_mode", written, MODE)] },
+    readlink: { calls: [program.call("path_readlink", AT_CWD, ...link, list, LIST_BYTES, out)] },
+    lseek: { calls: [program.call("fd_seek", sought, 100n, Whence.SET, out)] },
+    "list 100 names": { calls: [program.call("fd_readdir", many, list, LIST_BYTES, 0n, out)] },
+    "pread 64 bytes": { calls: [program.call("fd_pread", file, program.piece(64), 1, 100n, out)] },
+    "pwrite 64 bytes": {
+      calls: [program.call("fd_pwrite", written, program.piece(64), 1, 100n, out)],
+    },
+    "make a file longer and shorter": {
+      calls: [8192n, 100n].map((size) => program.call("fd_filestat_set_size", sized, size)),
+    },
     "stat, five names": stat(`${DEEP}/file`),
     "open and close": { calls: [open("/open/file"), close] },
     "dup and close": {

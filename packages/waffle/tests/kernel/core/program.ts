@@ -18,6 +18,9 @@ const WANTED = [
   [WASI, "fd_seek"],
   [WASI, "path_rename"],
   [WASI, "fd_close"],
+  [WASI, "fd_sync"],
+  [WASI, "fd_datasync"],
+  [FS, "sync"],
   [FS, "path_filestat_ext"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
@@ -144,6 +147,16 @@ export class Program {
   }
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
+  }
+  sync(fd: number): number | undefined {
+    return this.call(WASI, "fd_sync", fd)
+  }
+  datasync(fd: number): number | undefined {
+    return this.call(WASI, "fd_datasync", fd)
+  }
+  /** Its answer is 0, or an errno below that. */
+  syncAll(): number | undefined {
+    return this.call(FS, "sync")
   }
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>

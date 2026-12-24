@@ -119,11 +119,17 @@ export class Program {
   read(fd: number, ...lengths: readonly number[]): Answer {
     return this.move("fd_read", fd, lengths)
   }
-  /** Each byte says where it is. */
   write(fd: number, ...lengths: readonly number[]): Answer {
-    const { bytes } = this
-    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+    this.fill()
     return this.move("fd_write", fd, lengths)
+  }
+  /** From a place in the file on. Its position stays. */
+  readAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    return this.move("fd_pread", fd, lengths, position)
+  }
+  writeAt(fd: number, position: number, ...lengths: readonly number[]): Answer {
+    this.fill()
+    return this.move("fd_pwrite", fd, lengths, position)
   }
   /** A word of the last call's first result. */
   word(index = 0): number {
@@ -144,7 +150,17 @@ export class Program {
     return child
   }
 
-  private move(name: string, fd: number, lengths: readonly number[]): Answer {
+  /** Each byte says where it is. */
+  private fill(): void {
+    const { bytes } = this
+    for (let at = BUFFER; at < bytes.length; at++) bytes[at] = at + (at >>> 8)
+  }
+  private move(
+    name: string,
+    fd: number,
+    lengths: readonly number[],
+    ...position: number[]
+  ): Answer {
     const list = new Uint32Array(lengths.flatMap((length) => [BUFFER, length]))
     let at = BUFFER
     lengths.forEach((length, i) => {
@@ -153,7 +169,7 @@ export class Program {
     })
     const pieces = this.put(new Uint8Array(list.buffer))
     const out = this.room(PIECE_BYTES)
-    const answer = this.call(name, fd, pieces, lengths.length, out)
+    const answer = this.call(name, fd, pieces, lengths.length, ...position, out)
     this.out = out
     return answer
   }

@@ -78,14 +78,14 @@ fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32
         path.send();
         let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
         if answer.result().is_ok() {
-            tell(out, &found);
+            tell::<STAT_BYTES>(out, &found);
         }
         answer
     })
 }
-/// The fields of `filestat_ext`.
+/// The first `BYTES` bytes of the fields of `filestat_ext`. Preview 1 has the first 64.
 #[inline(always)]
-fn tell(out: Span, found: &Found) {
+pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     /// Those that are valid for every file.
     const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
     const BLOCK_BYTES: u64 = 512;
@@ -111,10 +111,19 @@ fn tell(out: Span, found: &Found) {
     out.put_long::<40>(found.accessed);
     out.put_long::<48>(found.modified);
     out.put_long::<56>(found.changed);
+    if BYTES < STAT_BYTES {
+        return;
+    }
+    // Neither a FIFO nor a pipe has any.
+    let blocks = if is_fifo {
+        0
+    } else {
+        found.size.div_ceil(BLOCK_BYTES)
+    };
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
     out.put_long::<72>(found.owner);
-    out.put_long::<80>(found.size.div_ceil(BLOCK_BYTES));
+    out.put_long::<80>(blocks);
     out.put_long::<88>(device);
 }
 

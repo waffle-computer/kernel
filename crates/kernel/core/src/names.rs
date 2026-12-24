@@ -1,16 +1,16 @@
 //! Changes of names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`. Each is one change under the lock, so nobody sees a
 //! file with two names during a `rename`, or with none.
-use crate::calls::{Caller, Given, begin};
+use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::{Maker, NewFile, put_link_text};
 use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
-use crate::path::{Name, Who, charge_links};
+use crate::path::{Name, Who};
 use crate::stat::{Head64, Question};
 use crate::writes::empty;
 use abi::layout::{Errno, FileType, area, may, store};
-use abi::{Answer, Refusal, Small};
+use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
@@ -35,7 +35,7 @@ pub extern "C" fn mkdir(
     d: v128,
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         make_directory(outside, me, given, mode)
     })
 }
@@ -52,7 +52,7 @@ pub extern "C" fn remove(
     d: v128,
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         remove_name(outside, me, given, is_directory != 0)
     })
 }
@@ -75,7 +75,7 @@ pub extern "C" fn rename(
 ) -> Answer {
     let given = named(from, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         move_name(outside, me, given, other, Aside::put(me, other))
     })
 }
@@ -98,7 +98,7 @@ pub extern "C" fn link(
 ) -> Answer {
     let given = named(from, from_bytes, Head64(a, b, c, d));
     let other = named(to, to_bytes, Head64(e, f, g, h));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         add_name(outside, me, given, other, Aside::put(me, other))
     })
 }
@@ -121,7 +121,7 @@ pub extern "C" fn symlink(
 ) -> Answer {
     let given = named(directory, bytes, Head64(a, b, c, d));
     let text = named(0, text_bytes, Head64(e, f, g, h));
-    change(caller, |outside, me| {
+    with_paths(caller, |outside, me| {
         make_link(outside, me, given, Aside::put(me, text))
     })
 }
@@ -138,22 +138,7 @@ pub extern "C" fn reap(caller: u32) -> Answer {
 /// None of these calls follows a link that is the last name.
 #[inline(always)]
 fn named(directory: i32, bytes: u32, path: Head64) -> Given {
-    Given {
-        directory,
-        follow: false,
-        bytes,
-        path,
-    }
-}
-#[inline(always)]
-fn change<T: Small>(
-    caller: u32,
-    make: impl FnOnce(&mut Outside, Caller) -> Result<T, Refusal>,
-) -> Answer {
-    let (me, mut outside) = begin(caller);
-    let made = make(&mut outside, me);
-    charge_links(&outside, me.area());
-    made.into()
+    Given::new(directory, false, bytes, path)
 }
 
 /// The second text of a call: another path, or what a link is to say. It waits in a place of its own, because a walk along the
@@ -203,7 +188,7 @@ fn new_name(
 }
 /// `NotHere` when somebody wants to hear of what this changes.
 #[inline(always)]
-fn unwatched() -> Result<(), Refusal> {
+pub fn unwatched() -> Result<(), Refusal> {
     if is_watched() {
         Err(Refusal::NotHere)
     } else {

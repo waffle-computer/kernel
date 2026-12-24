@@ -1,17 +1,21 @@
 //! `write`, and the writing of files. The bytes are on the Worker's stage, and go into the file as one change. So who reads
 //! meanwhile sees all of them or none, and somebody who is cut short leaves the file as it was. A longer write needs several
 //! steps, and TypeScript makes those.
-use crate::calls::{Caller, begin};
-use crate::held::{Step, opened};
+use crate::calls::{Behind, Caller, Given, begin, with_paths};
+use crate::files::find;
+use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, lacks_room, touch_file};
 use crate::loads::ask_for;
+use crate::names::unwatched;
 use crate::pages::{
     Extent, Halt, LARGEST, Spared, cut_pages, free_page, page_index, page_offset, page_to_write,
     pages_of, place_of,
 };
 use crate::pipes;
-use abi::layout::{Device, Errno, FileKind, FileType, open_flag, store, told};
-use abi::{Numbered, Refusal, Reply, Stop};
+use crate::stat::Head64;
+use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told};
+use abi::{Answer, Numbered, Refusal, Reply, Stop};
+use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::host;
@@ -47,7 +51,33 @@ fn write_from_stage(
     if kind == Some(FileKind::Device) {
         return Ok(write_device(row, bytes)?);
     }
-    write_file(outside, me, fd, bytes, step)
+    write_file(outside, me, fd, None, bytes, step)
+}
+/// `pwrite`: at `position`, with `bytes` as `write` has them, and the position of the open file stays where it is. With `O_APPEND` at the end all the same, as on Linux.
+#[unsafe(no_mangle)]
+pub extern "C" fn write_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply {
+    let (me, mut outside) = begin(caller);
+    write_at_place(&mut outside, me, fd, position, bytes, Step(how)).into()
+}
+#[inline(always)]
+fn write_at_place(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    position: f64,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    let row = opened(me, fd, step)?.row();
+    if step.is_later() || bytes > STAGE_BYTES || !row.flags().get().may_write() {
+        return Err(Refusal::NotHere.into());
+    }
+    match row.kind().get() {
+        Some(FileKind::Regular) => write_file(outside, me, fd, Some(position), bytes, step),
+        Some(FileKind::Device) => Ok(write_device(row, bytes)?),
+        Some(FileKind::PipeWrite | FileKind::Terminal) => Err(Errno::ESPIPE.into()),
+        _ => Err(Refusal::NotHere.into()),
+    }
 }
 /// Bytes for a device are gone.
 #[inline(always)]
@@ -61,11 +91,13 @@ fn write_device(row: &File, bytes: u32) -> Result<u32, Refusal> {
     Ok(bytes)
 }
 
+/// Without a `place` where the position of the open file is, and that moves then.
 #[inline(always)]
 fn write_file(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
+    place: Option<f64>,
     bytes: u32,
     step: Step,
 ) -> Result<u32, Stop> {
@@ -73,7 +105,7 @@ fn write_file(
     let written = edit(outside, me.worker, |edit| {
         let (handle, inode) = file_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
-        write_next(edit, handle, inode, from, ms)
+        write_from(edit, handle, inode, place, from, ms)
     });
     match written {
         Ok(count) => Ok(count),
@@ -101,12 +133,13 @@ fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId)
     }
     Ok((handle, inode))
 }
-/// At the position, or at the end with `O_APPEND`. The position moves in the same change.
+/// With `O_APPEND` at the end. The position moves in the same change.
 #[inline(always)]
-fn write_next(
+fn write_from(
     edit: Edit,
     handle: &Handle,
     inode: InodeId,
+    place: Option<f64>,
     from: &Bytes,
     ms: f64,
 ) -> Result<u32, Halt> {
@@ -119,7 +152,7 @@ fn write_next(
     let start = if handle.flags().get() & open_flag::APPEND != 0 {
         size
     } else {
-        handle.position().get()
+        place.unwrap_or(handle.position().get())
     };
     let count = fitting(start, from.len());
     if count == 0 {
@@ -135,7 +168,9 @@ fn write_next(
     let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
     replaced.before(cleared).free(edit);
     let end = start + count as f64;
-    edit.set(handle.position(), end);
+    if place.is_none() {
+        edit.set(handle.position(), end);
+    }
     let size = if end > size { end } else { size };
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
     Ok(count)
@@ -258,6 +293,126 @@ fn clear_past_end(
     Ok(replaced_by(page, old))
 }
 
+// The size of a file
+
+/// `ftruncate`. The answer is 1 when there is more to cut, and then the same call goes on with that.
+#[unsafe(no_mangle)]
+pub extern "C" fn truncate(caller: u32, fd: i32, size: i64, how: u32) -> Reply {
+    let (me, mut outside) = begin(caller);
+    resize_open(&mut outside, me, fd, size, Step(how)).into()
+}
+#[inline(always)]
+fn resize_open(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    size: i64,
+    step: Step,
+) -> Result<u32, Stop> {
+    let row = opened(me, fd, step)?.row();
+    match Behind::of(row.kind().get()) {
+        Behind::Store if row.kind().is(FileKind::Regular) => {}
+        Behind::Store if !row.kind().is(FileKind::Computed) => return Err(Errno::EINVAL.into()),
+        Behind::Pipe(_) | Behind::Terminal => return Err(Errno::EINVAL.into()),
+        Behind::Store | Behind::Elsewhere => return Err(Refusal::NotHere.into()),
+    }
+    if !row.flags().get().may_write() {
+        return Err(Errno::EINVAL.into());
+    }
+    let size = size_of_file(size)?;
+    let ms = host::now(outside);
+    let resized = edit(outside, me.worker, |edit| {
+        let (_, inode) = file_of(me, fd, step)?;
+        let left = resize(edit, inode, size, ms)?;
+        keep(*edit, me, opened(me, fd, step)?, step);
+        Ok(left)
+    });
+    match resized {
+        Ok(is_more_left) => Ok(is_more_left as u32),
+        Err(Halt::Refused(refusal)) => Err(refusal.into()),
+        Err(Halt::Cold(page)) => Err(ask_for(outside, me, fd, step, page, 1)),
+        Err(Halt::Torn) => Err(Refusal::NotHere.into()),
+    }
+}
+/// `truncate`. The answer is as that of `ftruncate`.
+#[unsafe(no_mangle)]
+pub extern "C" fn truncate_at(
+    caller: u32,
+    directory: i32,
+    size: i64,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> Answer {
+    let given = Given::new(directory, true, bytes, Head64(a, b, c, d));
+    with_paths(caller, |outside, me| {
+        let ms = host::now(outside);
+        edit(outside, me.worker, |edit| {
+            unwatched()?;
+            let question = given.by(me)?;
+            let inode = find(edit.quiet(), question)?;
+            let row = inode.row();
+            let mode = row.mode().get();
+            if mode.is(FileType::Dir) {
+                return Err(Errno::EISDIR.into());
+            }
+            if !question.who.may(row, mode, may::WRITE) {
+                return Err(Errno::EACCES.into());
+            }
+            if !mode.is(FileType::File) {
+                return Err(Errno::EINVAL.into());
+            }
+            resize(edit, inode, size_of_file(size)?, ms).map_err(|halt| match halt {
+                Halt::Refused(refusal) => refusal,
+                Halt::Cold(_) | Halt::Torn => Refusal::NotHere,
+            })
+        })
+    })
+}
+/// The size that a program asks for, if a file can have it.
+#[inline(always)]
+fn size_of_file(size: i64) -> Result<f64, Errno> {
+    if size < 0 {
+        return Err(Errno::EINVAL);
+    }
+    let size = size as f64;
+    if size > LARGEST {
+        return Err(Errno::EFBIG);
+    }
+    Ok(size)
+}
+/// Gives a file another size. Of a long one it only cuts off a part, which leaves it whole, and answers that there is more.
+#[inline(always)]
+fn resize(edit: Edit, inode: InodeId, size: f64, ms: f64) -> Result<bool, Halt> {
+    let row = inode.row();
+    // Its bytes are elsewhere, so somebody has to bring what stays.
+    if !row.aux().is(0) {
+        return Err(Refusal::NotHere.into());
+    }
+    let old = row.size().get();
+    if size > old && lacks_room(row.volume().get()) {
+        return Err(Refusal::NotHere.into());
+    }
+    edit.open(inode);
+    let wanted = pages_of(size);
+    let left = cut_pages(edit, inode, pages_of(old), wanted);
+    if size > old {
+        let cleared = clear_past_end(edit, inode, old, size, Spared::NONE)?;
+        if let Some(page) = cleared {
+            free_page(edit, page);
+        }
+    }
+    let is_more_left = left > wanted;
+    let size = if is_more_left {
+        left as f64 * PAGE_BYTES as f64
+    } else {
+        size
+    };
+    touch_file(edit, inode, size, Times::take(edit.quiet(), ms));
+    Ok(is_more_left)
+}
 /// Whether one change could not free all pages of a file with so many bytes.
 #[inline(always)]
 pub fn is_long(size: f64) -> bool {
