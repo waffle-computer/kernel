@@ -1,6 +1,7 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Head, kernelLayout, newMemory, SharedStore } from "../core.ts"
+import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
@@ -92,11 +93,12 @@ const DASH_BYTES = 5000
 const until = async (isTrue: () => boolean): Promise<void> => {
   while (!isTrue()) await Bun.sleep(1)
 }
-/** Memory for the tables, and `more` bytes for all the rest. */
+/** Memory for the tables, and `more` bytes for the programs. */
 function memoryFor(more: number) {
+  const tables = newMemory(kernelLayout()).byteLength + makeVouched().byteLength
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
-    budgetBytes: bytes(newMemory(kernelLayout()).byteLength + more),
+    budgetBytes: bytes(tables + more),
     counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
   })
   const ledger = new SharedMemoryLedger(platform)
