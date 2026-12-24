@@ -1,8 +1,9 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
+use crate::asks::once_there;
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free};
+use crate::{Here, errno_of};
 use abi::layout::{FileType, access, open, stat_has, wire};
 
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -74,7 +75,7 @@ fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32
     turns(bytes)?;
     let out = Span::of(out, STAT_BYTES)?;
     let path = Path::of(path, bytes)?;
-    once_free(|| {
+    once_there(|| {
         path.send();
         let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
         if answer.result().is_ok() {
@@ -154,7 +155,7 @@ impl Wanted {
         let out = Span::of(self.out, size_of::<u32>() as u32)?;
         let path = Path::of(self.path, self.bytes)?;
         let how = self.how();
-        let opened = once_free(|| {
+        let opened = once_there(|| {
             path.send();
             registers::open(self.directory, self.flags, how, self.mode, path)
         })?;

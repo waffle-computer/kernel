@@ -11,7 +11,7 @@ use abi::layout::{
 };
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{BlockId, FileId, Slot, TerminalId};
+use ground::ids::{BlockId, FileId, Node, Slot, TerminalId};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
@@ -100,9 +100,12 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
     let Some(handle) = row.handle().get() else {
         return false;
     };
-    let inode = handle.row().inode().get();
-    inode.is_some_and(|inode| !inode.is_computed() && !is_leaving(inode.row()))
-        && handle.row().flock().is(0)
+    let stays = match handle.row().node().get() {
+        Some(Node::Stored(inode)) => !is_leaving(inode.row()),
+        Some(Node::Computed(_)) => true,
+        None => false,
+    };
+    stays && handle.row().flock().is(0)
 }
 /// One less has an open file. The last one closes it. `can_drop` has said that this is possible here.
 #[inline(never)]

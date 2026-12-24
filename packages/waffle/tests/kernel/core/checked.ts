@@ -3,6 +3,7 @@ import { type Around, type CoreModules, type Imports, RustCore } from "../../../
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
+import type { Question } from "../../../kernel/core.ts"
 
 /** The calls of a program, by the numbers that `bridge` tells. */
 export const CALLS = [
@@ -25,6 +26,7 @@ export const CALLS = [
   "path_rename",
   "path_symlink",
   "path_unlink_file",
+  "getcwd",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const
@@ -124,6 +126,10 @@ export class CheckedCore extends RustCore {
   protected override measure(slot: number): void {
     this.mustBeFree("measure")
     super.measure(slot)
+  }
+  protected override ask(question: Question): number {
+    this.mustBeFree("ask")
+    return super.ask(question)
   }
   private forHost<T>(work: () => T): T {
     ownWork.depth++

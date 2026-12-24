@@ -1,0 +1,177 @@
+//! What the links of `/proc` say, and the path of any file there.
+use super::names::{may_look, node_of, open_as};
+use super::{About, Subject, shapes};
+use crate::calls::is_stored;
+use crate::commands::copy_path;
+use crate::path::walk_all;
+use crate::stat::Question;
+use crate::whole_path::{Called, say_entry, say_path as say_stored};
+use abi::Refusal;
+use abi::layout::{Errno, FileKind, FileType, ProcEntry};
+use ground::ids::{InodeId, Node, ProcId, Slot, VolumeId};
+use ground::lock::{Ending, Quiet};
+use ground::say;
+use ground::tables::area::Side;
+use ground::tables::files::File;
+use ground::tables::processes::{Gid, Uid};
+use ground::text::Text;
+
+/// Why the text of a link isn't on the stage.
+#[derive(Clone, Copy)]
+pub enum Unsaid {
+    Refused(Refusal),
+    /// Nobody has looked yet what this file is called, see `Called`. Then the link can be read again.
+    Unnamed(InodeId),
+}
+impl From<Refusal> for Unsaid {
+    #[inline(always)]
+    fn from(refusal: Refusal) -> Unsaid {
+        Unsaid::Refused(refusal)
+    }
+}
+impl From<Errno> for Unsaid {
+    #[inline(always)]
+    fn from(errno: Errno) -> Unsaid {
+        Unsaid::Refused(errno.into())
+    }
+}
+impl Ending for Unsaid {
+    #[inline(always)]
+    fn takes_back(self) -> bool {
+        true
+    }
+}
+
+/// Writes what a link says. `question` is that of the call, whose path has led to the link and isn't needed any more. Where the links
+/// of a process lead is only for its owner.
+#[inline(always)]
+pub fn say_link(
+    quiet: Quiet,
+    question: Question,
+    text: Text,
+    link: ProcId,
+    called: Option<Called>,
+) -> Result<(), Unsaid> {
+    let subject = Subject::of(link).ok_or(Errno::ENOENT)?;
+    if subject.about == About::Entry(ProcEntry::Own) {
+        let own = question.thread.home().get().row().pid().get();
+        text.number(own.0 as u64);
+        return Ok(());
+    }
+    // As on Linux: when the process is gone, nobody can tell any more who may look.
+    let home = subject
+        .home(quiet)
+        .filter(|&home| may_look(question.who.uid, home))
+        .ok_or(Errno::EACCES)?;
+    if !subject.is_left(home) {
+        return Err(Errno::ENOENT.into());
+    }
+    match subject.about {
+        About::Entry(ProcEntry::Root) => {
+            text.byte(b'/');
+            Ok(())
+        }
+        About::Entry(ProcEntry::Cwd) => {
+            let directory = home.row().cwd().get().and_then(node_of);
+            Ok(say_stored(quiet, text, directory.ok_or(Errno::ENOENT)?)?)
+        }
+        About::Entry(ProcEntry::Exe) => say_exe(quiet, question, text, home, called),
+        About::Entry(_) => Err(Errno::EINVAL.into()),
+        About::Open(fd) => {
+            let file = open_as(home, fd).ok_or(Errno::ENOENT)?;
+            if !is_stored(file.row().kind().get()) {
+                say_nameless(text, file.row());
+                return Ok(());
+            }
+            let node = node_of(file).ok_or(Errno::ENOENT)?;
+            say_file(quiet, text, node, called)
+        }
+    }
+}
+/// The path of a file, or that it has none any more.
+#[inline(always)]
+fn say_file(quiet: Quiet, text: Text, node: Node, called: Option<Called>) -> Result<(), Unsaid> {
+    let said = match node {
+        Node::Stored(file) if !file.row().mode().get().is(FileType::Dir) => {
+            let name = called.and_then(|called| called.now(quiet, file));
+            match name.ok_or(Unsaid::Unnamed(file))? {
+                Some(entry) => say_entry(quiet, text, entry),
+                None => Err(Errno::ENOENT),
+            }
+        }
+        _ => say_stored(quiet, text, node),
+    };
+    match said {
+        Err(Errno::ENOENT) => say!(text, "/ (deleted)"),
+        said => said?,
+    }
+    Ok(())
+}
+/// The program that a process runs. Its path may have gone through links, so this follows it, and everybody may do so here.
+#[inline(always)]
+fn say_exe(
+    quiet: Quiet,
+    question: Question,
+    text: Text,
+    home: Slot,
+    called: Option<Called>,
+) -> Result<(), Unsaid> {
+    let Question { area, thread, .. } = question;
+    let path = area.path(Side::First);
+    let bytes = copy_path(area, home, path);
+    if bytes == 0 {
+        return Err(Errno::ENOENT.into());
+    }
+    let looks = thread.home().get();
+    let start = Node::ROOT;
+    let found = walk_all(quiet, area, looks, Uid::ROOT, Gid::ROOT, start, bytes, true);
+    match found.unpack() {
+        Ok(node) => say_file(quiet, text, node, called),
+        Err(Refusal::Errno(_)) => {
+            text.copy(path.part(0, bytes));
+            say!(text, " (deleted)");
+            Ok(())
+        }
+        Err(elsewhere) => Err(elsewhere.into()),
+    }
+}
+/// What stands for a file without a name.
+#[inline(always)]
+fn say_nameless(text: Text, file: &File) {
+    let number = file.handle().get().map_or(0, |handle| handle.number());
+    match file.kind().get() {
+        Some(FileKind::Terminal) => say!(text, "/dev/tty"),
+        Some(FileKind::Tty) => {
+            say!(text, "/dev/pts/");
+            text.number(number as u64);
+        }
+        Some(FileKind::Master) => say!(text, "/dev/ptmx"),
+        _ => {
+            say!(text, "pipe:[");
+            text.number(number as u64);
+            text.byte(b']');
+        }
+    }
+}
+
+/// Writes the path of a file of `/proc`. `ENOENT` when it is gone.
+#[inline(never)]
+pub fn say_path(quiet: Quiet, text: Text, file: ProcId) -> Result<(), Errno> {
+    let subject = Subject::of(file).ok_or(Errno::ENOENT)?;
+    if !subject.is_there(quiet) {
+        return Err(Errno::ENOENT);
+    }
+    let (_, root) = VolumeId::computed().ok_or(Errno::ENOENT)?;
+    say_stored(quiet, text, Node::Stored(root))?;
+    let mut left = shapes::depth_of(subject.entry());
+    while left > 0 {
+        left -= 1;
+        let mut at = subject;
+        for _ in 0..left {
+            at = at.directory(quiet).ok_or(Errno::ENOENT)?;
+        }
+        text.byte(b'/');
+        at.say_name(text);
+    }
+    Ok(())
+}

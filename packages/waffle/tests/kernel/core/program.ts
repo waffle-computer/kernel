@@ -1,7 +1,7 @@
 /** A program without code: a test makes its calls and looks into its memory. */
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
-import { type Clock, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
+import { type Clock, RIGHT_READ, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
@@ -17,8 +17,10 @@ const WANTED = [
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
   [WASI, "path_rename"],
+  [WASI, "path_create_directory"],
   [WASI, "fd_close"],
   [FS, "path_filestat_ext"],
+  [FS, "path_open_mode"],
   [PROC, "fd_dup"],
   [PROC, "signal_mask"],
   [PROC, "pipe2"],
@@ -41,10 +43,12 @@ const STAT = 1024
 /** Where the size is in what `stat` tells. */
 const STAT_SIZE = STAT + 32
 const COUNT_UNTOUCHED = 0xdead
+/** Of a file that `open` makes. */
+const FILE_MODE = 0o644
 export const BUFFER = 4096
 const PIECE_BYTES = 8
 /** Where the second path of a call begins. */
-const SECOND_PATH = BUFFER + 256
+export const SECOND_PATH = BUFFER + 256
 const [MS_PER_SECOND, NS_PER_MS] = [1e3, 1e6]
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
@@ -124,10 +128,24 @@ export class Program {
   dup(fd: number, target: number): number | undefined {
     return this.call(PROC, "fd_dup", fd, target, 0)
   }
-  stat(path: string): number | undefined {
-    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(PATH, STAT))
+  private path(path: string, where = PATH): [at: number, bytes: number] {
+    const { written } = new TextEncoder().encodeInto(path, this.bytes.subarray(where))
+    return [where, written]
+  }
+  stat(path: string, where = PATH): number | undefined {
     this.view.setBigInt64(STAT_SIZE, -1n, true)
-    return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, PATH, written, STAT, STAT_BYTES)
+    const [at, bytes] = this.path(path, where)
+    return this.call(FS, "path_filestat_ext", AT_CWD, FOLLOW, at, bytes, STAT, STAT_BYTES)
+  }
+  /** Opens a file to read it. `moved` is its descriptor then. */
+  open(path: string, flags = 0): number | undefined {
+    const [at, bytes] = this.path(path)
+    const [rights, inheriting] = [BigInt(RIGHT_READ), 0n]
+    const how = [flags, rights, inheriting, 0, FILE_MODE, OUT] as const
+    return this.call(FS, "path_open_mode", AT_CWD, FOLLOW, at, bytes, ...how)
+  }
+  mkdir(path: string): number | undefined {
+    return this.call(WASI, "path_create_directory", AT_CWD, ...this.path(path))
   }
   /** The size of the file that the last `stat` found, or `undefined` when it did not say. */
   get size(): number | undefined {

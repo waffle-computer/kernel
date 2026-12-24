@@ -72,6 +72,7 @@ import {
   T,
   TERMINAL_BASE,
   TERMIOS_WORDS,
+  TEXT_TAG,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -2511,6 +2512,7 @@ export class Kernel {
     if (words[G.Locks] !== 0) this.locks!.closed(file, this.inodeOf(file))
     const handle = this.handleOf(file)
     if (kind >= FIRST_ADDED_KIND) this.types[kind]!.closed(file)
+    if (kind === FileKind.Computed && words[row + F.Aux]! > 0) this.free(words[row + F.Aux]! - 1, 1)
     this.set(row + F.Kind, FileKind.Free)
     words[G.FileHint] = file
     if (handle !== 0) this.handles!.release(handle)
@@ -2903,6 +2905,11 @@ export class Kernel {
     if (this.counts().blocks !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${this.counts().blocks} taken`)
     for (let block = 0; block < this.at.blocks; block++) {
       const tag = words[BLOCK_BASE + block]!
+      if (tag >= TEXT_TAG) {
+        const row = FILE_BASE + (tag - TEXT_TAG) * F.WORDS
+        if (words[row + F.Kind] !== FileKind.Computed || words[row + F.Aux] !== block + 1) wrong.push(`block ${block} has the text of a file that is closed`)
+        continue
+      }
       if (tag >= MODULE_TAG) continue
       if (tag >= QUARANTINE_TAG) {
         if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)

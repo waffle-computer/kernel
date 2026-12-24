@@ -9,7 +9,7 @@
  *
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
-import { AREA, KEPT } from "../kernel/core/area.ts"
+import { AREA, KEPT, WANTED_NAME } from "../kernel/core/area.ts"
 import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
 import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
 import {
@@ -202,6 +202,7 @@ const files: readonly Numbers[] = [
   fields("handle", store.HandleField),
   fields("page", store.PageField),
   fields("load", store.LoadField),
+  fields("ask", store.AskField),
   fields("mount", store.MountField),
   states("LoadState", store.LoadState),
   states("MountState", store.MountState),
@@ -289,6 +290,7 @@ const core: readonly Numbers[] = [
   unsigned("step", Step),
   unsigned("area", AREA),
   fields("kept", KEPT),
+  fields("wanted", WANTED_NAME),
 ]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

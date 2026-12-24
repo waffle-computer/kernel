@@ -59,8 +59,13 @@ const TAKEN_SINCE = TAKEN + 4
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const LOOK_AT = Math.ceil((TAKEN_SINCE + 4) / 8) * 8
 const LIMIT = LOOK_AT + 8
+/** The thread whose question to the page counts for the call that is being made, and the name that a call has missed, see `asks.rs`. */
+const ASKER = LIMIT + 8
+const WANTED = ASKER + 4
+/** Its directory, the number of that file, the hash of the name, and where its bytes are and how many. A word each. */
+export const WANTED_NAME = { DIRECTORY: 0, FILE: 1, HASH: 2, TEXT: 3, LENGTH: 4, WORDS: 5 } as const
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
 const BYTES = ASIDE + PATH_ROOM
 
 export const AREA = {
@@ -83,6 +88,8 @@ export const AREA = {
   TAKEN_SINCE,
   LOOK_AT,
   LIMIT,
+  ASKER,
+  WANTED,
   ASIDE,
   COUNT,
   PATH_BYTES,

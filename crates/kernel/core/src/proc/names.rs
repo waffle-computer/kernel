@@ -1,10 +1,10 @@
 //! Names in `/proc`: what a directory has, what is above it, and where a link leads. `path.rs` asks this where a path comes here.
 use super::{About, Subject, has_ended, shapes};
 use crate::commands::{copy_path, steady};
-use abi::layout::{Errno, FileType, ProcEntry, may};
+use abi::layout::{Errno, FileType, ProcEntry, may, open_flag};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::ids::{Fd, FileId, InodeId, Node, ProcId, Slot, VolumeId};
+use ground::ids::{Fd, FileId, InodeId, Node, ProcId, Slot};
 use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::Area;
@@ -47,15 +47,11 @@ fn number_in(name: &Bytes) -> Option<u32> {
 #[inline(always)]
 fn numbered(quiet: Quiet, parent: Subject, number: u32) -> Option<Subject> {
     match parent.entry() {
-        ProcEntry::Top if number > 0 && number < ProcId::PIDS => Some(Subject {
-            pid: Pid(number as i32),
-            about: About::Entry(ProcEntry::Process),
-        }),
+        ProcEntry::Top if number > 0 && number < ProcId::PIDS => {
+            Some(Subject::process(Pid(number as i32)))
+        }
         ProcEntry::Tasks => {
-            let thread = Subject {
-                pid: Pid(number as i32),
-                about: About::Entry(ProcEntry::Task),
-            };
+            let thread = Subject::thread(Pid(number as i32));
             (thread.home(quiet)? == parent.home(quiet)?).then_some(thread)
         }
         ProcEntry::Fds => {
@@ -67,30 +63,14 @@ fn numbered(quiet: Quiet, parent: Subject, number: u32) -> Option<Subject> {
     }
 }
 #[inline(always)]
-fn open_as(home: Slot, fd: Fd) -> Option<FileId> {
+pub fn open_as(home: Slot, fd: Fd) -> Option<FileId> {
     home.row().fds().at(fd.index()).get().map(Descriptor::file)
 }
 
-/// The directory above. Nothing for a thread that is gone, because its process isn't known any more.
+/// The directory above.
 #[inline(never)]
 pub fn above(quiet: Quiet, file: ProcId) -> Packed<Option<Node>> {
-    Packed::new(Subject::of(file).and_then(|subject| directory_of(quiet, subject)))
-}
-#[inline(always)]
-fn directory_of(quiet: Quiet, subject: Subject) -> Option<Node> {
-    let entry = shapes::directory_of(subject.entry());
-    if entry == ProcEntry::Top {
-        return VolumeId::computed().map(|(_, root)| Node::Stored(root));
-    }
-    let above = if entry == ProcEntry::Tasks {
-        Subject {
-            pid: subject.home(quiet)?.row().pid().get(),
-            about: About::Entry(entry),
-        }
-    } else {
-        subject.has(About::Entry(entry))
-    };
-    above.file().map(Node::Computed)
+    Packed::new(Subject::of(file).and_then(|subject| subject.node_above(quiet)))
 }
 
 #[inline(always)]
@@ -124,6 +104,38 @@ pub fn may(quiet: Quiet, uid: Uid, file: ProcId, want: i32) -> bool {
 fn allowed(bits: u32, is_owner: bool) -> i32 {
     const OWNER: u32 = 6;
     (if is_owner { bits >> OWNER } else { bits }) as i32
+}
+/// Whether a file can be opened with these flags, which are of the bits in `layout::open_flag`.
+#[inline(never)]
+pub fn may_open(quiet: Quiet, uid: Uid, file: ProcId, flags: i32) -> Result<(), Errno> {
+    const OWNER_WRITES: u32 = 0o200;
+    let has = |flag: i32| flags & flag != 0;
+    let is_directory = is_directory(file);
+    if is_link(file) && !has(open_flag::PATH) {
+        return Err(Errno::ELOOP);
+    }
+    if !is_directory && has(open_flag::DIRECTORY) {
+        return Err(Errno::ENOTDIR);
+    }
+    if has(open_flag::PATH) {
+        return Ok(());
+    }
+    let writes = has(open_flag::WRITE | open_flag::TRUNC);
+    if is_directory && writes {
+        return Err(Errno::EISDIR);
+    }
+    // Not even root can change what is computed.
+    let can_change = Subject::of(file)
+        .is_some_and(|subject| shapes::mode_of(subject.entry()).bits() & OWNER_WRITES != 0);
+    if writes && !can_change {
+        return Err(Errno::EACCES);
+    }
+    let want = if writes { may::WRITE } else { may::READ };
+    if may(quiet, uid, file, want) {
+        Ok(())
+    } else {
+        Err(Errno::EACCES)
+    }
 }
 /// Whether this user may go through this directory.
 #[inline(always)]
@@ -181,10 +193,7 @@ pub fn lead(quiet: Quiet, uid: Uid, looks: Slot, link: ProcId) -> Result<Lead, E
 /// The directory of the process that asks.
 #[inline(always)]
 fn own(looks: Slot) -> Result<ProcId, Errno> {
-    let own = Subject {
-        pid: looks.row().pid().get(),
-        about: About::Entry(ProcEntry::Process),
-    };
+    let own = Subject::process(looks.row().pid().get());
     own.file().ok_or(Errno::ENOENT)
 }
 #[inline(always)]
@@ -193,7 +202,7 @@ pub fn may_look(uid: Uid, home: Slot) -> bool {
 }
 /// The file of the store or of `/proc` behind an open file.
 #[inline(always)]
-fn node_of(file: FileId) -> Option<Node> {
+pub fn node_of(file: FileId) -> Option<Node> {
     let row = file.row();
     if !crate::calls::is_stored(row.kind().get()) {
         return None;

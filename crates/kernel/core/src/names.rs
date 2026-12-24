@@ -3,7 +3,7 @@
 use crate::calls::{Caller, Given, begin};
 use crate::create::{Maker, NewFile, put_link_text};
 use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, take_away};
-use crate::files::{find, is_watched};
+use crate::files::{find_node, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::path::{Name, Who, charge_links};
@@ -15,7 +15,7 @@ use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
 use ground::edit::{Edit, Names, edit};
 use ground::host;
-use ground::ids::{EntryId, InodeId};
+use ground::ids::{EntryId, InodeId, Node};
 use ground::lock::{Outside, Quiet};
 use ground::tables::area::{Area, Side};
 use ground::tables::processes::Uid;
@@ -195,15 +195,16 @@ fn new_name(
     let Last::Name(name) = leaf.last else {
         return Err(Errno::EEXIST.into());
     };
-    match entry_of(quiet, leaf.parent, name)? {
+    let parent = leaf.in_store(quiet, question, Errno::EEXIST)?;
+    match entry_of(quiet, question.area, parent, name)? {
         Some(_) => Err(Errno::EEXIST.into()),
         None if leaf.has_slash && !of_directory => Err(Errno::ENOENT.into()),
-        None => Ok((leaf.parent, name)),
+        None => Ok((parent, name)),
     }
 }
 /// `NotHere` when somebody wants to hear of what this changes.
 #[inline(always)]
-fn unwatched() -> Result<(), Refusal> {
+pub fn unwatched() -> Result<(), Refusal> {
     if is_watched() {
         Err(Refusal::NotHere)
     } else {
@@ -290,12 +291,13 @@ fn add_name(
         unwatched()?;
         let quiet = edit.quiet();
         let (first, second) = (given.by(me)?, other.by(me)?);
-        let inode = find(quiet, first)?;
+        let found = find_node(quiet, first)?;
         text.lay_out();
         let (parent, name) = new_name(quiet, second, false)?;
-        if !is_same_volume(inode, parent) {
-            return Err(Errno::EXDEV.into());
-        }
+        let inode = match found {
+            Node::Stored(inode) if is_same_volume(inode, parent) => inode,
+            _ => return Err(Errno::EXDEV.into()),
+        };
         if !may_name_again(second.who, inode) {
             return Err(Errno::EPERM.into());
         }
@@ -359,16 +361,24 @@ fn move_name(
         let (first, second) = (given.by(me)?, other.by(me)?);
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
+        let Node::Stored(from) = source.parent else {
+            let first = match source.last {
+                Last::Name(_) => source.why_not(quiet, first, Errno::EPERM),
+                Last::Nothing | Last::Here | Last::Above => Errno::EBUSY.into(),
+            };
+            text.lay_out();
+            return Err(why_not_moved(quiet, second, first));
+        };
         let entry = match source.last {
-            Last::Name(name) => entry_of(quiet, source.parent, name)?.ok_or(Errno::ENOENT),
+            Last::Name(name) => entry_of(quiet, first.area, from, name)?.ok_or(Errno::ENOENT),
             Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
         };
         text.lay_out();
         let target = Leaf::of(quiet, second)?;
-        let (from, to) = (source.parent, target.parent);
-        if !is_same_volume(from, to) {
-            return Err(Errno::EXDEV.into());
-        }
+        let to = match target.parent {
+            Node::Stored(to) if is_same_volume(from, to) => to,
+            _ => return Err(Errno::EXDEV.into()),
+        };
         let Last::Name(name) = target.last else {
             return Err(Errno::EBUSY.into());
         };
@@ -386,7 +396,7 @@ fn move_name(
         if is_directory(inode) && is_within(to, inode) {
             return Err(Errno::EINVAL.into());
         }
-        let over = match entry_of(quiet, to, name)? {
+        let over = match entry_of(quiet, second.area, to, name)? {
             Some(there) => Some((there, child_of(there)?)),
             None => None,
         };
@@ -425,7 +435,10 @@ fn move_name(
         if to != from {
             touch_directory(edit, to, times);
         }
-        Ok(over.is_some_and(|(_, old)| lose_name(edit, to, old, times) && reap_step(edit, ms)))
+        let Some((_, old)) = over else {
+            return Ok(false);
+        };
+        Ok(lose_name(edit, to, old, times) && reap_step(edit, ms))
     })
 }
 /// Whether a directory is another one, or somewhere below it.
@@ -457,6 +470,27 @@ fn may_replace(parent: InodeId, old: InodeId, by_directory: bool) -> Result<(), 
     }
 }
 
+/// Why a name in `/proc` doesn't move to where `second` leads, whose path is laid out. `first` says what is wrong with that name
+/// itself: `EPERM` when nothing is.
+#[inline(always)]
+fn why_not_moved(quiet: Quiet, second: Question, first: Refusal) -> Refusal {
+    let target = match Leaf::of(quiet, second) {
+        Ok(target) => target,
+        Err(refusal) => return refusal,
+    };
+    let Node::Computed(_) = target.parent else {
+        return Errno::EXDEV.into();
+    };
+    let Last::Name(_) = target.last else {
+        return Errno::EBUSY.into();
+    };
+    if first == Refusal::Errno(Errno::EPERM) {
+        target.why_not(quiet, second, Errno::EPERM)
+    } else {
+        first
+    }
+}
+
 // Removing
 
 /// Whether something is left for [`reap`].
@@ -473,7 +507,6 @@ fn remove_name(
         let question = given.by(me)?;
         question.lay_out();
         let leaf = Leaf::of(edit.quiet(), question)?;
-        let parent = leaf.parent;
         let name = match leaf.last {
             Last::Name(name) => name,
             _ if !wants_directory => return Err(Errno::EISDIR.into()),
@@ -481,7 +514,8 @@ fn remove_name(
             Last::Here => return Err(Errno::EINVAL.into()),
             Last::Above => return Err(Errno::ENOTEMPTY.into()),
         };
-        let entry = entry_of(edit.quiet(), parent, name)?.ok_or(Errno::ENOENT)?;
+        let parent = leaf.in_store(edit.quiet(), question, Errno::EPERM)?;
+        let entry = entry_of(edit.quiet(), question.area, parent, name)?.ok_or(Errno::ENOENT)?;
         let inode = child_of(entry)?;
         if leaf.has_slash && !wants_directory {
             // Only a directory has such a name, and this call removes none.
@@ -524,7 +558,7 @@ fn may_remove(parent: InodeId, inode: InodeId, wants_directory: bool) -> Result<
 }
 /// `parent` has lost a name of this one. Answers whether nothing names or holds it any more.
 #[inline(always)]
-fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
+pub fn lose_name(edit: Edit, parent: InodeId, inode: InodeId, times: Times) -> bool {
     let row = inode.row();
     edit.open(inode);
     if is_directory(inode) {

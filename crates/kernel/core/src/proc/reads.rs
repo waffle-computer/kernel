@@ -3,13 +3,14 @@ use super::{Subject, text};
 use crate::calls::{Caller, begin};
 use crate::commands::{Name, rename};
 use crate::held::{Step, keep, opened};
+use crate::pipes::{free_block, new_block};
 use abi::layout::{Errno, FileKind};
 use abi::{Refusal, Reply, Stop};
 use ground::host;
-use ground::ids::{FileId, Node};
+use ground::ids::{BlockId, FileId, Node};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
-use ground::tables::files::File;
+use ground::tables::files::{BlockOwner, File, KeptText};
 use ground::tables::store::Handle;
 use ground::text::Text;
 
@@ -50,24 +51,108 @@ fn read_text(
     lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let (handle, subject) = subject_of(file, |row| row.flags().get().may_read())?;
-        let all = Text::begin(me.worker);
-        contents(locked, me, subject, all, now)?;
-        let size = all.bytes();
-        if size > STAGE_BYTES {
-            return Err(Refusal::NotHere.into());
+        let from = handle.position().get() as u32;
+        let count = match kept_text(file.row(), handle, from) {
+            KeptText::Nothing => {
+                let all = Text::begin(me.worker);
+                contents(locked, me, subject, all, now)?;
+                first_part(locked, me, file, from, bytes)?
+            }
+            KeptText::Over => 0,
+            KeptText::In(block) => next_part(locked, me, file, block, from, bytes),
+        };
+        if count > 0 {
+            keep(locked, me, file, step);
+            locked.set(handle.position(), (from + count) as f64);
         }
-        let from = (handle.position().get() as u32).min(size);
-        let count = (size - from).min(bytes);
-        if count == 0 {
-            return Ok(0);
-        }
-        let stage = me.area().stage();
-        stage.take(stage.part(from, count));
-        keep(locked, me, file, step);
-        locked.set(handle.position(), (from + count) as f64);
         Ok(count)
     })
 }
+
+// A text that is read in pieces
+//
+// Each piece has to be of the same text. So a read that leaves a rest puts all of it into a block, which belongs to the open
+// file. It is made anew for whoever reads from the start or from anywhere but the end of the last piece, as on Linux.
+
+const LENGTH_BYTES: u32 = size_of::<u32>() as u32;
+
+/// What a read from `from` on goes on with.
+#[inline(always)]
+fn kept_text(row: &File, handle: &Handle, from: u32) -> KeptText {
+    if from == 0 || !handle.text_at().is(from) {
+        return KeptText::Nothing;
+    }
+    row.text().get()
+}
+/// Leaves up to `bytes` of a new text on the stage, from `from` on, and keeps it when that is not the last of it.
+#[inline(always)]
+fn first_part(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    from: u32,
+    bytes: u32,
+) -> Result<u32, Refusal> {
+    let size = Text::of(me.worker).bytes();
+    if size > STAGE_BYTES {
+        return Err(Refusal::NotHere);
+    }
+    let from = from.min(size);
+    let count = (size - from).min(bytes);
+    let stage = me.area().stage();
+    let kept = if from + count < size {
+        let block = new_block(locked, BlockOwner::from(file)).ok_or(Errno::ENOMEM)?;
+        block.bytes().put_word(0, size);
+        block
+            .bytes()
+            .part(LENGTH_BYTES, size)
+            .take(stage.part(0, size));
+        KeptText::In(block)
+    } else {
+        KeptText::Over
+    };
+    stage.take(stage.part(from, count));
+    went_to(locked, file, kept, from + count);
+    Ok(count)
+}
+/// The same with the rest of one that is kept.
+#[inline(always)]
+fn next_part(
+    locked: Locked,
+    me: Caller,
+    file: FileId,
+    block: BlockId,
+    from: u32,
+    bytes: u32,
+) -> u32 {
+    let all = block.bytes();
+    let left = all.word(0).saturating_sub(from);
+    let count = left.min(bytes).min(STAGE_BYTES);
+    me.area().stage().take(all.part(LENGTH_BYTES + from, count));
+    let kept = if count < left {
+        KeptText::In(block)
+    } else {
+        KeptText::Over
+    };
+    went_to(locked, file, kept, from + count);
+    count
+}
+/// The open file has this text now, read up to `end`.
+#[inline(always)]
+fn went_to(locked: Locked, file: FileId, kept: KeptText, end: u32) {
+    let row = file.row();
+    let before = row.text().get();
+    if before != kept {
+        if let KeptText::In(block) = before {
+            free_block(locked, block);
+        }
+        locked.set(row.text(), kept);
+    }
+    if let Some(handle) = row.handle().get() {
+        locked.set(handle.row().text_at(), end);
+    }
+}
+
 /// Writes what a file says. One that was open when its process ended may have nothing to say any more.
 #[inline(always)]
 fn contents(

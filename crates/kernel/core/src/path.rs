@@ -1,5 +1,6 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
+use crate::asks::missed;
 use crate::proc::{self, Lead};
 use abi::Refusal;
 use abi::layout::{Errno, FileType, may, mode_flag, store};
@@ -184,13 +185,16 @@ fn same(a: &Bytes, b: &Bytes) -> bool {
     a.long(last) == b.long(last)
 }
 
-/// Why a name is missing. The directory may be one whose names are on disk, still come, or are computed. TypeScript knows them.
+/// Why a name is missing. The directory may be one whose names are on disk, and TypeScript knows those. Or its names come from the
+/// page.
 #[inline(always)]
-pub fn missing(directory: &Inode, mode: Mode) -> Refusal {
-    let is_elsewhere =
-        mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) || directory.is_absent().get();
-    if is_elsewhere {
+pub fn missing(area: &Area, directory: InodeId, name: Name) -> Refusal {
+    let row = directory.row();
+    let mode = row.mode().get();
+    if row.is_absent().get() {
         Refusal::NotHere
+    } else if mode.has(mode_flag::NAMES_COME) {
+        missed(area, directory, name.text, name.hash)
     } else {
         Errno::ENOENT.into()
     }
@@ -253,11 +257,11 @@ impl<'held> Walk<'held> {
     #[inline(always)]
     pub fn follow_stored(
         &mut self,
-        start: InodeId,
+        start: Node,
         bytes: u32,
         follow: bool,
     ) -> Result<InodeId, Miss> {
-        match self.follow(Node::Stored(start), bytes, follow)? {
+        match self.follow(start, bytes, follow)? {
             Node::Stored(inode) => Ok(inode),
             Node::Computed(_) => Err(Miss::UnderLock),
         }
@@ -344,9 +348,10 @@ impl<'held> Walk<'held> {
             if name.len() > LONGEST_NAME {
                 return Err(Errno::ENAMETOOLONG.into());
             }
-            let Some(entry) = Name::new(name).find(at)? else {
+            let name = Name::new(name);
+            let Some(entry) = name.find(at)? else {
                 if !mode.has(mode_flag::NAMES_COMPUTED) {
-                    return Err(missing(row, mode).into());
+                    return Err(missing(self.area, at, name).into());
                 }
                 return Ok(Reached::Way {
                     at: Node::Computed(ProcId::TOP),
@@ -504,7 +509,7 @@ pub fn walk_all(
     looks: Slot,
     uid: Uid,
     gid: Gid,
-    start: InodeId,
+    start: Node,
     bytes: u32,
     follow: bool,
 ) -> Packed<Result<Node, Refusal>> {
@@ -513,7 +518,7 @@ pub fn walk_all(
         quiet,
         process: looks,
     });
-    let walked = walk.follow(Node::Stored(start), bytes, follow);
+    let walked = walk.follow(start, bytes, follow);
     Packed::new(walked.map_err(|miss| match miss {
         Miss::Refused(refusal) => refusal,
         // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.

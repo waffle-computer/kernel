@@ -26,6 +26,10 @@ export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
 export const MAX_FILES = 4096
+/** In `F.Aux` of an open file of `/proc`: its text has been read to the end. Above 0 it is the block with the text, plus 1. */
+export const TEXT_OVER = -1
+/** The tag of a block with the text of the open file 0. It is above all other tags. */
+export const TEXT_TAG = 1 << 16
 export const MAX_TERMINALS = 32
 /** Programs of the system image. All others are read from their files. */
 export const MAX_PROGRAMS = 1024

@@ -4,7 +4,7 @@
  */
 import { ENTRIES, Entry, Proc } from "../../../kernel/core-ts/late/proc.ts"
 import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { F, G, HandleField as H, P } from "../core.ts"
+import { F, FILE_BASE, G, HandleField as H, P } from "../core.ts"
 import { clock, copyOf, differences, restore, stopClock, tablesOf } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -29,7 +29,7 @@ const OF_PROCESS = [Entry.CMDLINE, Entry.COMM, Entry.STAT, Entry.STATM, Entry.ST
 const OF_THREAD = [Entry.TASK_COMM, Entry.TASK_STAT, Entry.TASK_STATUS] as const
 
 const wrong: string[] = []
-let [reads, writes] = [0, 0]
+let [reads, pieces, writes] = [0, 0, 0]
 
 class Files extends Scene {
   readonly program: Program
@@ -47,11 +47,18 @@ class Files extends Scene {
     return at.base + at.handle + this.handle * H.WORDS
   }
   private equal(what: string, got: unknown, want: unknown): void {
-    if (got !== want) wrong.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`)
+    if (got !== want)
+      wrong.push(`${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`)
   }
-  /** Puts the open file somewhere else. */
+  /** Puts the open file somewhere else, where nobody has read it yet. */
   private goTo(node: number, position: number): void {
-    const { words } = this.h.world
+    const { kernel, words } = this.h.world
+    const aux = FILE_BASE + kernel.file(this.h.task.slot, this.fd) * F.WORDS + F.Aux
+    kernel.update(() => {
+      if (words[aux]! > 0) kernel.free(words[aux]! - 1, 1)
+      words[aux] = 0
+    })
+    words[this.handleAt + H.DIR_AT] = 0
     words[this.handleAt + H.INODE] = node
     new Float64Array(words.buffer, words.byteOffset)[(this.handleAt + H.POSITION) >> 1] = position
   }
@@ -61,7 +68,9 @@ class Files extends Scene {
   }
   private get missed(): number {
     const { core } = this.h.world.kernel
-    return core instanceof CheckedCore ? core.tally.calls.fd_read!.missed + core.tally.calls.fd_write!.missed : 0
+    return core instanceof CheckedCore
+      ? core.tally.calls.fd_read!.missed + core.tally.calls.fd_write!.missed
+      : 0
   }
   read(pid: number, entry: number, position: number, bytes: number): void {
     const { program, h } = this
@@ -88,6 +97,50 @@ class Files extends Scene {
     this.equal(`${what}: position`, this.position, wantedPosition)
     this.equal(`${what}: idle time`, words[G.Idle], wantedIdle)
     reads++
+  }
+  /** The numbers that a file tells of change between two pieces, and the text goes on as it began. */
+  readInPieces(pid: number, entry: number): void {
+    const { program, h, dice } = this
+    const { kernel, files, words } = h.world
+    const what = `${Entry[entry]} of ${pid} in pieces`
+    this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
+    h.world.calls.actFor(h.task.slot)
+    const into = new Uint8Array(MOST_BYTES)
+    const size = new Proc(kernel, files).read(this.handle, into)
+    const whole = asText(into.subarray(0, Math.max(size, 0)))
+    this.goTo(COMPUTED + pid * ENTRIES + entry, 0)
+    const { missed } = this
+    const blocks = words[G.Blocks]!
+    let text = ""
+    // Once more at its end, where there is nothing even if there is more to say by now.
+    for (let count = -1; count !== 0; text += asText(program.bytes.slice(BUFFER, BUFFER + count))) {
+      program.list([BUFFER, dice.rarely(3) ? 1 + dice.below(8) : 1 + dice.below(400)])
+      const errno = program.read(this.fd)
+      this.equal(`${what}: errno`, errno, size < 0 ? -size : 0)
+      count = errno === 0 ? program.moved : 0
+      words[G.Idle] = words[G.Idle]! + 5000
+      for (const row of this.rows()) {
+        kernel.setProc(row, P.Cpu, (kernel.proc(row, P.Cpu) + 100_000) & 0x3fff_ffff)
+        kernel.commands.rename(row, asText(dice.bytes(20)))
+      }
+    }
+    this.equal(what, text, whole)
+    this.equal(`${what}: calls that went on`, this.missed - missed, 0)
+    this.equal(`${what}: blocks in the end`, words[G.Blocks], blocks)
+    pieces++
+  }
+  /** Closed in the middle, a file leaves nothing behind. */
+  closeInTheMiddle(): void {
+    const { program, h } = this
+    const { kernel, words } = h.world
+    const blocks = words[G.Blocks]!
+    const fd = h.open("/proc/self/stat", {})
+    program.list([BUFFER, 10])
+    this.equal("the first piece", program.read(fd), 0)
+    this.equal("blocks for the rest", words[G.Blocks], blocks + 1)
+    this.equal("what the kernel finds wrong", kernel.audit().join(), "")
+    this.equal("close", program.close(fd), 0)
+    this.equal("blocks after close", words[G.Blocks], blocks)
   }
   /** The name of a process, with these bytes. */
   write(pid: number, entry: number, bytes: Uint8Array): void {
@@ -122,6 +175,11 @@ class Files extends Scene {
     for (const entry of OF_MACHINE) this.read(0, entry, ...some())
     for (const pid of pids.concat(NOBODY))
       for (const entry of [...OF_PROCESS, ...OF_THREAD]) this.read(pid, entry, ...some())
+    this.closeInTheMiddle()
+    // Those that ended have fewer files.
+    const { pid: own } = this.h.task
+    for (const entry of OF_MACHINE) this.readInPieces(0, entry)
+    for (const entry of [...OF_PROCESS, ...OF_THREAD]) this.readInPieces(own, entry)
     for (const pid of [...pids, this.h.task.pid, this.h.task.pid, NOBODY])
       this.write(pid, dice.of([Entry.COMM, Entry.TASK_COMM]), dice.bytes(NAME_ROOM + 4))
   }
@@ -146,7 +204,7 @@ const bad = wrong.concat(Array.from(strayStores))
 const took = Math.round(performance.now() - begun)
 console.log(
   bad.length === 0
-    ? `ok: ${reads} reads and ${writes} names, ${took} ms`
+    ? `ok: ${reads} reads, ${pieces} in pieces, and ${writes} names, ${took} ms`
     : `WRONG\n${bad.slice(0, 40).join("\n")}`,
 )
 process.exit(bad.length === 0 ? 0 : 1)

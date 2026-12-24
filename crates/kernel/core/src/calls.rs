@@ -8,7 +8,7 @@ use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
 use abi::{Answer, Numbered, Refusal, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
+use ground::ids::{Fd, FileId, Node, Slot, WorkerId};
 use ground::lock::{self, Outside};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
@@ -79,10 +79,10 @@ impl Caller {
     /// The directory where a relative path starts. Another thread may go to another one meanwhile, or put another file at the
     /// descriptor. Then somebody else gets the rows that this reads, so it reads them again.
     #[inline(always)]
-    fn start(self, directory: i32) -> Result<InodeId, Refusal> {
+    fn start(self, directory: i32) -> Result<Node, Refusal> {
         loop {
             let file = self.directory(directory);
-            let found = file.ok_or(Errno::EBADF.into()).and_then(inode_of);
+            let found = file.ok_or(Errno::EBADF.into()).and_then(node_of);
             if !self.has_threads() {
                 return found;
             }
@@ -91,6 +91,11 @@ impl Caller {
                 return found;
             }
         }
+    }
+    /// The directory that the process works in. Under the lock it stays there.
+    #[inline(always)]
+    pub fn works_in(self) -> Result<Node, Refusal> {
+        self.start(AT_CWD)
     }
     #[inline(always)]
     fn directory(self, directory: i32) -> Option<FileId> {
@@ -101,19 +106,15 @@ impl Caller {
         self.place(fd).load().map(Descriptor::file)
     }
 }
-/// The directory of the store that is open there.
+/// The file of the store or of `/proc` that is open there.
 #[inline(always)]
-fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
+fn node_of(file: FileId) -> Result<Node, Refusal> {
     let open = file.row();
     if !is_stored(open.kind().get()) {
         return Err(Errno::ENOTDIR.into());
     }
     let handle = open.handle().get().ok_or(Refusal::NotHere)?;
-    match handle.row().inode().get() {
-        Some(inode) if !inode.is_computed() => Ok(inode),
-        // In `/proc`.
-        _ => Err(Refusal::NotHere),
-    }
+    handle.row().node().get().ok_or(Refusal::NotHere)
 }
 #[inline(always)]
 fn worker_of(caller: u32) -> WorkerId {
@@ -212,6 +213,7 @@ impl Given {
         Ok(Question {
             area: me.area(),
             who: Who::of(me.process),
+            thread: me.thread,
             start: self.start(me)?,
             bytes: self.bytes,
             follow: self.follow,
@@ -220,13 +222,13 @@ impl Given {
     }
     /// Whether it still starts there, so that nobody else has got that directory's row since.
     #[inline(always)]
-    pub fn starts_at(self, me: Caller, start: InodeId) -> bool {
+    pub fn starts_at(self, me: Caller, start: Node) -> bool {
         !me.has_threads() || self.start(me) == Ok(start)
     }
     #[inline(always)]
-    fn start(self, me: Caller) -> Result<InodeId, Refusal> {
+    fn start(self, me: Caller) -> Result<Node, Refusal> {
         if u8x16_extract_lane::<0>(self.path.0) == SLASH {
-            Ok(InodeId::ROOT)
+            Ok(Node::ROOT)
         } else {
             me.start(self.directory)
         }

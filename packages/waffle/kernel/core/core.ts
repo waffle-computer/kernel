@@ -2,6 +2,7 @@
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
+import type { Question } from "../core-ts/late/questions.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -103,6 +104,14 @@ export class RustCore {
       ring: () => this.ring(),
       notes: () => this.notes(),
       measure: (slot: number) => this.measure(slot),
+      ask: (
+        slot: number,
+        number: number,
+        ino: number,
+        what: number,
+        text: number,
+        length: number,
+      ) => this.ask({ slot, number, ino, what, name: this.textAt(text, length) }),
       spend: (calls: number) => this.spend(calls),
     }
     this.kernel = new WebAssembly.Instance(modules.kernel, {
@@ -137,6 +146,17 @@ export class RustCore {
   protected measure(slot: number): void {
     this.onMeasure(slot)
   }
+  /** Tells the page that a process wants a name. Without this, nobody brings any. */
+  onAsk: ((question: Question) => void) | undefined
+  /** 1 when somebody has heard the question. */
+  protected ask(question: Question): number {
+    this.onAsk?.(question)
+    return this.onAsk ? 1 : 0
+  }
+  /** A name as a string with a character per byte. */
+  private textAt(from: number, length: number): string {
+    return String.fromCharCode(...new Uint8Array(this.modules.tables.buffer, from, length))
+  }
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
@@ -155,7 +175,8 @@ export class RustCore {
   private onceFree(call: () => number): number | undefined {
     for (;;) {
       const answer = call()
-      if (answer === Answer.NOT_HERE) return undefined
+      // Nobody waits here for a name that the page has yet to bring.
+      if (answer === Answer.NOT_HERE || answer === Answer.FROM_PAGE) return undefined
       if (answer !== Answer.BUSY) return answer
       this.waitForLock()
     }

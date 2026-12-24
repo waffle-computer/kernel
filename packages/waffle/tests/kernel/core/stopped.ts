@@ -131,6 +131,16 @@ function askDisk(h: Hand): void {
   waits(() => read(h, 0, 100))
   kernel.wakeDiskWaiters()
 }
+/** A file of `/proc` that is the same at every try. */
+function aText(h: Hand): void {
+  h.addProc()
+  h.open("/proc/loadavg")
+}
+/** The same after its first bytes, so that the rest is kept. */
+function startedText(h: Hand): void {
+  aText(h)
+  read(h, 0, 4)
+}
 /** The first pages of a file are in its row, and this is the first one that is on a page of the map. */
 const FIRST_MAPPED = 7 * 4096
 /** The first one behind a page of such pages. */
@@ -493,6 +503,21 @@ const single: Readonly<Record<string, Stop>> = {
       h.open("/proc/loadavg")
     },
     call: (h) => read(h, 0, 4096),
+  },
+  "read a piece of a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4) },
+  "read its next piece": { prepare: startedText, call: (h) => read(h, 0, 4) },
+  "read its last piece": { prepare: startedText, call: (h) => read(h, 0, 4096) },
+  "read a piece of it from the start again": {
+    prepare: (h) => {
+      startedText(h)
+      h.world.calls.seek(h.task, 0, 0, Whence.SET)
+    },
+    call: (h) => read(h, 0, 4),
+  },
+  "close it before its last piece": { prepare: startedText, call: (h) => h.world.five.close(0) },
+  "open a file of /proc": {
+    prepare: (h) => h.addProc(),
+    call: (h) => h.open("/proc/self/stat"),
   },
   // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
   "read how long the machine runs": {

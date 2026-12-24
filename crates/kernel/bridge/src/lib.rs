@@ -11,7 +11,9 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod asks;
 mod children;
+mod cwd;
 mod descriptors;
 mod host;
 mod names;
@@ -41,7 +43,8 @@ fn once_free(mut call: impl FnMut() -> Answer) -> Here<u32> {
         match call().result() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
-            Err(RefusalOf::NotHere) => return None,
+            // Only calls with a path hear of the page, and they have `asks::once_there`.
+            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return None,
             Err(RefusalOf::Busy) => host::wait_for_lock(),
         }
     }

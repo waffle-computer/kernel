@@ -14,8 +14,14 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  open: ["open a file", "make a file", "empty a file", "empty a file of some pages"],
-  close: ["close one of two", "close the last"],
+  open: [
+    "open a file",
+    "make a file",
+    "empty a file",
+    "empty a file of some pages",
+    "open a file of /proc",
+  ],
+  close: ["close one of two", "close the last", "close it before its last piece"],
   dup: ["dup"],
   mask: ["block a signal"],
   stat: ["stat"],
@@ -32,6 +38,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read of a timer that is due",
     "read of a timer that has to wait",
     "read a file of /proc",
+    "read a piece of a file of /proc",
+    "read its next piece",
+    "read its last piece",
+    "read a piece of it from the start again",
     "read how long the machine runs",
   ],
   write: [
@@ -72,12 +82,15 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
+  getcwd: "it only looks",
   version: "a number of the build",
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",
   put_long: "bytes for the stage",
   take: "bytes from the stage",
   take_long: "bytes from the stage",
+  ask: "the thread's own question to the page",
+  asked_over: "the same",
   file_over: "the row for questions to the disk, which is the process's own",
   is_called: "it only looks at the signals of the thread",
   pause: "it only tells the wake word of the thread",

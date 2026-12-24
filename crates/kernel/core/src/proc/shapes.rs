@@ -27,6 +27,17 @@ macro_rules! shapes {
                 $(ProcEntry::$Entry => ProcEntry::$Directory,)+
             }
         }
+        /// Whether it is always called the same.
+        #[inline(always)]
+        pub fn has_name(entry: ProcEntry) -> bool {
+            match entry {
+                ProcEntry::Top | ProcEntry::Fd => false,
+                $(ProcEntry::$Entry => const {
+                    let names: &[&str] = &[$($name)?];
+                    !names.is_empty()
+                },)+
+            }
+        }
         /// The entry of a directory with this name.
         #[inline(never)]
         pub fn find(directory: ProcEntry, name: &Bytes) -> Option<ProcEntry> {
@@ -104,6 +115,17 @@ fn eight(name: &Bytes, from: u32) -> u64 {
     }
 }
 
+/// How many directories of `/proc` lead to it, with itself and without the root.
+#[inline(always)]
+pub fn depth_of(entry: ProcEntry) -> u32 {
+    let mut depth = 0;
+    let mut at = entry;
+    while at != ProcEntry::Top {
+        at = directory_of(at);
+        depth += 1;
+    }
+    depth
+}
 /// Those about one thread. Their number is made of the thread's own, and the first thread has that of its process.
 #[inline(always)]
 pub fn is_of_thread(entry: ProcEntry) -> bool {

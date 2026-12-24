@@ -1,5 +1,6 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
 use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::stored::Stored;
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId, TimerId, WatchId};
@@ -23,6 +24,8 @@ row! {
         timer: Word<TimerId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
+        /// Of a file of `/proc`.
+        text: Word<KeptText> = AUX;
         /// How many want to hear of it as long as it is open.
         watches: Word<u32> = WATCHES;
         mark: Word<i32> = MARK;
@@ -103,6 +106,38 @@ impl Named for Descriptor {
     #[inline(always)]
     fn word(self) -> i32 {
         self.0.get() as i32
+    }
+}
+
+/// What an open file of `/proc` keeps of its text between two reads, so that a program that reads it in pieces gets one text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeptText {
+    /// The next read makes it.
+    Nothing,
+    /// A read has come to its end, so the next one there gets nothing, however much there would be to say by now.
+    Over,
+    /// All of it, behind its length.
+    In(BlockId),
+}
+impl Stored for KeptText {
+    type Bits = i32;
+    type Read = KeptText;
+    type Written = KeptText;
+    #[inline(always)]
+    fn read(bits: i32) -> KeptText {
+        match bits {
+            0 => KeptText::Nothing,
+            kernel::TEXT_OVER => KeptText::Over,
+            _ => KeptText::In(BlockId::at(bits as u32 - 1)),
+        }
+    }
+    #[inline(always)]
+    fn bits(kept: KeptText) -> i32 {
+        match kept {
+            KeptText::Nothing => 0,
+            KeptText::Over => kernel::TEXT_OVER,
+            KeptText::In(block) => block.index() as i32 + 1,
+        }
     }
 }
 
@@ -209,6 +244,12 @@ impl From<PipeId> for BlockOwner {
     #[inline(always)]
     fn from(pipe: PipeId) -> BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
+    }
+}
+impl From<FileId> for BlockOwner {
+    #[inline(always)]
+    fn from(file: FileId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(kernel::TEXT_TAG as u32 - 1 + file.index()))
     }
 }
 impl Named for BlockOwner {

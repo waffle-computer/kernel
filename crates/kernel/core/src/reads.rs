@@ -16,7 +16,7 @@ use crate::timers;
 use abi::layout::{Device, FileKind, FileType, told};
 use abi::{Refusal, Reply, Stop};
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, PageId};
+use ground::ids::{FileId, InodeId, Node, PageId};
 use ground::lock::{self, Locked, Outside};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place, head};
@@ -120,7 +120,9 @@ impl Reader {
     #[inline(always)]
     pub fn of(file: FileId) -> Result<Reader, Refusal> {
         let handle = file.row().handle().get().ok_or(Refusal::NotHere)?.row();
-        let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
+        let Some(Node::Stored(inode)) = handle.node().get() else {
+            return Err(Refusal::NotHere);
+        };
         Ok(Reader {
             inode,
             row: inode.row(),

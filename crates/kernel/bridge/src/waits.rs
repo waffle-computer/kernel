@@ -131,7 +131,9 @@ impl Tries {
                 host::wait_for_lock();
                 return Tried::Again;
             }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => return Tried::NotHere,
+            Err(StopOf::Refused(RefusalOf::NotHere | RefusalOf::FromPage)) => {
+                return Tried::NotHere;
+            }
             Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Tried::Failed(failure),
         };
         self.wait(seen, until, self.handled)

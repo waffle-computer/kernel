@@ -7,6 +7,7 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod asks;
 mod calls;
 mod commands;
 mod create;
@@ -28,6 +29,7 @@ mod signals;
 mod stat;
 mod timers;
 mod waits;
+mod whole_path;
 mod writes;
 
 /// A panic is a trap. The host then treats this Worker as lost.

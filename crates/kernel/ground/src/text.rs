@@ -21,6 +21,11 @@ impl Text {
         text.0.text_end().put(0);
         text
     }
+    /// The one that this Worker has begun.
+    #[inline(always)]
+    pub fn of(worker: WorkerId) -> Text {
+        Text(worker.area())
+    }
     /// More than `STAGE_BYTES` when it did not fit. What was too much is not there then.
     #[inline(always)]
     pub fn bytes(self) -> u32 {

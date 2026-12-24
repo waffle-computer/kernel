@@ -1,13 +1,13 @@
 //! What one Worker has to itself in the shared memory: paths and bytes on their way in, results and bytes on their way out, and
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
-use crate::abi::layout::{Errno, area, kept, kernel};
+use crate::abi::layout::{Errno, area, kept, kernel, wanted};
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, Node, WorkerId};
+use crate::ids::{InodeId, Node, Slot, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -51,6 +51,10 @@ row! {
         /// What comes with the answers `LOOK_AT` and `LIMITED`.
         look_at: Own<Moment> = LOOK_AT;
         limit: Own<Milliseconds> = LIMIT;
+        /// The thread whose call has asked the page, and is made again now.
+        asker: Own<OrZero<Slot>> = ASKER;
+        /// What comes with the answer `FROM_PAGE`.
+        wanted: Wanted = WANTED;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
@@ -130,10 +134,23 @@ row! {
 }
 
 row! {
+    /// A name that is missing where the page may bring it.
+    Wanted at wanted, wanted::WORDS, aligned 4 {
+        directory: Own<OrZero<InodeId>> = DIRECTORY;
+        /// The number of that file, which no other one ever has.
+        file: Own<i32> = FILE;
+        hash: Own<u32> = HASH;
+        /// Where its bytes are in the memory. They stay there until the next call of this Worker.
+        text: Own<u32> = TEXT;
+        length: Own<u32> = LENGTH;
+    }
+}
+
+row! {
     /// A path that was asked for before, and what came of it.
     Kept at kept, area::KEPT_BYTES, aligned 8 {
         version: Own<i32> = VERSION;
-        start: Own<OrZero<InodeId>> = START;
+        start: Own<OrZero<Node>> = START;
         /// How long the path is, or 0 for nothing here.
         length: Own<u32> = LENGTH;
         /// Whether it holds when links are not followed, and when they are.

@@ -41,6 +41,8 @@ const WITHOUT_LOCK: Reasons = {
   "reads::mark_used": "a hint for the disk Worker",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "asks::has_to_wait": "the thread's own question to the page, and the number of the last one",
+  "asks::asked_over": "the thread's own question to the page",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",
@@ -73,6 +75,7 @@ const FILLS: Reasons = {
 const FILLS_BYTES: Reasons = {
   "entries::put_words": "a part of a name that is free until its last word",
   "pipes::grow": "a block that is nobody's until the row names it",
+  "reads::first_part": "the same",
   "pipes::write": "room in a pipe that its row does not count yet",
   "pages::made_within": "a page that no file names yet",
   "pages::find_page_to_write": "the same",

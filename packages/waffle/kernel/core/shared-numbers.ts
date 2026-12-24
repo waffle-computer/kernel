@@ -19,6 +19,8 @@ export const Answer = {
   LIMITED: -0x1_0003,
   /** And this one ends with `EINTR` after every signal handler. */
   LIMITED_ONCE: -0x1_0004,
+  /** A name is missing that the page may bring, see `ask` in `asks.rs` of the core. The call has changed nothing. */
+  FROM_PAGE: -0x1_0005,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** This call is not made in Rust, or not for this case. It goes when the last call is. */

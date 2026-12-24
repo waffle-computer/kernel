@@ -177,6 +177,11 @@ impl WithoutLock<'_, i32> {
     pub fn add_one(self) {
         self.0.add_one();
     }
+    /// The number after the last one that anybody has got here.
+    #[inline(always)]
+    pub fn next_number(self) -> i32 {
+        self.0.atomic().fetch_add(1, SeqCst).wrapping_add(1)
+    }
     #[inline(always)]
     pub fn wake(self) {
         self.0.wake();

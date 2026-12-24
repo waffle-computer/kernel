@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 660501787;
+pub const VERSION: i32 = 751816295;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -382,6 +382,8 @@ pub mod kernel {
     pub const SMALL_PIPE_BYTES: i32 = 4096;
     pub const TERMINAL_BASE: i32 = 112553;
     pub const TERMIOS_WORDS: i32 = 15;
+    pub const TEXT_OVER: i32 = -1;
+    pub const TEXT_TAG: i32 = 65536;
     pub const THREAD_OVER: i32 = -1;
     pub const USER: i32 = 1000;
     pub const WANT_END: i32 = 4;
@@ -534,6 +536,11 @@ pub mod load {
     pub const COUNT: u32 = 12;
     pub const ERRNO: u32 = 16;
     pub const WORDS: u32 = 32;
+}
+pub mod ask {
+    pub const STATE: u32 = 20;
+    pub const WHAT: u32 = 24;
+    pub const NAME: u32 = 28;
 }
 pub mod mount {
     pub const STATE: u32 = 0;
@@ -1173,6 +1180,7 @@ pub mod answer {
     pub const LOOK_AT: i32 = -65538;
     pub const LIMITED: i32 = -65539;
     pub const LIMITED_ONCE: i32 = -65540;
+    pub const FROM_PAGE: i32 = -65541;
     pub const BUSY: i32 = -2147483647;
     pub const NOT_HERE: i32 = -2147483648;
 }
@@ -1207,6 +1215,8 @@ pub mod area {
     pub const TAKEN_SINCE: u32 = 91012;
     pub const LOOK_AT: u32 = 91016;
     pub const LIMIT: u32 = 91024;
+    pub const ASKER: u32 = 91032;
+    pub const WANTED: u32 = 91036;
     pub const ASIDE: u32 = 91072;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
@@ -1232,4 +1242,12 @@ pub mod kept {
     pub const PATH: u32 = 32;
     pub const FOUND: u32 = 96;
     pub const WORDS: u32 = 160;
+}
+pub mod wanted {
+    pub const DIRECTORY: u32 = 0;
+    pub const FILE: u32 = 4;
+    pub const HASH: u32 = 8;
+    pub const TEXT: u32 = 12;
+    pub const LENGTH: u32 = 16;
+    pub const WORDS: u32 = 20;
 }

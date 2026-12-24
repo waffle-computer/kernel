@@ -2,6 +2,8 @@
 //! tables that all share. Nothing is stored, and no other Worker is asked.
 //!
 //! All of it is looked at with the lock. So a process cannot end in the middle of an answer, and nothing here looks twice.
+mod links;
+mod listing;
 mod names;
 mod reads;
 mod shapes;
@@ -11,10 +13,15 @@ mod text;
 use crate::signals::rows_in_use;
 use abi::Numbered;
 use abi::layout::{ProcEntry, ProcessState};
-use ground::ids::{Fd, ProcId, Slot};
+use ground::ids::{Fd, Node, ProcId, Slot, VolumeId};
 use ground::lock::Quiet;
 use ground::tables::processes::Pid;
-pub use names::{Lead, above, child, copy_exe, exe_bytes, is_directory, is_link, lead, may_search};
+use ground::text::Text;
+pub use links::{Unsaid, say_link, say_path};
+pub use listing::Listing;
+pub use names::{
+    Lead, above, child, copy_exe, exe_bytes, is_directory, is_link, lead, may_open, may_search,
+};
 pub use reads::{read, write};
 pub use stats::stat;
 
@@ -40,6 +47,22 @@ impl Subject {
             about: about(file.about())?,
         })
     }
+    /// The directory of a process.
+    #[inline(always)]
+    fn process(pid: Pid) -> Subject {
+        Subject {
+            pid,
+            about: About::Entry(ProcEntry::Process),
+        }
+    }
+    /// The directory of a thread.
+    #[inline(always)]
+    fn thread(pid: Pid) -> Subject {
+        Subject {
+            pid,
+            about: About::Entry(ProcEntry::Task),
+        }
+    }
     /// Something else about the same.
     #[inline(always)]
     fn has(self, about: About) -> Subject {
@@ -56,6 +79,48 @@ impl Subject {
             About::Open(fd) => ProcEntry::Fd as u32 + fd.index(),
         };
         ProcId::new(self.pid.0 as u32, about)
+    }
+    /// The file itself. The root is an inode.
+    #[inline(always)]
+    fn node(self) -> Option<Node> {
+        if self.entry() == ProcEntry::Top {
+            return VolumeId::computed().map(|(_, root)| Node::Stored(root));
+        }
+        self.file().map(Node::Computed)
+    }
+    /// The directory that it is in, and the root for the root. Nothing for a thread that is gone, because its process isn't known
+    /// any more.
+    #[inline(always)]
+    fn directory(self, quiet: Quiet) -> Option<Subject> {
+        let entry = shapes::directory_of(self.entry());
+        Some(match entry {
+            ProcEntry::Top => Subject {
+                pid: Pid(0),
+                about: About::Entry(entry),
+            },
+            ProcEntry::Tasks => Subject {
+                pid: self.home(quiet)?.row().pid().get(),
+                about: About::Entry(entry),
+            },
+            _ => self.has(About::Entry(entry)),
+        })
+    }
+    /// The same as a file. Above the root of `/proc` is another directory.
+    #[inline(always)]
+    fn node_above(self, quiet: Quiet) -> Option<Node> {
+        if self.entry() == ProcEntry::Top {
+            let (_, root) = VolumeId::computed()?;
+            return root.row().parent().get().map(Node::Stored);
+        }
+        self.directory(quiet)?.node()
+    }
+    #[inline(always)]
+    fn say_name(self, text: Text) {
+        match self.about {
+            About::Entry(ProcEntry::Process | ProcEntry::Task) => text.number(self.pid.0 as u64),
+            About::Entry(entry) => shapes::say_name(text, entry),
+            About::Open(fd) => text.number(fd.index() as u64),
+        }
     }
     /// The entry in the list of all, which has one for all open files together.
     #[inline(always)]

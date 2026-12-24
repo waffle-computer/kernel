@@ -16,7 +16,7 @@ use abi::{Numbered, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{FileId, InodeId, PageId};
+use ground::ids::{FileId, InodeId, Node, PageId};
 use ground::lock::Outside;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::File;
@@ -105,11 +105,12 @@ fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId)
         return Err(Refusal::NotHere);
     }
     let handle = row.handle().get().ok_or(Refusal::NotHere)?.row();
-    let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
-    if inode.is_computed() || !inode.row().mode().get().is(FileType::File) {
-        return Err(Refusal::NotHere);
+    match handle.node().get() {
+        Some(Node::Stored(inode)) if inode.row().mode().get().is(FileType::File) => {
+            Ok((handle, inode))
+        }
+        _ => Err(Refusal::NotHere),
     }
-    Ok((handle, inode))
 }
 /// At the position, or at the end with `O_APPEND`. The position moves in the same change.
 #[inline(always)]

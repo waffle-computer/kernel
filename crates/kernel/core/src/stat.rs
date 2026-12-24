@@ -6,11 +6,12 @@ use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
-use ground::ids::{InodeId, Node, Slot};
+use ground::ids::{InodeId, Node};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, Found, Kept, Led, Side};
-use ground::tables::processes::{Gid, Uid};
+use ground::tables::processes::{Gid, Process, Uid};
 use ground::tables::store::{Inode, Mode, head};
+use ground::word::Named;
 
 const TRIES: u32 = 64;
 const PIECE_BYTES: u32 = abi::REGISTERS;
@@ -39,7 +40,7 @@ impl Head64 {
         to.put_vector(3 * VECTOR, self.3);
     }
     #[inline(always)]
-    fn at(from: &Bytes) -> Head64 {
+    pub fn at(from: &Bytes) -> Head64 {
         Head64(
             from.vector(0),
             from.vector(VECTOR),
@@ -77,7 +78,9 @@ fn fold(value: v128, turn: u32) -> u64 {
 pub struct Question {
     pub area: &'static Area,
     pub who: Who,
-    pub start: InodeId,
+    /// The thread that asks. `/proc/self` is its process.
+    pub thread: &'static Process,
+    pub start: Node,
     pub bytes: u32,
     pub follow: bool,
     pub path: Head64,
@@ -87,7 +90,7 @@ impl Question {
     #[inline(always)]
     fn entry(self) -> &'static Kept {
         const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
-        let asked = (self.start.number() as u64) << 32 | self.bytes as u64;
+        let asked = (self.start.word() as u32 as u64) << 32 | self.bytes as u64;
         let mixed = (self.path.fold() ^ asked).wrapping_mul(MIX);
         self.area
             .kept((mixed >> (u64::BITS - area::KEPT_BITS)) as u32)
@@ -109,6 +112,20 @@ impl Question {
     pub fn known(self) -> Option<Led> {
         let entry = self.entry();
         self.recall(entry).filter(|&led| is_current(entry, led))
+    }
+    /// Follows the path, which is laid out, also through `/proc`. `follow` is about a link at its end.
+    #[inline(always)]
+    pub fn walk(self, quiet: Quiet, follow: bool) -> Result<Node, Refusal> {
+        let Question {
+            area,
+            who,
+            thread,
+            start,
+            bytes,
+            ..
+        } = self;
+        let looks = thread.home().get();
+        walk_all(quiet, area, looks, who.uid, who.gid, start, bytes, follow).unpack()
     }
     /// Put the path where a walk reads it.
     #[inline(always)]
@@ -178,22 +195,20 @@ fn followed(
     }
     // The path goes through `/proc`, or names keep changing. Under the lock they don't.
     lock::with(outside, me.worker, |locked| {
-        look_locked(locked.quiet(), me.thread.home().get(), given.by(me)?)
+        look_locked(locked.quiet(), given.by(me)?)
     })
 }
 #[inline(always)]
-fn look_locked(quiet: Quiet, looks: Slot, question: Question) -> Result<&'static Found, Refusal> {
+fn look_locked(quiet: Quiet, question: Question) -> Result<&'static Found, Refusal> {
     question.lay_out();
     let Question {
         area,
-        who,
-        start,
-        bytes,
+        thread,
         follow,
-        path: _,
+        ..
     } = question;
     let out = area.out();
-    match walk_all(quiet, area, looks, who.uid, who.gid, start, bytes, follow).unpack()? {
+    match question.walk(quiet, question.follow)? {
         Node::Stored(inode) => {
             let row = inode.row();
             if is_terminal(row) || !read_row(area, out, inode, row.seq().get()) {
@@ -202,7 +217,7 @@ fn look_locked(quiet: Quiet, looks: Slot, question: Question) -> Result<&'static
         }
         // The link of a pipe or a terminal, which leads to that itself. TypeScript knows what those say.
         Node::Computed(file) if follow && proc::is_link(file) => return Err(Refusal::NotHere),
-        Node::Computed(file) => proc::stat(quiet, file, looks, out)?,
+        Node::Computed(file) => proc::stat(quiet, file, thread.home().get(), out)?,
     }
     Ok(out)
 }
@@ -215,7 +230,7 @@ fn look(question: Question) -> Result<&'static Found, Miss> {
         start,
         bytes,
         follow,
-        path: _,
+        ..
     } = question;
     match stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry) {
         Told::Kept => Ok(entry.found()),
@@ -268,7 +283,7 @@ fn stat_by_name(
     area: &'static Area,
     uid: Uid,
     gid: Gid,
-    start: InodeId,
+    start: Node,
     bytes: u32,
     follow: bool,
     entry: &Kept,
@@ -278,7 +293,9 @@ fn stat_by_name(
     if names & 1 != 0 {
         return Told::Missed(Miss::Torn);
     }
-    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0;
+    // What the page has answered holds only for the call that has asked.
+    let has_asked = area.asker().get().is_some();
+    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0 && !has_asked;
     let path = Head64::at(area.path(Side::First));
     let mut walk = Walk::new(area, Who { uid, gid });
     let walked = walk.follow_stored(start, bytes, follow);

@@ -153,9 +153,9 @@ impl InodeId {
         Some(number) => InodeId(number),
         None => panic!(),
     };
-    /// A file of `/proc` has a number, and no row.
+    /// A file of `/proc` has a number, and no row. Only `Node` meets one.
     #[inline(always)]
-    pub fn is_computed(self) -> bool {
+    fn is_computed(self) -> bool {
         self.number() >= store::COMPUTED as u32
     }
 }
@@ -204,6 +204,9 @@ impl ProcId {
 pub enum Node {
     Stored(InodeId),
     Computed(ProcId),
+}
+impl Node {
+    pub const ROOT: Node = Node::Stored(InodeId::ROOT);
 }
 impl Named for Node {
     #[inline(always)]

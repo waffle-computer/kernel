@@ -1,7 +1,9 @@
 //! The few things that only JavaScript can do. None of them is called while this Worker has the lock.
 use crate::abi::times::Moment;
-use crate::ids::Slot;
+use crate::ids::{InodeId, Slot};
 use crate::lock::Outside;
+use crate::tables::area::Wanted;
+use crate::word::Named;
 
 // SAFETY: these are functions that take and give only numbers, as the page declares them. A module gets no others under
 // these names.
@@ -19,6 +21,8 @@ unsafe extern "C" {
     safe fn host_notes();
     #[link_name = "measure"]
     safe fn host_measure(slot: u32);
+    #[link_name = "ask"]
+    safe fn host_ask(slot: u32, number: i32, row: i32, file: i32, text: u32, length: u32) -> bool;
     #[link_name = "spend"]
     safe fn host_spend(calls: u32);
 }
@@ -37,6 +41,13 @@ pub fn moment(_: &Outside) -> Moment {
 #[inline(always)]
 pub fn measure(_: &Outside, slot: Slot) {
     host_measure(slot.index());
+}
+/// Sends the page a question with this number, for the name that `wanted` says. False when nobody there brings names.
+#[inline(always)]
+pub fn ask(_: &Outside, slot: Slot, number: i32, wanted: &Wanted) -> bool {
+    let row = wanted.directory().get().map_or(0, InodeId::word);
+    let (text, length) = (wanted.text().get(), wanted.length().get());
+    host_ask(slot.index(), number, row, wanted.file().get(), text, length)
 }
 /// A process of this Worker may go on. Its stack is a promise of this Worker.
 pub(crate) fn woken(slot: Slot) {

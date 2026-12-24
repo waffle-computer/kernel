@@ -94,6 +94,9 @@ use numbered;
 pub enum RefusalOf<E> {
     /// The program is told so.
     Errno(E),
+    /// The page may bring a name that is missing. The call has changed nothing. Whoever made it asks the page, waits, and makes it
+    /// again.
+    FromPage,
     /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
     NotHere,
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
@@ -112,6 +115,7 @@ impl Refusal {
     const fn number(self) -> i32 {
         match self {
             Refusal::Errno(errno) => -(errno as i32),
+            Refusal::FromPage => answer::FROM_PAGE,
             Refusal::NotHere => answer::NOT_HERE,
             Refusal::Busy => answer::BUSY,
         }
@@ -189,6 +193,7 @@ impl Answer {
         match self.0 {
             0.. => Ok(self.0 as u32),
             answer::BUSY => Err(RefusalOf::Busy),
+            answer::FROM_PAGE => Err(RefusalOf::FromPage),
             answer::NOT_HERE => Err(RefusalOf::NotHere),
             _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
         }

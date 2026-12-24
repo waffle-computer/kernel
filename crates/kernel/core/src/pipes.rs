@@ -180,12 +180,19 @@ fn grow(me: Locked, pipe: PipeId) {
 fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
 }
+/// A block for whoever may be refused one, because some have to be left.
+pub fn new_block(me: Locked, owner: BlockOwner) -> Option<BlockId> {
+    if !has_spare_block(me) {
+        return None;
+    }
+    allocate(me, owner, BlockId::count())
+}
 /// One of the first `count` blocks.
 fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
-    let first = free_block(me.quiet(), count);
+    let first = unused_block(me.quiet(), count);
     let block = first.or_else(|| {
         if take_back(me) {
-            free_block(me.quiet(), count)
+            unused_block(me.quiet(), count)
         } else {
             None
         }
@@ -194,10 +201,10 @@ fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
     me.add(global::blocks(), 1);
     Some(block)
 }
-fn free_block(_: Quiet, count: u32) -> Option<BlockId> {
+fn unused_block(_: Quiet, count: u32) -> Option<BlockId> {
     BlockId::first(count).find(|block| block.owner().is(None))
 }
-fn free(me: Locked, block: BlockId) {
+pub fn free_block(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
     me.add(global::blocks(), -1);
 }
@@ -212,7 +219,7 @@ fn take_back(me: Locked) -> bool {
         else {
             continue;
         };
-        free(me, block);
+        free_block(me, block);
         me.set(row.block(), None);
         me.set(row.bytes(), SMALL_BYTES);
         found = true;
@@ -334,7 +341,7 @@ pub fn close_end(me: Locked, pipe: PipeId, end: End) {
         return;
     }
     if let Some(block) = row.block().get() {
-        free(me, block);
+        free_block(me, block);
     }
     me.set(row.is_used(), false);
     me.fill(global::pipe_hint(), pipe);

@@ -1,4 +1,5 @@
 //! Calls that change names: `mkdir`, `symlink`, `link`, `rename`, `unlink` and `rmdir`.
+use crate::asks::once_there;
 use crate::program::Path;
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -66,7 +67,7 @@ mod slow {
 fn with_path(path: u32, bytes: u32, call: impl Fn(Path) -> Answer) -> Here<u32> {
     turns(bytes)?;
     let path = Path::of(path, bytes)?;
-    once_free(|| {
+    once_there(|| {
         path.send();
         call(path)
     })
@@ -83,7 +84,7 @@ fn with_both(
     turns(bytes.checked_add(other_bytes)?)?;
     let path = Path::of(path, bytes)?;
     let other = Path::of(other, other_bytes)?;
-    once_free(|| {
+    once_there(|| {
         path.send();
         other.send_second();
         call(path, other)

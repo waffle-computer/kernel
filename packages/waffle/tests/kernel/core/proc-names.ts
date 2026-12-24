@@ -1,21 +1,63 @@
 /**
- * Where paths through `/proc` lead, in Rust and in TypeScript, on the same tables. The paths, the processes and who asks are
- * random. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-names.ts [SEEDS]`.
+ * Where paths through `/proc` lead, what its links say and its directories have, and what `open` and the calls that change names do
+ * there, in Rust and in TypeScript, on the same tables. The paths, the processes and who asks are random. In a process:
+ * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-names.ts [SEEDS]`.
  */
-import { FOLLOW, fiveCalls, type FiveCalls, P, STAT_BYTES } from "../core.ts"
-import { AT_CWD, broken, clock, stopClock } from "../world.ts"
+import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
+import type { Calls } from "../../../kernel/abi/calls.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
+import {
+  AT_CWD,
+  broken,
+  clock,
+  copyOf,
+  differences,
+  restore,
+  stopClock,
+  tablesOf,
+  type World,
+} from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { Dice, NOBODY, Scene } from "./proc-scene.ts"
+import { asText, Dice, NOBODY, Scene } from "./proc-scene.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 
 const SEEDS = Number(process.argv[2] ?? 60)
 const PATHS = 200
-const PATH_AT = 1024
-const OUT_AT = 8192
+const LISTS = 10
+/** For these all tables are compared, which takes longer. */
+const CHANGES = 24
+const GUEST_PAGES = 2
+/** Where the paths of a call are, what it answers, and the bytes that it brings. */
+const PATHS_AT = [1024, 8192] as const
+const OUT_AT = 16_384
+const BUFFER_AT = 20_480
+const MOST_ROOM = 40_000
 const UNTOUCHED = 0xee
+const [RIGHT_TO_READ, RIGHT_TO_WRITE] = [0x2, 0x40] as const
+const [FILE_MODE, DIRECTORY_MODE] = [0o644, 0o700] as const
 const OPEN_FILES = 6
+const WASI = "wasi_snapshot_preview1"
+const FS = "runtime_fs"
+const MODULES = {
+  path_filestat_ext: FS,
+  path_open_mode: FS,
+  path_create_directory_mode: FS,
+  getcwd: FS,
+  path_readlink: WASI,
+  fd_readdir: WASI,
+  path_remove_directory: WASI,
+  path_unlink_file: WASI,
+  path_symlink: WASI,
+  path_link: WASI,
+  path_rename: WASI,
+} as const
+type Name = keyof typeof MODULES
+type Arg = number | bigint
 
 const START = ["/proc", "/proc/self", "/proc/self/fd", "/proc/self/task", "/dev/fd", "/dev/stdin"]
 const NAMES = [
@@ -28,23 +70,72 @@ const NAMES = [
 /** What a process may run, or have open, or work in. */
 const PROGRAMS = ["/bin/tool", "/l1", "/nowhere", "/loop1", "/homel/file", "/proc/self/exe", "/"]
 const OPENED = ["/etc", "/open/a", "/homel", "/proc", "/proc/self", "/proc/uptime", "/dev/null"]
+const LISTED = ["/proc", "/proc/self", "/proc/self/fd", "/proc/self/task", "/proc/sys/kernel"]
 const PLACES = ["/", "/etc", "/homel/pub", "/proc/self", "/proc/self/fd", "/proc"]
 
 /** Where Rust is right and TypeScript wasn't. */
-const REPAIRED: Readonly<Record<string, (path: string) => boolean>> = {
-  "a name behind a pipe": (path) => /\/fd\/\d+\/|\/std\w+\//.test(path),
-}
+const REPAIRED: Readonly<Record<string, (attempt: Attempt, got: string, want: string) => boolean>> =
+  {
+    "a name behind a pipe": ({ paths = [] }) =>
+      paths.some((path) => /\/fd\/\d+\/|\/std\w+\//.test(path)),
+  }
 
 const wrong: string[] = []
 const seen = new Map<string, number>()
 let repaired = 0
 
+/** The calls of a program, with the core in Rust beside it or without. */
+class Side {
+  private readonly place: Place
+  constructor(world: World, core?: RustCore) {
+    const placement = parkPlacement(world.calls as Calls<Task>, () => {
+      throw new Error("nothing has to wait here")
+    })
+    const wanted = Object.entries(MODULES).map(([name, module]) => ({ module, name }))
+    const outside = { initial: GUEST_PAGES, maximum: GUEST_PAGES }
+    this.place = makePlace({ wanted, outside }, world.calls, placement, core)
+    this.place.guest.bind(this.place.memory!)
+  }
+  /** The errno, and all that the call has written. */
+  call(task: Task, { name, paths = [], args }: Attempt): string {
+    const { place } = this
+    const { bytes } = place.guest
+    bytes.fill(UNTOUCHED, OUT_AT, BUFFER_AT + MOST_ROOM)
+    paths.forEach((path, i) => {
+      for (let at = 0; at < path.length; at++) bytes[PATHS_AT[i]! + at] = path.charCodeAt(at)
+    })
+    place.seat.proc = task
+    place.beside?.enter(task.slot)
+    const by = place.imports[MODULES[name]]![name] as unknown as (...args: readonly Arg[]) => number
+    const errno = by(...args)
+    return `${errno} ${this.written(OUT_AT, BUFFER_AT)} ${this.written(BUFFER_AT, BUFFER_AT + MOST_ROOM)}`
+  }
+  private written(from: number, to: number): string {
+    const all = this.place.guest.bytes.subarray(from, to)
+    let end = all.length
+    while (end > 0 && all[end - 1] === UNTOUCHED) end--
+    return JSON.stringify(asText(all.subarray(0, end)))
+  }
+}
+/** A call that both sides make. */
+interface Attempt {
+  readonly name: Name
+  readonly paths?: readonly string[]
+  readonly args: readonly Arg[]
+}
+const show = ({ name, paths = [], args }: Attempt): string =>
+  `${name}(${paths.join(" ")}; ${args.join()})`
+/** Where a path is, and how long it is. */
+const at = (path: string, index = 0): [number, number] => [PATHS_AT[index]!, path.length]
+
 class Names extends Scene {
-  private readonly typescript: FiveCalls
+  private readonly typescript: Side
+  private readonly rust: Side
   constructor(dice: Dice) {
     super(dice)
-    const { calls, seat, guest } = this.h.world
-    this.typescript = fiveCalls(calls, seat, guest)
+    const { world } = this.h
+    this.typescript = new Side(world)
+    this.rust = new Side(world, world.kernel.core as RustCore | undefined)
     for (const task of this.tasks) this.furnish(task)
   }
   /** Gives a process a program, a directory to work in and open files. */
@@ -78,33 +169,131 @@ class Names extends Scene {
     if (dice.rarely(8)) path += "/"
     return dice.rarely(12) ? path.slice(1) : path
   }
-  private ask(calls: FiveCalls, path: string, flags: number): string {
-    const { bytes } = this.h.world.guest
-    bytes.fill(UNTOUCHED, OUT_AT, OUT_AT + STAT_BYTES)
-    for (let i = 0; i < path.length; i++) bytes[PATH_AT + i] = path.charCodeAt(i)
-    const errno = calls.stat(AT_CWD, flags, PATH_AT, path.length, OUT_AT, STAT_BYTES)
-    return errno === 0 ? bytes.slice(OUT_AT, OUT_AT + STAT_BYTES).join() : `errno ${errno}`
+
+  // What a call only looks at
+
+  private look(): Attempt {
+    const { dice } = this
+    const path = this.path()
+    if (dice.rarely(40)) return { name: "getcwd", args: [BUFFER_AT, this.room(), OUT_AT] }
+    if (dice.rarely(3)) {
+      const link = dice.rarely(3) ? path : `/proc/${this.somebody()}/${this.linkName()}`
+      const to = [BUFFER_AT, this.room(), OUT_AT] as const
+      return { name: "path_readlink", paths: [link], args: [AT_CWD, ...at(link), ...to] }
+    }
+    const flags = dice.rarely(3) ? 0 : FOLLOW
+    const args = [AT_CWD, flags, ...at(path), OUT_AT, STAT_BYTES]
+    return { name: "path_filestat_ext", paths: [path], args }
+  }
+  private somebody(): string {
+    const { dice } = this
+    const { kernel } = this.h.world
+    return dice.rarely(2)
+      ? "self"
+      : String(kernel.proc(dice.of(this.rows()), P.Pid) + (dice.rarely(9) ? 1 : 0))
+  }
+  private linkName(): string {
+    const { dice } = this
+    return dice.rarely(2) ? dice.of(["cwd", "exe", "root"]) : `fd/${dice.below(OPEN_FILES + 3)}`
+  }
+  private room(): number {
+    const { dice } = this
+    return dice.rarely(3) ? dice.below(200) : MOST_ROOM
+  }
+  private list(fd: number): Attempt {
+    const { dice } = this
+    const cookie = dice.rarely(2) ? 0 : dice.below(400)
+    return { name: "fd_readdir", args: [fd, BUFFER_AT, this.room(), BigInt(cookie), OUT_AT] }
+  }
+
+  // What may change something
+
+  /** An `open` with random flags. */
+  private opening(): Attempt {
+    const { dice } = this
+    const path = this.path()
+    const some = [Open.CREAT, Open.DIRECTORY, Open.EXCL, Open.TRUNC, Open.PATH, Open.CLOEXEC]
+    const flags = some.filter(() => dice.rarely(4)).reduce((all, flag) => all | flag, 0)
+    const follow = dice.rarely(4) ? 0 : FOLLOW
+    const rights = (dice.rarely(5) ? 0 : RIGHT_TO_READ) | (dice.rarely(3) ? RIGHT_TO_WRITE : 0)
+    const fdFlags = dice.rarely(9) ? FdFlag.APPEND : 0
+    const how = [flags, BigInt(rights), 0n, fdFlags, FILE_MODE, OUT_AT] as const
+    return { name: "path_open_mode", paths: [path], args: [AT_CWD, follow, ...at(path), ...how] }
+  }
+  /** A call that would change names, if anybody could change those of `/proc`. */
+  private change(): Attempt {
+    const { dice } = this
+    const path = this.path()
+    const one = { paths: [path], args: [AT_CWD, ...at(path)] }
+    const other = dice.rarely(2) ? this.path() : dice.of(["/open/new-name", "/home/u/file", "x"])
+    const paths = dice.rarely(2) ? [path, other] : [other, path]
+    const [from, to] = [at(paths[0]!), at(paths[1]!, 1)]
+    return dice.of<Attempt>([
+      { name: "path_create_directory_mode", paths: [path], args: [...one.args, DIRECTORY_MODE] },
+      { name: "path_remove_directory", ...one },
+      { name: "path_unlink_file", ...one },
+      { name: "path_symlink", paths: ["to", path], args: [...at("to"), AT_CWD, ...at(path, 1)] },
+      { name: "path_link", paths, args: [AT_CWD, 0, ...from, AT_CWD, ...to] },
+      { name: "path_rename", paths, args: [AT_CWD, ...from, AT_CWD, ...to] },
+    ])
+  }
+
+  /** Makes a call in Rust, and notes whether that needed TypeScript. */
+  private inRust(attempt: Attempt, want: string): string {
+    const { core } = this.h.world.kernel
+    const tally = core instanceof CheckedCore ? core.tally.calls[attempt.name] : undefined
+    const missed = tally?.missed
+    const got = this.rust.call(this.h.task, attempt)
+    const by = tally && tally.missed === missed ? "in Rust" : "in TypeScript"
+    const kind = `${attempt.name} ${want.split(" ")[0]} ${by}`
+    seen.set(kind, (seen.get(kind) ?? 0) + 1)
+    return got
+  }
+  private isRight(got: string, want: string, attempt: Attempt): boolean {
+    if (got === want) return true
+    if (Object.values(REPAIRED).some((is) => is(attempt, got, want))) repaired++
+    else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
+    return false
+  }
+  private compare(attempt: Attempt): void {
+    const want = this.typescript.call(this.h.task, attempt)
+    this.isRight(this.inRust(attempt, want), want, attempt)
+  }
+  /** Makes a call in both, each on the same tables, and compares what they have changed. */
+  private act(attempt: Attempt): void {
+    const { h } = this
+    const live = tablesOf(h.world)
+    const before = copyOf(live)
+    const want = this.typescript.call(h.task, attempt)
+    const after = copyOf(live)
+    restore(live, before)
+    const got = this.inRust(attempt, want)
+    if (!this.isRight(got, want, attempt)) return void restore(live, before)
+    const changes = differences(after, live, true)
+    if (changes.length > 0)
+      wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
+  }
+  private listSome(): void {
+    const { dice, h } = this
+    const { calls } = h.world
+    const path = dice.rarely(3) ? this.path() : dice.of(LISTED)
+    const fd = h.open(path, { flags: Open.DIRECTORY })
+    if (fd < 0) return
+    for (let count = 0; count < 4; count++) this.compare(this.list(fd))
+    calls.close(h.task, fd)
   }
   play(): void {
     const { dice, h } = this
-    const { core } = h.world.kernel
     const living = this.tasks.filter((task) => this.lives(task))
-    for (let count = 0; count < PATHS; count++) {
-      const task = dice.of(living)
-      h.world.seat.proc = task
-      const path = this.path()
-      const flags = dice.rarely(3) ? 0 : FOLLOW
-      const want = this.ask(this.typescript, path, flags)
-      const tally = core instanceof CheckedCore ? core.tally.calls.path_filestat_ext! : undefined
-      const missed = tally?.missed
-      const got = this.ask(h.world.five, path, flags)
-      const by = tally?.missed === missed ? "in Rust" : "in TypeScript"
-      const kind = `${want.startsWith("errno") ? want : "found"} ${by}`
-      seen.set(kind, (seen.get(kind) ?? 0) + 1)
-      if (got === want) continue
-      if (Object.values(REPAIRED).some((is) => is(path))) repaired++
-      else wrong.push(`${path} (${flags}) for ${task.pid}: ${got} instead of ${want}`)
+    const often = (times: number, work: () => void): void => {
+      for (let count = 0; count < times; count++) {
+        h.world.seat.proc = dice.of(living)
+        work()
+      }
     }
+    often(PATHS, () => this.compare(this.look()))
+    often(LISTS, () => this.listSome())
+    often(CHANGES, () => this.act(dice.rarely(3) ? this.change() : this.opening()))
     wrong.push(...broken(h.world))
   }
 }
@@ -121,11 +310,13 @@ for (let seed = 1; seed <= SEEDS; seed++) {
 }
 await saveReached()
 const bad = wrong.concat(Array.from(strayStores))
-const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`).join(", ")
+const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
+  .sort()
+  .join("\n")
 const took = Math.round(performance.now() - begun)
 console.log(
   bad.length === 0
-    ? `ok: ${SEEDS * PATHS} paths, ${repaired} better than in TypeScript, ${took} ms. ${kinds}`
+    ? `ok: ${SEEDS * PATHS} paths and ${SEEDS * CHANGES} changes, ${repaired} better than in TypeScript, ${took} ms.\n${kinds}`
     : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
 )
 process.exit(bad.length === 0 ? 0 : 1)
