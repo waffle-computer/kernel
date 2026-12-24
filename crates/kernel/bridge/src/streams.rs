@@ -19,6 +19,8 @@ mod kernel {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
         pub safe fn file_over(caller: u32);
+        pub safe fn left_at(caller: u32) -> f64;
+        pub safe fn go_on_from(caller: u32, position: f64);
         pub safe fn let_go(caller: u32) -> Answer;
     }
 }
@@ -34,18 +36,17 @@ mod slow {
     }
 }
 
-/// What a step says about itself, when the call has moved `done` of `total` bytes.
+/// The longest read that is over after one step, whatever that brings.
+const READ_AT_ONCE: u32 = area::STAGE_BYTES;
+/// The same for a write. A longer one goes out in parts when a pipe has too little room, even if it fits onto the stage.
+const WRITE_AT_ONCE: u32 = limits::PIPE_BUF as u32;
+
+/// What a step says about itself, when the call has moved `done` bytes. `is_long` says that the call can take several steps.
 #[inline(always)]
-fn how(done: u32, total: u32) -> u32 {
-    const PIPE_BUF: u32 = limits::PIPE_BUF as u32;
+fn how(done: u32, is_long: bool) -> u32 {
     let later = if done > 0 { step::LATER } else { 0 };
-    let more = if total > area::STAGE_BYTES {
-        step::MORE
-    } else {
-        0
-    };
-    let whole = if total <= PIPE_BUF { step::WHOLE } else { 0 };
-    later | more | whole
+    let length = if is_long { step::MORE } else { step::WHOLE };
+    later | length
 }
 /// How a call ended, and how many bytes it has moved by then.
 struct Moved {
@@ -55,18 +56,18 @@ struct Moved {
 impl Moved {
     /// The call is over, unless the import that was there before goes on with it. That needs the open file still.
     #[inline(always)]
-    fn settled(self, total: u32) -> Moved {
+    fn settled(self, is_long: bool) -> Moved {
         let goes_on = self.bytes > 0 && self.end.is_none();
         if !goes_on {
-            let_go(total);
+            let_go(is_long);
         }
         self
     }
 }
 /// A call of several steps kept its open file.
 #[inline(always)]
-fn let_go(total: u32) {
-    if total > area::STAGE_BYTES && once_free(|| kernel::let_go(caller())).is_none() {
+fn let_go(is_long: bool) {
+    if is_long && once_free(|| kernel::let_go(caller())).is_none() {
         host::let_go();
     }
 }
@@ -78,6 +79,15 @@ fn wait(done: u32, seen: Seen) -> Result<(), Failure> {
     } else {
         host::wait(seen)
     }
+}
+/// Waits for the disk. Meanwhile other programs of this Worker run, and their reads leave the position of another file where a
+/// later step of this one looks for its own.
+#[inline(always)]
+fn wait_for_disk(done: u32, seen: Seen) -> Result<(), Failure> {
+    let position = kernel::left_at(caller());
+    let waited = wait(done, seen);
+    kernel::go_on_from(caller(), position);
+    waited
 }
 /// The import that was there before goes on behind what is moved already, in the same open file.
 #[inline(always)]
@@ -129,11 +139,12 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
 fn read_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
     /// A read of a file asks the disk this often. More means that its pages push each other out of memory.
     const MOST_LOADS: u32 = 32;
+    let is_long = total > READ_AT_ONCE;
     let mut done = 0;
     let mut loads = 0;
     let end = loop {
         let wanted = total - done;
-        let waited = match kernel::read(caller(), fd, wanted, how(done, total)).result() {
+        let waited = match kernel::read(caller(), fd, wanted, how(done, is_long)).result() {
             Ok(came) => {
                 let placed = pieces.scatter(came);
                 done += placed;
@@ -153,7 +164,7 @@ fn read_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
             Err(StopOf::FromDisk(_)) if loads == MOST_LOADS => break None,
             Err(StopOf::FromDisk(seen)) => {
                 loads += 1;
-                wait(done, seen)
+                wait_for_disk(done, seen)
             }
             Err(StopOf::Refused(RefusalOf::Busy)) => {
                 host::wait_for_lock();
@@ -169,7 +180,7 @@ fn read_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
     if loads > 0 {
         kernel::file_over(caller());
     }
-    Moved { bytes: done, end }.settled(total)
+    Moved { bytes: done, end }.settled(is_long)
 }
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
@@ -189,6 +200,7 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
 /// A write goes on until everything is out. Up to `PIPE_BUF` bytes go out together, however many pieces they are in.
 #[inline(always)]
 fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
+    let is_long = total > WRITE_AT_ONCE;
     let mut done = 0;
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
@@ -197,7 +209,7 @@ fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
         if staged == 0 {
             break if done == 0 { None } else { Some(Ok(())) };
         }
-        let waited = match kernel::write(caller(), fd, staged, how(done, total)).result() {
+        let waited = match kernel::write(caller(), fd, staged, how(done, is_long)).result() {
             Ok(gone) => {
                 if gone == staged {
                     pieces = ahead;
@@ -221,7 +233,7 @@ fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
             Err(StopOf::Refused(RefusalOf::NotHere)) => break None,
             Err(StopOf::Refused(RefusalOf::Errno(failure))) if failure.is(Errno::EPIPE) => {
                 // The handler makes calls of its own, and it may jump away.
-                let_go(total);
+                let_go(is_long);
                 break Some(host::broken_pipe());
             }
             Err(StopOf::Refused(RefusalOf::Errno(failure))) => Err(failure),
@@ -230,5 +242,5 @@ fn write_pieces(fd: i32, mut pieces: Pieces, total: u32) -> Moved {
             break Some(waited);
         }
     };
-    Moved { bytes: done, end }.settled(total)
+    Moved { bytes: done, end }.settled(is_long)
 }

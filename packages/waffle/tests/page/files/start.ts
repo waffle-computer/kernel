@@ -27,16 +27,16 @@ export async function stopAll(): Promise<void> {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
 }
 
-/** The errors of the page carry the numbers of WASI. */
+/** The errors of the page carry the numbers of Linux. */
 const ERRORS: Readonly<Record<number, string>> = {
-  10: "EBUSY",
-  20: "EEXIST",
-  28: "EINVAL",
-  44: "ENOENT",
-  51: "ENOSPC",
-  54: "ENOTDIR",
-  69: "EROFS",
-  75: "EXDEV",
+  2: "ENOENT",
+  16: "EBUSY",
+  17: "EEXIST",
+  18: "EXDEV",
+  20: "ENOTDIR",
+  22: "EINVAL",
+  28: "ENOSPC",
+  30: "EROFS",
 }
 /** The name of the error that a call fails with, or `ok`. */
 export async function codeOf(work: Promise<unknown>): Promise<string> {

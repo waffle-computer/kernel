@@ -1,8 +1,10 @@
 /**
  * A Worker ends in the middle of making a file. While another one takes the change back, a third one asks for the names. What it
  * was told must be as before the change, also afterwards. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/readers.ts`.
- * With `LAB_CORE=typescript` TypeScript makes the change. The repair is the one in Rust each time.
+ * With `LAB_CORE=typescript` TypeScript makes the change. Each time it is taken back in Rust, and once more in TypeScript,
+ * because the Worker that comes next may have either.
  */
+import { beforeStores } from "./between-stores.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { addressesOf, newTables } from "../../../kernel/core/tables.ts"
@@ -47,8 +49,9 @@ if (chosen !== Core.CHECKED) {
   }
 }
 const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
-/** `before` runs before each access of the Worker that repairs. */
-function takeOver({ kernel: { memory }, at }: World, before: () => void): number {
+/** Takes the lock over and the change back. Answers how many words that were. `before` runs before each store. */
+type TakeOver = (world: World, before: () => void) => number
+const inRust: TakeOver = ({ kernel: { memory }, at }, before) => {
   const tables = memories.get(memory)!
   const { exports } = new WebAssembly.Instance(paused, {
     kernel: { memory: tables },
@@ -60,6 +63,13 @@ function takeOver({ kernel: { memory }, at }: World, before: () => void): number
     take_over(worker: number, gone: number): number
   }
   return take(TAKER, WORKER)
+}
+const inTypeScript: TakeOver = ({ kernel: { memory }, at, tasks }, before) => {
+  const { files } = newWorker(memory, at, TAKER, tasks)
+  if (!files.lock.takeOver(WORKER + 1)) return 0
+  const undone = beforeStores(before, () => files.mend())
+  files.lock.drop()
+  return undone
 }
 /** What a Worker is told about the paths. */
 function view({ five, guest, seat, tasks }: World): string {
@@ -99,8 +109,13 @@ const step = (): void => {
   relic ??= copyOf(live)
   throw new Stopped()
 }
-const result = { stops: 0, undone: 0, looks: 0 }
 const wrong: string[] = []
+
+interface Result {
+  stops: number
+  undone: number
+  looks: number
+}
 
 /** Makes the file up to the step `stop`. Answers false when it was made. */
 function isStoppedAt(stop: number, doomed: World): boolean {
@@ -118,7 +133,7 @@ function isStoppedAt(stop: number, doomed: World): boolean {
   }
 }
 /** Answers false when there is no such step. */
-function tryStop(stop: number): boolean {
+function tryStop(stop: number, takeOver: TakeOver, result: Result): boolean {
   restore(live, before)
   relic = undefined
   const doomed = newWorker(memory, at, WORKER, tasks, step)
@@ -144,9 +159,15 @@ function tryStop(stop: number): boolean {
   if (parts.length > 0) wrong.push(`step ${stop}: broken: ${parts.slice(0, 3).join()}`)
   return true
 }
-for (let stop = 0; tryStop(stop); stop++);
-if (result.undone === 0 || result.looks === 0)
-  wrong.push("nobody looked while a change was taken back")
-console.log(`${chosen}: ${JSON.stringify(result)}, ${wrong.length} wrong`)
+for (const [name, takeOver] of [
+  ["Rust", inRust],
+  ["TypeScript", inTypeScript],
+] as const) {
+  const result: Result = { stops: 0, undone: 0, looks: 0 }
+  for (let stop = 0; tryStop(stop, takeOver, result); stop++);
+  if (result.undone === 0 || result.looks === 0)
+    wrong.push(`nobody looked while ${name} took a change back`)
+  console.log(`${chosen}, taken back in ${name}: ${JSON.stringify(result)}, ${wrong.length} wrong`)
+}
 for (const line of wrong.slice(0, 10)) console.log(`WRONG: ${line}`)
 process.exit(wrong.length === 0 ? 0 : 1)

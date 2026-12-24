@@ -1,4 +1,5 @@
 /** A page that uses the package as an app does. The Workers beside it are those that the package ships. */
+import { playDisk } from "../../../../../lab/faults/hold-disk.ts"
 import { createRuntime, type Runtime, type RuntimeOptions, VfsError } from "../../../index.ts"
 
 /** What a command has printed, and how it ended. */
@@ -11,6 +12,7 @@ const LIMIT_BYTES = 1 << 20
 const decoder = new TextDecoder()
 let runtime: Runtime | undefined
 const current = (): Runtime => runtime!
+let holdDisk: (() => void) | undefined
 
 const ops = {
   /** A new runtime, once the last one has ended. Answers why it can't start, with the code of the error. */
@@ -25,6 +27,14 @@ const ops = {
     }
     return undefined
   },
+  /** Before a start: the disk Worker is one whose disk `holdDisk` can stop, and not the one that the package ships. */
+  async playDisk(): Promise<void> {
+    holdDisk = playDisk("/held-disk-worker.js")
+  },
+  /** From here on nothing gets to the disk any more. */
+  async holdDisk(): Promise<void> {
+    holdDisk!()
+  },
   async run(path: string, ...args: readonly string[]): Promise<Printed> {
     const output = { limitBytes: LIMIT_BYTES }
     const options = { cwd: "/work", stdout: output, stderr: output, env: { PATH: "/usr/bin" } }
@@ -37,7 +47,11 @@ const ops = {
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),
-  stop: (): Promise<void> => current().dispose(),
+  /** Answers what the app hears when not everything went well. */
+  stop: (): Promise<string | undefined> =>
+    current()
+      .dispose()
+      .then(() => undefined, String),
 }
 export type PackageOps = typeof ops
 Object.assign(globalThis, { app: ops })

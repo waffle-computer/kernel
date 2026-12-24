@@ -10,7 +10,7 @@ import { modules } from "../modules.ts"
 import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
-import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
+import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -296,8 +296,8 @@ export class Kernel {
   private take(): void {
     if (!this.mutex.take()) return
     // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
+    // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
     this.words[G.WordsUndone]! += Math.abs(this.mend())
-    this.wakes.length = 0
   }
   /** Undoes or finishes what the holder of the lock left half done, and says how many words that were. The lock is ours. */
   private mend(): number {
@@ -347,6 +347,10 @@ export class Kernel {
     words[this.count] = noted + 1
     words[at] = value
     if (this.chaos) this.chaos()
+  }
+  /** Empties a row that is taken. The same change may have freed it, and then its old words have to come back too. */
+  clear(from: number, to: number): void {
+    for (let at = from; at < to; at++) this.set(at, 0)
   }
 
   /**
@@ -434,6 +438,18 @@ export class Kernel {
     settle(this.words, this.at)
   }
 
+  /**
+   * For a call in Rust that has found the lock taken: waits until it is free, and repairs what an earlier call has left. The call
+   * takes the lock by itself then, and counts its turn when it has given it back.
+   */
+  awaitLock(): void {
+    this.mutex.countsTurns = false
+    try {
+      this.update(() => {})
+    } finally {
+      this.mutex.countsTurns = true
+    }
+  }
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
   update<T>(change: () => T): T {
     return this.change(this, change)
@@ -1415,7 +1431,7 @@ export class Kernel {
   private tellNews(row: number, events: number, out: Int32Array, keep: boolean): boolean {
     const { words } = this
     const news: ChildNews = words[row + P.News]!
-    if (news === ChildNews.NONE || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
+    if (news === ChildNews.NONE || news === ChildNews.STOPPING || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
     out[0] = words[row + P.Pid]!
     out[1] = news === ChildNews.STOPPED ? stoppedBy(words[row + P.NewsSignal]!) : CONTINUED
     if (!keep) this.set(row + P.News, ChildNews.NONE)
@@ -1840,6 +1856,7 @@ export class Kernel {
     // A `fork` may be waiting until this one runs no more.
     if (words[process + P.Still] !== 0) this.wakeThreads(home)
     this.finishWhenLeft(home)
+    standsStill(this, home)
   }
   /** Whoever takes the last thread away ends the process, or lets it go on with its next program. */
   private finishWhenLeft(home: number): void {
@@ -2000,9 +2017,22 @@ export class Kernel {
     if (state === Futex.Waiting) this.countWaiters(rowOf(this.words[row + P.Home]!), -1)
     this.set(row + P.Futex, Futex.None)
   }
-  /** A signal handler ran during the wait, which is over then. */
-  endWaitAt(slot: number): void {
-    if (this.proc(slot, P.Futex) !== Futex.None) this.change(this, this.stopWaiting, slot)
+  /**
+   * The thread does not wait any more, although nobody woke it. Before a signal handler runs this comes first: the handler
+   * may wait for something else, and a thread waits in one place. Answers whether the thread had been woken after all,
+   * which `wakeAgain` gives back to the wait.
+   */
+  endWaitAt(slot: number): boolean {
+    // No lock when it does not wait. Only the thread itself begins to.
+    return this.proc(slot, P.Futex) !== Futex.None && this.change(this, this.endWaitAtLocked, slot)
+  }
+  private endWaitAtLocked(slot: number): boolean {
+    const wasWoken = this.words[rowOf(slot) + P.Futex] === Futex.Woken
+    this.stopWaiting(slot)
+    return wasWoken
+  }
+  wakeAgain(slot: number): void {
+    this.change(this, this.set, rowOf(slot) + P.Futex, Futex.Woken)
   }
   /** Wakes up to `count` threads that wait for `address`, the one that waits longest first. Answers how many. */
   wakeAt(caller: number, address: number, count: number): number {
@@ -2074,6 +2104,13 @@ export class Kernel {
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
   }
+  /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
+  stoodStill(home: number): void {
+    if (this.proc(home, P.News) === ChildNews.STOPPING) this.change(this, this.stoodStillLocked, home)
+  }
+  private stoodStillLocked(home: number): void {
+    standsStill(this, home)
+  }
   /** Whether the threads of this process may not go on. */
   mustHold(home: number): boolean {
     return this.proc(home, P.Still) !== 0
@@ -2096,10 +2133,10 @@ export class Kernel {
     for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
-  /** A thread that must hold has stopped. */
-  tellHolder(home: number): void {
-    const holder = this.proc(home, P.Still) - 1
-    if (holder !== NONE) this.wakeProcess(holder)
+  /** The thread `slot` stands still, and whoever holds the threads of its process looks again. The holder itself waits for the others. */
+  tellHolder(slot: number): void {
+    const holder = this.proc(this.proc(slot, P.Home), P.Still) - 1
+    if (holder !== NONE && holder !== slot) this.wakeProcess(holder)
   }
   /** Lets the other threads go on, when it was `caller` who held them. */
   releaseThreads(caller: number): void {

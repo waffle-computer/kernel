@@ -102,6 +102,8 @@ export interface BlockingImport {
   readonly restart: Restart
   /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
   readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
+  /** With this first argument no handler runs before the call returns, also when one is due. */
+  readonly isQuiet?: (a: number) => boolean
   /** How many i32 arguments the import has. */
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate.ts`. */
@@ -191,6 +193,14 @@ export function jspiEntrance(once = true): Entrance {
       },
   }
 }
+
+/** Whether a handler has to run before this call returns. */
+const isDue = <P>(
+  calls: Calls<P>,
+  { proc }: Seat<P>,
+  { isQuiet }: BlockingImport,
+  a: number,
+): boolean => calls.deliverable(proc) && !isQuiet?.(a)
 
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran. */
 function repeats(restart: Restart, ran: number): boolean {
@@ -297,7 +307,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       if (calls.spent(seat.proc)) await rest(seat.proc)
       let ran = 0
       // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
-      while (calls.deliverable(seat.proc)) {
+      while (isDue(calls, seat, spec, a)) {
         const flags = await handlers(seat)
         if (flags === 0) break
         ran = join(ran, flags)
@@ -318,7 +328,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   ): number | Promise<number> {
     const result = begin(seat, spec.call, a, b, c, d, e)
     if (result === GONE) throw LEAVE
-    if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
+    if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
     return finish(seat, spec, result, a, b, c, d, e)
   }
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
@@ -439,7 +449,7 @@ export function jspiPlacement<P>(
       const once: SystemCall = (a, b, c, d, e) => {
         const result = begin(seat, call, a, b, c, d, e)
         if (result === GONE) throw LEAVE
-        if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc))
+        if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc))
           return result
         first = result
         return SLOW
@@ -510,7 +520,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       if (result === GONE) throw LEAVE
       endCall(seat)
       rest(seat.proc)
-      const ran = handlers(seat)
+      const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
       return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
     } catch (error) {
       return endThrown(seat, error)
@@ -554,7 +564,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         const result = begin(seat, call, a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK) rest(seat.proc)
-        if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
+        if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
         return finish(seat, spec, result, a, b, c, d, e)
       })
     },
