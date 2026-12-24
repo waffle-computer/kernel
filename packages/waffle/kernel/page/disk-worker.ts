@@ -25,7 +25,7 @@ addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup | EraseSetup | 
   else void serve(data)
 })
 async function serve(setup: OwnDiskSetup): Promise<void> {
-  const { memory, at, name, life, pageLock, checkpointAt, places, patience, bell } = setup
+  const { memory, at, name, life, pageLock, checkpointAt, places, patience, programs, bell } = setup
   let kernel: Kernel | undefined
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
@@ -41,7 +41,7 @@ async function serve(setup: OwnDiskSetup): Promise<void> {
       progressTeller(w, () => post({ moved: true })),
     )
     const started = performance.now()
-    const disk = await mountVolume(memory, at, file, places)
+    const disk = await mountVolume(memory, at, file, programs, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
@@ -60,14 +60,15 @@ async function serve(setup: OwnDiskSetup): Promise<void> {
     post({ trouble: troubleOf(error) })
   }
 }
-async function erase({ name, life, pageLock, handoffTimeoutMs }: EraseSetup): Promise<void> {
+async function erase(setup: EraseSetup): Promise<void> {
+  const { name, life, pageLock, handoffTimeoutMs, programs } = setup
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
     await holdLife(life)
     post({ here: true })
     // A page that has given this Worker up may have a runtime on the volume by now.
     await going.promise
-    await eraseVolume(name, handoffTimeoutMs)
+    await eraseVolume(name, programs, handoffTimeoutMs)
     post({ erased: true })
   } catch (error) {
     post({ trouble: troubleOf(error) })

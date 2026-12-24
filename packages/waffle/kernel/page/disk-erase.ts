@@ -43,10 +43,10 @@ class LookedAt extends ToldFile {
 }
 
 /** Resolves when a start would call the volume damaged. Rejects with why it has to stay: it opens, or nobody can tell. */
-export async function insistOnDamage(file: OpenFile): Promise<void> {
+export async function insistOnDamage(file: OpenFile, programs: readonly string[]): Promise<void> {
   const at = kernelLayout(SMALL)
   try {
-    await mountVolume(newMemory(at), at, new LookedAt(file))
+    await mountVolume(newMemory(at), at, new LookedAt(file), programs)
   } catch (error) {
     if (error instanceof VolumeError && error.trouble === Trouble.DAMAGED) return
     throw error
@@ -60,13 +60,14 @@ export async function insistOnDamage(file: OpenFile): Promise<void> {
 /** `open`: a test plays the browser. */
 export async function eraseVolume(
   name: string,
+  programs: readonly string[],
   handoffTimeoutMs: number,
   open: typeof openThere = openThere,
 ): Promise<void> {
   const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs }
   const { file, giveBack } = await open(name, patience, () => {}).catch(sayBusy)
   if (file) {
-    await insistOnDamage(file)
+    await insistOnDamage(file, programs)
     file.close()
     await file.remove()
   }

@@ -16,13 +16,9 @@ import {
   type Files,
 } from "../core.ts"
 import { isSameSource, sourceOf } from "./source.ts"
+import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow } from "./start-names.ts"
 import { makeVouched, Vouched } from "./vouched.ts"
 
-export interface ProgramRow {
-  readonly id: string
-  readonly path: string
-  readonly aliases: readonly string[]
-}
 export interface ImageEntry {
   readonly name: string
   /** Stands for its bytes. A file of it has only this in the store, so an update can never make it another program. */
@@ -100,11 +96,11 @@ export async function loadImage(
   const bytes = new SharedArrayBuffer(all.reduce((sum, { length }) => sum + length, 0))
   const view = new Uint8Array(bytes)
   let at = 0
-  const entries = rows.map(({ id, path, aliases }, i) => {
+  const entries = rows.map((row, i) => {
     const entry = {
-      name: id,
+      name: row.id,
       source: sources[i]!,
-      paths: [path].concat(aliases, id === "dash" ? "/bin/sh" : []),
+      paths: pathsOf(row),
       at,
       size: all[i]!.length,
     }
@@ -175,9 +171,7 @@ const orThere = (errno: number, there: number): number => (errno === there ? 0 :
 
 function directories(files: Files): Step[] {
   const system = ["/dev", "/proc"].map((dir): Step => [dir, () => files.makeDirs(dir)])
-  return system.concat(
-    ["/tmp", "/home/user", "/work"].map((dir): Step => [dir, () => files.giveDir(dir)]),
-  )
+  return system.concat(OPEN_DIRS.map((dir): Step => [dir, () => files.giveDir(dir)]))
 }
 /** Volumes that no disk has, and that are made anew each time. */
 function volumes(files: Files): Step[] {
@@ -258,4 +252,3 @@ function formerPrograms(files: Files, image: SystemImage): Step[] {
   }
   return Array.from(new Set(Array.from(paths, directoryOf)), (dir): Step => [dir, () => clear(dir)])
 }
-const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/"))

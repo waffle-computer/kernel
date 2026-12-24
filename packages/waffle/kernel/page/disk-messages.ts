@@ -32,12 +32,17 @@ export interface Patience {
   /** And so long for its file, once it has the volume. */
   readonly handoffTimeoutMs: number
 }
-export interface OwnDiskSetup extends DiskSetup {
+/** What a start needs in the volume beside the names that all of them need. */
+export interface NeededNames {
+  /** A program in each folder into which the page puts some. */
+  readonly programs: readonly string[]
+}
+export interface OwnDiskSetup extends DiskSetup, NeededNames {
   readonly patience: Patience
 }
 
 /** For a Worker that erases a volume that nobody can open any more, and does nothing else. */
-export interface EraseSetup extends Pick<DiskSetup, "name" | "pageLock" | "life"> {
+export interface EraseSetup extends Pick<DiskSetup, "name" | "pageLock" | "life">, NeededNames {
   readonly erase: true
   readonly handoffTimeoutMs: number
 }

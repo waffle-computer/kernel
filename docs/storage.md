@@ -144,7 +144,7 @@ volume's file only if that open fails `CORRUPT_DISK`:
 
 | What it finds                                                     | What it does                                |
 | ----------------------------------------------------------------- | ------------------------------------------- |
-| Damage in the volume's records, or in the names every start needs | Deletes the volume                          |
+| Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
 | A volume that opens                                               | Fails `EINVAL`                              |
 | A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
 | A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
@@ -153,8 +153,10 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Another OPFS root than before it took the lock                    | Fails `OWNER_LOST`, and needs a page reload |
 | No volume of that name                                            | Resolves                                    |
 
-Only the first row deletes anything. Damage elsewhere, such as in one file's contents, doesn't stop a
-start and isn't a reason to erase. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
+Only the first row deletes anything. A start needs `/tmp`, `/home/user`, `/work` and the folders that
+your programs go into. Damage elsewhere, such as in `/etc` or in one file's contents, doesn't stop a
+start and isn't a reason to erase. To know your programs, the call loads the same list of them as a
+start, and rejects when it can't. A page without Workers, Web Locks or OPFS gets `ENOTSUP`.
 
 The call starts a disk Worker for as long as it takes. If your app passes `workers.disk` to
 `createRuntime()`, pass the same here: `workspaces.eraseCorrupt(name, { workers })`.
