@@ -105,6 +105,11 @@ const ops = {
     return told(() => images.eraseCorrupt(volume))
   },
   order,
+  /** Somebody waits for the volume's lock. */
+  async isWaiting(volume: string): Promise<boolean> {
+    const { pending = [] } = await navigator.locks.query()
+    return pending.some(({ name }) => name === `volume:${volume}`)
+  },
   /** The Web Locks about volumes that somebody has or waits for. */
   async locks(): Promise<string[]> {
     const { held = [], pending = [] } = await navigator.locks.query()
