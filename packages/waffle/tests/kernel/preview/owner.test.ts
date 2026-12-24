@@ -1,7 +1,8 @@
 /** Which program has a port. */
 import { afterEach, expect, test } from "bun:test"
+import { addedTo } from "../../../kernel/core-install.ts"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
-import { APP_BASE, App, P } from "../core.ts"
+import { APP_BASE, App, Domain, newAddress, P, SocketType } from "../core.ts"
 import { Place, type Process } from "./place.ts"
 
 const PORT = 3000
@@ -34,14 +35,18 @@ test("a server that forks keeps its port, and a child has it once the server has
   // The rows are not in the order of the family.
   const child = place.process()
   const parent = place.process(shell)
+  const second = place.process(parent)
   place.worker.setProc(child.slot, P.Parent, parent.slot)
   const server = parent.listen(PORT)
   child.share(server)
+  second.share(server)
   const owner = () => ownersOf(place.page).get(server.listener.number)!
   expect([owner()]).toEqual(programs(parent))
   parent.end()
   expect([owner()]).toEqual(programs(child))
   child.end()
+  expect([owner()]).toEqual(programs(second))
+  second.end()
   expect(owner()).toBeUndefined()
 })
 
@@ -55,6 +60,17 @@ test("a program says which command it belongs to", async () => {
   worker.update(() => worker.set(APP_BASE + app * App.WORDS + App.First, JOB))
   const owner = ownersOf(place.page).get(listener.number)
   expect(owner).toEqual({ kind: "process", pid: program.pid, job: JOB })
+})
+
+test("a socket with a name in a folder has no port, whatever the number of its file", async () => {
+  const place = await open()
+  const [other, program] = [place.process(), place.process()]
+  const { listener } = program.listen(PORT)
+  const { sockets } = addedTo(place.worker)
+  const fd = sockets.open(other.slot, Domain.UNIX, SocketType.STREAM, true, true)
+  const address = { ...newAddress(), domain: Domain.UNIX, inode: listener.number }
+  expect(sockets.bind(place.worker.file(other.slot, fd), address)).toBe(0)
+  expect(Array.from(ownersOf(place.page).values())).toEqual(programs(program))
 })
 
 test("a listener of the page itself belongs to no program", async () => {

@@ -84,7 +84,8 @@ const appURL = previews.url(port, "/?value=query#section")
 `originForPort(port): string` must return only an HTTP(S) origin root. Paths,
 queries, fragments, credentials, and non-HTTP(S) schemes are rejected.
 `bindHost` captures the origin once and lazily loads the host relay module on
-first call. `url(port, path)` throws until a live relay exists for that port,
+first call. It rejects the origin of the page that owns the runtime with a
+`TypeError`, so a missing setting cannot put guest scripts beside your own data. `url(port, path)` throws until a live relay exists for that port,
 rejects paths that escape the bound origin, and never falls back to a path
 prefix.
 
@@ -92,6 +93,38 @@ prefix.
 identifies only one virtual port on that router. Callers that invoke
 `createPreviewHostRelay` directly supply their own `owner` and `originPort`
 lookup without a global registry.
+
+## Which program is shown
+
+`listener.owner` in the snapshot names the program behind a port: its PID and
+the job it belongs to. The kernel derives it from who holds the listening
+socket, as `ss -p` does on Linux. A server that forks for each connection stays
+the owner, and when it ends and a child keeps the socket, the child is the
+owner. A listener that the page itself opened has the owner `manual`.
+
+A route leads to one listener and never to a port of the computer. When that
+listener closes, `binding.request` returns `false` and `binding.connect` returns
+`null`, also when another server has bound the same port since. Take a new
+listener from the snapshot, register it, and bind the host again.
+
+## Embedding the page
+
+Put the preview on another site than your page, not only on another port:
+cookies ignore the port. Show it in a sandboxed frame, or its scripts can
+navigate your tab:
+
+```ts
+const frame = document.createElement("iframe")
+frame.sandbox.add("allow-scripts", "allow-same-origin")
+frame.src = previews.url(port)
+```
+
+`allow-same-origin` keeps the preview's own origin, which its storage and
+WebSockets need. It gives no access to yours. A page with
+`SharedArrayBuffer` can embed the preview only when the host adds
+`Cross-Origin-Embedder-Policy: require-corp` and
+`Cross-Origin-Resource-Policy: cross-origin` to every response. The host must
+answer only requests whose `Host` is the preview's own.
 
 ## Server transport and request options
 

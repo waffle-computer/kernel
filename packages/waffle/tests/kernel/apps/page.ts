@@ -8,6 +8,8 @@ const USER = 1000
 export interface Page {
   readonly host: SuspendHost
   readonly kernel: Kernel
+  /** The row of the page among the processes. */
+  readonly self: number
   start(path: string, more?: Partial<StartRequest>): number
   /** The status of the next program that is over. */
   ended(): Promise<readonly [pid: number, status: number]>
@@ -28,6 +30,7 @@ export function pageOn(host: SuspendHost): Page {
   return {
     host,
     kernel,
+    self,
     start: (path, more = {}) =>
       startFor(kernel, self, packStart({ path, argv: [path], ...usual, ...more })),
     ended: async () => {
