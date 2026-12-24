@@ -174,7 +174,7 @@ function judge(what: string, errno: number): void {
 const orThere = (errno: number, there: number): number => (errno === there ? 0 : errno)
 
 function directories(files: Files): Step[] {
-  const system = ["/bin", "/dev", "/proc", "/usr/bin"].map((dir): Step => [
+  const system = ["/dev", "/proc"].map((dir): Step => [
     dir,
     () => files.makeDirs(dir),
   ])
