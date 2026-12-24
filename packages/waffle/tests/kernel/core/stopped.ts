@@ -440,6 +440,7 @@ const single: Readonly<Record<string, Stop>> = {
       write(h, 0, 5000)
     },
     call: (h) => h.world.five.close(0),
+    several: true,
   },
   "close the end of a FIFO that somebody reads": {
     prepare: (h) => {
@@ -449,6 +450,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.five.close(0),
     wakes: true,
+    several: true,
   },
   "write into a FIFO": {
     prepare: (h) => {
@@ -537,6 +539,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.five.close(9),
     wakes: true,
+    several: true,
   },
   "close the last descriptor of a file with locks": {
     prepare: (h) => {
@@ -547,6 +550,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.five.close(0),
     wakes: true,
+    several: true,
   },
   "dup over the last descriptor of a file with locks": {
     prepare: (h) => {
@@ -558,6 +562,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
     wakes: true,
+    several: true,
   },
   "write into a pipe that grows for somebody who waits": {
     prepare: (h) => {

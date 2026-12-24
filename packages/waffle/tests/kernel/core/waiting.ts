@@ -10,7 +10,7 @@ import type { Waits } from "../../../kernel/core/waits.ts"
 import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { FD_CLOEXEC, FD_FILE, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -26,7 +26,7 @@ import {
   THREAD_OVER,
   WaitResult,
 } from "../core.ts"
-import { OTHER, stopClock, WORKER } from "../world.ts"
+import { OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
@@ -99,6 +99,7 @@ const NEXT_PROGRAM = {
   arena: 0,
   from: NONE,
 } as const
+const NEXT_RUNS = { path: "/bin/next", args: new Uint8Array(0), name: "next" }
 /** The handler of `SIGINT` runs `act`. Answers how often it ran. */
 function handles(h: Hand, program: Program, answer: number, act = (): void => {}): () => number {
   const { kernel } = h.world
@@ -305,6 +306,27 @@ function inTheWay(program: Program, start = 0, length = 0): string {
 const textOf = (told: Told): string => told.map(([events, fd]) => `${events} of ${fd}`).join()
 
 const FILES = { old: "/open/old", other: "/open/other" } as const
+/** The last process that still runs closes a file with a lock. One of a Worker that was told to stop has it too, and `leaves` it. */
+function outlivesTheLost(f: Findings, leaves: (world: World, lost: Task) => void): void {
+  const h = new Hand(false)
+  const program = new Program(h)
+  f.equal("open", program.open(LOCKED, Rights.BOTH), 0)
+  f.equal("lock", program.flock(0, Flock.EXCLUSIVE), 0)
+  const lost = childOf(h, h.task, OTHER)
+  const other = new Program(h)
+  other.by = childOf(h, h.task, WORKER)
+  f.equal("a file of its own", other.open(LOCKED, Rights.BOTH), 0)
+  f.equal("close what it shares", other.close(0), 0)
+  f.equal("the lock is there", other.flock(1, Flock.SHARED | Flock.NONBLOCK), LockErrno.AGAIN)
+  leaves(h.world, lost)
+  h.world.kernel.condemn(OTHER)
+  f.equal("and still there", other.flock(1, Flock.SHARED | Flock.NONBLOCK), LockErrno.AGAIN)
+  onFirstWait(other, () => f.equal("close", program.close(0), 0))
+  f.equal("a wait", other.flock(1, Flock.SHARED), 0)
+  f.isWhole(h)
+  isInRust(f, h, "fd_flock")
+  isInRust(f, h, "fd_close")
+}
 /**
  * Two files that a program with threads has open. The first page of one is only on disk. When a call of its first thread waits
  * for that, another one puts the second file in its place.
@@ -1168,7 +1190,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [second, other] = [new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    onFirstWait(second, () => kernel.replace(h.task.slot, NEXT_PROGRAM, WORKER))
+    onFirstWait(second, () => kernel.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER))
     let left: unknown
     try {
       second.open(FIFO, Rights.READ)
@@ -1577,25 +1599,15 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_dup")
     isInRust(f, h, "fd_close")
   },
-  "a lock goes though a Worker that was told to stop still has the file"(f) {
-    const h = new Hand(false)
-    const program = new Program(h)
-    f.equal("open", program.open(LOCKED, Rights.BOTH), 0)
-    f.equal("lock", program.flock(0, Flock.EXCLUSIVE), 0)
-    childOf(h, h.task, OTHER)
-    const other = new Program(h)
-    other.by = childOf(h, h.task, WORKER)
-    f.equal("a file of its own", other.open(LOCKED, Rights.BOTH), 0)
-    f.equal("close what it shares", other.close(0), 0)
-    f.equal("the lock is there", other.flock(1, Flock.SHARED | Flock.NONBLOCK), LockErrno.AGAIN)
-    h.world.kernel.condemn(OTHER)
-    f.equal("and still there", other.flock(1, Flock.SHARED | Flock.NONBLOCK), LockErrno.AGAIN)
-    onFirstWait(other, () => f.equal("close", program.close(0), 0))
-    f.equal("a wait", other.flock(1, Flock.SHARED), 0)
-    f.isWhole(h)
-    isInRust(f, h, "fd_flock")
-    isInRust(f, h, "fd_close")
-  },
+  "a lock goes though a Worker that was told to stop still has the file": (f) =>
+    outlivesTheLost(f, () => {}),
+  "a lock goes though a Worker that was told to stop still has to close the file": (f) =>
+    outlivesTheLost(f, ({ words }, { slot }) => {
+      // As `put_descriptor` leaves it after its first step.
+      const row = PROC_BASE + slot * P.WORDS
+      words[row + P.Closing] = words[row + P.Fds]! & FD_FILE
+      words[row + P.Fds] = 0
+    }),
   "there are only so many locks"(f) {
     const h = new Hand(false)
     const program = new Program(h)
