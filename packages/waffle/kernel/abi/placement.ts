@@ -48,6 +48,11 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
 })
 /** In place of a call's first answer: it has not been made, and handlers run before it. */
 const NOT_MADE = -0x10003
+/**
+ * How often such a call looks for handlers. After a stop it looks again, because the next one may come before they run.
+ * Not for ever, since a program can leave a signal where it is.
+ */
+const LOOKS = 3
 /** So many calls before a placement that does not count them has to count anew. */
 const ENDLESS = 0x7fffffff
 
@@ -272,9 +277,13 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     return first
   }
   /** What comes before a call that would hold signals back, see `holdsBack`. */
-  async function handledBefore(seat: Seat<P>): Promise<number> {
-    if (calls.spent(seat.proc)) await rest(seat.proc)
-    return handlers(seat)
+  async function handledBefore(seat: Seat<P>, isHeld: () => boolean): Promise<number> {
+    let ran = 0
+    for (let left = LOOKS; left > 0 && isHeld(); left--) {
+      if (calls.spent(seat.proc)) await rest(seat.proc)
+      ran = join(ran, await handlers(seat))
+    }
+    return ran
   }
   async function finish(
     seat: Seat<P>,
@@ -287,7 +296,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     e: number,
   ): Promise<number> {
     let result = first
-    if (first === NOT_MADE) result = madeAfter(await handledBefore(seat), spec, a, b, c, d, e)
+    if (first === NOT_MADE) {
+      const ran = await handledBefore(seat, () => spec.holdsBack!(a, b, c, d, e))
+      result = madeAfter(ran, spec, a, b, c, d, e)
+    }
     while (result === BLOCK) {
       // The signal that ended it may have come before the call could note that it waits.
       if (calls.gone(seat.proc)) throw LEAVE
@@ -493,6 +505,15 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     for (const restore of restores) restore()
     return first
   }
+  /** As above. */
+  function handledBefore(seat: Seat<P>, isHeld: () => boolean): number {
+    let ran = 0
+    for (let left = LOOKS; left > 0 && isHeld(); left--) {
+      rest(seat.proc)
+      ran = join(ran, handlers(seat))
+    }
+    return ran
+  }
   function finish(
     seat: Seat<P>,
     spec: BlockingImport,
@@ -505,8 +526,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   ): number {
     let result = first
     if (first === NOT_MADE) {
-      rest(seat.proc)
-      result = madeAfter(handlers(seat), spec, a, b, c, d, e)
+      const ran = handledBefore(seat, () => spec.holdsBack!(a, b, c, d, e))
+      result = madeAfter(ran, spec, a, b, c, d, e)
     }
     while (result === BLOCK) {
       // As above.

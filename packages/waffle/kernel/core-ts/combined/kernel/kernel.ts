@@ -1689,22 +1689,25 @@ export class Kernel {
     this.passOn(row, saved & ~old)
   }
 
-  /** The signals whose handlers are due. */
+  /** The signals whose handlers are due, or will be when the process goes on after a stop. */
   private due(slot: number): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
     const home = rowOf(words[row + P.Home]!)
     const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.Stopped] !== 0 || words[home + P.After] !== Job.None) return 0
+    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None) return 0
     return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
   }
   deliverable(slot: number): boolean {
-    return this.due(slot) !== 0
+    return this.due(slot) !== 0 && this.proc(this.proc(slot, P.Home), P.Stopped) === 0
   }
-  /** Handlers are due, and `mask` lets none of their signals through. Or it is stopped, and runs its handlers when it goes on. */
+  /**
+   * Handlers are due, and `mask` lets none of their signals through. Or it is stopped, and runs its handlers when it goes on.
+   * The signals come first here: a stop may come or go between the two looks, and what has come before must not be missed.
+   */
   wouldHoldBack(slot: number, mask = ALL_SIGNALS): boolean {
     const due = this.due(slot)
-    return due === 0 ? this.isStopped(slot) : (due & ~mask) === 0
+    return (due !== 0 && (due & ~mask) === 0) || this.isStopped(slot)
   }
   /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
   isPutOff(slot: number): boolean {

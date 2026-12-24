@@ -24,6 +24,11 @@ const cases: readonly Case[] = WAYS.map(({ way, about }): Case => ({
     out: lines("late 0"),
   },
   {
+    name: "a handler that runs before epoll_pwait waits for events too, and each gets its own",
+    script: "late events-inside",
+    out: lines("wrong 0"),
+  },
+  {
     name: "a signal has come for the first thread, which ends before the others",
     script: `for i in $(seq ${FIRST_ENDS}); do late first-ends; done | sort | uniq -c | tr -s ' '`,
     out: lines(` ${FIRST_ENDS} late 0`),

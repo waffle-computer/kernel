@@ -147,7 +147,55 @@ static int hold(const char *name) {
   return 0;
 }
 
-/* The same in another process that is stopped each time after the signal. This one lets it go on. */
+/* The handler makes a call like the one that it runs before. Each of the two has an event of its own. */
+enum { OUTER = 1, INNER = 77 };
+static int inner, inner_event;
+static void on_events(int signal) {
+  sigset_t set = all_but_the_end();
+  struct epoll_event event = {.data.fd = 0};
+  epoll_pwait(inner, &event, 1, PATIENCE_MS, &set);
+  inner_event = event.data.fd;
+  on_signal(signal);
+}
+static int with_event(int number) {
+  int ends_of[2], events = epoll_create1(0);
+  struct epoll_event event = {.events = EPOLLIN, .data.fd = number};
+  pipe(ends_of);
+  write(ends_of[1], "a", 1);
+  epoll_ctl(events, EPOLL_CTL_ADD, ends_of[0], &event);
+  return events;
+}
+static void *sends(void *unused) {
+  (void)unused;
+  while (!is_ready) continue;
+  kill(getpid(), SIGUSR1);
+  is_sent = 1;
+  return NULL;
+}
+static int events_inside(void) {
+  int wrong = 0, outer = with_event(OUTER);
+  sigset_t set = all_but_the_end();
+  inner = with_event(INNER);
+  signal(SIGUSR1, on_events);
+  for (int round = 0; round < ROUNDS; round++) {
+    pthread_t thread;
+    struct epoll_event event = {.data.fd = 0};
+    is_ready = is_sent = runs = inner_event = 0;
+    pthread_create(&thread, NULL, sends, NULL);
+    change(SIG_UNBLOCK);
+    is_ready = 1;
+    while (!is_sent) continue;
+    spin(MOMENT);
+    int found = epoll_pwait(outer, &event, 1, PATIENCE_MS, &set);
+    wrong += found != 1 || event.data.fd != OUTER || inner_event != INNER || runs != 1;
+    change(SIG_BLOCK);
+    pthread_join(thread, NULL);
+  }
+  printf("wrong %d\n", wrong);
+  return 0;
+}
+
+/* `blocks` in another process, which is stopped each time after the signal. This one lets it go on. */
 static int goes_on(char *name) {
   extern char **environ;
   char *words[] = {name, "stopped", NULL};
@@ -237,6 +285,7 @@ int main(int count, char **words) {
   sigset_t set = set_of(SIGUSR1);
   sigaddset(&set, SIGUSR2);
   pthread_sigmask(SIG_BLOCK, &set, NULL);
+  if (strcmp(words[1], "events-inside") == 0) return events_inside();
   is_stopped = strcmp(words[1], "stopped") == 0;
   return hold(is_stopped ? "blocks" : words[1]);
 }

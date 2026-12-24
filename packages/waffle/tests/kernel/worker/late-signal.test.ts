@@ -4,12 +4,13 @@
  */
 import { expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { Disposition, Files, MaskChange, P, THREAD_OVER, makeFast } from "../core.ts"
+import { Disposition, Files, Kernel, MaskChange, P, THREAD_OVER, makeFast } from "../core.ts"
 import {
   FIRST,
   type Scene,
   type Thread,
   CONT,
+  SECOND,
   STOP,
   USR1,
   USR2,
@@ -120,6 +121,20 @@ test("nothing is held back while the process is stopped, whatever the mask is", 
   all.starter.kill(all.pid, CONT)
   expect(kernel.deliverable(slot)).toBe(true)
   expect(kernel.wouldHoldBack(slot, 0)).toBe(false)
+})
+test("a signal is seen also when the process goes on in the middle of that look", () => {
+  const all = caught()
+  const { page, starter, pid, second } = all
+  class GoesOn extends Kernel {
+    override isStopped(slot: number): boolean {
+      starter.kill(pid, CONT)
+      return super.isStopped(slot)
+    }
+  }
+  starter.kill(pid, USR1)
+  starter.kill(pid, STOP)
+  const kernel = new GoesOn(page.memory, page.at, SECOND)
+  expect(kernel.wouldHoldBack(second.slot)).toBe(true)
 })
 
 /** Where the program has a mask, and how much memory it has. */

@@ -92,27 +92,38 @@ test("a handler runs before a call that would hold its signal back, and the call
   expect(handledBefore).toEqual([1])
 })
 
-test("a stopped program goes on and runs its handler before a call that would hold the signal back", async () => {
-  const proc: Proc = { name: "a" }
-  const { signal, seat, calls } = oneSignal(proc)
+test("a stopped program runs its handler before such a call, also when it is stopped once more meanwhile", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
   const handledBefore: number[] = []
-  let isStopped = true
+  let [isStopped, comesAgain, waits] = [true, true, 0]
   const stopped: Calls<Proc> = {
     ...calls,
     spent: () => isStopped,
-    deliverable: () => !isStopped && signal.isDue,
+    deliverable() {
+      isStopped ||= comesAgain
+      comesAgain = false
+      return !isStopped && signal.isDue
+    },
+  }
+  async function goesOn(): Promise<void> {
+    waits++
+    isStopped = false
   }
   const spec: BlockingImport = {
     ...once(0),
     call: () => handledBefore.push(signal.handled),
     holdsBack: () => isStopped || signal.isDue,
   }
-  const result = run(jspiPlacement<Proc>(stopped, waiting).blocking(seat, spec))(0, 0)
-  expect(handledBefore).toEqual([])
-  isStopped = false
-  proc.wake!()
-  expect(await result).toBe(1)
+  expect(await run(jspiPlacement<Proc>(stopped, goesOn).blocking(seat, spec))(0, 0)).toBe(1)
   expect(handledBefore).toEqual([1])
+  expect(waits).toBe(2)
+})
+
+test("a program that leaves its signal where it is still makes such a call", async () => {
+  const { signal, seat, calls } = oneSignal({ name: "a" })
+  seat.dispatch = async () => 0
+  const spec: BlockingImport = { ...once(0), call: () => 5, holdsBack: () => signal.isDue }
+  expect(await run(jspiPlacement<Proc>(calls, atOnce).blocking(seat, spec))(0, 0)).toBe(5)
 })
 
 test("a wait does not begin after a handler that lets no call go on", async () => {
