@@ -201,7 +201,9 @@ test("a large volume whose root records are gone is refused without reading it f
     while (disk.step());
     save(store, "/f", 1)
   }
-  for (let i = 0; i < 2 * SEGMENT_BLOCKS; i++) put(store, `/g${i % 256}`, 1)
+  const h = store.open(ROOT_INO, "/more", NEW, 0o644)
+  const more = new Uint8Array(3 * SEGMENT).fill(1)
+  expect(store.write(h, more, 0)).toBe(more.length)
   expect(store.sync()).toBe(0)
   const left = copyOf(file)
   left.write(new Uint8Array(2 * PAGE), { at: 0 })
