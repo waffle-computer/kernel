@@ -5,6 +5,7 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Job, P, type Task } from "../core.ts"
 import { stopClock } from "../world.ts"
@@ -12,7 +13,9 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
 import { kill, setpgid, signal, threadKill } from "./programs.ts"
+import { Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
+import "./timers.ts"
 import { chooseCore } from "./version.ts"
 
 const FIRST_THREAD = 1
@@ -137,6 +140,24 @@ const cases: Cases = {
     signal(h, Signal.CHLD, SignalMode.DEFAULT)
     signal(h, Signal.TERM, SignalMode.DEFAULT)
     f.equal("what waits without SIGCHLD", waitsFor(h, task), maskOf(Signal.TERM))
+    f.isWhole(h)
+  },
+  "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {
+    const h = new Hand(false)
+    const { task, world } = h
+    const program = new Program(h)
+    const both = [Signal.INT, Signal.TERM]
+    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    thread(h, task, true)
+    threadKill(h, FIRST_THREAD, Signal.TERM)
+    kill(h, task.pid, Signal.INT)
+    const set = both.reduce((bits, one) => bits | (1n << BigInt(one - 1)), 0n)
+    const takes = (what: string, taken: readonly number[]): void => {
+      f.equal(`the wait for ${what}`, program.takeSignal(set, 0n), 0)
+      f.equal(what, program.taken.join(), taken.join())
+    }
+    takes("the thread's own", [Signal.TERM, FROM_THREAD, task.pid, 0])
+    takes("the one of the process", [Signal.INT, 0, 0, 0])
     f.isWhole(h)
   },
 }

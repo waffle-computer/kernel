@@ -122,7 +122,7 @@ fn tell(out: Span, pid: u32, status: i32) {
 }
 /// What a status says about a child, and the signal or the number that goes with it.
 #[inline(always)]
-fn became(status: i32) -> (ChildCode, i32) {
+pub fn became(status: i32) -> (ChildCode, i32) {
     const SIGNAL: i32 = 127;
     let value = status >> 8 & 0xff;
     match (status, status & SIGNAL) {

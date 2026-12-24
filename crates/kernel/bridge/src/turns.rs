@@ -188,6 +188,7 @@ pub enum Call {
     Pending = 42,
     #[cfg(feature = "shared")]
     SpawnThread = 43,
+    TakeSignal = 44,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

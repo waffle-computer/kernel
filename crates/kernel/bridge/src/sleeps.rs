@@ -28,7 +28,7 @@ const MS_PER_SECOND: f64 = 1e3;
 const NS_PER_MS: f64 = 1e6;
 const NS_PER_SECOND: u32 = 1_000_000_000;
 /// `struct timespec`: seconds in 64 bits, and nanoseconds in 32.
-const TIME_BYTES: u32 = 16;
+pub const TIME_BYTES: u32 = 16;
 
 #[unsafe(export_name = "runtime_proc.clock_nanosleep")]
 pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) -> Done {
@@ -68,7 +68,7 @@ fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
 }
 /// Nothing for a time that is none: before 0, or with a whole second or more in its nanoseconds.
 #[inline(always)]
-fn milliseconds(time: Span) -> Option<f64> {
+pub fn milliseconds(time: Span) -> Option<f64> {
     let seconds = time.long::<0>() as i64;
     let rest = time.word::<8>();
     (seconds >= 0 && rest < NS_PER_SECOND)
