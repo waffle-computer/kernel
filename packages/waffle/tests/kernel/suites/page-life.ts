@@ -1,0 +1,336 @@
+/** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
+import type { LifeOfPage } from "../page/api/life/in-page.ts"
+import { Engine, When } from "../runner/names.ts"
+import { CLEAR, TestPage } from "../runner/page.ts"
+import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
+import { Site } from "../runner/sites.ts"
+import { untilObserved } from "../../../testing/page-wait.ts"
+import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import type { TestRun, Work } from "../runner/test-run.ts"
+
+const READY = "life"
+/** Chromium with a broken storage takes many seconds for each answer. */
+const LIMIT_MS = 2 * MINUTE_MS
+const PROGRAMS = "/worker.js"
+const DISK = "/disk-worker.js"
+const MANIFEST = "/programs/manifest.json"
+/** What starts the Workers. The page asks for it when a runtime starts. */
+const MACHINE = "/machine.js"
+/** Has asked for it. The browser doesn't say which file it waits for. */
+const PAGE = "/page.js"
+const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
+/** The disk gets less time at the end. */
+const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
+const RESTART = "STORAGE_RESTART_REQUIRED"
+type Answer = () => Response | Promise<Response>
+interface InPage {
+  readonly life: LifeOfPage
+  kept?: string
+}
+
+/** What the server says instead of its files. */
+class Server {
+  private readonly answers = new Map<string, (asked: number) => ReturnType<Answer> | undefined>()
+  private readonly asked = new Map<string, number>()
+
+  readonly respond = (path: string): ReturnType<Answer> | undefined => {
+    const asked = this.askedFor(path) + 1
+    this.asked.set(path, asked)
+    return this.answers.get(path)?.(asked)
+  }
+  askedFor(path: string): number {
+    return this.asked.get(path) ?? 0
+  }
+  /** `asked` is how often the page has asked for it, and counts from now on. Without an answer it gets the file. */
+  answer(path: string, answer: (asked: number) => ReturnType<Answer> | undefined): void {
+    this.asked.delete(path)
+    this.answers.set(path, answer)
+  }
+  whenAsked(path: string, times: number): Promise<void> {
+    return untilObserved(
+      () => Promise.resolve(this.askedFor(path) >= times),
+      `request ${times} for ${path}`,
+    )
+  }
+  behave(): void {
+    this.answers.clear()
+    this.asked.clear()
+  }
+}
+interface Bench {
+  readonly run: TestRun
+  readonly tab: TestPage
+  readonly server: Server
+}
+/** These run in the page. */
+const begin = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.begin(options)
+const say = (script: string): Promise<string> => (globalThis as unknown as InPage).life.sh(script)
+const end = (): Promise<string | undefined> => (globalThis as unknown as InPage).life.end()
+const locks = (): Promise<string[]> => (globalThis as unknown as InPage).life.heldLocks()
+const type = (text: string): void => void ((globalThis as unknown as InPage).kept = text)
+const typed = (): string | undefined => (globalThis as unknown as InPage).kept
+const loop = (): void => (globalThis as unknown as InPage).life.loop()
+const killed = (script: string): Promise<unknown> =>
+  (globalThis as unknown as InPage).life.killed(script)
+const trouble = (): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).life.storageTrouble()
+const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.leaveOther()
+const isOtherGone = (): boolean => (globalThis as unknown as InPage).life.isOtherGone()
+const clearWithLateFile = (path: string): Promise<void> =>
+  (globalThis as unknown as InPage).life.clearWithLateFile(path)
+const lateFileBesideOther = ([path, options]: readonly [
+  string,
+  Parameters<LifeOfPage["begin"]>[0],
+]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
+  (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+
+const unlike = (got: unknown, right: unknown): string | undefined =>
+  JSON.stringify(got) === JSON.stringify(right)
+    ? undefined
+    : `got ${JSON.stringify(got)}, not ${JSON.stringify(right)}`
+
+const GONE: Readonly<Record<string, Answer>> = {
+  "is gone": () => new Response("", { status: 404 }),
+  "fails on the server": () => new Response("", { status: 503 }),
+  // `respond` serves everything as Wasm, which is no script either.
+  "is another file": () => new Response("<!doctype html><p>Not found"),
+}
+/** The start says which file is missing. The page goes on, and has a runtime once the file is there. */
+const scriptIsMissing =
+  (path: string, answer: Answer) =>
+  async ({ tab, server }: Bench): Promise<string | undefined> => {
+    server.answer(path, answer)
+    await tab.evaluate(type, "a text that nobody has saved")
+    const why = await tab.evaluate(begin, SAVED)
+    if (!why?.includes(path)) return `the start says ${why}, and doesn't name ${path}`
+    const ended = await tab.evaluate(end, undefined)
+    server.behave()
+    const again = await tab.evaluate(begin, SAVED)
+    const said = await tab.evaluate(say, "echo hi")
+    await tab.evaluate(end, undefined)
+    return unlike(
+      [ended, again, said, await tab.evaluate(typed, undefined)],
+      [undefined, undefined, "hi\n", "a text that nobody has saved"],
+    )
+  }
+/** Until the case is over, the page waits for the script. */
+async function held(
+  { server }: Bench,
+  path: string,
+  since: number,
+  work: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const over = Promise.withResolvers<void>()
+  // Each request needs an answer of its own.
+  const gone = (): Promise<Response> => over.promise.then(() => new Response("", { status: 404 }))
+  server.answer(path, (asked) => (asked < since ? undefined : gone()))
+  try {
+    return await work()
+  } finally {
+    over.resolve()
+  }
+}
+const startIsHeld =
+  (path: string) =>
+  (bench: Bench): Promise<string | undefined> =>
+    held(bench, path, 1, async () => {
+      const { tab, server } = bench
+      const starting = tab.evaluate(begin, SAVED)
+      await server.whenAsked(path, 1)
+      const ended = await tab.evaluate(end, undefined)
+      // A browser ends a Worker a moment after it was told to, also those of the page before this one.
+      await untilObserved(
+        async () => (await tab.evaluate(locks, undefined)).length === 0,
+        "the end of all Workers",
+      )
+      return unlike([await starting, ended], ["Runtime is disposed", undefined])
+    })
+const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
+  held(bench, PROGRAMS, 2, async () => {
+    const { tab, server } = bench
+    await tab.evaluate(begin, {})
+    await tab.evaluate(loop, undefined)
+    await tab.evaluate(loop, undefined)
+    await server.whenAsked(PROGRAMS, 2)
+    const stopped = await tab.evaluate(killed, "sleep 1000")
+    return unlike([stopped, await tab.evaluate(end, undefined)], ["kill", undefined])
+  })
+/** The page gives it 20 seconds. */
+const firstIsSilent =
+  (path: string) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    await silenceFirst(tab, path)
+    const why = await tab.evaluate(begin, SAVED)
+    const wasSilent = await tab.evaluate(isSilenced, undefined)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [why, wasSilent, said, await tab.evaluate(end, undefined)],
+      [undefined, true, "hi\n", undefined],
+    )
+  }
+/** The start says what it waited for, and the page can try again. */
+const neverComes =
+  (path: string, named = path) =>
+  (bench: Bench): Promise<string | undefined> =>
+    held(bench, path, 1, async () => {
+      const { tab, server } = bench
+      const why = await tab.evaluate(begin, SAVED)
+      if (!why?.includes(named)) return `the start says ${why}, and doesn't name ${named}`
+      const ended = await tab.evaluate(end, undefined)
+      server.behave()
+      // A page that asks for a module again waits for the same request.
+      if (path === MACHINE) await tab.reload()
+      const again = await tab.evaluate(begin, SAVED)
+      return unlike(
+        [ended, again, await tab.evaluate(end, undefined)],
+        [undefined, undefined, undefined],
+      )
+    })
+/** All of it takes longer than a server may be silent. */
+const PIECES = 12
+const PIECE_MS = 2000
+const PIECE = " ".repeat(1 << 16)
+const slowly = (text: string): Response =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      async start(out) {
+        const bytes = new TextEncoder()
+        for (let i = 0; i < PIECES; i++) {
+          out.enqueue(bytes.encode(PIECE))
+          await Bun.sleep(PIECE_MS)
+        }
+        out.enqueue(bytes.encode(text))
+        out.close()
+      },
+    }),
+  )
+const textAt = async (path: string): Promise<string> => (await fetch(path)).text()
+async function serverIsSlow({ tab, server }: Bench): Promise<string | undefined> {
+  const list = await tab.evaluate(textAt, MANIFEST)
+  server.answer(MANIFEST, () => slowly(list))
+  const why = await tab.evaluate(begin, SAVED)
+  const said = await tab.evaluate(say, "echo hi")
+  return unlike([why, said, await tab.evaluate(end, undefined)], [undefined, "hi\n", undefined])
+}
+/** Programs share the Workers that there are, and the page asks again. */
+async function secondFailsOnce({ tab, server }: Bench): Promise<string | undefined> {
+  server.answer(PROGRAMS, (asked) => (asked === 2 ? new Response("", { status: 503 }) : undefined))
+  await tab.evaluate(begin, {})
+  await tab.evaluate(loop, undefined)
+  await tab.evaluate(loop, undefined)
+  await server.whenAsked(PROGRAMS, 2)
+  let said = ""
+  await untilObserved(async () => {
+    said = await tab.evaluate(say, "echo hi")
+    return server.askedFor(PROGRAMS) > 2
+  }, "another request for the second Worker")
+  return unlike([said, await tab.evaluate(end, undefined)], ["hi\n", undefined])
+}
+/** Firefox keeps the promise of an unfinished wait, and with it the page that waits. */
+async function otherGoes({ run, tab }: Bench): Promise<void> {
+  if (run.plan.engine === Engine.WebKit)
+    return run.note("a closed page's memory isn't looked at: WebKit keeps even an empty frame")
+  await tab.evaluate(leaveOther, undefined)
+  await untilObserved(async () => {
+    await tab.page.requestGC()
+    return tab.evaluate(isOtherGone, undefined)
+  }, "a closed page that the browser has forgotten")
+}
+/** The browser may take seconds to say that a site's storage is broken. The start itself must not wait for anybody then. */
+const AFTER_CLEAR = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 10 * MINUTE_MS } }
+const clear = (path: string): Promise<void> => fetch(path).then(() => {})
+/** Chromium before 161 can lose the storage of a site when somebody still uses it during a clear. */
+const storageMayBreak =
+  (clearIt: (tab: TestPage) => Promise<unknown>) =>
+  async ({ run, tab }: Bench): Promise<string | undefined> => {
+    await clearIt(tab)
+    await tab.reload()
+    const first = await tab.evaluate(begin, AFTER_CLEAR)
+    await tab.evaluate(end, undefined)
+    const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
+    if (!isBroken) return unlike(first, undefined)
+    run.note(`${run.version} lost the site's storage in a clear`)
+    await tab.evaluate(clear, `/${CLEAR}`)
+    await tab.reload()
+    const second = await tab.evaluate(begin, AFTER_CLEAR)
+    await tab.evaluate(end, undefined)
+    return unlike([first, second], [RESTART, undefined])
+  }
+const clearWithOldFolder = (tab: TestPage): Promise<unknown> =>
+  tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+async function clearWhileOpen(tab: TestPage): Promise<void> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(clear, `/${CLEAR}`)
+}
+/** Chromium before 161 deletes what the other page has saved, and that one hears of it. Nobody has to wait for its volume then. */
+async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(lateFileBesideOther, [`/${CLEAR}`, IMPATIENT] as const)
+  const isLost = seen.ended !== undefined
+  if (isLost) run.note(`${run.version} deleted the files of a page that opened after a clear`)
+  if (isLost) await tab.evaluate(clear, `/${CLEAR}`)
+  const { started, ended, again, found } = seen
+  if (isLost && run.plan.engine === Engine.Chromium)
+    return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
+  return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
+}
+
+interface LifeCase {
+  readonly name: string
+  readonly work: (bench: Bench) => ReturnType<Work>
+}
+const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
+  .flatMap((path): LifeCase[] =>
+    Object.entries(GONE)
+      .map(([what, answer]) => ({ name: `${path} ${what}`, work: scriptIsMissing(path, answer) }))
+      .concat({
+        name: `a runtime ends while ${path} doesn't come`,
+        work: startIsHeld(path),
+      }),
+  )
+  .concat(
+    { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
+    { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
+    { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
+    { name: "a disk Worker that stays silent", work: firstIsSilent(DISK) },
+    { name: "a server that never answers", work: neverComes(MANIFEST) },
+    { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
+    { name: "a server that needs longer than it may be silent", work: serverIsSlow },
+    { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
+    {
+      name: "a start after a clear in which somebody used an old folder",
+      work: storageMayBreak(clearWithOldFolder),
+    },
+    {
+      name: "a start after a clear while the volume was open",
+      work: storageMayBreak(clearWhileOpen),
+    },
+    {
+      name: "a page from before a clear uses its old folder beside a new one",
+      work: lateFileOfOldPage,
+    },
+  )
+
+async function pageLife(run: TestRun): Promise<void> {
+  const chosen = run.choose(CASES)
+  if (chosen.length === 0) return
+  const server = new Server()
+  const tab = await TestPage.open(run, Site.Calls, { ready: READY, respond: server.respond })
+  for (const { name, work } of chosen) {
+    server.behave()
+    await tab.reload()
+    await run.test(name, () => work({ run, tab, server }), { limitMs: LIMIT_MS })
+  }
+}
+const suite: Suite = {
+  about: "A page whose Workers don't come, or whose storage is broken",
+  engines: BROWSERS,
+  kernels: ONLY_NEW,
+  parts: ["all"],
+  limitMs: 5 * MINUTE_MS,
+  when: When.Change,
+  site: () => Site.Calls,
+  run: pageLife,
+}
+export default suite

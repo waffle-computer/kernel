@@ -44,6 +44,8 @@ export const Step = {
   AGAIN: 8,
   /** Its time is over, so it does not wait any more. */
   LATE: 16,
+  /** It takes a signal whose handler begins next, and then it never waits. */
+  HANDLES: 32,
 } as const
 
 /** To whom a job goes, when it is not a certain Worker, which has its number there. */
@@ -65,6 +67,9 @@ export const WaitHow = {
   KEEPS: 2,
   EVENTS_SHIFT: 8,
 } as const
+
+/** How the child of a `posix_spawn` begins. Without a bit it is there as after `fork`. */
+export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4 } as const
 
 /** What `take_over` answers besides a count: the Worker that is gone didn't have the lock, or somebody else has it by now. */
 export const TakenOver = { NOT_THEIRS: -(2 ** 31) } as const

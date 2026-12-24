@@ -1,12 +1,12 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
-import type { JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import { HOME, type Job } from "../core-ts/combined/kernel/layout.ts"
 import { Errno } from "../core-ts/files/src/store.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller, Claimed, TakenOver } from "./shared-numbers.ts"
+import { Answer, Caller, Claimed, SpawnHow, TakenOver } from "./shared-numbers.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -29,6 +29,8 @@ export interface StartedWith {
 }
 /** Block, bytes, user, group, terminal and the three descriptors. */
 type StartWords = readonly [number, number, number, number, number, number, number, number]
+/** Bits of `SpawnHow`, the group, the mask and the signals without a handler. */
+type ChildWords = readonly [number, number, number, number]
 /** What `wait` said: a number of `Answer` or a negative errno, then the child, or the wake word to wait for, and its status. */
 export interface Waited {
   readonly answer: number
@@ -38,6 +40,7 @@ export interface Waited {
 /** What the module offers to the Worker around it. */
 export interface KernelExports {
   fork(caller: number, now: number): number
+  spawn_child(caller: number, now: number, ...start: ChildWords): number
   end(caller: number, status: number, now: number): number
   give_pages_back(caller: number): number
   forget_child(caller: number): number
@@ -74,7 +77,6 @@ export interface KernelExports {
   end_suspend(caller: number): number
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
-  give_back(caller: number, signal: number): number
   signal_group(caller: number, group: number, signal: number): number
   start_for(caller: number, now: number, ...how: StartWords): number
   end_app(caller: number, app: number, signal: number): number
@@ -244,6 +246,15 @@ export abstract class HostCalls {
   forgetChild(slot: number): true {
     return this.do("forget_child", this.caller(slot))
   }
+  /** The row of a child for `posix_spawn`. Or a negative errno, and then there is no child. */
+  spawnChild(slot: number, { beginsSession, group, mask, defaults }: ChildStart): number {
+    const how =
+      (beginsSession ? SpawnHow.BEGINS_SESSION : 0) |
+      (group === undefined ? 0 : SpawnHow.HAS_GROUP) |
+      (mask === undefined ? 0 : SpawnHow.HAS_MASK)
+    const start: ChildWords = [how, group ?? 0, mask ?? 0, defaults]
+    return this.ask("spawn_child", this.caller(slot), sharedNow(), ...start)
+  }
   /** Another thread for the process of `slot`. Answers its number or a negative errno. */
   spawnThread(slot: number, program: number, argument: number): number {
     return this.ask("spawn_thread", this.caller(slot), program, argument, sharedNow())
@@ -328,8 +339,9 @@ export abstract class HostCalls {
   stoodStill(slot: number): true {
     return this.do("stood_still", this.caller(slot))
   }
-  critical(slot: number, begins: boolean): true {
-    return this.do("critical", this.caller(slot), Number(begins))
+  /** Answers false when the thread has to leave, see `Kernel.critical`. */
+  critical(slot: number, begins: boolean): boolean {
+    return this.ask("critical", this.caller(slot), Number(begins)) !== 0
   }
   changeMask(slot: number, how: number, signals: number): true {
     return this.do("set_mask", this.caller(slot), how, signals)
@@ -352,9 +364,6 @@ export abstract class HostCalls {
       signal: claimed & Claimed.SIGNAL,
       isFromThread: (claimed & Claimed.FROM_THREAD) !== 0,
     }
-  }
-  giveBack(slot: number, signal: number): true {
-    return this.do("give_back", this.caller(slot), signal)
   }
   /** For the system, which may signal everybody. `undefined` when TypeScript has to do it. */
   signalGroup(group: number, signal: number): number | undefined {

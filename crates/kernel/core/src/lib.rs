@@ -29,6 +29,7 @@ mod inodes;
 mod jobs;
 mod kill;
 mod leaf;
+mod limits;
 mod listing;
 mod loads;
 mod long_writes;
@@ -46,6 +47,7 @@ mod processes;
 mod reads;
 mod saves;
 mod signals;
+mod spawns;
 mod stat;
 mod threads;
 mod timers;
@@ -136,6 +138,40 @@ core::arch::global_asm!(
     ".export_name fstat, fstat",
 );
 
+// The same for `prlimit`, which answers two numbers of 64 bits, see `limits.rs`.
+core::arch::global_asm!(
+    ".functype prlimit_into (i32, i32, i32, i32, i64, i64) -> (i32)",
+    ".globl prlimit",
+    ".type prlimit, @function",
+    "prlimit:",
+    ".functype prlimit (i32, i32, i32, i32, i64, i64) -> (i32, i64, i64)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "local.get 3",
+    "local.get 4",
+    "local.get 5",
+    "call prlimit_into",
+    "local.tee 0",
+    "i32.const 0",
+    "local.get 0",
+    "i32.const 0",
+    "i32.lt_s",
+    "i32.select",
+    "local.get 0",
+    "i32.const 0",
+    "local.get 0",
+    "i32.const 0",
+    "i32.gt_s",
+    "i32.select",
+    "local.tee 0",
+    "i64.load 0",
+    "local.get 0",
+    "i64.load 8",
+    "end_function",
+    ".export_name prlimit, prlimit",
+);
+
 // 64 bytes from the stage, see `Area::staged`.
 core::arch::global_asm!(
     ".functype staged (i32, i32) -> (i32)",
@@ -157,13 +193,13 @@ core::arch::global_asm!(
     "end_function",
     ".export_name take, take",
 );
-// `wait` answers three numbers, see `ends.rs`.
+// `wait` answers four numbers, see `ends.rs`.
 core::arch::global_asm!(
     ".functype wait_into (i32, i32, i32, i32) -> (i32)",
     ".globl wait",
     ".type wait, @function",
     "wait:",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i32)",
     "local.get 0",
     "local.get 1",
     "local.get 2",
@@ -175,10 +211,12 @@ core::arch::global_asm!(
     "i32.load 4",
     "local.get 0",
     "i32.load 8",
+    "local.get 0",
+    "i32.load 12",
     "end_function",
     ".export_name wait, wait",
 );
-// `take_signal` answers four, see `masks.rs`.
+// So does `take_signal`, see `masks.rs`.
 core::arch::global_asm!(
     ".functype take_signal_into (i32, i32, i32) -> (i32)",
     ".globl take_signal",

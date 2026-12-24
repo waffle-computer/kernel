@@ -45,7 +45,9 @@ pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
         return read_stored(&mut outside, me, file, fd, bytes, step).into();
     }
     if kind == Some(FileKind::Timer) {
-        return timers::read(&mut outside, me, fd, bytes, step).into();
+        return timers::read(&mut outside, caller, fd, bytes, step)
+            .unpack()
+            .into();
     }
     if kind == Some(FileKind::Computed) {
         return proc::read(caller, fd, proc::AT_POSITION, bytes, step);
@@ -314,7 +316,7 @@ fn step_shared(
     bytes: u32,
     step: Step,
 ) -> Result<u32, Halt> {
-    lock::with(outside, me.worker, |locked: Locked| {
+    lock::with_hot(outside, me.worker, |locked: Locked| {
         let file = opened(me, fd, step)?;
         let row = file.row();
         if !row.kind().is(FileKind::Regular) || !row.flags().get().may_read() {
@@ -328,7 +330,7 @@ fn step_shared(
         let count = reader.copy(me.area().stage(), from, bytes)?;
         keep(locked, me, file, step);
         let whole = reader.whole(me, from, bytes, count);
-        locked.set(reader.position, from + whole as f64);
+        locked.set_hot(reader.position, from + whole as f64);
         Ok(count)
     })
 }

@@ -2,6 +2,9 @@ import { VfsErrorCode } from "./shared/error-code.js"
 
 export { VfsErrorCode }
 
+/** The `vfs` of errors raised by OPFS-backed storage. */
+export const OPFS_VFS = "waffle-vfs-opfs"
+
 /** @public The browser's own report of a storage failure, kept so the app can show it. */
 export interface StorageErrorDetail {
   /** The `DOMException` name, such as `NoModificationAllowedError`. */
@@ -40,6 +43,15 @@ export class VfsError extends Error {
   ) {
     super(message, options)
     this.detail = options?.detail
+  }
+}
+
+/** @public A package entry exports it. The browser denies the site its storage or its locks. */
+export class StorageUnavailableError extends VfsError {
+  override readonly name = "StorageUnavailableError"
+
+  constructor(message: string, options?: ConstructorParameters<typeof VfsError>[3]) {
+    super(VfsErrorCode.StorageUnavailable, OPFS_VFS, message, options)
   }
 }
 

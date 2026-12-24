@@ -4,7 +4,7 @@ use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative, registers};
 use abi::layout::{
-    ChildCode, WaitFor, WaitId, child_status, signal, wait_event, wait_how, wait_option,
+    ChildCode, Errno, WaitFor, WaitId, child_status, signal, wait_event, wait_how, wait_option,
 };
 
 mod kernel {
@@ -37,7 +37,11 @@ pub extern "C" fn pipe2(out: u32, flags: i32) -> Done {
 #[inline(always)]
 fn make_pipe(out: u32, flags: i32) -> Here<u32> {
     const BYTES: u32 = 8;
+    const CLOSES_WITH_EXEC: i32 = 1;
     turns(0);
+    if flags & !CLOSES_WITH_EXEC != 0 {
+        return Some(Err(Errno::EINVAL.into()));
+    }
     let out = Span::of(out, BYTES)?;
     let made = once_free(|| kernel::pipe(caller(), flags))?;
     Some(made.map(|ends| {
@@ -65,6 +69,8 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     /// `siginfo` up to the status, and with the usage behind it.
     const INFO_BYTES: u32 = 20;
     const LONG_INFO_BYTES: u32 = 32;
+    /// The kernel counts in hundredths of a millisecond.
+    const NS_PER_UNIT: u64 = 10_000;
     turns(0);
     let how = asked(options)?;
     let has_usage = options & wait_option::WUSAGE != 0;
@@ -77,16 +83,16 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
         },
     )?;
     let tries = Tries::new(Handled::Restarts).for_child();
-    let mut status = 0;
+    let (mut status, mut time) = (0, 0);
     let waited = tries.until_over(|_| {
-        let (reply, said) = registers::wait(kind, id, how);
-        status = said;
+        let (reply, said, ran) = registers::wait(kind, id, how);
+        (status, time) = (said, ran);
         reply
     })?;
     if let Ok(pid) = waited {
         tell(out, pid, status);
         if has_usage {
-            out.put_long::<24>(0);
+            out.put_long::<24>(u64::from(time) * NS_PER_UNIT);
         }
     }
     Some(waited.map(|_| 0))

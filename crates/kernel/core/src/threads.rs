@@ -1,6 +1,7 @@
 //! The threads of a program, which know each other by numbers of their own.
 use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
+use crate::limits;
 use crate::processes::{begin_row, begin_thread, free_slot, is_at_limit};
 use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
 use abi::layout::{ChildNews, Errno, Job, kernel};
@@ -13,7 +14,7 @@ use ground::tables::processes::{Lives, Process, Reason, Signal, SignalSet};
 use ground::word::{Named, OrMinusOne};
 
 /// The number of a thread that is about to end. In a call it stands for the caller.
-const NO_THREAD: i32 = 0;
+pub const NO_THREAD: i32 = 0;
 
 #[inline(always)]
 fn find(quiet: Quiet, me: Caller, thread: i32) -> Result<Slot, Errno> {
@@ -65,7 +66,7 @@ pub extern "C" fn retire(caller: u32) -> Answer {
     .into()
 }
 /// A program that is stopped takes what else would end it only once it goes on.
-fn has_to_end(process: &Process, thread: &Process) -> bool {
+pub fn has_to_end(process: &Process, thread: &Process) -> bool {
     match thread.kill().get() {
         None => false,
         Some(Reason::Leaving | Reason::Signal(Signal::KILL)) => true,
@@ -107,11 +108,27 @@ pub extern "C" fn spawn_thread(caller: u32, program: u32, argument: i32, now: Mo
     })
     .into()
 }
+/// Whether the process has as many threads as it may have.
+#[inline(always)]
+fn has_all_threads(quiet: Quiet, home: Slot) -> bool {
+    const MOST: u32 = kernel::MAX_THREADS as u32;
+    // The count is right or too high, so the list is seldom looked at.
+    home.row().threads().get() >= MOST && threads_beside(quiet, home) >= MOST
+}
+/// The threads beside the first. One that has said its last call doesn't count, though it keeps its row until its Worker has left it.
+#[inline(never)]
+fn threads_beside(quiet: Quiet, home: Slot) -> u32 {
+    threads_of(quiet, home)
+        .filter(|&slot| slot != home && !slot.row().thread().is(NO_THREAD))
+        .count() as u32
+}
 #[inline(always)]
 fn make_thread(me: Locked, caller: Caller) -> Result<(Slot, i32), Errno> {
     let (own, process) = (caller.thread, caller.process);
     let new = free_slot(me.quiet(), false).ok_or(Errno::EAGAIN)?;
-    let is_full = process.threads().is(kernel::MAX_THREADS as u32) || is_at_limit(me.quiet());
+    let is_full = has_all_threads(me.quiet(), own.home().get())
+        || is_at_limit(me.quiet())
+        || !limits::allow_one_more(me.quiet(), process);
     if is_full || !own.kill().is(None) {
         return Err(Errno::EAGAIN);
     }

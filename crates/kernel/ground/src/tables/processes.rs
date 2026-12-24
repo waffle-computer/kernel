@@ -11,14 +11,14 @@ use crate::abi::stored_as;
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{AppId, BlockId, Fd, FileId, MemoryId, ProgramId, Slot, TerminalId, WorkerId};
-use crate::rows::{piece, row, row_at};
+use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrZero, Word};
 
 const WORD: u32 = 4;
 
 row! {
-    /// A process, or a thread of one.
-    Process at proc, proc::WORDS, aligned 16 {
+    /// A process, or a thread of one. It fills whole cache lines, because its neighbours belong to other Workers.
+    Process at proc, proc::WORDS, aligned 64 {
         state: Word<ProcessState> = STATE;
         pid: Word<Pid> = PID;
         parent: Word<OrMinusOne<Slot>> = PARENT;
@@ -54,9 +54,10 @@ row! {
         uid: Word<Uid> = UID;
         gid: Word<Gid> = GID;
         gateway: Word<i32> = GATEWAY;
-        /// 0 for no limit.
-        file_limit: Word<u32> = FILE_LIMIT;
-        file_limit_hard: Word<u32> = FILE_LIMIT_HARD;
+        file_limit: Word<FileLimit> = FILE_LIMIT;
+        file_limit_hard: Word<FileLimit> = FILE_LIMIT_HARD;
+        /// Which of the others the process has set, a bit each.
+        limits: Word<u32> = LIMITS;
         /// What a Worker has to do with it first. The words behind it say more of that.
         job: Word<Job> = JOB;
         /// Nothing when the program is in the open file `program`.
@@ -113,6 +114,8 @@ row! {
         uses_too: Word<OrZero<FileId>> = USES_TOO;
         /// A file that no descriptor of the process has any more, and that is still to be closed.
         closing: Word<OrZero<FileId>> = CLOSING;
+        taken: Word<OrZero<Signal>> = TAKEN;
+        exec_cpu: Word<u32> = EXEC_CPU;
         /// The program that it goes on with.
         program: Word<OrZero<FileId>> = PROGRAM;
         /// The Worker that was told to stop and may still write here.
@@ -124,6 +127,46 @@ row! {
         /// All descriptors from here on are free.
         fd_high: Word<u32> = FD_HIGH;
         fds: [Word<OrZero<Descriptor>>; Fd::MOST as usize] = FDS;
+        /// They mean nothing without their bit in `limits`.
+        limit_pairs: [Limit; kernel::LIMITS as usize] = LIMIT_PAIRS;
+    }
+}
+/// How much of something a process may have. All bits are set when there is no limit.
+#[repr(C)]
+pub struct Limit {
+    /// What holds, and how far the process may raise that.
+    soft: Word<u64>,
+    hard: Word<u64>,
+}
+// SAFETY: words, without anything between them.
+unsafe impl Field for Limit {}
+impl Limit {
+    #[inline(always)]
+    pub fn soft(&self) -> &Word<u64> {
+        &self.soft
+    }
+    #[inline(always)]
+    pub fn hard(&self) -> &Word<u64> {
+        &self.hard
+    }
+}
+/// How many descriptors a process may have. Nothing when it has not said so.
+pub struct FileLimit;
+impl Stored for FileLimit {
+    type Bits = i32;
+    type Read = Option<u32>;
+    type Written = u32;
+    #[inline(always)]
+    fn read(bits: i32) -> Option<u32> {
+        if bits == 0 {
+            None
+        } else {
+            Some((bits & !kernel::LIMIT_IS_SET) as u32)
+        }
+    }
+    #[inline(always)]
+    fn bits(most: u32) -> i32 {
+        most as i32 | kernel::LIMIT_IS_SET
     }
 }
 impl Slot {

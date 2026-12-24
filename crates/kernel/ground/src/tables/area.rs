@@ -30,6 +30,7 @@ row! {
         /// Results that do not fit into one register, for the function in front of the call to load and return.
         out: Found = OUT;
         reply: [Own<i32>; 4] = OUT;
+        pair: [Own<u64>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
         /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
@@ -258,6 +259,15 @@ impl From<&'static [Own<i32>; 4]> for Loaded {
     #[inline(always)]
     fn from(reply: &'static [Own<i32>; 4]) -> Loaded {
         Loaded(reply.as_ptr() as i32)
+    }
+}
+impl From<Result<&'static [Own<u64>; 2], Refusal>> for Loaded {
+    #[inline(always)]
+    fn from(result: Result<&'static [Own<u64>; 2], Refusal>) -> Loaded {
+        match result {
+            Ok(pair) => Loaded(pair.as_ptr() as i32),
+            Err(refusal) => Loaded(Answer::from(refusal).number()),
+        }
     }
 }
 impl From<Result<&'static Found, Refusal>> for Loaded {

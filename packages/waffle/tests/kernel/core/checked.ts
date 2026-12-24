@@ -74,6 +74,8 @@ export const CALLS = [
   "sigtimedwait",
   "chdir",
   "fchdir",
+  "claim_signal",
+  "prlimit",
   "getcwd",
 ] as const
 export interface Counted {
