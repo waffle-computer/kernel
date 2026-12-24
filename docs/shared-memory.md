@@ -59,14 +59,15 @@ In Chromium, a fixed-length `memory.buffer` can be out of date for the rest of a
 
 WebKit before 327337@main ([bug 330591](https://bugs.webkit.org/show_bug.cgi?id=330591)) can
 crash a Worker's web process when a shared Wasm memory grows while another Worker instantiates
-a module with it or drops its instance. A threaded guest does both: every thread is a Worker on
-the process's memory, and libc allocates thread stacks from the heap. Waffle cannot order a
-guest's `memory.grow` against its own Workers, so on affected engines, which include Safari
-releases without the fix and Playwright's WebKit build, a threaded program should reach its
-working heap size before it starts threads. Link with `-Wl,--initial-memory=<bytes>`, or
-allocate and free the memory up front through a pointer the compiler cannot drop (a `volatile`
-store or a write to the block). The [threads guide](guides/threads-and-fork.md#start-a-pthread-and-join-it)
-shows the sizes involved.
+a module with it or drops its instance. An instance that is made while the memory grows can also
+keep the old size. Its `memory.fill` and `memory.copy` then trap on the new pages with "Out of bounds
+memory access". A threaded guest does all of this: every thread is a Worker on the process's memory,
+and libc allocates thread stacks from the heap. Waffle cannot order a guest's `memory.grow` against
+its own Workers, so on affected engines, which include Safari releases without the fix and
+Playwright's WebKit build, a threaded program should reach its working heap size before it starts
+threads. Link with `-Wl,--initial-memory=<bytes>`, or allocate and free the memory up front through a
+pointer the compiler cannot drop (a `volatile` store or a write to the block). The
+[threads guide](guides/threads-and-fork.md#start-a-pthread-and-join-it) shows the sizes involved.
 
 ## Explicit bounded declarations
 

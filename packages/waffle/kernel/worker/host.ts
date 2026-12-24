@@ -501,11 +501,13 @@ export abstract class Host implements Lifecycle {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
     this.shared.counts.made++
-    return instantiate(
-      program,
-      makePlace(program, this.calls, this.placement, this.core, memory.memory),
-      this.entrance,
-      memory,
+    return memory.makeOn(() =>
+      instantiate(
+        program,
+        makePlace(program, this.calls, this.placement, this.core, memory.memory),
+        this.entrance,
+        memory,
+      ),
     )
   }
   protected launch(p: Task): Image | undefined {

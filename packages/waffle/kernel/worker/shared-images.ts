@@ -5,20 +5,23 @@
  * The kernel's table says which process has which memory. An instance is bound to one memory, and is kept for the next
  * time that the same program, or another thread of it, runs there.
  */
-import { type Kernel, NONE } from "../core.ts"
+import { type Kernel, MAX_WORKERS, NONE } from "../core.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
+import { onSharedMemory } from "./settled.ts"
 
 /** A shared memory as one Worker sends it to the others. */
 export interface KnownMemory {
   readonly number: number
   readonly memory: WebAssembly.Memory
 }
-/** 256 MiB, which is what the released programs ask for. */
+/** What a program with threads may have: 256 MiB, which is what the released programs ask for. */
 export const MOST_PAGES = 4096
 const KEPT_IMAGES = 12
 
-export function makeMemory(initial: number, maximum: number): WebAssembly.Memory {
-  return new WebAssembly.Memory({ initial, maximum, shared: true })
+/** The maximum of a shared memory in which a program may have `most` pages. `settled.ts` says what the others are for. */
+export const reservedFor = (most: number): number => most + MAX_WORKERS
+export function makeMemory(initial: number, most: number): WebAssembly.Memory {
+  return new WebAssembly.Memory({ initial, maximum: reservedFor(most), shared: true })
 }
 
 export class SharedImages {
@@ -54,6 +57,7 @@ export class SharedImages {
         },
       },
       sizeAt: kernel.memorySizeAt(number),
+      makeOn: (make) => onSharedMemory(memory, this.maximum, make),
       grow(pages, clear) {
         const from = kernel.growMemory(number, pages, reserve)
         if (from >= 0) clear(from * PAGE, Math.min(from + pages, had) * PAGE)
