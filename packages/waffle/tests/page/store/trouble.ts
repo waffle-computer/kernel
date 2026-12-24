@@ -13,6 +13,8 @@ export const Trouble = {
   UNREADABLE: "nothing can be read",
   /** Every flush fails once a program has written `LAST_WORDS`. */
   NO_FLUSH: "no flush from some moment on",
+  /** The disk takes nothing from the moment on when `LAST_WORDS` should be saved, until the page says `go`. */
+  FULL: "full from some moment on",
   /** The disk Worker stops before a step of the start until the page says `go`. */
   PAUSE_ROOT: "pause at the root",
   PAUSE_LOCK: "pause at the lock",
@@ -42,9 +44,13 @@ export interface Told {
   readonly errno: number | undefined
   readonly message: string
 }
-/** The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one. */
+/**
+ * The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one.
+ * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
+ */
 export interface Gate {
   readonly gate: MessagePort
+  readonly room: Int32Array
 }
 /** What the Worker that looks after the files of a test can do. */
 export const Deed = {

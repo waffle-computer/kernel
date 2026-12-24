@@ -106,13 +106,16 @@ fn prepare_and_load(name: &str, wat: &str, fork: bool) -> (Value, Vec<Option<Str
     std::fs::write(&input, &source).unwrap();
     let (prepared, receipt) = (dir.join("prepared.wasm"), dir.join("receipt.json"));
     let cli = env!("CARGO_BIN_EXE_wafflify");
-    run(Command::new(cli)
+    let report = run(Command::new(cli)
         .arg("process")
         .arg(&input)
         .arg("-o")
         .arg(&prepared)
         .args(["--json", "--receipt"])
         .arg(&receipt));
+    let report: Value = serde_json::from_str(&report).unwrap();
+    // One import, and the functions that count what an instruction moves.
+    let added = 1 + report["interrupt"]["helpers"].as_u64().unwrap() as u32;
     let (imported, source_names) = names(&source);
     let definitions: Vec<Option<&String>> = (imported..imported + definitions(&source))
         .map(|index| source_names.get(&index))
@@ -129,7 +132,7 @@ fn prepare_and_load(name: &str, wat: &str, fork: bool) -> (Value, Vec<Option<Str
         .arg(&sidecar_path));
     let report: Value = serde_json::from_str(&report).unwrap();
     // Before instrumentation: the transform's output, whose names follow its own renumbering,
-    // or the source itself. Instrumentation adds one import, so its definitions sit one higher.
+    // or the source itself. Instrumentation puts its own functions before the definitions.
     let before = if fork {
         let transformed = dir.join("transformed.wasm");
         run(Command::new(cli)
@@ -148,7 +151,7 @@ fn prepare_and_load(name: &str, wat: &str, fork: bool) -> (Value, Vec<Option<Str
     let expected = (0..lookups)
         .map(|output| {
             let index = output
-                .checked_sub(1)
+                .checked_sub(added)
                 .filter(|index| *index >= before_imported)?;
             let named = before_names.get(&index)?;
             let base = source_name(named);
