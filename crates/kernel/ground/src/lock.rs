@@ -1,7 +1,7 @@
 //! The lock on the tables, and what can be done while it is taken. It is the one that TypeScript uses.
 //!
-//! [`with`] takes it for the time of a closure, and [`crate::change::commit`] for a change that is made as a whole. Nobody else
-//! gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
+//! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
+//! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Stop};
 use crate::host;
@@ -12,7 +12,7 @@ use crate::tables::files::mask_words;
 use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::store::head;
-use crate::undo::{Notes, settle, undo};
+use crate::undo::{Notes, settle, undo, undo_with_readers};
 use crate::word::{Count, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
@@ -120,7 +120,7 @@ impl Held {
         Quiet(PhantomData)
     }
     #[inline(always)]
-    fn changes(&self) -> Locked<'_> {
+    pub(crate) fn changes(&self) -> Locked<'_> {
         Locked {
             worker: self.worker,
             quiet: self.quiet(),
@@ -138,10 +138,16 @@ impl Held {
     }
     /// The change failed. What it has written down since the last savepoint is taken back.
     #[inline(always)]
-    fn give_up(self) {
+    pub(crate) fn give_up(self) {
         if !head().undo().is(0) {
             undo();
         }
+        self.release();
+    }
+    /// The same for a change that readers wait for. Their sequence words move on.
+    #[inline(always)]
+    pub(crate) fn give_up_with_readers(self) {
+        undo_with_readers();
         self.release();
     }
     #[inline(always)]
@@ -270,6 +276,10 @@ fn wake_all(worker: Owner) {
         global::over_wake().wake();
         area.wakes_system().put(false);
     }
+    if area.has_waited().get() {
+        count_turn();
+        area.has_waited().put(false);
+    }
     area.has_wakes().put(false);
 }
 /// A process sees that its wake word moved, and the Worker where it lives sleeps on one word for all its processes.
@@ -288,6 +298,9 @@ fn wake_now(own: Owner, slot: Slot) {
                 .at(slot.index() / u32::BITS)
                 .set_bits(bit_of(slot));
             there.wake().wake();
+            if worker == WorkerId::LANES {
+                host::ring();
+            }
         }
     }
 }
@@ -310,7 +323,7 @@ fn owner_word(worker: Owner, life: i32) -> i32 {
 #[inline(always)]
 fn take(worker: Owner) -> bool {
     let mine = owner_word(worker, life(worker));
-    if !head().lock().exchange(0, mine) && !spin(mine) {
+    if !head().lock().exchange(0, mine) && !spin(worker, mine) {
         return false;
     }
     // Not before it has the lock: whoever tells it to stop has the lock at that moment.
@@ -321,12 +334,24 @@ fn take(worker: Owner) -> bool {
     true
 }
 #[inline(never)]
-fn spin(mine: i32) -> bool {
+fn spin(worker: Owner, mine: i32) -> bool {
     let lock = head().lock();
     if lock.load() & store::LOCK_OWNER == mine {
         return false;
     }
-    (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine))
+    if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
+        return true;
+    }
+    // JavaScript waits now, and then the call is made again. Whoever gives the lock back looks at the second mark.
+    let area = worker.area();
+    area.has_waited().put(true);
+    area.has_wakes().put(true);
+    false
+}
+/// Somebody who had to wait for the lock has had it. A Worker that takes it again and again steps aside until then.
+#[inline(always)]
+fn count_turn() {
+    head().turns().wake_by(store::ONE_TURN);
 }
 /// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
 #[cold]

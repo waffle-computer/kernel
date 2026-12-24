@@ -97,8 +97,8 @@ pub fn give_up_after(me: Caller, seen: Seen, limit: Option<Limit>) -> Stop {
     };
     me.area().limit().put(limit.time);
     match limit.handled {
-        Handled::Restarts => Stop::Limited(seen),
         Handled::Ends => Stop::LimitedOnce(seen),
+        Handled::Restarts | Handled::GoesOn => Stop::Limited(seen),
     }
 }
 /// What comes with the answer `LOOK_AT`.
@@ -114,11 +114,11 @@ pub extern "C" fn limit(caller: u32) -> Milliseconds {
 
 // Waking
 
-// A watch writes down three words, and only once in a change, because it is ready from then on. Each `epoll` may have somebody in
-// every word of its own list.
-const _: () = assert!(
-    store::UNDO_PAIRS >= 3 * feature::MAX_WATCHES + feature::MAX_EPOLLS * kernel::MASK_WORDS
-);
+/// The words that all the wakes of one change can write down. For each watch that is three, and only once, because it is ready
+/// from then on. Each `epoll` may have somebody in every word of its own list.
+const MOST_OF_WAKES: i32 = 3 * feature::MAX_WATCHES + feature::MAX_EPOLLS * kernel::MASK_WORDS;
+/// Whatever else such a change writes has this much room, with the lists of who waits without an `epoll`.
+pub const MOST_BESIDE_WAKES: i32 = store::UNDO_PAIRS - MOST_OF_WAKES;
 
 /// Something has changed for whoever is on this list. They are woken when the lock is given back, and are on it no more. The
 /// watches of `epoll` stay on it.

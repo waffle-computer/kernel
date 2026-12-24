@@ -192,7 +192,7 @@ test("files are written, read and removed", async () => {
   expect(await filesystem.remove("/tmp/a/b/c")).toBe(true)
   expect(await filesystem.remove("/tmp/a/b")).toBe(true)
   expect(await filesystem.readFile("/tmp/large")).toBeUndefined()
-  await expect(filesystem.writeFile("/none/file", "")).rejects.toThrow("/none/file")
+  await expect(filesystem.writeFile("/tmp/a", "")).rejects.toThrow("/tmp/a")
 })
 test("watching a directory tells of new files, until it is closed", async () => {
   const { runtime } = make()

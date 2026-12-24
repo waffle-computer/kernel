@@ -26,6 +26,7 @@ import {
   MEMORY_PLACES,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
+import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
@@ -205,6 +206,8 @@ export class System {
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.files = new Files(memory, at, PAGE_OWNER + 1)
+    // The page changes files that programs watch, and closes what an ended Worker had open.
+    watchesFor(this.kernel, this.files)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.filesInRust = rootFilesOf(this.kernel, options.host?.core)
     this.undertaker = new Undertaker(this.kernel, this.files)
@@ -224,11 +227,14 @@ export class System {
       path: `/usr/bin/${id}`,
       aliases: [],
     }))
-    const image = await loadImage(programs.concat(guests), (id) =>
-      bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
-    )
     const at = kernelLayout(options)
-    const core = options.core && (await loadCore(options.core, at))
+    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+    const [image, core] = await Promise.all([
+      loadImage(programs.concat(guests), (id) =>
+        bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
+      ),
+      options.core && loadCore(options.core, at),
+    ])
     const memory = core ? wordsOf(core) : newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined
@@ -639,7 +645,9 @@ export class System {
       performance.now() < end
     )
       await new Promise((resolve) => setTimeout(resolve, SAVE_LOOK_MS))
-    return fileState(w) === FileState.CLOSED && isSaved(w)
+    // While it is still closing the file, everything that could be saved is flushed. Ending the Worker loses nothing then.
+    const state = fileState(w)
+    return (state === FileState.CLOSED || state === FileState.CLOSING) && isSaved(w)
   }
   diskNumbers(): Record<string, number> {
     const w = this.files.w

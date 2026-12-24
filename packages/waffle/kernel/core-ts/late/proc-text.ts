@@ -1,6 +1,6 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
 import { parentPid } from "../combined/kernel/first.ts"
-import { MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
+import { ChildNews, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
 import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
 import { processors } from "./processors.ts"
 
@@ -29,14 +29,14 @@ const secondsOf = (count: number): string => (count / TICKS_PER_SECOND).toFixed(
 const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
 
 /**
- * One of several threads says in the tables whether it runs. A process with one thread doesn't, so of those only the one
- * that looks is known to run.
+ * Of several threads each shows whether it runs. A Worker in which programs can't suspend doesn't keep that, so of
+ * processes with one thread only the one that looks is said to run.
  */
 function stateOf(proc: Proc, row: number): keyof typeof STATES {
   const { kernel } = proc
   const slot = kernel.proc(row, P.Home)
   if (proc.isZombie(slot)) return "Z"
-  if (kernel.proc(slot, P.Stopped) !== 0) return "T"
+  if (kernel.proc(slot, P.Stopped) !== 0 && kernel.proc(slot, P.News) !== ChildNews.STOPPING) return "T"
   const runs = kernel.proc(slot, P.Threads) > 0 ? kernel.proc(row, P.Active) !== 0 : slot === proc.running
   return runs ? "R" : "S"
 }

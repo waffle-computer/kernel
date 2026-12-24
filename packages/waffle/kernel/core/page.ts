@@ -91,12 +91,13 @@ export class PageCore {
     return {
       wait,
       wait_once: wait,
+      wait_on: wait,
       may_sleep: (() => 0) as WebAssembly.ImportValue,
       // It has no signal handlers.
       called: (() => 0) as WebAssembly.ImportValue,
       now: (() => performance.now()) as WebAssembly.ImportValue,
       origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
-      wait_for_lock: (() => this.core.waitForLock()) as WebAssembly.ImportValue,
+      wait_for_lock: (() => this.core.around.awaitLock()) as WebAssembly.ImportValue,
       broken_pipe: (() => Errno.PIPE) as WebAssembly.ImportValue,
       // Only a process with threads keeps a file.
       let_go: never,

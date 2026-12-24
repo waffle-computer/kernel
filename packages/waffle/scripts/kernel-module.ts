@@ -21,6 +21,21 @@ export interface Allowed {
   /** Variables of its own. Each is one register that nobody else sees. */
   readonly variables: readonly string[]
 }
+/** Puts these bytes at the end of a module, as a section that engines go over. */
+export function withSection(module: Uint8Array, name: string, bytes: Uint8Array): Uint8Array {
+  const text = new TextEncoder().encode(name)
+  const title = Buffer.concat([numberOf(text.length), text])
+  const size = numberOf(title.length + bytes.length)
+  return Buffer.concat([module, Uint8Array.of(WasmSection.Custom), size, title, bytes])
+}
+/** An unsigned number as a module writes it, seven bits at a time. */
+function numberOf(value: number): Uint8Array {
+  const bytes: number[] = []
+  let rest = value
+  for (; rest >= 0x80; rest >>>= 7) bytes.push((rest & 0x7f) | 0x80)
+  bytes.push(rest)
+  return Uint8Array.from(bytes)
+}
 const HEADER_BYTES = 8
 /** What `Drop` of the lock calls, see `crates/kernel/ground/src/lock.rs`. */
 const REFUSED = "refused"

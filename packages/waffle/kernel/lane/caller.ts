@@ -2,18 +2,44 @@
 import type { StringBlock } from "../abi/calls.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { E2BIG, EFAULT, EINVAL, ENOSYS, type Guest, MOST_PIECES, writeNs } from "../abi/wire.ts"
+import {
+  Clock,
+  clockErrno,
+  E2BIG,
+  EFAULT,
+  EINVAL,
+  ENOSYS,
+  type GuestMemory,
+  MOST_PIECES,
+  writeNs,
+} from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
-import { Flag, L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
+import {
+  endsWaits,
+  Flag,
+  L,
+  type LaneBuffers,
+  PIECE_BYTES,
+  Reply,
+  ring,
+  Special,
+  Turn,
+  WINDOW_START,
+  WORDS_PER_ARGUMENT,
+} from "./layout.ts"
 import { fillRandom, now, wallTime } from "./realm.ts"
-import { Kind, type Part, SHAPES } from "./shapes.ts"
+import { failureOf, Kind, type Part, type Shape, SHAPES } from "./shapes.ts"
+import { type Cut, inPieces } from "./transfers.ts"
 
 /** What code that a program brings along can do with the lane: put something into the window, and call. */
 export interface LaneCalls {
   readonly window: Uint8Array
   readonly view: DataView
-  /** Its first word changes when something happened that the program may want to look at. `Atomics.waitAsync` waits for that. */
+  /**
+   * Its first word changes when something happened that the program may want to look at: a signal, a child that ended, or
+   * news on a descriptor that `poll_oneoff` has looked at without waiting. `Atomics.waitAsync` waits for that.
+   */
   readonly news: Int32Array
   /** Free bytes of the window. */
   readonly left: number
@@ -22,7 +48,9 @@ export interface LaneCalls {
   /** Room for so many bytes, or 0. */
   room(bytes: number): number
   /** An import by its full name. Pointers are places in the window, where results stay. */
-  call(name: string, ...args: readonly number[]): number
+  call(name: string, ...args: Args): number
+  /** Whether a call threw this because the process is over. Whoever catches it throws it again, and makes no more calls. */
+  isOver(error: unknown): boolean
 }
 export interface CallerOptions {
   /** How long to look for the answer before going to sleep, in tries. */
@@ -36,22 +64,29 @@ const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
 const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
-/** Clocks with this number and the next one count CPU time. */
-const CPU_CLOCKS = 2
-const WORDS_PER_ARGUMENT = 2
+const MASK_BYTES = 8
+const LENGTH_BYTES = 4
+/** Stands in the window for a pointer that leads out of the program's memory. The kernel finds the same wrong with it, and says so when it would without a lane. */
+const NOWHERE = -1
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 type Args = readonly (number | bigint)[]
 type Import = (...args: never[]) => number
 /** Adds the offset to the arguments of a read or write that has one. */
 type Place = (moved: number, done: number) => void
 
+/** Something that the kernel writes for the program. */
 interface Result {
   readonly ptr: number
   readonly at: number
   readonly bytes: number
+  /** Only when the call succeeds. */
+  readonly ifRight: boolean
+  /** Where the window has the number of values that are written, each of `size` bytes, or 0 when it is all of them. */
+  readonly filled: number
+  readonly size: number
 }
 
-export class Caller implements LaneCalls {
+export class Caller implements LaneCalls, Cut {
   private readonly words: Int32Array
   private readonly wide: BigInt64Array
   private readonly bell: Int32Array
@@ -64,12 +99,13 @@ export class Caller implements LaneCalls {
   private top = WINDOW_START
   private readonly results: Result[] = []
   private readonly spins: number
+  isCut = false
   /** The program's signal dispatcher, once there is an instance. */
   dispatch: (() => number) | undefined
 
   constructor(
     { control, window, bell }: LaneBuffers,
-    private readonly guest: Guest,
+    private readonly guest: GuestMemory,
     options: CallerOptions = {},
   ) {
     this.words = new Int32Array(control)
@@ -92,14 +128,10 @@ export class Caller implements LaneCalls {
     for (const [index, { module, name }] of wanted.entries()) {
       const key = `${module}.${name}`
       this.places.set(key, index)
-      const fail =
-        module === "runtime_proc"
-          ? (errno: number): number => -errno
-          : (errno: number): number => errno
       const make = own[key]
-      const parts = SHAPES.get(key)
-      const missing: Import = () => fail(ENOSYS)
-      const shaped = parts && this.shaped(index, parts, fail)
+      const shape = SHAPES.get(key)
+      const missing: Import = () => failureOf(key, ENOSYS)
+      const shaped = shape && this.shaped(index, key, shape)
       ;(all[module] ??= {})[name] = make?.(index) ?? shaped ?? missing
     }
     return all
@@ -134,13 +166,14 @@ export class Caller implements LaneCalls {
   }
   /** Signal handlers make calls of their own, so what the waiting call had in the window is put aside. */
   private handle(): number {
-    const top = this.top
+    const { top, isCut } = this
     const kept = this.window.slice(0, top)
     const results = this.results.splice(0)
     const flags = this.dispatch?.() ?? 0
     this.window.set(kept)
     this.top = top
     this.results.push(...results)
+    this.isCut = isCut || endsWaits(flags)
     return flags
   }
   /** The program returned or threw. The answer is that it is gone, which this throws. */
@@ -166,65 +199,129 @@ export class Caller implements LaneCalls {
     this.top = (at + bytes + 7) & ~7
     return at
   }
-  copyIn(ptr: number, bytes: number, at: number): void {
-    this.window.set(this.guest.bytes.subarray(ptr, ptr + bytes), at)
-  }
   private put(i: number, value: number | bigint): void {
     if (typeof value === "bigint")
       this.wide[(L.Args + i * WORDS_PER_ARGUMENT) / WORDS_PER_ARGUMENT] = value
     else this.words[L.Args + i * WORDS_PER_ARGUMENT] = value
   }
-  /** Copies what a pointer names, and answers where it is now, or a negative errno. */
-  private pass(ptr: number, bytes: number, writes: boolean): number {
+  /** Gives the kernel a copy of what a pointer names, and has `results` bring it back when the call `writes` there. False when there is no room for it. */
+  private pass(i: number, ptr: number, bytes: number, writes: boolean): boolean {
     ptr >>>= 0
-    bytes >>>= 0
-    if (!this.guest.holds(ptr, bytes)) return -EFAULT
+    if (!this.guest.holds(ptr, bytes)) {
+      this.put(i, NOWHERE)
+      return true
+    }
     const at = this.room(bytes)
-    if (at === 0) return -E2BIG
-    this.copyIn(ptr, bytes, at)
-    if (writes) this.results.push({ ptr, at, bytes })
-    return at
+    if (at === 0) return false
+    this.guest.copyTo(this.window, at, ptr, bytes)
+    this.put(i, at)
+    if (writes) this.results.push({ ptr, at, bytes, ifRight: false, filled: 0, size: 1 })
+    return true
   }
-  private finish(): void {
-    for (const { ptr, at, bytes } of this.results)
-      this.guest.bytes.set(this.window.subarray(at, at + bytes), ptr)
+  private passPartial({ at: i, bytes: size, filled }: Part, args: Args): void {
+    const ptr = (args[i] as number) >>> 0
+    const count = (args[i + 1] as number) >>> 0
+    if (!this.guest.holds(ptr, count * size)) {
+      this.put(i, NOWHERE)
+      this.put(i + 1, count)
+      return
+    }
+    const most = Math.floor(Math.min(this.left, PIECE_BYTES) / size)
+    const offered = Math.min(count, most)
+    const bytes = offered * size
+    const at = this.room(bytes)
+    this.put(i, at)
+    this.put(i + 1, offered)
+    const place = this.words[L.Args + filled * WORDS_PER_ARGUMENT]!
+    this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size })
   }
-  call(name: string, ...args: readonly number[]): number {
+  /** The length is read once. What the kernel finds in the window is how much of the program's memory it may fill. */
+  private passSized(i: number, ptr: number, lengthAt: number): void {
+    ptr >>>= 0
+    lengthAt >>>= 0
+    if (ptr === 0 && lengthAt === 0) {
+      this.put(i, 0)
+      this.put(i + 1, 0)
+      return
+    }
+    const { guest } = this
+    const asked = lengthAt === 0 ? undefined : guest.take(lengthAt, LENGTH_BYTES)
+    if (!asked) {
+      this.put(i, NOWHERE)
+      this.put(i + 1, NOWHERE)
+      return
+    }
+    const place = this.room(LENGTH_BYTES)
+    const bytes = Math.min(asked.getUint32(0, true), this.left, PIECE_BYTES)
+    const isHeld = guest.holds(ptr, bytes)
+    const at = isHeld ? this.room(bytes) : NOWHERE
+    this.view.setUint32(place, bytes, true)
+    this.put(i, at)
+    this.put(i + 1, place)
+    if (isHeld) this.results.push({ ptr, at, bytes, ifRight: true, filled: place, size: 1 })
+    const length = { ptr: lengthAt, at: place, bytes: LENGTH_BYTES, ifRight: true }
+    this.results.push({ ...length, filled: 0, size: 1 })
+  }
+  private finish(result: number): void {
+    for (const { ptr, at, bytes, ifRight, filled, size } of this.results) {
+      if (ifRight && result !== 0) continue
+      const used = filled === 0 ? bytes : this.view.getUint32(filled, true) * size
+      this.guest.bytes.set(this.window.subarray(at, at + Math.min(bytes, used)), ptr)
+    }
+  }
+  call(name: string, ...args: Args): number {
+    const index = this.places.get(name)
+    if (index === undefined) throw new TypeError(`this lane has no ${name}`)
     for (const [i, value] of args.entries()) this.put(i, value)
-    return this.ask(this.places.get(name)!)
+    return this.ask(index)
+  }
+  isOver(error: unknown): boolean {
+    return error === LEAVE
   }
   /** Asks, and copies back what the kernel wrote. Only after `begin`, or it would copy the results of an earlier call again. */
   private pull(index: number): number {
     const result = this.ask(index)
-    this.finish()
+    this.finish(result)
     return result
   }
 
   // Imports
 
-  private shaped(index: number, parts: readonly Part[], fail: (errno: number) => number): Import {
-    const arity = parts.length
-    if (arity === 0) return () => this.ask(index)
-    return ((...args: Args) => {
+  private shaped(index: number, key: string, { parts }: Shape): Import {
+    if (parts.length === 0) return () => this.ask(index)
+    const call = (...args: Args): number => {
       this.begin()
-      for (let i = 0, from = 0; i < arity; i++) {
-        const { kind, bytes } = parts[i]!
-        const value = args[from++]!
-        if (kind === Kind.I32 || kind === Kind.I64) {
-          this.put(from - 1, value)
-          continue
-        }
-        const length = kind === Kind.Fixed ? bytes : (args[from] as number)
-        const at =
-          kind === Kind.Fixed && value === 0
-            ? 0
-            : this.pass(value as number, length, kind !== Kind.Input)
-        if (at < 0) return fail(-at)
-        this.put(from - 1, at)
-        if (kind !== Kind.Fixed) this.put(from++, length)
-      }
+      for (const part of parts) if (!this.place(part, args)) return failureOf(key, E2BIG)
       return this.pull(index)
-    }) as Import
+    }
+    return inPieces(this.guest, this, key, call) as Import
+  }
+  /** Puts one or two arguments into the lane. False when the window has no room for what they lead to. */
+  private place(part: Part, args: Args): boolean {
+    const { kind, at: i, bytes: size } = part
+    const value = args[i]!
+    switch (kind) {
+      case Kind.I32:
+      case Kind.I64:
+        this.put(i, value)
+        return true
+      case Kind.Fixed:
+        if (value !== 0) return this.pass(i, value as number, size, true)
+        this.put(i, 0)
+        return true
+      case Kind.Input:
+      case Kind.Output: {
+        const count = (args[i + 1] as number) >>> 0
+        this.put(i + 1, count)
+        return this.pass(i, value as number, count * size, kind === Kind.Output)
+      }
+      case Kind.Partial:
+        this.passPartial(part, args)
+        return true
+      case Kind.Sized:
+        this.passSized(i, value as number, args[i + 1] as number)
+        return true
+    }
   }
 
   private own(
@@ -244,7 +341,9 @@ export class Caller implements LaneCalls {
       // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get":
         () => (clock: number, _precision: bigint, out: number) => {
-          writeNs(guest.view, out >>> 0, clock < CPU_CLOCKS ? wallTime() : now())
+          const errno = clockErrno(guest, clock, out)
+          if (errno !== 0) return errno
+          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? wallTime() : now())
           return 0
         },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) =>
@@ -261,7 +360,14 @@ export class Caller implements LaneCalls {
           ),
       "wasi_snapshot_preview1.poll_oneoff":
         (index) => (from: number, to: number, count: number, events: number) =>
-          this.poll(index, from >>> 0, to >>> 0, count, events >>> 0),
+          this.poll(from, to, count, events) ? this.pull(index) : EINVAL,
+      "runtime_proc.ppoll":
+        (index) => (from: number, to: number, count: number, events: number, mask: number) => {
+          const fits = this.poll(from, to, count, events)
+          if (mask === 0) this.put(4, 0)
+          else this.pass(4, mask, MASK_BYTES, false)
+          return fits ? this.pull(index) : -EINVAL
+        },
       "runtime_proc.exec": (index) => (ptr: number, length: number) =>
         this.start(index, ptr >>> 0, length >>> 0),
       "runtime_proc.spawn": (index) => (ptr: number, length: number) =>
@@ -273,37 +379,37 @@ export class Caller implements LaneCalls {
   }
   private start(index: number, ptr: number, length: number): number {
     this.begin()
-    const at = moveRequest(this.guest, this.view, this, ptr, length)
+    const at = moveRequest(this.guest, this, ptr, length)
     if (at < 0) return at
     this.put(0, at)
     this.put(1, length)
     return this.ask(index)
   }
-  private poll(index: number, from: number, to: number, count: number, events: number): number {
+  /** The arguments of `poll_oneoff`. False when there are more subscriptions than any program has descriptors for. */
+  private poll(from: number, to: number, count: number, events: number): boolean {
     this.begin()
-    const input = this.pass(from, count * SUBSCRIPTION_BYTES, false)
-    const output = this.pass(to, count * EVENT_BYTES, true)
-    const found = this.pass(events, 4, true)
-    if (input < 0 || output < 0 || found < 0) return EFAULT
-    this.put(0, input)
-    this.put(1, output)
     this.put(2, count)
-    this.put(3, found)
-    return this.pull(index)
+    count >>>= 0
+    return (
+      this.pass(3, events, LENGTH_BYTES, true) &&
+      this.pass(0, from, count * SUBSCRIPTION_BYTES, false) &&
+      this.pass(1, to, count * EVENT_BYTES, true)
+    )
   }
 
   /** The address and the length of each buffer of a list, read once, see `Guest`. Or an errno. A handler can change the list while the call waits. */
   private buffers(iovs: number, count: number): Uint32Array | number {
     const { guest } = this
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    if (!guest.holds(iovs, count * IOVEC_BYTES)) return EFAULT
-    const list = new Uint32Array(guest.bytes.slice(iovs, iovs + count * IOVEC_BYTES).buffer)
+    const copy = guest.take(iovs, count * IOVEC_BYTES)
+    if (!copy) return EFAULT
+    const list = new Uint32Array(copy.buffer)
     for (let i = 0; i < list.length; i += 2) if (!guest.holds(list[i]!, list[i + 1]!)) return EFAULT
     return list
   }
   /** Copies `length` bytes between the window and a list of buffers, from byte `skip` of the list on. */
   private spread(list: Uint32Array, skip: number, length: number, at: number, into: boolean): void {
-    const { bytes } = this.guest
+    const { guest } = this
     for (let i = 0; length > 0; i += 2) {
       const size = list[i + 1]!
       if (skip >= size) {
@@ -312,8 +418,8 @@ export class Caller implements LaneCalls {
       }
       const ptr = list[i]! + skip
       const part = Math.min(size - skip, length)
-      if (into) bytes.set(this.window.subarray(at, at + part), ptr)
-      else this.window.set(bytes.subarray(ptr, ptr + part), at)
+      if (into) guest.bytes.set(this.window.subarray(at, at + part), ptr)
+      else guest.copyTo(this.window, at, ptr, part)
       at += part
       length -= part
       skip = 0
@@ -355,7 +461,10 @@ export class Caller implements LaneCalls {
     return (fd: number, iovs: number, count: number, out: number) =>
       this.move(true, index, fd, iovs >>> 0, count, out >>> 0)
   }
-  /** A read that is larger than the window goes on only for a regular file, because another read may wait. */
+  /**
+   * A read that is larger than the window goes on only for a regular file, because another read may wait. So does a write
+   * after a handler that ends waits. Linux would go on as long as there is room.
+   */
   private move(
     isRead: boolean,
     index: number,
@@ -367,8 +476,10 @@ export class Caller implements LaneCalls {
   ): number {
     const list = this.buffers(iovs, count)
     if (typeof list === "number") return list
+    if (!this.guest.holds(out, 4)) return EFAULT
     const total = roomOf(list)
     let done = 0
+    this.isCut = false
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
@@ -380,7 +491,7 @@ export class Caller implements LaneCalls {
       if (isRead) this.spread(list, done, moved, at, true)
       done += moved
       if (moved < bytes) break
-    } while (done < total && (!isRead || this.isRegular(fd)))
+    } while (done < total && ((!isRead && !this.isCut) || this.isRegular(fd)))
     this.guest.view.setUint32(out, done, true)
     return 0
   }
@@ -393,17 +504,18 @@ function roomOf(list: Uint32Array): number {
   return sum
 }
 function sizes(
-  guest: Guest,
+  guest: GuestMemory,
   { count, bytes }: StringBlock,
   countAt: number,
   sizeAt: number,
 ): number {
+  if (!guest.holds(countAt >>> 0, 4) || !guest.holds(sizeAt >>> 0, 4)) return EFAULT
   guest.view.setUint32(countAt >>> 0, count, true)
   guest.view.setUint32(sizeAt >>> 0, bytes.length, true)
   return 0
 }
 function strings(
-  guest: Guest,
+  guest: GuestMemory,
   { count, bytes }: StringBlock,
   pointers: number,
   at: number,
@@ -416,7 +528,7 @@ function strings(
   }
   return 0
 }
-function random(guest: Guest, ptr: number, length: number): number {
+function random(guest: GuestMemory, ptr: number, length: number): number {
   if (!guest.holds(ptr, length)) return EFAULT
   for (let at = 0; at < length; at += RANDOM_CHUNK)
     guest.bytes.set(fillRandom(new Uint8Array(Math.min(RANDOM_CHUNK, length - at))), ptr + at)

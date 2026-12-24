@@ -18,6 +18,27 @@ export const CALLS = [
   "pipe2",
   "waitid",
   "clock_nanosleep",
+  "path_create_directory_mode",
+  "path_create_directory",
+  "path_link",
+  "path_remove_directory",
+  "path_rename",
+  "path_symlink",
+  "path_unlink_file",
+  "kill",
+  "kill_group",
+  "probe_process",
+  "getpid",
+  "parent_process_id",
+  "getpgid",
+  "getsid",
+  "setpgid",
+  "setsid",
+  "signal",
+  "thread_id",
+  "thread_id_of",
+  "thread_kill",
+  "thread_exit",
 ] as const
 /** What the hosts ask for. */
 const HOST_CALLS = ["fork", "end"] as const
@@ -105,6 +126,10 @@ export class CheckedCore extends RustCore {
   protected override woken(slot: number): void {
     this.mustBeFree("woken")
     super.woken(slot)
+  }
+  protected override ring(): void {
+    this.mustBeFree("ring")
+    super.ring()
   }
   protected override notes(): void {
     this.mustBeFree("notes")

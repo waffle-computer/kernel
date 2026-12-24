@@ -18,6 +18,21 @@ global_asm!(
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
+    ".functype mkdir (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module mkdir, kernel",
+    ".import_name mkdir, mkdir",
+    ".functype remove (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module remove, kernel",
+    ".import_name remove, remove",
+    ".functype rename (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".import_module rename, kernel",
+    ".import_name rename, rename",
+    ".functype link (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".import_module link, kernel",
+    ".import_name link, link",
+    ".functype symlink (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
+    ".import_module symlink, kernel",
+    ".import_name symlink, symlink",
     ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
     ".import_module wait, kernel",
     ".import_name wait, wait",
@@ -167,6 +182,79 @@ pub fn open(directory: i32, flags: i32, how: i32, mode: i32, path: Path) -> Answ
     };
     Answer::from_number(answer)
 }
+/// The 64 bytes at the start of a `Path`, onto the operand stack.
+macro_rules! head_of {
+    ($path:literal) => {
+        concat!(
+            "local.get {",
+            $path,
+            "}\nv128.load 0:p2align=0\n",
+            "local.get {",
+            $path,
+            "}\nv128.load 16:p2align=0\n",
+            "local.get {",
+            $path,
+            "}\nv128.load 32:p2align=0\n",
+            "local.get {",
+            $path,
+            "}\nv128.load 48:p2align=0",
+        )
+    };
+}
+/// Calls with one path that take a number besides.
+macro_rules! with_path {
+    ($(#[$doc:meta] $name:ident;)+) => {$(
+        #[$doc]
+        #[inline(always)]
+        pub fn $name(directory: i32, number: i32, path: Path) -> Answer {
+            let answer: i32;
+            // SAFETY: as in `stat`.
+            unsafe {
+                asm!(
+                    "local.get {caller}", "local.get {directory}", "local.get {number}", "local.get {bytes}",
+                    head_of!("path"),
+                    concat!("call ", stringify!($name)),
+                    "local.set {answer}",
+                    caller = in(local) caller(), directory = in(local) directory, number = in(local) number,
+                    bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+                    options(nostack),
+                )
+            };
+            Answer::from_number(answer)
+        }
+    )+};
+}
+with_path! {
+    /// The number is the mode.
+    mkdir;
+    /// The number says whether it is a directory.
+    remove;
+}
+/// Calls with two paths, each with the directory where it starts.
+macro_rules! with_two_paths {
+    ($($name:ident)+) => {$(
+        #[inline(always)]
+        pub fn $name(from: i32, path: Path, to: i32, other: Path) -> Answer {
+            let answer: i32;
+            // SAFETY: as in `stat`, for both of them.
+            unsafe {
+                asm!(
+                    "local.get {caller}", "local.get {from}", "local.get {bytes}", "local.get {to}", "local.get {other_bytes}",
+                    head_of!("path"),
+                    head_of!("other"),
+                    concat!("call ", stringify!($name)),
+                    "local.set {answer}",
+                    caller = in(local) caller(), from = in(local) from, bytes = in(local) path.bytes(),
+                    to = in(local) to, other_bytes = in(local) other.bytes(),
+                    path = in(local) path.start(), other = in(local) other.start(), answer = out(local) answer,
+                    options(nostack),
+                )
+            };
+            Answer::from_number(answer)
+        }
+    )+};
+}
+with_two_paths! { rename link symlink }
 /// The number of a child, or 0, and its status. `how` as the kernel's `wait` has it.
 #[inline(always)]
 pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32) {

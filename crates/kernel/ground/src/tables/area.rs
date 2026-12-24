@@ -13,6 +13,12 @@ use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
+/// So many bytes there are for each of the two paths, with what may be read and written behind them.
+pub const PATH_ROOM: u32 = area::PATH_ROOM;
+/// So many texts can wait.
+pub const TRAIL: u32 = area::TRAIL_ROOM;
+/// One change lets the readers of so many inodes wait at most.
+pub const MOST_OPENED: u32 = area::OPENED_ROOM;
 /// So many bytes go in or out in one step.
 pub const STAGE_BYTES: u32 = area::STAGE_BYTES;
 const _: () = assert!(STAGE_BYTES.is_power_of_two() && area::COUNT == Owner::MOST);
@@ -26,10 +32,23 @@ row! {
         reply: [Own<i32>; 4] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
-        /// Where the last step of a `read` left the position of its file.
+        /// Where the last step of a `read` left the position of its file. A read that waits takes it along, because others read
+        /// meanwhile.
         position: Own<f64> = POSITION;
         /// How long the text on the stage is.
         text_end: Own<u32> = TEXT_END;
+        /// How much text of links this Worker has read that no program has paid for yet.
+        linked: Own<u32> = LINKED;
+        /// The texts that a walk goes on with later, the last one first.
+        trail: [Waiting; TRAIL as usize] = TRAIL;
+        /// The inodes whose readers wait for the change that this Worker makes, and how many, see `edit`.
+        opened: [Own<OrZero<InodeId>>; MOST_OPENED as usize] = OPENED;
+        opened_count: Own<u32> = OPENED_COUNT;
+        /// What the end of that change has to do, as bits.
+        at_end: Own<u32> = AT_END;
+        /// How many pages this Worker has taken since the disk Worker has saved everything for the time that is said here.
+        taken: Own<u32> = TAKEN;
+        taken_since: Own<i32> = TAKEN_SINCE;
         /// What comes with the answers `LOOK_AT` and `LIMITED`.
         look_at: Own<Moment> = LOOK_AT;
         limit: Own<Milliseconds> = LIMIT;
@@ -37,6 +56,8 @@ row! {
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
         has_wakes: Own<bool> = ANY_WAKES;
+        /// A call has found the lock taken. Its turn counts when it has given the lock back.
+        has_waited: Own<bool> = HAS_WAITED;
     }
 }
 impl Owner {
@@ -71,18 +92,10 @@ impl Area {
         };
         piece(self, first, area::PATH_ROOM)
     }
-    /// Keeps `bytes` bytes of a path apart as a name, because a walk uses both paths.
+    /// Room for the second text of a call, where no walk writes.
     #[inline(always)]
-    pub fn keep_name(&self, side: Side, from: u32, bytes: u32) -> &Bytes {
-        let name = piece(self, area::NAME, area::PATHS - area::NAME).part(0, bytes);
-        name.take_quietly(self.path(side).part(from, bytes));
-        name
-    }
-    /// Copies `bytes` bytes of the other path to `to` in the one of `side`.
-    #[inline(always)]
-    pub fn take_rest(&self, side: Side, to: u32, from: u32, bytes: u32) {
-        let rest = self.path(side.other()).part(from, bytes);
-        self.path(side).part(to, bytes).take_quietly(rest);
+    pub fn aside(&self) -> &Bytes {
+        piece(self, area::ASIDE, area::PATH_ROOM)
     }
     /// A path that this Worker remembers. The number is cut to how many there are.
     #[inline(always)]
@@ -98,19 +111,24 @@ impl Area {
         }
     }
 }
-/// Two paths can be worked on: a link is put together with what is left of the path in the one that is free.
+/// There is room for two paths: the one of a call, and what a link on its way says.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Side {
     First,
     Second,
 }
-impl Side {
-    #[inline(always)]
-    pub fn other(self) -> Side {
-        match self {
-            Side::First => Side::Second,
-            Side::Second => Side::First,
-        }
+
+mod waiting {
+    pub const TEXT: u32 = 0;
+    pub const PLACE: u32 = 4;
+}
+row! {
+    /// A text that goes on behind a link, which is read first.
+    Waiting at waiting, area::TRAIL_BYTES, aligned 4 {
+        /// The link whose text it is, or nothing for the path itself.
+        text: Own<OrZero<InodeId>> = TEXT;
+        /// Where it goes on.
+        place: Own<u32> = PLACE;
     }
 }
 

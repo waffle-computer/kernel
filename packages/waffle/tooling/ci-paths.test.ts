@@ -1080,6 +1080,17 @@ const kernelRuns = [
   ["browser-webkit", browserWebkitSteps, "webkit,bun"],
 ] as const
 
+test("the tests of process number 1 run where the WASI SDK is, and none is left out", () => {
+  const command = "bun test tests/kernel/process-one.main.test.ts"
+  const at = browserWebkitSteps.findIndex((step) => stringField(step.run).includes(command))
+  const step = record(browserWebkitSteps[at])
+  expect(step.if).toBe("needs.artifacts.outputs.browser == 'true'")
+  expect(step["working-directory"]).toBe("packages/waffle")
+  expect(step["continue-on-error"]).toBeUndefined()
+  const sdk = record(browserWebkitSteps.slice(0, at).find((item) => item.id === "sdk"))
+  expect(step.env).toEqual({ WASI_SDK_PATH: record(sdk.with).path, WAFFLE_TEST_ALL: "1" })
+})
+
 test("the two browser jobs run the kernel's tests in every engine and in Bun", () => {
   for (const [label, steps, engines] of kernelRuns) {
     const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2`
@@ -1788,15 +1799,17 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
   const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
   expect(entries).toContain("packages/waffle/scripts/build-kernel.ts")
-  // What the two suites run. The runner around them has its own tests, and the browser jobs use it on every change.
   const tried = importClosure(
     entries.concat(
-      ["contract", "compare"].map((name) => `packages/waffle/tests/kernel/hosts/${name}.ts`),
+      ["hosts/contract", "hosts/compare", "run"].map(
+        (name) => `packages/waffle/tests/kernel/${name}.ts`,
+      ),
       Array.from(
-        new Bun.Glob("packages/waffle/tests/kernel/worker/*.test.ts").scanSync(repositoryRoot),
+        new Bun.Glob("packages/waffle/tests/kernel/{worker,apps}/*.test.ts").scanSync(
+          repositoryRoot,
+        ),
       ),
     ),
-    { dynamic: false },
   )
   expect(commands).toContain("bun tests/kernel/run.ts contract,compare bun")
   const crates = [
@@ -1812,6 +1825,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "crates/wafflify/src/lib.rs",
     "crates/Cargo.lock",
     "rust-toolchain.toml",
+    "bunfig.toml",
+    "packages/waffle/bunfig.toml",
+    "packages/waffle/package.json",
     "packages/waffle/tooling/test-stall/reporter.ts",
     "packages/waffle/tooling/kernel-tables.ts",
     "packages/waffle/tooling/kernel-numbers.ts",
@@ -1822,6 +1838,13 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   // No program and no package has anything of these crates yet.
   const others = Object.keys(filters).filter((name) => name !== "kernel_core")
   expect(others.filter((name) => selected(name, "crates/kernel/core/src/lib.rs"))).toEqual([])
+})
+
+test("a change in any crate starts a job", () => {
+  const crates = Array.from(new Bun.Glob("crates/*/Cargo.toml").scanSync(repositoryRoot))
+  expect(crates).toContain("crates/kernel/Cargo.toml")
+  const names = Object.keys(filters)
+  expect(crates.filter((path) => !names.some((name) => selected(name, path)))).toEqual([])
 })
 
 const packCheckCommand = 'bun run pack:check "$RUNTIME_ARCHIVE"'

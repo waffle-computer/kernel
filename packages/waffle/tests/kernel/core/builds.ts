@@ -3,7 +3,7 @@
  * variable or a file, because pages load it too.
  */
 import { type CoreModules, type BytesOf, type KernelLayout, loadCore } from "../core.ts"
-import { MODULES } from "../../../kernel/core/core.ts"
+import { CORE_FILE } from "../../../kernel/core/core.ts"
 
 export const Core = {
   TYPESCRIPT: "typescript",
@@ -33,8 +33,8 @@ export const buildOf =
     bytesOf(`${FOLDERS[core]}/${file}`)
 /** What a page loads, below the folder with all builds. */
 export const FOLDER_FOR_PAGES = FOLDERS[Core.RUST]
-export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
-  MODULES.map((file) => `${folder}/${file}`),
+export const FILES: readonly string[] = Object.values(FOLDERS).map(
+  (folder) => `${folder}/${CORE_FILE}`,
 )
 /** Undefined for TypeScript, which needs nothing. */
 export async function modulesFor(

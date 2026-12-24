@@ -86,10 +86,10 @@ const filesystemOf = (page: Page): RuntimeFilesystem =>
 
 async function begin(options: RuntimeOptions, start: StartMachine): Promise<Started> {
   const machine = await start(options, errorsOf(options))
-  const { kernel, files, image, prepare } = machine
+  const { kernel, files, image } = machine
   const notices = new Notices(kernel.words)
   try {
-    const process = await PageProcess.open(kernel, files, image, notices, prepare)
+    const process = await PageProcess.open(kernel, files, image, notices)
     return { ...machine, notices, process, store: new PageStore(files, machine.filesInRust) }
   } catch (error) {
     notices.stop()

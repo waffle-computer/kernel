@@ -20,6 +20,8 @@ mod kernel {
     unsafe extern "C" {
         pub safe fn let_go(caller: u32) -> Answer;
         pub safe fn file_over(caller: u32);
+        pub safe fn left_at(caller: u32) -> f64;
+        pub safe fn go_on_from(caller: u32, position: f64);
         pub safe fn look_at(caller: u32) -> Moment;
         pub safe fn limit(caller: u32) -> Milliseconds;
     }
@@ -98,7 +100,8 @@ impl Tries {
         }
         self
     }
-    /// The call has done a part. It ends with that now instead of waiting, and when a handler has run.
+    /// The call has done a part, and that is its answer when a handler has run. A read also ends with it where it would wait. A
+    /// write waits until everything is out.
     #[inline(always)]
     pub fn has_done_a_part(&mut self) {
         self.how |= step::LATER;
@@ -120,12 +123,10 @@ impl Tries {
             // Everything below waits, for the lock too.
             Err(_) if self.ends_here() => return Tried::Failed(Errno::EINTR.into()),
             Err(StopOf::NotYet(seen)) => (seen, self.until),
-            Err(StopOf::FromDisk(seen)) => {
-                if !self.may_load() {
-                    return Tried::NotHere;
-                }
-                (seen, self.until)
+            Err(StopOf::FromDisk(seen)) if self.may_load() => {
+                return self.wait_for_disk(seen);
             }
+            Err(StopOf::FromDisk(_)) => return Tried::NotHere,
             Err(StopOf::LookAt(seen)) => (seen, sooner(self.until)),
             Err(stop @ (StopOf::Limited(seen) | StopOf::LimitedOnce(seen))) => {
                 if let StopOf::LimitedOnce(_) = stop {
@@ -138,7 +139,7 @@ impl Tries {
                 return Tried::Again;
             }
         };
-        self.wait(seen, until)
+        self.wait(seen, until, self.handled)
     }
     /// The page may not sleep, and a wait there ends the call without an answer. One that has done a part answers that instead, or
     /// the page would do the part again.
@@ -147,16 +148,25 @@ impl Tries {
         self.how & step::LATER != 0 && !host::may_sleep()
     }
     #[inline(always)]
-    fn wait(&mut self, seen: Seen, until: f64) -> Tried {
+    fn wait(&mut self, seen: Seen, until: f64, handled: Handled) -> Tried {
         self.how |= step::AGAIN;
         self.left |= left::FILE;
-        match host::wait(seen, until, self.is_for_child, self.handled) {
+        match host::wait(seen, until, self.is_for_child, handled) {
             Ok(()) => {
                 self.how |= late(self.until);
                 Tried::Again
             }
             Err(failure) => Tried::Failed(failure),
         }
+    }
+    /// Meanwhile other programs of this Worker run, and their reads leave the position of another file where a later step of this
+    /// call looks for its own.
+    #[inline(always)]
+    fn wait_for_disk(&mut self, seen: Seen) -> Tried {
+        let position = kernel::left_at(caller());
+        let tried = self.wait(seen, self.until, Handled::GoesOn);
+        kernel::go_on_from(caller(), position);
+        tried
     }
     /// Whether the call may wait for the disk once more.
     #[inline(always)]

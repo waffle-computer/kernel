@@ -9,6 +9,8 @@ unsafe extern "C" {
     safe fn wait_and_restart(seen: Seen, until: f64, is_for_child: bool) -> i32;
     #[link_name = "wait_once"]
     safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool) -> i32;
+    #[link_name = "wait_on"]
+    safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool) -> i32;
     #[link_name = "called"]
     safe fn run_due_handlers() -> i32;
     /// The clock of all time limits, in milliseconds.
@@ -40,6 +42,7 @@ fn errno_of_wait(seen: Seen, until: f64, is_for_child: bool, handled: Handled) -
     match handled {
         Handled::Restarts => wait_and_restart(seen, until, is_for_child),
         Handled::Ends => wait_and_end(seen, until, is_for_child),
+        Handled::GoesOn => wait_and_go_on(seen, until, is_for_child),
     }
 }
 /// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended

@@ -1,10 +1,10 @@
 /** The page's calls to the file store in Rust, for one process of the page. That process says who asks. */
 import { BLOCK } from "../abi/calls.ts"
 import { FileSystem } from "../core-ts/combined/devices.ts"
-import { FOLLOW, STAT_BYTES } from "../core-ts/combined/core/five.ts"
+import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
 import { PAGE_OWNER } from "../core-ts/combined/kernel/layout.ts"
-import type { Stat } from "../core-ts/files/src/store.ts"
+import { FileType, type Stat } from "../core-ts/files/src/store.ts"
 import { type CoreModules, RustCore } from "./core.ts"
 import { FROM_ROOT, PageCore } from "./page.ts"
 
@@ -21,6 +21,7 @@ const At = {
   LINKS: 24,
   SIZE: 32,
   TIMES: 40,
+  HAS: 64,
   MODE: 68,
   UID: 72,
   GID: 76,
@@ -51,7 +52,7 @@ export class PageFiles {
     const word = (at: number): number => view.getInt32(answer + at, true)
     into.volume = word(At.VOLUME) - FileSystem.FILES
     into.ino = word(At.INO)
-    into.type = word(At.TYPE)
+    into.type = word(At.HAS) & StatHas.FIFO ? FileType.FIFO : word(At.TYPE)
     into.nlink = word(At.LINKS)
     into.size = Number(view.getBigInt64(answer + At.SIZE, true))
     into.mode = word(At.MODE)

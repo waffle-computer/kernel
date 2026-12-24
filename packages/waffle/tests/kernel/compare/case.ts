@@ -1,6 +1,13 @@
 /** What a case is, and the calls that many of them make. */
 import { FdFlag, Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { DupFlag, FOLLOW, Job, NONE, STAT_BYTES } from "../core.ts"
+import {
+  END,
+  FIRST_VOLUME,
+  PageField,
+  PageState,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { DupFlag, FOLLOW, Head, Job, NONE, STAT_BYTES } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -73,4 +80,22 @@ export function thread(p: Program, isBegun = true): number {
   if (slot === NONE) throw new Error("nobody took the thread")
   kernel.finishJob(slot)
   return slot
+}
+/** Files in this directory are only in memory. */
+export const MEMORY = "/open/d"
+export function mountMemory({ world: { files } }: Program): number {
+  const volume = new Volumes(files).mount(MEMORY)
+  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
+  return volume
+}
+/** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
+export function freezePages({ world: { files } }: Program): void {
+  const { w, at } = files
+  for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
+    const row = at.pageTable + page * PageField.WORDS
+    w[row + PageField.STATE] = PageState.FROZEN
+    page = w[row + PageField.NEXT]!
+  }
+  w[Head.DIRTY_PAGES] = END
+  w[Head.DIRTY_PAGE_COUNT] = 0
 }

@@ -1,4 +1,6 @@
-threads: all write 1, stopped by 19, something comes 0, all write again 1, stopped by 19, something comes 0, all write again 1, ended by 9
-without-the-first: all write 1, stopped by 19, something comes 0, all write again 1, stopped by 19, something comes 0, all write again 1, ended by 9
+threads: all write 1, stopped by 19, something comes 0, all write again 1, stopped by 19, something comes 0, all write again 1, late in 0 of 100 stops, ended by 9
+without-the-first: all write 1, stopped by 19, something comes 0, all write again 1, stopped by 19, something comes 0, all write again 1, late in 0 of 100 stops, ended by 9
+caller: all write 1, stopped by 19, something comes 0, all write again 1, stopped by 19, something comes 0, all write again 1, late in 0 of 100 stops, ended by 9
+stopped while its threads begin: late in 0 of 30 programs
 stopped by 19, the wait ended after a stop: 1
 exited with 0

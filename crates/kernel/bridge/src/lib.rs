@@ -13,13 +13,17 @@
 
 mod children;
 mod descriptors;
+mod groups;
 mod host;
+mod kill;
+mod names;
 mod paths;
 mod program;
 mod registers;
 mod signals;
 mod sleeps;
 mod streams;
+mod threads;
 mod turns;
 mod waits;
 

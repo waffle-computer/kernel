@@ -4,9 +4,9 @@
 use crate::calls::{Caller, begin};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
-use crate::waits::{wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
-use abi::{Answer, Refusal, Reply, Small, Stop};
+use crate::waits::{MOST_BESIDE_WAKES, wait_if_it_may, wake_waiters};
+use abi::layout::{Errno, FileKind, access, kept_rows, kernel};
+use abi::{Answer, Refusal, Small, Stop};
 use ground::bytes::Bytes;
 use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId};
@@ -17,8 +17,9 @@ use ground::tables::global;
 
 const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
-// Giving back the blocks of all empty pipes writes down four words for each.
-const _: () = assert!(store::UNDO_PAIRS > 4 * kernel::MOST_PIPES);
+// A write may give back the blocks of all empty pipes, which writes down four words for each. With what it changes itself that
+// has to fit beside the wakes.
+const _: () = assert!(MOST_BESIDE_WAKES >= 4 * kernel::MOST_PIPES + 1024);
 const _: () = assert!(STAGE_BYTES >= PIPE_BUF);
 
 /// How many bytes are in it.
@@ -99,13 +100,8 @@ pub fn read(
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
-#[unsafe(no_mangle)]
-pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    let (me, mut outside) = begin(caller);
-    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
-}
 #[inline(always)]
-fn write_from_stage(
+pub fn write(
     outside: &mut Outside,
     me: Caller,
     fd: i32,
