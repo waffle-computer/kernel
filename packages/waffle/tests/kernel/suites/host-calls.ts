@@ -19,7 +19,8 @@ import { checkOutput, olderPrograms } from "./page-calls.ts"
 const Host = { Bun: "bun", Node: "node" } as const
 const SCRIPT = join(PACKAGE, "tests/kernel/page/api/node/host.ts")
 const API = join(PACKAGE, "tests/kernel/page/api")
-const HANG_MS = 30_000
+/** One case starts 30 runtimes one after the other, which takes a busy computer longer than half a minute. */
+const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
  * The files of a runtime are in memory here, and these cases are about a disk, but for the last ones: two get their program from
@@ -178,7 +179,7 @@ const suite: Suite = {
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Object.values(Host),
-  limitMs: 5 * MINUTE_MS,
+  limitMs: 10 * MINUTE_MS,
   when: When.Change,
   guests: async () =>
     guestsApart(...APART).concat(
