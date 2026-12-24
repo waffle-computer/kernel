@@ -35,7 +35,6 @@ function imageOf(pages: number, stackPointer: number, top: number, real = PAGES)
     progress: 0,
     deadline: NO_DEADLINE,
     request: undefined,
-    first: 0,
   }
   return {
     program,
