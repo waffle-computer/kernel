@@ -5,7 +5,16 @@ import { Errno } from "../../../../../vfs/errno.ts"
 import { ROOT_INO, USER } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
-import { afterCrash, asRoot, bytesOf, endAll, mountAt, read, start, waiting } from "../rooted/product.ts"
+import {
+  afterCrash,
+  asRoot,
+  bytesOf,
+  endAll,
+  mountAt,
+  read,
+  start,
+  waiting,
+} from "../rooted/product.ts"
 import { fill, optionsFor, stageOf } from "./reader.ts"
 
 afterEach(endAll)
@@ -78,7 +87,9 @@ for (const { what, disk, isMounted } of PLACES)
       await root.fillPending(file, stage, visible)
       expect(await read(root, "tool")).toBe(TEXT)
       // It was used up.
-      expect(await errnoOf(root.fillPending(file, stage, visible))).not.toEqual({ answer: undefined })
+      expect(await errnoOf(root.fillPending(file, stage, visible))).not.toEqual({
+        answer: undefined,
+      })
       expect(waiting(all)).toEqual([])
     })
 
@@ -169,7 +180,9 @@ for (const { what, disk, isMounted } of PLACES)
       const file = await root.stat("tool")
       const durability = "soon" as never
       expect(await errnoOf(root.fillPending(file, own, { durability }))).toBe(Errno.EINVAL)
-      expect(await errnoOf(root.fillPending({ ...file, ino: 5 as never }, own, visible))).toBe(Errno.EINVAL)
+      expect(await errnoOf(root.fillPending({ ...file, ino: 5 as never }, own, visible))).toBe(
+        Errno.EINVAL,
+      )
       expect(await errnoOf(root.fillPending(file, {} as never, visible))).toBe(Errno.EINVAL)
       await own.abort()
     })

@@ -6,7 +6,7 @@ import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})
-const { filesystem, mounts, sharedMemory } = runtime
+const { mounts, sharedMemory } = runtime
 afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {

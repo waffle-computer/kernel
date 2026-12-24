@@ -10,7 +10,9 @@ const TEXT = "the contents"
 const PENDING = { code: "CONTENT_PENDING" }
 
 /** `/tool`, which nobody has filled yet. */
-async function withTool(mode?: number): Promise<Reader & { root: Awaited<ReturnType<Reader["filesystem"]["root"]>> }> {
+async function withTool(
+  mode?: number,
+): Promise<Reader & { root: Awaited<ReturnType<Reader["filesystem"]["root"]>> }> {
   const reader = await start()
   const root = await reader.filesystem.root("/")
   await root.createPending("tool", await optionsFor(TEXT, mode))
@@ -35,7 +37,9 @@ test("a program that opens a file waits until the page has brought it", async ()
   expect(await program("cat", "/link")).toBe(TEXT)
   const { ino, version, size } = before
   const { file, content } = version
-  expect(seen).toEqual([{ ino, version: { file, content }, size, sha256: (await optionsFor(TEXT)).sha256 }])
+  expect(seen).toEqual([
+    { ino, version: { file, content }, size, sha256: (await optionsFor(TEXT)).sha256 },
+  ])
   const { pending, ...after } = before
   expect(pending).toBe(true)
   expect(await root.stat("tool")).toEqual(after)

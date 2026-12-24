@@ -19,8 +19,10 @@ const FOR_PROGRAMS: ReadonlyMap<number, number> = new Map(
   Object.entries(Errno).map(([name, errno]) => [errno, NUMBERS[name] ?? StoreErrno.IO]),
 )
 /** What went wrong, for a program. An error that names no errno is a broken download. */
-const errnoOf = (error: unknown): number =>
-  (isVfsErrnoError(error) && FOR_PROGRAMS.get(error.errno)) || StoreErrno.IO
+function errnoOf(error: unknown): number {
+  const errno = isVfsErrnoError(error) ? FOR_PROGRAMS.get(error.errno) : undefined
+  return errno ?? StoreErrno.IO
+}
 
 /** One call. It ends as soon as `stop` or `outer` is aborted, also when `work` does not listen, and throws `CannotBring`. */
 export async function calling(
@@ -31,10 +33,7 @@ export async function calling(
   const leave = below(outer, stop)
   try {
     // What it throws at once counts too.
-    await unlessAborted(
-      (async () => work(stop.signal))(),
-      stop.signal,
-    )
+    await unlessAborted((async () => work(stop.signal))(), stop.signal)
   } catch (error) {
     throw new CannotBring(errnoOf(error))
   } finally {

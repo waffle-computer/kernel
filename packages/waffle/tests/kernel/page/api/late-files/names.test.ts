@@ -37,7 +37,8 @@ test("a program finds what the loader brings, and asks only once", async () => {
   expect(await program("cat", "/lib/deep/two")).toBe("22")
   expect(asked.length).toBe(3)
   // A name that nobody has is asked for each time, because it can come later.
-  for (const _ of [1, 2]) expect(await program("cat", "/lib/none")).toBe("NOENT")
+  expect(await program("cat", "/lib/none")).toBe("NOENT")
+  expect(await program("cat", "/lib/none")).toBe("NOENT")
   expect(asked.slice(3)).toEqual(["/lib/none", "/lib/none"])
   // The page looks at what is there, and starts no loader.
   expect(await filesystem.stat("/lib/other")).toBeUndefined()

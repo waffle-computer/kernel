@@ -73,7 +73,9 @@ export const lateFileCases: readonly PageCase[] = [
       const { filesystem } = runtime
       const store = await storeIn(runtime)
       await store.add("text", bytesOf(TEXT), 0o777)
-      const look = await place.sh("ls -l /work/text | { read mode a b c size rest; echo $mode $size; }")
+      const look = await place.sh(
+        "ls -l /work/text | { read mode a b c size rest; echo $mode $size; }",
+      )
       const root = await filesystem.root("/work")
       await root.link("text", "twin")
       await root.symlink("twin", "link")
@@ -115,9 +117,7 @@ export const lateFileCases: readonly PageCase[] = [
       const root = await filesystem.root("/work")
       await root.createPending("text", await optionsFor(bytesOf("again\n")))
       const none = await place.sh("cat /work/text 2> /dev/null || echo none failed")
-      const failing = filesystem.servePending(() =>
-        Promise.reject(new VfsErrnoError(Errno.ENOSPC)),
-      )
+      const failing = filesystem.servePending(() => Promise.reject(new VfsErrnoError(Errno.ENOSPC)))
       const full = await place.sh("cat /work/text 2>&1 || echo failed")
       failing.dispose()
       let asked: AbortSignal | undefined
@@ -127,7 +127,10 @@ export const lateFileCases: readonly PageCase[] = [
       })
       const command = place.runtime.spawn(DASH, ["-c", "cat /work/text"], { env: ENV })
       await until(() => asked !== undefined)
-      const waits = await Promise.race([command.result.then(() => "over"), sleep(50).then(() => "waits")])
+      const waits = await Promise.race([
+        command.result.then(() => "over"),
+        sleep(50).then(() => "waits"),
+      ])
       const { exit } = await command.kill()
       await until(() => asked!.aborted)
       stuck.dispose()
@@ -146,7 +149,15 @@ export const lateFileCases: readonly PageCase[] = [
   },
   {
     name: "programs find names that a loader brings, and learn when all are there",
-    right: ["one\n", "two\n", "from the path\n", "no\n", ["/lib/one", "/lib/deep", "/lib/deep/two"], ["/pack", "/pack/bin", "/pack/bin/tool"], 0],
+    right: [
+      "one\n",
+      "two\n",
+      "from the path\n",
+      "no\n",
+      ["/lib/one", "/lib/deep", "/lib/deep/two"],
+      ["/pack", "/pack/bin", "/pack/bin/tool"],
+      0,
+    ],
     async got(place) {
       const { filesystem } = place.runtime
       await filesystem.mkdirp("/lib")

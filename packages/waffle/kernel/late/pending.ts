@@ -108,10 +108,7 @@ export class Pending {
   private forget(download: Download): void {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
   }
-  private async bring(
-    { ino, what, name, source }: Question,
-    download: Download,
-  ): Promise<number> {
+  private async bring({ ino, what, name, source }: Question, download: Download): Promise<number> {
     const { signal } = download.stop
     if (source) return this.bringContents(ino, source, signal, { download })
     return name === undefined ? -Errno.IO : this.bringName(ino, what, name, signal)

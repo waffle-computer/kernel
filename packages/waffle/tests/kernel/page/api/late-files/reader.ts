@@ -1,7 +1,6 @@
 /** A runtime with a program that reads files. As a real one, it asks the page for what comes later, and waits. */
 import { expect } from "bun:test"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
-import type { Pending } from "../../../../../kernel/late/pending.ts"
 import { sourceOf, hexOf } from "../../../../../kernel/late/source.ts"
 import type { PendingIdentity, PendingOptions } from "../../../../../kernel/page/types/pending.ts"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
@@ -87,7 +86,16 @@ export async function start(): Promise<Reader> {
   }
   const { filesystem } = runtime
   const open = (): number => all.files.orphansOf(PAGE_OWNER).length
-  const reader = { runtime, filesystem, pending, open, lookNoMore, files: await own.promise, program, questions: () => asked.length }
+  const reader = {
+    runtime,
+    filesystem,
+    pending,
+    open,
+    lookNoMore,
+    files: await own.promise,
+    program,
+    questions: () => asked.length,
+  }
   made.push(reader)
   await filesystem.ready()
   return reader

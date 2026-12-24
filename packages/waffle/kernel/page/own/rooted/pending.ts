@@ -196,11 +196,10 @@ class Search {
       throw error
     }
     try {
-      for (let page = await listing.next(PAGE_ENTRIES); page.length > 0; ) {
-        for (const { name, ino, type } of page) {
-          if (type === FileType.FILE && ino === this.ino) return true
-          if (type === FileType.DIR) left.push(within(path, name))
-        }
+      for (let page = await listing.next(PAGE_ENTRIES); page.length > 0;) {
+        if (page.some(({ ino, type }) => type === FileType.FILE && ino === this.ino)) return true
+        const below = page.filter(({ type }) => type === FileType.DIR)
+        left.push(...below.map(({ name }) => within(path, name)))
         page = await listing.next(PAGE_ENTRIES)
       }
       return false
