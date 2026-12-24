@@ -138,7 +138,7 @@ const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
 /** A file of `/proc` that is the same at every try. */
 function aText(h: Hand): void {
   h.addProc()
-  h.open("/proc/loadavg")
+  h.open("/proc/self/status")
 }
 /** The same after its first bytes, so that the rest is kept. */
 function startedText(h: Hand): void {
@@ -501,13 +501,7 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => read(h, 0, 100),
     quiet: true,
   },
-  "read a file of /proc": {
-    prepare: (h) => {
-      h.addProc()
-      h.open("/proc/loadavg")
-    },
-    call: (h) => read(h, 0, 4096),
-  },
+  "read a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4096) },
   "read a piece of a file of /proc": { prepare: aText, call: (h) => read(h, 0, 4) },
   "read its next piece": { prepare: startedText, call: (h) => read(h, 0, 4) },
   "read its last piece": { prepare: startedText, call: (h) => read(h, 0, 4096) },

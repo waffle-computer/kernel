@@ -278,6 +278,7 @@ fn fill(
 /// Opens a file of `/proc`. It has fewer rows to change than one of the store. The free handle has no room in a register, so this
 /// finds it once more.
 #[inline(never)]
+#[expect(clippy::too_many_arguments, reason = "each of them is one register")]
 fn open_computed(
     edit: Edit,
     process: &'static Process,

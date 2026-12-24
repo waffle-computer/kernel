@@ -62,8 +62,8 @@ function inspect(store: SharedStore): string[] {
     const row = mountRow(volume)
     const isEnding = w[row + MountField.STATE] === MountState.ENDING
     const ino = w[row + (isEnding ? MountField.ROOT : MountField.COVERED)]!
-    // Of one that is being emptied the root is freed last. Its row can have another file by then.
-    const isThere = w[at.inode + ino * I.WORDS + I.MODE] !== 0 && volumeIn(w, at, ino) === volume
+    // Of one that is being emptied the root is freed last. Its row can have another file by then. Before that it has no name.
+    const isThere = w[at.inode + ino * I.WORDS + I.MODE] !== 0 && volumeIn(w, at, ino) === volume && !dying.has(ino)
     return isEnding && !isThere ? [] : [ino]
   })
   const reached = new Set<number>([ROOT_INO].concat(hidden))

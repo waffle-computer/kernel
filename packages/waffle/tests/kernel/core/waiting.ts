@@ -127,6 +127,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     return (most, first = 0) => {
       budget.value = most
       said = []
+      // What another call has written here is no argument of this one.
+      new Uint8Array(memory.buffer).fill(0)
       call(...rest.with(0, String(first)))
       return said
     }
