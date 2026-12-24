@@ -151,15 +151,18 @@ test("a later Worker that stays silent is ended, and the next one that programs 
   const first = await started(workers, 1)
   first.says(READY)
   const system = await booting
+  const clocks = spyOn(globalThis, "setInterval")
   const asking = new Kernel(system.memory, system.at, HOME)
   asking.needsSpare = true
   asking.demandWorker()
   const next = await started(workers, 4)
+  const looks = new Set(clocks.mock.calls.map(([, ms]) => ms))
+  clocks.mockRestore()
   expect(endedOf(workers)).toEqual([false, true, true, false])
-  expect(failures.map(String)).toEqual([
-    "Error: nothing came from Worker 1 for 0.04 s",
-    "Error: nothing came from Worker 1 for 0.08 s",
-  ])
+  // Each start is looked at equally often.
+  const [short] = looks
+  expect(Array.from(looks)).toEqual([1, 2, 4].map((times) => short! * times))
+  expect(failures.map(String)).toEqual(["Error: nothing came from Worker 1 for 0.04 s"])
   next.says(READY)
   while (system.added.length === 0) await Bun.sleep(1)
   expect(Array.from(system.remotes.keys())).toEqual([HOME, 1])

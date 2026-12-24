@@ -198,7 +198,7 @@ export class System {
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   private readonly starts = new WorkerStarts()
-  /** Those that were lost and that no other one can stand in for: calls go to the first Worker, and lanes to theirs. */
+  /** Those that somebody has to start again, because no other one can stand in for them: the first Worker, and that for lanes. */
   private readonly lost = new Set<number>()
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
@@ -455,7 +455,6 @@ export class System {
   }
   private welcome(remote: Remote): void {
     remote.works = true
-    this.lost.delete(remote.number)
     this.starts.succeeded()
     this.sayRoom()
     void this.watchOver(remote)
@@ -627,11 +626,13 @@ export class System {
   }
   /** False when it could not be started. Whoever needs it still does after the pause. */
   private async startOrPause(number: number): Promise<boolean> {
+    const wasLost = this.lost.delete(number)
     try {
       await this.start(number)
       return true
     } catch (error) {
       if (this.isEnding) return false
+      if (wasLost) this.lost.add(number)
       if (error instanceof NeedsReload) this.tellFailure(error)
       else this.tellSetback(this.starts.failed(error))
       return false

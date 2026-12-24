@@ -180,8 +180,11 @@ class Losses {
   /** The last one says something else than that it is ready. */
   async failStart(say: (worker: PlayedWorker) => void): Promise<void> {
     this.before = workers.length
+    const { length } = this.kills.mock.results
     say(workers.at(-1)!)
     await until(() => !system.remotes.has(this.number))
+    // Only a silent one has to be ended.
+    await this.kills.mock.results.at(length)?.value
     await Bun.sleep(0)
   }
   /** How far the clock has to go on until there is another Worker. */
@@ -230,15 +233,24 @@ test.each(KINDS)(
     }
   },
 )
-test.each(KINDS)(
-  "the %s comes back also when the first one that is to replace it can't be started",
-  async (_kind, number, options) => {
-    await boot(options)
+/** Long enough for a Worker that says something. */
+const LIMIT_MS = 200
+const FAILURES: readonly [string, (worker: PlayedWorker) => void][] = [
+  ["breaks down", (worker) => worker.onerror!({ message: "RangeError: Out of memory" })],
+  ["stays silent", () => {}],
+]
+const FAILED_KINDS = KINDS.flatMap(([kind, number, options]) =>
+  FAILURES.map(([what, say]) => [kind, what, { number, options, say }] as const),
+)
+test.each(FAILED_KINDS)(
+  "the %s comes back after a pause also when the first one that is to replace it %s",
+  async (_kind, _what, { number, options, say }) => {
+    await boot({ ...options, startLimit: { limitMs: LIMIT_MS } })
     const losses = new Losses(number)
     try {
       await losses.lose()
       const pauses = [await losses.pause()]
-      await losses.failStart((worker) => worker.onerror!({ message: "RangeError: Out of memory" }))
+      await losses.failStart(say)
       pauses.push(await losses.pause())
       await losses.ready()
       expect(pauses).toEqual([SHORT_MS, 500])
