@@ -31,6 +31,7 @@ export function startFunction(
     stagesOf(core, coreNumbers.functions),
     libraries.flatMap((library) =>
       placing(library, numberOf(reserve)).concat(
+        ownStart(library),
         stagesOf(library.checked, library.numbers.functions),
       ),
     ),
@@ -38,6 +39,10 @@ export function startFunction(
     Op.END,
   )
 }
+
+/** `wasm-ld` makes one that clears memory or puts addresses into globals. An engine calls it after it has copied the data. */
+const ownStart = ({ checked, numbers }: PlacedLibrary): number[] =>
+  checked.profile.start === undefined ? [] : call(numbers.functions[checked.profile.start]!)
 
 function stagesOf(member: CheckedMember, functions: ArrayLike<number>): number[] {
   const { profile, automaticRelocation, initializeMemory, initialize } = member

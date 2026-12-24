@@ -1,6 +1,7 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { catalogCases } from "./catalog/cases.ts"
+import { partsCases } from "./catalog/parts-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { lifeCases } from "./life/cases.ts"
@@ -9,7 +10,7 @@ import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
-  catalog: catalogCases,
+  catalog: catalogCases.concat(partsCases),
   commands: commandCases,
   files: filesCases,
   life: lifeCases.concat(endCases),

@@ -53,6 +53,8 @@ export interface ModuleProfile {
   readonly pie: boolean
   /** PIE core exports whose constant value is an address relative to __memory_base. */
   readonly relativeExports: ReadonlySet<string>
+  /** The function that an engine would call as soon as it has put the data into the memory. Only a library may have one. */
+  readonly start: number | undefined
 }
 
 export function invalid(member: string, message: string): never {
@@ -575,9 +577,14 @@ function readSections(bytes: Uint8Array, member: string) {
     if (name === WasmCustomSection.Dylink0 && !linking) linking = dylink(section)
     else if (LINKING_SECTION.test(name)) invalid(member, `unsupported custom section ${name}`)
   }
-  if (sections.has(WasmSection.Start)) invalid(member, "true Wasm start sections are unsupported")
   if (sections.has(WasmSection.Tag)) invalid(member, "exception tags are unsupported")
   return { sections, linking }
+}
+
+function startOf(section: Reader, sections: ReadonlyMap<number, Reader>, imported: number): number {
+  const start = section.u32()
+  const own = sectionReader(sections, WasmSection.Function, section.member).u32()
+  return start < imported + own ? start : invalid(section.member, "the start function is missing")
 }
 
 /** A relocatable image shares the core's table and memory, and its stack if it needs one; its segments fit dylink.0. */
@@ -605,6 +612,8 @@ function relocatableLayout(
 export function inspectProfile(bytes: Uint8Array, member: string, side: boolean): ModuleProfile {
   const { sections, linking } = readSections(bytes, member)
   if (side && !linking) invalid(member, "side requires dylink.0")
+  const start = sections.get(WasmSection.Start)
+  if (start && !side) invalid(member, "a core with a true Wasm start section is unsupported")
   const memory = linking?.memory
   const importInfo = linking?.importInfo ?? []
   // A core with dylink.0 is a PIE member image: relocated like a side, entered like a core.
@@ -635,6 +644,7 @@ export function inspectProfile(bytes: Uint8Array, member: string, side: boolean)
   const profile = {
     pie,
     relativeExports,
+    start: start && startOf(start, sections, functionImports.length),
     baseOffsets: defined.offsets,
     functions,
     functionImports,

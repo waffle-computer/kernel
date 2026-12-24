@@ -194,7 +194,7 @@ function validateStages(member: LinkMemberSource, profile: ModuleProfile, side: 
     if (fn.index === relocation?.index && !memoryStages.some((stage) => stage === name))
       invalid(member.id, `relocation ${name} must be a memory stage`)
   }
-  if (profile.passiveData && !memoryStages.length)
+  if (profile.passiveData && !memoryStages.length && profile.start === undefined)
     invalid(member.id, "passive data requires declared memory stages")
   const listedRelocation = Boolean(
     relocation &&

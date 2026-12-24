@@ -1,7 +1,7 @@
 /** C programs with libraries that are joined to them when they are loaded, as `ld.so` does it on Linux. */
 import { basename, join } from "node:path"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
-import type { LinkMemberSource } from "../../../link/index.ts"
+import { CONSTRUCTORS, describeProgram, RESERVE } from "./linked-members.ts"
 
 export interface Library {
   readonly id: string
@@ -9,12 +9,6 @@ export interface Library {
 }
 export type Run = (command: readonly string[]) => Promise<void>
 
-/** What a library calls so that a signal can stop it. Its program has it in `tests/programs/linking/core.h`. */
-const CHECKPOINT = { module: "env", name: "library_checkpoint" }
-/** What a prepared program calls for that. */
-const CORE_CHECKPOINT = { module: "runtime_proc", name: "signal" }
-const RESERVE = "library_memory"
-const CONSTRUCTORS = "__wasm_call_ctors"
 /** The linker gives every library these itself. */
 const OF_LINKER = new Set(["memory", "__indirect_function_table", "__memory_base", "__table_base"])
 
@@ -53,18 +47,10 @@ export function wantedBy(libraries: readonly Library[]): string[] {
   return Array.from(wanted, (name) => `-Wl,--export=${name}`).concat("-Wl,--export-table")
 }
 /** One program of a prepared one and its libraries, which nobody prepares. */
-export function linked(core: Uint8Array, libraries: readonly Library[]): Uint8Array<ArrayBuffer> {
-  const usual = { cooperative: true, initializeMemory: [] } as const
-  return mergeLinked({
-    // Its own `_start` calls its constructors. Those of its libraries come before that, as on Linux.
-    core: { ...usual, id: "core", source: core, checkpoint: CORE_CHECKPOINT, initialize: [] },
-    libraries: libraries.map(({ id, bytes }): LinkMemberSource => ({
-      ...usual,
-      id,
-      source: bytes,
-      checkpoint: CHECKPOINT,
-      initialize: [CONSTRUCTORS],
-    })),
-    reserve: RESERVE,
-  })
-}
+export const linked = (core: Uint8Array, libraries: readonly Library[]): Uint8Array<ArrayBuffer> =>
+  mergeLinked(
+    describeProgram(
+      core,
+      libraries.map(({ id, bytes }) => ({ id, source: bytes })),
+    ),
+  )

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { mergeLinked } from "../../../kernel/linking/merge.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
 import { source as groupMember } from "../../fixtures/link-initialization.ts"
-import { core, coreMember, library, member } from "./members.ts"
+import { core, coreMember, FILL, library, member } from "./members.ts"
 
 const RESERVE = "reserve"
 const PAGE = 65536
@@ -32,7 +32,7 @@ const run = {
   begins: [1, 32, 16],
   /** What the library tells: see `library` in `members.ts`. Its table is behind the core's three entries. */
   library: (base: number, table: number, last: number) =>
-    [base, table, STACK, 0x636261, base + 4].concat(1, table + 1, last, 8, 12, 8, 18, 7),
+    [base, table, STACK, 0x636261, base + 4].concat(1, table + 1, last, 8, 12, 8, 18, 8, 7),
   /** The program calls `triple`, whose address the library has given to it. */
   ends: [100, 63],
 }
@@ -83,6 +83,49 @@ test("a table with a maximum still has the room that the core may use itself", (
   expect([table.length, table.grow(1), table.length]).toEqual([6, 6, 7])
   expect(() => table.grow(1)).toThrow(RangeError)
 })
+test("the core's own exports are what they were, also when the libraries bring functions of the host", () => {
+  for (const asks of [false, true]) {
+    const module = new WebAssembly.Module(merged(core(), [library({ asks })]))
+    const { exports } = new WebAssembly.Instance(module, {
+      host: { check: () => {}, tell: () => {} },
+      other: { ask: () => 0 },
+    })
+    expect((exports.double as (number: number) => number)(21)).toBe(42)
+    // The names of functions go by their numbers, and those are others then.
+    const lengths = ["name", "kept"].map((name) =>
+      WebAssembly.Module.customSections(module, name).map(({ byteLength }) => byteLength),
+    )
+    expect(lengths).toEqual([asks ? [] : [0], [3]])
+  }
+})
+test("when the core has a function of the same name, a library calls that one", () => {
+  const numbers = run.library(1024, 3, 5)
+  // Its address, what it answers directly, and in a block.
+  numbers.splice(6, 1, 1)
+  numbers.splice(9, 1, 8)
+  numbers.splice(11, 1, 12)
+  expect(told(merged(core({ triples: true })))).toEqual(run.begins.concat(numbers, [100, 42]))
+})
+test("a library that puts its data into the memory itself does so before its constructors", () => {
+  const source = member("library", library({ fills: true }), {
+    initializeMemory: ["fill", "__wasm_apply_data_relocs"],
+  })
+  const bytes = mergeLinked({ core: coreMember(core()), libraries: [source], reserve: RESERVE })
+  expect(told(bytes)).toEqual(run.begins.concat(run.library(1024, 3, 5), run.ends))
+})
+test("a library's start function runs once its data may be there, and before all that the plan names", () => {
+  const bytes = merged(core(), [library({ fills: true, start: FILL })])
+  expect(told(bytes)).toEqual(run.begins.concat(run.library(1024, 3, 5), run.ends))
+  expect(() => merged(core(), [library({ start: 9 })])).toThrow("the start function is missing")
+})
+test("a library gets its part of the table where it wants it", () => {
+  const bytes = merged(core(), [library({ tableAlignment: 3 })])
+  expect(told(bytes)).toEqual(run.begins.concat(run.library(1024, 8, 10), run.ends))
+})
+for (const shared of [0, PAGE])
+  test(`an address of the core that can't be one is refused: ${shared}`, () => {
+    expect(() => merged(core({ shared }))).toThrow("GOT.mem.shared address is outside core memory")
+  })
 for (const [what, reserves] of [
   ["no memory", 0],
   ["memory that is not aligned", 1032],

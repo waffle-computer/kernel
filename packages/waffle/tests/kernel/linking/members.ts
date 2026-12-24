@@ -4,6 +4,7 @@ import {
   I32,
   i32,
   Kind,
+  Misc,
   name,
   Op,
   Section,
@@ -16,6 +17,9 @@ const FUNCTION_TYPE = 0x60
 const [CONSTANT, MUTABLE] = [0, 1]
 const HAS_MAXIMUM = 1
 const PAGE = 65536
+const PASSIVE = 1
+/** "abc" */
+const TEXT = [97, 98, 99]
 /** Types of the core, by their numbers. */
 enum CoreType {
   PLAIN,
@@ -53,6 +57,10 @@ export interface CoreShape {
   /** The most entries that its table may have. */
   readonly most?: number
   readonly forks?: boolean
+  /** It has a function `triple` as its libraries have, which doubles. */
+  readonly triples?: boolean
+  /** The address of what its libraries call `shared`. */
+  readonly shared?: number
 }
 /** Imports `host.check` and `host.tell`. Its table has `double` at 1, and room for one more. */
 export function core({
@@ -60,6 +68,8 @@ export function core({
   grows = false,
   most,
   forks = false,
+  triples = false,
+  shared = 64,
 }: CoreShape = {}): Uint8Array<ArrayBuffer> {
   const NEXT = 2
   const imports = [
@@ -83,11 +93,12 @@ export function core({
       section(Section.MEMORY, [1, 0, 1]),
       section(
         Section.GLOBAL,
-        vector([global(MUTABLE, PAGE), global(CONSTANT, 64), global(MUTABLE, reserves)]),
+        vector([global(MUTABLE, PAGE), global(CONSTANT, shared), global(MUTABLE, reserves)]),
       ),
       section(
         Section.EXPORT,
         vector([
+          exported(triples ? "triple" : "again", Kind.FUNCTION, 3),
           exported("check", Kind.FUNCTION, 0),
           exported("memory", Kind.MEMORY, 0),
           exported("__indirect_function_table", Kind.TABLE, 0),
@@ -126,6 +137,8 @@ export function core({
         ]),
       ),
       section(Section.DATA, vector([[0].concat(constant(64), Op.END, vector([[9], [9]]))])),
+      section(Section.CUSTOM, name("name")),
+      section(Section.CUSTOM, name("kept").concat(1, 2, 3)),
     ),
   )
 }
@@ -134,7 +147,15 @@ export interface LibraryShape {
   /** A function of the host that the core doesn't import. */
   readonly asks?: boolean
   readonly alignment?: number
+  /** The same for its part of the table, as a power of 2. */
+  readonly tableAlignment?: number
+  /** It puts its data into the memory itself, in `fill`. */
+  readonly fills?: boolean
+  /** The engine should call this function of it first, by its number. */
+  readonly start?: number
 }
+/** Its function `fill`, by its number. */
+export const FILL = 8
 /**
  * Has 32 bytes: "abc" at 4, the address of its `triple` at 8, and that of its data at 12. It takes the addresses of the
  * core's `double`, which is in the table, of its own `triple`, which is there too, and of `reserve`, which isn't.
@@ -142,8 +163,12 @@ export interface LibraryShape {
 export function library({
   asks = false,
   alignment = 4,
+  tableAlignment = 0,
+  fills = false,
+  start,
 }: LibraryShape = {}): Uint8Array<ArrayBuffer> {
-  const [PLAIN, ONE, TELL] = [0, 2, 3]
+  // In another order than the core has them.
+  const [ONE, TELL, PLAIN] = [0, 1, 2]
   const imports = [
     imported("env", "check", [Kind.FUNCTION, PLAIN]),
     imported("host", "tell", [Kind.FUNCTION, TELL]),
@@ -169,13 +194,10 @@ export function library({
     [Op.GLOBAL_GET, base].concat(constant(offset), Op.I32_ADD)
   return new Uint8Array(
     HEADER.concat(
-      section(Section.CUSTOM, name("dylink.0").concat(1, 4, 32, alignment, 2, 0)),
-      section(
-        Section.TYPE,
-        vector([type([]), type([I32, I32], [I32]), type([I32], [I32]), type([I32])]),
-      ),
+      section(Section.CUSTOM, name("dylink.0").concat(1, 4, 32, alignment, 2, tableAlignment)),
+      section(Section.TYPE, vector([type([I32], [I32]), type([I32]), type([])])),
       section(Section.IMPORT, vector(imports)),
-      section(Section.FUNCTION, [3, ONE, PLAIN, PLAIN]),
+      section(Section.FUNCTION, [4, ONE, PLAIN, PLAIN, PLAIN]),
       section(
         Section.GLOBAL,
         vector([[I32, CONSTANT].concat(from(MEMORY_BASE, 4), Op.END), global(MUTABLE, 7)]),
@@ -186,12 +208,15 @@ export function library({
           exported("triple", Kind.FUNCTION, 5),
           exported("__wasm_apply_data_relocs", Kind.FUNCTION, 6),
           exported("construct", Kind.FUNCTION, 7),
+          exported("fill", Kind.FUNCTION, FILL),
         ]),
       ),
+      start === undefined ? [] : section(Section.START, u32(start)),
       section(
         Section.ELEMENT,
         [1, 0, Op.GLOBAL_GET, TABLE_BASE, Op.END].concat(vector([u32(0), u32(5)])),
       ),
+      fills ? section(Section.DATA_COUNT, [1]) : [],
       section(
         Section.CODE,
         vector([
@@ -221,6 +246,7 @@ export function library({
             ...tell(constant(4).concat(call(4))),
             // A block with parameters has the number of a type.
             ...tell(constant(6).concat(Op.BLOCK, ONE, call(3), Op.END)),
+            ...tell(constant(4).concat(Op.GLOBAL_GET, DOUBLE, Op.CALL_INDIRECT, ONE, 0)),
             ...tell([Op.GLOBAL_GET, COUNT]),
             // `shared` gets the address of `triple`, for the program to call.
             Op.GLOBAL_GET,
@@ -229,17 +255,25 @@ export function library({
             TRIPLE,
             ...STORE,
           ),
+          fills
+            ? code(
+                ...from(MEMORY_BASE, 4),
+                ...constant(0),
+                ...constant(TEXT.length),
+                Op.MISC,
+                Misc.MEMORY_INIT,
+                0,
+                0,
+              )
+            : code(),
         ]),
       ),
       section(
         Section.DATA,
         vector([
-          [0, Op.GLOBAL_GET, MEMORY_BASE].concat(
-            constant(4),
-            Op.I32_ADD,
-            Op.END,
-            vector([[97], [98], [99]]),
-          ),
+          fills
+            ? [PASSIVE].concat(TEXT.length, TEXT)
+            : [0].concat(from(MEMORY_BASE, 4), Op.END, TEXT.length, TEXT),
         ]),
       ),
     ),
