@@ -540,6 +540,23 @@ const cases: Readonly<Record<string, Case>> = {
   "the thread that sees to the alarm leaves"(f) {
     for (const order of ORDERS) for (const setter of order) leaveWithAlarm(f, order, setter)
   },
+  "the alarm goes to a thread that runs, and not to one that still waits for a Worker"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const process = childOf(h, h.task)
+    const { slot: first } = process
+    const [setter, running] = [thread(h, process, true), thread(h, process, true)]
+    const waiting = thread(h, process, false)
+    const keepers = (slots: readonly number[]): string =>
+      slots.filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+    setLater(h, setter)
+    kernel.end(first, THREAD_OVER)
+    kernel.end(setter, THREAD_OVER)
+    f.equal("who sees to it", keepers([running, waiting]), String(running))
+    kernel.end(running, THREAD_OVER)
+    f.equal("who sees to it when no other runs", keepers([waiting]), String(waiting))
+    f.isWhole(h)
+  },
   "a child begins without an alarm"(f) {
     const h = new Hand(false)
     const { kernel } = h.world

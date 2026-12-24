@@ -212,7 +212,8 @@ fn drop_thread(me: Locked, slot: Slot) {
     vacate(me, slot);
 }
 /// The thread that leaves may be the one that rings the alarm of the process. Then another one does from now on, and wakes to
-/// learn when. After the last one it is the next program, which has the row of the process.
+/// learn when: one that runs, if there is any, because the others still wait for a Worker. After the last one it is the next
+/// program, which has the row of the process.
 fn pass_alarm_on(me: Locked, slot: Slot) {
     let home = slot.row().home().get();
     let process = home.row();
@@ -220,7 +221,9 @@ fn pass_alarm_on(me: Locked, slot: Slot) {
         return;
     }
     let goes_on = |&other: &Slot| other != slot && (other != home || !process.first_left().get());
-    let next = threads_of(me.quiet(), home).find(goes_on).unwrap_or(home);
+    let others = || threads_of(me.quiet(), home).filter(goes_on);
+    let running = others().find(|other| other.row().state().is(ProcessState::Running));
+    let next = running.or_else(|| others().last()).unwrap_or(home);
     me.set(process.alarm_by(), Some(next));
     me.wake(next);
 }
