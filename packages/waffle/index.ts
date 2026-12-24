@@ -15,6 +15,7 @@ export type { WorkerSource } from "./browser/worker/source.js"
 export { Errno, VfsErrnoError, type ErrnoCode } from "./vfs/errno.js"
 export {
   OwnerLossReason,
+  StorageUnavailableError,
   UnsupportedFormatError,
   VfsError,
   VfsErrorCode,

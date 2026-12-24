@@ -4,6 +4,7 @@ import type { StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import type { Runtime } from "../../../runtime.ts"
+import { Errno } from "../../../vfs/errno.ts"
 import { type Files, ROOT_INO } from "../../kernel/core.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, type Trouble } from "./trouble.ts"
 
@@ -44,13 +45,15 @@ async function order(deed: Deed, volume: string): Promise<unknown> {
   if (error) throw new Error(error)
   return value
 }
+const errnoName = (errno: number | undefined): string | undefined =>
+  Object.entries(Errno).find(([, number]) => number === errno)?.[0]
 /** Nothing when it went well. */
 async function told(work: () => Promise<unknown>): Promise<Told | null> {
   try {
     await work()
     return null
   } catch (error) {
-    const { name, code, errno, message } = error as Partial<Told>
+    const { name, errno, code = errnoName(errno), message } = error as Partial<Told>
     return { name: String(name), code, errno, message: String(message) }
   }
 }
@@ -67,7 +70,9 @@ const ops = {
   start(volume?: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong
     atGate = Promise.withResolvers()
-    const filesystem = volume === undefined ? {} : ({ storage: "opfs", name: volume } as const)
+    // Tabs share these volumes, and each waits until the one before it has ended.
+    const saved = { storage: "opfs", onBusy: "wait" } as const
+    const filesystem = volume === undefined ? {} : { ...saved, name: volume }
     const started = createRuntime({ filesystem }, start)
     runtime = started
     return told(() => started.filesystem.ready())

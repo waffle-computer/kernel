@@ -213,14 +213,20 @@ export class Installer {
     { entries, made, kept }: Omit<Installed, "hooks">,
     collect: Collect,
   ): Promise<void> {
-    const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry)))
+    const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)
     await Promise.all(used.map((each) => users.areGone(each)))
   }
-  private async usedOf(users: Users, entry: Entry): Promise<Used> {
-    const others = await users.otherPaths(entry.paths)
+  private async usedOf(users: Users, entry: Entry, collect: Collect): Promise<Used> {
+    let others: readonly string[] = []
+    try {
+      others = await users.otherPaths(entry.paths)
+    } catch (error) {
+      // Its own paths are still known.
+      collect(error)
+    }
     // What runs a script can be a script too.
     const runner = this.chainOf(entry).findLast(({ interpreter }) => interpreter !== undefined)
     return { paths: entry.paths.concat(others), interpreter: runner?.interpreter }

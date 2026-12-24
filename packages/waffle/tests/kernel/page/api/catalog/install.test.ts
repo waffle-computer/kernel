@@ -1,5 +1,5 @@
 /** Packages that a page installs, on real tables and with a Worker that this thread plays. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
@@ -134,6 +134,22 @@ test("a failure while it is taken back is not lost", async () => {
   const error = await failureOf(installPrograms(world.runtime, [{ ...new Tool().pkg, dispose }]))
   expect(error).toBeInstanceOf(ProgramRollbackError)
   expect((error as ProgramRollbackError).errors).toHaveLength(2)
+})
+test("a removal that can't ask for the files is told, and does the rest", async () => {
+  const world = new World(toolBehaviours(tell))
+  const [tool, next] = [new Tool(), new Tool()]
+  const installed = await installPrograms(world.runtime, [tool.pkg])
+  const asking = spyOn(world.files, "patient").mockImplementationOnce(() =>
+    Promise.reject(new Error("the disk is gone")),
+  )
+  const failure = await failureOf(installed.dispose())
+  asking.mockRestore()
+  expect(failure).toBeInstanceOf(ProgramRollbackError)
+  expect((failure as ProgramRollbackError).errors.map(String)).toEqual(["Error: the disk is gone"])
+  expect(tool.disposals).toBe(1)
+  expect(await world.isRunnable("/usr/bin/tool")).toBe(false)
+  await installPrograms(world.runtime, [next.pkg])
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
 })
 test("a second installation of the same path is refused, and harms nothing", async () => {
   const world = new World(toolBehaviours(tell))
