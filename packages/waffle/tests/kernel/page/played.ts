@@ -3,17 +3,16 @@ import { spyOn } from "bun:test"
 import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 
-/** Those of the page that was played last. Its Workers have the same ones. */
-let locksOfPage: Locks | undefined
-
 /** Whoever asks waits for all who have asked before. */
 export class PlayedLocks implements Locks {
+  /** Those of the page that is played now. Its Workers have the same ones. */
+  static ofPage: Locks | undefined
   private readonly last = new Map<string, Promise<unknown>>()
   /** The names of those that somebody has now. */
   readonly held = new Set<string>()
   /** A browser may need a moment before it gives a lock. */
   constructor(private readonly slowMs = 0) {
-    locksOfPage = this
+    PlayedLocks.ofPage = this
   }
   async request<T>(
     name: string,
@@ -43,7 +42,7 @@ export class PlayedWorker extends EventTarget {
   onerror: ((event: Pick<ErrorEvent, "message">) => void) | null = null
   postMessage(message?: unknown): void {
     const { setup } = (message ?? {}) as { setup?: Pick<WorkerSetup, "lockName"> }
-    if (setup) void locksOfPage?.request(setup.lockName, {}, () => this.life.promise)
+    if (setup) void PlayedLocks.ofPage?.request(setup.lockName, {}, () => this.life.promise)
   }
   terminate(): void {
     this.isEnded = true
