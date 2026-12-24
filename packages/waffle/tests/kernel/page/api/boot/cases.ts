@@ -62,11 +62,12 @@ export const bootCases: readonly PageCase[] = [
     },
   },
   {
-    name: "/dev/console is the console, and nothing after the page has closed that",
+    name: "/dev/console is the console, and leads to no later terminal",
     right: [
       "/dev/pts/0, device 5:1, mode 20620, group 5\r\n" +
         "its own 0\r\n" +
         "by its path: -1 Bad file descriptor\r\n",
+      "/dev/pts/1",
       exited(EXITS_WITH),
     ],
     async got(place) {
@@ -74,8 +75,17 @@ export const bootCases: readonly PageCase[] = [
       const system = await runtime.boot(FIRST, { args: ["console"] })
       await hasPrinted(place)
       await system.console.closeAndDrain()
+      const { slavePath } = await system.openTerminal().ready
       await runtime.filesystem.writeFile("/tmp/go", "")
-      return [await rest(system.console), await system.result]
+      return [await rest(system.console), slavePath, await system.result]
+    },
+  },
+  {
+    name: "the older C program: orphans, signals to process number 1 and to all, and switching off",
+    right: ["c-console-ok\r\n", { kind: "power-action", action: "poweroff" }],
+    async got({ runtime }) {
+      const { console, result } = await runtime.boot("/usr/bin/pid1-boot-guest")
+      return [await rest(console), await result]
     },
   },
   outputAfter("it has exited", "exit", exited(EXITS_WITH)),

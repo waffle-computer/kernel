@@ -3,6 +3,7 @@ import {
   Access,
   FD_CLOEXEC,
   FILE_ACCESS,
+  G,
   type Kernel,
   Lflag,
   Master,
@@ -15,6 +16,7 @@ import {
   USER,
 } from "../../core.ts"
 import { addedTo } from "../../core-install.ts"
+import { CONSOLE_TERMINAL } from "../../devices/number.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
 import { KernelError } from "./kernel-error.ts"
@@ -49,8 +51,17 @@ export class PageTerminals {
   }
   /** One for a person, who types `input`. */
   async open({ rows, cols }: Size, input: Input): Promise<Screen> {
-    const terminal = await this.make(() => this.terminals.create(Master.PAGE, rows, cols, USER))
+    const terminal = await this.make(() => this.create(rows, cols))
     return this.screens.attach(terminal, input)
+  }
+  /** In a booted system, the number of the console stays free after that was closed, or `/dev/console` would lead here. */
+  private create(rows: number, cols: number): number {
+    const { terminals } = this
+    const made = terminals.create(Master.PAGE, rows, cols, USER)
+    if (made !== CONSOLE_TERMINAL || this.owner.kernel.words[G.First] === 0) return made
+    const next = terminals.create(Master.PAGE, rows, cols, USER)
+    terminals.hangUp(made)
+    return next
   }
   /**
    * One that shows a program's output just as it was written, until the last program has closed it. Its input is over from
