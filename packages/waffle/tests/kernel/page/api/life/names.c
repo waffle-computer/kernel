@@ -2,6 +2,7 @@
 #define _GNU_SOURCE 1
 #include <errno.h>
 #include <fcntl.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -9,6 +10,7 @@
 #include <unistd.h>
 #include "../../../guests/terminals/inotify.h"
 
+static const uint32_t CHANGES = IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO;
 static const char TOKYO[] = "/usr/share/zoneinfo/Asia/Tokyo";
 static const char LOCALTIME[] = "/etc/localtime";
 
@@ -22,8 +24,8 @@ static int is_zone(const char *path) {
 static int watching(void) {
   char events[4096];
   int fd = inotify_init1(IN_NONBLOCK);
-  int watch = inotify_add_watch(fd, "/usr/share/zoneinfo", IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVE);
-  int below = inotify_add_watch(fd, "/usr/share/zoneinfo/Asia", IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVE);
+  int watch = inotify_add_watch(fd, "/usr/share/zoneinfo", CHANGES);
+  int below = inotify_add_watch(fd, "/usr/share/zoneinfo/Asia", CHANGES);
   printf("watched: %d %d\n", watch > 0, below > 0);
   printf("read: %d %d\n", is_zone("/usr/share/zoneinfo/UTC"), is_zone(TOKYO));
   printf("heard: %d\n", (int)read(fd, events, sizeof events));
