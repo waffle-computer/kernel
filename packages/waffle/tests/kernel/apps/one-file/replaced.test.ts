@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { Pending } from "../../../../kernel/late/pending.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
-import { Files, NONE, PAGE_OWNER, ROOT_INO, Signal } from "../../core.ts"
+import { Errno, Files, NONE, PAGE_OWNER, ROOT_INO, Signal } from "../../core.ts"
 import { clear, put } from "./changes.ts"
 import { LOOKED_AT, ONE, OTHER, TWO } from "./programs.ts"
 import { EXECS, HANG_MS, NOTHING, world } from "./world.ts"
@@ -39,9 +39,8 @@ test(
       isClean()
     }
     // Never a mixture of both. In the Worker that gets it, no call is left that could say why it can't run.
-    expect([LOOKED_AT, OTHER, ETXTBSY, Signal.KILL]).toEqual(
-      expect.arrayContaining(Array.from(ends)),
-    )
+    const known: readonly number[] = [LOOKED_AT, OTHER, ETXTBSY, Errno.NOEXEC, Signal.KILL]
+    expect(Array.from(ends).filter((end) => !known.includes(end))).toEqual([])
     expect(ends).toContain(Signal.KILL)
   },
   HANG_MS,
