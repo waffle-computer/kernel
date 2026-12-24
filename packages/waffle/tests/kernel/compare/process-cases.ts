@@ -365,7 +365,6 @@ const ENDS: Cases = {
     call: (p) => end(p),
   },
   "end of the thread that a stop waits for": {
-    notInRust: true,
     isLost: true,
     prepare: (p) => {
       thread(p)

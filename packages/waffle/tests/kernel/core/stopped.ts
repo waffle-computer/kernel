@@ -658,6 +658,7 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
+  eventsOf(judge)
   let left = Infinity
   const relics: Tables[] = []
   const step = (): void => {
@@ -670,6 +671,7 @@ async function tryEnd(
     left = Infinity
     relics.length = 0
     const doomed = newWorker(memory, at, WORKER, tasks, step)
+    eventsOf(doomed)
     left = steps
     try {
       doomed.kernel.end(leaving, status)

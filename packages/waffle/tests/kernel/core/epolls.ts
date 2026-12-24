@@ -297,6 +297,29 @@ const cases: Readonly<Record<string, Case>> = {
     }
     isGood(f, h)
   },
+  "a wait hears of what is ready when its watch comes or changes"(f) {
+    const [h, program] = programOf()
+    program.pipe()
+    writes(f, program, 1)
+    const epoll = program.epoll()!
+    const other = new EventProgram(h)
+    other.by = secondThread(h)
+    const isWokenBy = (what: string, act: () => number | undefined): void => {
+      const wake = (): number => h.world.kernel.proc(other.by!.slot, P.Wake)
+      const waits = onWaits(other, () => {
+        const before = wake()
+        f.equal(what, act(), 0)
+        f.isTrue(`${what}: nobody was woken`, wake() !== before)
+      })
+      f.equal(`${what}: the wait of another thread`, other.wait(epoll, -1), 0)
+      f.equal(`${what}: waits`, waits(), 1)
+      f.equal(`${what}: what it tells`, other.told, "0 in")
+    }
+    isWokenBy("a new watch", () => program.watch(epoll, 0))
+    program.control(epoll, Ctl.MOD, 0, 0)
+    isWokenBy("a changed one", () => program.control(epoll, Ctl.MOD, 0))
+    isGood(f, h)
+  },
   "timers and signals say nothing by themselves"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world

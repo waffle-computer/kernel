@@ -9,13 +9,19 @@ import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
 import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { MAX_INOTIFY } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  INOTIFY_BASE,
+  Inotify,
+  MAX_INOTIFY,
+} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   ALL_CHANGES,
   Bit,
   EVENT_BYTES,
+  InotifyState,
   MOST_BLOCKS,
 } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
 import { Errno, P } from "../core.ts"
 import { LONG } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -67,6 +73,15 @@ function works(f: Findings, what: string, result: number): void {
   f.equal(what, result, 0)
 }
 const wantedOf = (h: Hand): number => h.world.words[h.world.at.base + Head.WATCHED]!
+/** How many files have to stay in memory, although nobody may have them open. */
+function staying(h: Hand): number {
+  const { words, at } = h.world
+  const bits = words.subarray(at.base + at.stays, at.base + at.pageTable)
+  return Array.from(bits, (word) => (word >>> 0).toString(2).replaceAll(/[^1]/g, "").length).reduce(
+    (sum, count) => sum + count,
+    0,
+  )
+}
 /** Reads a file that is open from its start on. */
 function readsFile(f: Findings, program: WatchProgram, fd: number, bytes = 1): void {
   program.list([BUFFER, bytes])
@@ -362,6 +377,61 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("only what is watched", program.news(fd), "1:1 a")
     f.equal("waits", waits(), 2)
     isGood(f, h, "inotify_init1", "inotify_add_watch")
+  },
+  "a file that has lost the name by which it was opened"(f) {
+    const [h, program] = programOf()
+    const { files } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const file = h.open("/open/a")
+    works(f, "another name", files.link(ROOT_INO, "/open/a", ROOT_INO, "/open/other"))
+    program.observe(fd, "/open", Change.READ)
+    readsFile(f, program, file)
+    tells(f, program, fd, "the name by which it was opened", "1:1 a")
+    works(f, "that name goes", files.unlink(ROOT_INO, "/open/a"))
+    readsFile(f, program, file)
+    tells(f, program, fd, "the name that it still has", "1:1 other")
+    isGood(f, h)
+  },
+  "a file stays in memory as long as somebody watches it"(f) {
+    const [h, program] = programOf()
+    const [one, two] = [program.inotify()!, program.inotify()!]
+    f.equal("nobody watches", staying(h), 0)
+    const watch = program.observe(one, "/open/a", Change.READ)!
+    program.observe(two, "/open/a", Change.READ)
+    program.observe(two, "/open", Change.READ)
+    f.equal("a file and a directory", staying(h), 2)
+    program.forget(one, watch)
+    f.equal("another one watches it", staying(h), 2)
+    program.close(two)
+    f.equal("nobody watches any more", staying(h), 0)
+    isGood(f, h, "inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fd_close")
+  },
+  "the page hears once that there is something for it"(f) {
+    const [h, program] = programOf()
+    const { kernel, files: names } = h.world
+    const { files } = eventsOf(h.world)
+    const inotify = kernel.update(() => files.open(InotifyState.PAGE))
+    const add = (): number => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
+    f.equal(
+      "a watch",
+      names.withNames(() => kernel.update(add)),
+      1,
+    )
+    const wakes = (): number =>
+      kernel.words[INOTIFY_BASE + inotify * Inotify.WORDS + Inotify.PageWake]!
+    const before = wakes()
+    const file = h.open("/open/a")
+    readsFile(f, program, file)
+    f.equal("the first change wakes it", wakes(), before + 1)
+    readsFile(f, program, file)
+    f.equal("the next one doesn't", wakes(), before + 1)
+    const into = new Uint8Array(4096)
+    const bytes = (): number => kernel.update(() => files.takeFor(inotify, into))
+    f.isTrue("the records", bytes() > 0)
+    f.equal("then nothing is left", bytes(), 0)
+    readsFile(f, program, file)
+    f.equal("a change after that wakes it again", wakes(), before + 2)
+    isGood(f, h, "fd_read")
   },
   "it closes with its watches"(f) {
     const [h, program] = programOf()

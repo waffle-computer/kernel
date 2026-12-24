@@ -23,6 +23,7 @@ import {
 } from "./findings.ts"
 import { type Asked, atMoment, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
+import { socketPair } from "./programs.ts"
 import { Timing } from "./timers.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
@@ -231,6 +232,25 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
   },
+  "both sides of a socket end the wait of a poll"(f) {
+    const h = new Hand(false)
+    eventsOf(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    socketPair(h, true)
+    const [here, there] = [0, 1]
+    program.list([BUFFER, PIPE_BYTES])
+    while (program.write(here) === 0) continue
+    const all = [toRead(here), toWrite(here)]
+    let waits = onWaits(program, () => reads(f, other, there))
+    asks(f, program, "a wait for room", "2 out", ...all)
+    f.equal("waits for room", waits(), 1)
+    while (program.write(here) === 0) continue
+    waits = onWaits(program, () => writes(f, other, there))
+    asks(f, program, "a wait for bytes", "1 in", ...all)
+    f.equal("waits for bytes", waits(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
+  },
   "a clock ends a poll"(f) {
     const h = new Hand(false)
     const program = new Program(h)
@@ -269,6 +289,11 @@ const cases: Readonly<Record<string, Case>> = {
       timing.set(timer, time)
       sleeps(f, h, program, LONG_MS, toRead(timer), inTime(Clock.MONOTONIC, call))
     }
+    const [sooner, later] = [timer, timing.create()]
+    timing.set(sooner, LONG_MS)
+    timing.set(later, 2 * LONG_MS)
+    sleeps(f, h, program, LONG_MS, toRead(sooner), toRead(later))
+    sleeps(f, h, program, LONG_MS, toRead(later), toRead(sooner))
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
   },
