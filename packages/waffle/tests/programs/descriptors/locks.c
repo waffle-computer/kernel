@@ -163,6 +163,33 @@ static void two_upgraders(void) {
   printf("then the other: %s\n", word_of(answer_of(other)));
 }
 
+/* The first of two that D waits for lets go, and then wants what D has. Now nobody waits in a ring any more. */
+static void ring_opened(void) {
+  begin_three(64);
+  now(B, part(F_RDLCK, 0, 10, 0));
+  now(C, part(F_RDLCK, 0, 10, 0));
+  now(D, part(F_WRLCK, 20, 10, 0));
+  later(D, part(F_WRLCK, 0, 10, 1));
+  now(B, part(F_UNLCK, 0, 10, 0));
+  still_waits(D);
+  later(B, part(F_WRLCK, 20, 10, 1));
+  now(C, part(F_UNLCK, 0, 10, 0));
+  then(D);
+  now(D, part(F_UNLCK, 0, 0, 0));
+  then(B);
+}
+/* A wait that a signal ended is no part of a ring. */
+static void ring_interrupted(void) {
+  begin_three(64);
+  now(B, part(F_WRLCK, 0, 1, 0));
+  now(C, part(F_WRLCK, 1, 1, 0));
+  later(B, part(F_WRLCK, 1, 1, 1));
+  interrupt(B);
+  later(C, part(F_WRLCK, 0, 1, 1));
+  now(B, part(F_UNLCK, 0, 0, 0));
+  then(C);
+}
+
 static const struct scene SCENES[] = {
     {"upgraders", upgraders},
     {"failed-upgrade", failed_upgrade},
@@ -176,6 +203,8 @@ static const struct scene SCENES[] = {
     {"three-unlock", three_unlock},
     {"three-leave", three_leave},
     {"two-upgraders", two_upgraders},
+    {"ring-opened", ring_opened},
+    {"ring-interrupted", ring_interrupted},
 };
 int main(int argc, char **argv) {
   kind = kind_of(argc > 2 ? argv[2] : NULL);

@@ -78,21 +78,38 @@ static void unread(void) {
   lseek(copy, 0, SEEK_END);
   show_unread("at the end", fd);
 }
-/* Many small writes of two processes through one description. None may be lost or lie over another. */
+/* Many small writes of two processes through one description, which begin together. None may be lost or lie over another. */
 static void together(void) {
-  enum { ROUNDS = 200 };
-  int fd = need(open("f", O_RDWR | O_CREAT, 0644), "f");
+  enum { ROUNDS = 20000 };
+  static char text[ROUNDS * 4 + 1];
+  int to[2], from[2], fd = need(open("f", O_RDWR | O_CREAT, 0644), "f");
+  need(pipe(to), "pipe");
+  need(pipe(from), "pipe");
   pid_t child = checked(fork());
+  if (child == 0) {
+    tell(from[1], 'r');
+    hear(to[0]);
+  } else {
+    hear(from[0]);
+    tell(to[1], 'g');
+  }
   for (int round = 0; round < ROUNDS; round++) write(fd, child == 0 ? "bb" : "aa", 2);
   if (child == 0) _exit(0);
   news_of(child, 0);
-  char text[ROUNDS * 4 + 1] = {0};
-  int count = pread(fd, text, sizeof text - 1, 0), wrong = 0, a = 0;
+  int count = pread(fd, text, sizeof text, 0), torn = 0, a = 0;
   for (int each = 0; each + 1 < count; each += 2) {
-    wrong += text[each] != text[each + 1];
+    torn += text[each] != text[each + 1];
     a += text[each] == 'a';
   }
-  printf("bytes %d, torn %d, from the parent %d\n", count, wrong, a * 2);
+  printf("bytes %d, torn %d, from the parent %d\n", count, torn, a * 2);
+}
+/* Close-on-exec belongs to the number. A copy begins without it. */
+static void close_on_exec(void) {
+  int fd = need(open("/dev/null", O_RDONLY | O_CLOEXEC), "/dev/null");
+  printf("the first %d, ", fcntl(fd, F_GETFD));
+  printf("dup %d, ", fcntl(dup(fd), F_GETFD));
+  printf("F_DUPFD %d, ", fcntl(fcntl(fd, F_DUPFD, 20), F_GETFD));
+  printf("dup2 %d\n", fcntl(dup2(fd, 30), F_GETFD));
 }
 static void created(void) {
   printf("new, for writing and nonblock: %s\n", flags_of(open("a", O_WRONLY | O_CREAT | O_NONBLOCK, 0600)));
@@ -110,6 +127,6 @@ static void synced(void) {
 }
 
 static const struct scene SCENES[] = {
-    {"processes", processes}, {"copies", copies}, {"together", together}, {"created", created}, {"synced", synced}, {"unread", unread},
+    {"processes", processes}, {"copies", copies}, {"together", together}, {"close-on-exec", close_on_exec}, {"created", created}, {"synced", synced}, {"unread", unread},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

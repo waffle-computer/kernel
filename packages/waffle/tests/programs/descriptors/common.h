@@ -16,8 +16,11 @@
 #include <time.h>
 #include <unistd.h>
 
-/* `AT_REST_MS`: a call that waits has begun by then, as a rule. No case may be wrong when it hasn't. */
-enum { PATIENCE_MS = 10000, AT_REST_MS = 30, MS_NS = 1000000 };
+/*
+ * `AT_REST_MS`: a call that waits has begun by then, as a rule. No case may be wrong when it hasn't.
+ * `MEETING_MS`: how long two that should run at once may take until they do. On a busy machine they share a core for a while.
+ */
+enum { PATIENCE_MS = 10000, AT_REST_MS = 30, MEETING_MS = 20000, MS_NS = 1000000 };
 
 /* Whole lines go out at once, so a fork copies none. */
 static inline void begin(void) { setvbuf(stdout, NULL, _IOLBF, 0); }
@@ -52,6 +55,12 @@ static inline int need(int result, const char *what) {
 static inline void rest(int ms) {
   struct timespec time = {ms / 1000, ms % 1000 * MS_NS};
   while (nanosleep(&time, &time) != 0 && errno == EINTR) continue;
+}
+
+static inline long long clock_ms(void) {
+  struct timespec time;
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return time.tv_sec * 1000LL + time.tv_nsec / MS_NS;
 }
 
 /* The C libraries word their messages differently. */

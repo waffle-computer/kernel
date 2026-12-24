@@ -51,37 +51,63 @@ static void end_helper(void) {
   close(helper.done[1]);
 }
 static atomic_int is_counting, counted;
+static void (*work_beside)(void);
 static void counts(void) {
   while (is_counting) counted++;
+  if (work_beside) work_beside();
 }
-/* Whether this thread sees the other one move while it makes no call itself. */
+/*
+ * The other thread counts from here on. Does this one see it move while it makes no call itself? Two that take turns see
+ * it once in each turn. One that is without a core for a moment moves again soon, so this looks for longer than that.
+ */
 static int is_beside(void) {
-  enum { LOOKS = 100000 };
+  enum { MOVES = 1000, LOOKS = 10000, LOOK_MS = 50 };
   is_counting = 1;
   counted = 0;
   ask(counts);
   while (!counted) continue;
-  int moves = 0;
-  for (int look = 0, last = counted; look < LOOKS; look++) {
-    int now = counted;
-    moves += now != last;
-    last = now;
-  }
+  long long end = clock_ms() + LOOK_MS;
+  int moves = 0, last = counted;
+  do {
+    for (int look = 0; look < LOOKS && moves < MOVES; look++) {
+      int now = counted;
+      moves += now != last;
+      last = now;
+    }
+  } while (moves < MOVES && clock_ms() < end);
+  return moves >= MOVES;
+}
+static void go_on_with(void (*work)(void)) {
+  work_beside = work;
   is_counting = 0;
-  await_done();
-  return moves > LOOKS / 1000;
 }
 /*
- * The kernel may run both threads in one Worker, and leave them there. Then they take turns, and one never sees what the
- * other has done half. That happens when no other Worker is ready, so a later thread has a better chance.
+ * The other thread begins with it, and runs at the same time as this one. The kernel may run both in one Worker, or on one
+ * core, and leave them there. Then they take turns, and one never sees what the other has done half. So this tries
+ * another thread until one is seen to move. That one doesn't sleep before it begins, because it could wake up elsewhere.
+ * On a busy computer two Workers can share a core for good, while others share the rest. So this thread sleeps while the
+ * other one counts, and the computer has to divide its cores anew.
  */
-static void begin_helper(void) {
-  for (int each = 0; each < 100; each++) {
-    start_helper();
-    if (is_beside()) return;
+enum { SHARED_CORE_MS = 50 };
+static void ask_beside(void (*work)(void)) {
+  long long end = clock_ms() + MEETING_MS;
+  while (clock_ms() < end) {
+    if (is_beside()) {
+      go_on_with(work);
+      return;
+    }
+    rest(SHARED_CORE_MS);
+    go_on_with(NULL);
+    await_done();
     end_helper();
+    start_helper();
   }
   puts("both threads never run at once");
   fflush(stdout);
   _exit(97);
+}
+static void begin_helper(void) {
+  start_helper();
+  ask_beside(NULL);
+  await_done();
 }

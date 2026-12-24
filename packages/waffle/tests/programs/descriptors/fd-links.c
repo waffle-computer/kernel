@@ -79,7 +79,13 @@ static void files(void) {
   size_t length = strlen(text);
   printf("an unlinked file ends with (deleted): %d\n", length > 9 && strcmp(text + length - 9, "(deleted)") == 0);
 }
-static void in_memory(void) { show("memfd", memfd_create("probe", 0)); }
+static void in_memory(void) {
+  show("memfd", memfd_create("probe", 0));
+  /* Names are bytes, and these are no text. */
+  int fd = need(memfd_create("\xef\xbb\xbf\xff\xfe", 0), "memfd_create");
+  const char *link = link_of(name_of(dup(fd)));
+  printf("a name that is no text stays as it is: %d\n", strcmp(link, "/memfd:\xef\xbb\xbf\xff\xfe (deleted)") == 0);
+}
 /* The child has a terminal of its own, and tells what `look_at` finds. */
 static void with_terminal(void (*look_at)(const char *name, int slave)) {
   int master = need(posix_openpt(O_RDWR | O_NOCTTY), "posix_openpt");

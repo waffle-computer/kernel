@@ -135,7 +135,10 @@ static void two_pipes(void) {
   need(pipe(second_pipe), "pipe");
   number = need(dup2(first_pipe[0], 40), "dup2");
 }
-/* Something comes for the new one, and then for the old one. Only that may end the wait. */
+/*
+ * Something comes for the new one, and then for the old one. Only that may end the wait. The waits have no limit of
+ * their own, so when nobody wakes them, `await_done` says it.
+ */
 static int only_the_old_wakes(void) {
   tell(second_pipe[1], '2');
   int is_waiting = !is_done(AT_REST_MS);
@@ -145,7 +148,7 @@ static int only_the_old_wakes(void) {
 }
 static void polls(void) {
   struct pollfd wait = {number, POLLIN, 0};
-  answer = poll(&wait, 1, PATIENCE_MS);
+  answer = poll(&wait, 1, -1);
 }
 static int attempt_poll(void) {
   two_pipes();
@@ -166,7 +169,7 @@ static int epoll;
 static struct epoll_event event;
 static void waits_epoll(void) {
   event = (struct epoll_event){0};
-  answer = epoll_wait(epoll, &event, 1, PATIENCE_MS);
+  answer = epoll_wait(epoll, &event, 1, -1);
 }
 static int control(int how, int data) {
   struct epoll_event about = {.events = EPOLLIN, .data.u32 = data};

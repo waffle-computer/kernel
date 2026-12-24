@@ -176,8 +176,13 @@ static void open_own(void) {
   own_file = need(open("f", O_RDWR), "f");
   own_folder = need(open("d", O_RDONLY | O_DIRECTORY), "d");
 }
-/* Makes the file and the pipes. What the program opens after this and before `start`, a child shares. */
+/*
+ * Makes the file and the pipes. What the program opens after this and before `start`, a child shares. The handler is
+ * there before the first fork, because a signal may come before the child has done anything.
+ */
 static void begin_peers(int size) {
+  struct sigaction action = {.sa_handler = count_signal};
+  need(sigaction(SIGUSR1, &action, NULL), "sigaction");
   int fd = need(open("f", O_RDWR | O_CREAT | O_TRUNC, 0644), "f");
   need(ftruncate(fd, size), "ftruncate");
   close(fd);
@@ -203,8 +208,6 @@ static void serve(int who) {
   close(own_file);
   close(own_folder);
   open_own();
-  struct sigaction action = {.sa_handler = count_signal};
-  sigaction(SIGUSR1, &action, NULL);
   struct order order;
   for (;;) {
     ssize_t count = read(peers[who].orders[0], &order, sizeof order);

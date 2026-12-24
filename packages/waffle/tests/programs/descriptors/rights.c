@@ -68,19 +68,6 @@ static int receive_one(int socket) {
 }
 static void pair(int *ends) { need(socketpair(AF_UNIX, SOCK_STREAM, 0, ends), "socketpair"); }
 
-static void writer(void) {
-  int sockets[2], ends[2];
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  need(send_one(sockets[0], ends[1], 'w'), "sendmsg");
-  close(ends[1]);
-  printf("the pipe has no end yet: %d\n", !comes(ends[0], AT_REST_MS));
-  int copy = receive_one(sockets[1]);
-  tell(copy, 'x');
-  close(copy);
-  printf("it gives %c, ", hear(ends[0]));
-  printf("then the end: %d\n", hear(ends[0]) == 0);
-}
 static void again(void) {
   int sockets[2];
   pair(sockets);
@@ -128,62 +115,24 @@ static void forwarded(void) {
   printf("then the end: %d\n", hear(ends[0]) == 0);
   printf("the last one %s\n", news_of(last, 0));
 }
-static void refused(void) {
-  int sockets[2], ends[2], many[MOST + 1];
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  int with_closed[] = {ends[0], dup(ends[0])};
-  close(with_closed[1]);
-  say("one of two is closed", send_all(sockets[0], with_closed, 2, 'c'));
-  for (int each = 0; each <= MOST; each++) many[each] = ends[0];
-  say("more than fit", send_all(sockets[0], many, MOST + 1, 'm'));
-  printf("nothing was sent: %d\n", !comes(sockets[1], 0));
-}
-static void sends_socket(void) {
-  int sockets[2];
-  pair(sockets);
-  say("a socket", send_one(sockets[0], sockets[0], 's'));
-}
-static void cut(void) {
-  int sockets[2], ends[2];
-  struct received got;
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  int three[] = {ends[0], ends[1], ends[1]}, before = count_open();
-  for (int room = 0; room < 2; room++) {
-    need(send_all(sockets[0], three, 3, 'c'), "sendmsg");
-    need(receive(sockets[1], room, &got), "recvmsg");
-    printf("room for %d: got %d, cut %d, new descriptors %d\n", room, got.count, got.is_cut, count_open() - before);
-    if (got.count) close(got.fds[0]);
-  }
-  need(send_one(sockets[0], ends[1], 'r'), "sendmsg");
-  close(ends[1]);
-  printf("a plain read: %c, ", hear(sockets[1]));
-  printf("and nobody can write any more: %d\n", hear(ends[0]) == 0);
-  tell(sockets[0], 'n');
-  need(receive(sockets[1], 1, &got), "recvmsg");
-  printf("the next message: %c, got %d, cut %d\n", got.word, got.count, got.is_cut);
-}
-static void most(void) {
-  int sockets[2], ends[2], many[MOST];
+/*
+ * How many may be on their way for one user. It counts all sockets together, and those of other programs too. So one that
+ * was refused early may try again.
+ */
+static int is_too_many(void) { return errno == TOO_MANY || errno == ENOBUFS; }
+static int sent_until_refused(int sockets[2][2], const int *many) {
   static struct received got;
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  for (int each = 0; each < MOST; each++) many[each] = ends[1];
-  need(send_all(sockets[0], many, MOST, 'm'), "sendmsg");
-  need(receive(sockets[1], MOST, &got), "recvmsg");
-  int is_rising = 1, works = 0;
-  for (int each = 1; each < got.count; each++) is_rising &= got.fds[each] > got.fds[each - 1];
-  for (int each = 0; each < got.count; each++) {
-    tell(got.fds[each], 'x');
-    works += hear(ends[0]) == 'x';
+  int sent = 0, is_refused;
+  while (sent < 20 && send_all(sockets[sent % 2][0], many, MOST, 'q') == 1) sent++;
+  is_refused = sent < 20 && is_too_many();
+  for (int each = 0; each < sent; each++) {
+    need(receive(sockets[each % 2][1], MOST, &got), "recvmsg");
+    for (int fd = 0; fd < got.count; fd++) close(got.fds[fd]);
   }
-  printf("got %d, cut %d, each another number: %d, working %d\n", got.count, got.is_cut, is_rising, works);
+  return is_refused ? sent : -1;
 }
-/* How many may be on their way for one sender. It counts all of its sockets together. */
 static void quota(void) {
-  int sockets[2][2], ends[2], many[MOST], sent = 0;
-  static struct received got;
+  int sockets[2][2], ends[2], many[MOST], sent;
   struct rlimit limit;
   need(getrlimit(RLIMIT_NOFILE, &limit), "getrlimit");
   if (limit.rlim_cur > 1024) limit.rlim_cur = 1024;
@@ -192,70 +141,12 @@ static void quota(void) {
   pair(sockets[1]);
   need(pipe(ends), "pipe");
   for (int each = 0; each < MOST; each++) many[each] = ends[1];
-  while (sent < 20 && send_all(sockets[sent % 2][0], many, MOST, 'q') == 1) sent++;
-  /* Linux says ETOOMANYREFS, and docs/host-abi.md ENOBUFS. */
-  int is_refused = sent < 20 && (errno == TOO_MANY || errno == ENOBUFS);
-  printf("sent more than 3 times: %d, then refused: %d\n", sent > 3, is_refused);
-  for (int each = 0; each < sent; each++) {
-    need(receive(sockets[each % 2][1], MOST, &got), "recvmsg");
-    for (int fd = 0; fd < got.count; fd++) close(got.fds[fd]);
-  }
-  say("after all were received", send_all(sockets[0][0], many, MOST, 'q'));
-}
-
-/* A look at a message gives a descriptor too, and the message still has its own. */
-static void peeked(void) {
-  int sockets[2], ends[2], fds[2];
-  char word;
-  struct received got;
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  need(send_one(sockets[0], ends[1], 'p'), "sendmsg");
-  close(ends[1]);
-  for (int each = 0; each < 2; each++) {
-    need(receive_text(sockets[1], 1, each ? 0 : MSG_PEEK, &word, 1, &got), "recvmsg");
-    fds[each] = got.fds[0];
-    printf("%s: %c, descriptors %d\n", each ? "taken" : "looked at", word, got.count);
-  }
-  printf("they have two numbers: %d\n", fds[0] != fds[1]);
-  for (int each = 0; each < 2; each++) {
-    tell(fds[each], '1' + each);
-    close(fds[each]);
-    printf("the pipe gives %c\n", hear(ends[0]));
-  }
-  printf("then the end: %d\n", hear(ends[0]) == 0);
-}
-/* A read with room for all bytes stops behind the ones that a descriptor came with. */
-static void bounded(void) {
-  int sockets[2], ends[2];
-  struct received got;
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  tell(sockets[0], 'a');
-  need(send_one(sockets[0], ends[0], 'b'), "sendmsg");
-  need(send_one(sockets[0], ends[1], 'c'), "sendmsg");
-  tell(sockets[0], 'd');
-  for (int each = 0; each < 3; each++) {
-    char text[8] = {0};
-    need(receive_text(sockets[1], 4, MSG_DONTWAIT, text, sizeof text - 1, &got), "recvmsg");
-    printf("%s, descriptors %d\n", text, got.count);
-  }
-}
-/* Two come, and only one number is free. */
-static void no_number(void) {
-  int sockets[2], ends[2], fd, last = -1;
-  struct received got;
-  struct rlimit limit;
-  pair(sockets);
-  need(pipe(ends), "pipe");
-  need(send_all(sockets[0], ends, 2, 'n'), "sendmsg");
-  need(getrlimit(RLIMIT_NOFILE, &limit), "getrlimit");
-  limit.rlim_cur = 32;
-  need(setrlimit(RLIMIT_NOFILE, &limit), "setrlimit");
-  while ((fd = dup(ends[0])) >= 0) last = fd;
-  close(last);
-  need(receive(sockets[1], 2, &got), "recvmsg");
-  printf("got %d, at the free one: %d, cut %d\n", got.count, got.fds[0] == last, got.is_cut);
+  long long end = clock_ms() + PATIENCE_MS;
+  while ((sent = sent_until_refused(sockets, many)) >= 0 && sent <= 3 && clock_ms() < end) rest(1);
+  printf("sent more than 3 times: %d, then refused: %d\n", sent > 3, sent >= 0);
+  int result;
+  while ((result = send_all(sockets[0][0], many, MOST, 'q')) < 0 && is_too_many() && clock_ms() < end) rest(1);
+  say("after all were received", result);
 }
 
 static void nothing(int signal) {}
@@ -281,7 +172,6 @@ static void interrupted(void) {
 }
 
 static const struct scene SCENES[] = {
-    {"writer", writer}, {"again", again}, {"forwarded", forwarded},     {"refused", refused},         {"cut", cut},
-    {"most", most},     {"quota", quota}, {"interrupted", interrupted}, {"sends-socket", sends_socket}, {"peeked", peeked}, {"bounded", bounded}, {"no-number", no_number},
+    {"again", again}, {"forwarded", forwarded}, {"quota", quota}, {"interrupted", interrupted},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

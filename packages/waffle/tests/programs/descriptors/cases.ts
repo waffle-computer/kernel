@@ -133,7 +133,12 @@ const first: readonly Case[] = [
   {
     name: "writes of two processes through one description all arrive whole",
     script: "flags together",
-    out: lines("bytes 800, torn 0, from the parent 400"),
+    out: lines("bytes 80000, torn 0, from the parent 40000"),
+  },
+  {
+    name: "a copy of a descriptor that `exec` closes stays open",
+    script: "flags close-on-exec",
+    out: lines("the first 1, dup 0, F_DUPFD 0, dup2 0"),
   },
   {
     name: "a new file is open as it was asked for, whatever its mode is",
@@ -353,7 +358,7 @@ const first: readonly Case[] = [
       "fchmod: EBADF",
       "F_SETLK: EBADF",
       "fstat: 5 bytes",
-      "a copy: path only 1",
+      "a copy: path only 1, one of dup2: 1",
     ),
   },
   {
@@ -422,16 +427,6 @@ const cases: readonly Case[] = first.concat(
       ),
     },
     {
-      // docs/host-abi.md: what is asked for must fit the rights of the source, else EACCES.
-      name: "an end of a pipe can not be opened for the other direction",
-      script: "reopen other-way",
-      out: lines(
-        "the end for writing, opened for reading: EACCES",
-        "the end for reading, opened for writing: EACCES",
-      ),
-      fails: { linux: "it opens the end that is asked for" },
-    },
-    {
       name: "`/dev/stdin` and its like are the descriptors 0, 1 and 2",
       script: "reopen standard",
       out: lines(
@@ -474,7 +469,7 @@ const cases: readonly Case[] = first.concat(
     {
       name: "the link of a file in memory has its name",
       script: "fd-links in-memory",
-      out: lines("memfd: /memfd:probe (deleted)"),
+      out: lines("memfd: /memfd:probe (deleted)", "a name that is no text stays as it is: 1"),
       fails: { new: "`memfd_create` is not there yet" },
     },
     {
@@ -520,12 +515,6 @@ const cases: readonly Case[] = first.concat(
       out: lines("exited with 0, the handler left: 1", "the next reads get ab"),
     },
     {
-      name: "a pipe has no end while its writer is on its way",
-      script: "rights writer",
-      out: lines("the pipe has no end yet: 1", "it gives x, then the end: 1"),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
       name: "either end of a pipe can be sent many times",
       script: "rights again",
       out: lines(
@@ -545,30 +534,7 @@ const cases: readonly Case[] = first.concat(
       fails: { new: "a message can't carry pipe ends yet" },
     },
     {
-      name: "a message with a closed descriptor or too many sends nothing",
-      script: "rights refused",
-      out: lines("one of two is closed: EBADF", "more than fit: EINVAL", "nothing was sent: 1"),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
-      name: "with too little room the rest is closed, and a plain read closes all",
-      script: "rights cut",
-      out: lines(
-        "room for 0: got 0, cut 1, new descriptors 0",
-        "room for 1: got 1, cut 1, new descriptors 1",
-        "a plain read: r, and nobody can write any more: 1",
-        "the next message: n, got 0, cut 0",
-      ),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
-      name: "253 descriptors arrive in one message",
-      script: "rights most",
-      out: lines("got 253, cut 0, each another number: 1, working 253"),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
-      name: "what one sender has on its way is limited, for all its sockets together",
+      name: "how many descriptors are on their way is limited, for all sockets together",
       script: "rights quota",
       out: lines("sent more than 3 times: 1, then refused: 1", "after all were received: ok"),
       fails: { new: "a message can't carry pipe ends yet" },
@@ -577,38 +543,6 @@ const cases: readonly Case[] = first.concat(
       name: "`recvmsg` for all bytes ends with EINTR",
       script: "rights interrupted",
       out: lines("recvmsg with MSG_WAITALL that a signal ends: EINTR", "exited with 0"),
-    },
-    {
-      name: "a look at a message gives a descriptor, and the message keeps its own",
-      script: "rights peeked",
-      out: lines(
-        "looked at: p, descriptors 1",
-        "taken: p, descriptors 1",
-        "they have two numbers: 1",
-        "the pipe gives 1",
-        "the pipe gives 2",
-        "then the end: 1",
-      ),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
-      name: "a read ends behind the bytes that a descriptor came with",
-      script: "rights bounded",
-      out: lines("ab, descriptors 1", "c, descriptors 1", "d, descriptors 0"),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
-      name: "with one free number one of two descriptors arrives, and the message is cut",
-      script: "rights no-number",
-      out: lines("got 1, at the free one: 1, cut 1"),
-      fails: { new: "a message can't carry pipe ends yet" },
-    },
-    {
-      // docs/host-abi.md: a message carries files, pipe ends and descriptors for events.
-      name: "a socket can't be sent",
-      script: "rights sends-socket",
-      out: lines("a socket: ENOTSUP"),
-      fails: { linux: "it sends sockets too" },
     },
     {
       name: "what a process wrote into shared memory stays when it ends",

@@ -29,6 +29,16 @@ const cases: readonly Case[] = [
     },
   },
   {
+    name: "the name in `/dev/fd` of a number that always has a file always leads to one",
+    script: "swaps names",
+    out: lines(
+      "open: at once 1, wrong 0",
+      "stat: at once 1, wrong 0",
+      "readlink: at once 1, wrong 0",
+    ),
+    fails: { new: "the name is gone for a moment while `dup2` changes the number" },
+  },
+  {
     name: "what is made in a folder that changes is made once",
     script: "swaps folders",
     out: lines(
@@ -41,9 +51,14 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "writes of two threads through one description all arrive whole",
+    script: "swaps writers",
+    out: lines("at once 1, lost bytes 0, torn 0"),
+  },
+  {
     name: "two threads never get the same number",
     script: "swaps own-numbers",
-    out: lines("mistakes: 0 and 0", "no descriptor is left over: 1"),
+    out: lines("at once 1, mistakes: 0 and 0", "no descriptor is left over: 1"),
   },
   {
     name: "a write after the change has the position and flags of the new file",

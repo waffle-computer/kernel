@@ -1,6 +1,7 @@
 /* What a lock needs, which part of a file it takes, whom F_GETLK names, and the errors. */
 #include "peers.h"
 #include <signal.h>
+#include <sys/socket.h>
 
 static const long long END = INT64_MAX;
 static long long try_at(int fd, int how, int type, int whence, long long start, long long length) {
@@ -111,15 +112,36 @@ static void same_name(void) {
   say("the new one of that name", flock(new, LOCK_EX | LOCK_NB));
   say("another opening of the old one", flock(own_file, LOCK_EX | LOCK_NB));
 }
+/* What isn't in a file system has whole locks too. Others may use `/dev/null` at the same time, so it is only shared. */
 static void not_stored(void) {
-  int ends[2], null = open("/dev/null", O_RDWR);
+  int ends[2], sockets[2], null = open("/dev/null", O_RDWR);
   need(pipe(ends), "pipe");
+  need(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), "socketpair");
+  say("flock of /dev/null", flock(null, LOCK_SH | LOCK_NB));
+  say("flock of a socket", flock(sockets[0], LOCK_EX | LOCK_NB));
   say("flock of a pipe", flock(ends[0], LOCK_EX | LOCK_NB));
-  say("flock of /dev/null", flock(null, LOCK_EX | LOCK_NB));
+  say("flock of its other end", flock(ends[1], LOCK_EX | LOCK_NB));
+}
+/* Two that touch are one for whoever looks. */
+static void joined(void) {
+  begin_peers(64);
+  start(B, checked(fork()));
+  now(B, record(F_SETLK, F_WRLCK, 0, 10));
+  now(B, record(F_SETLK, F_WRLCK, 10, 10));
+  look(A, record(F_GETLK, F_WRLCK, 0, 0));
+}
+/* The first file of each of two file systems. */
+static void two_systems(void) {
+  int one = need(open("/work/first", O_RDWR | O_CREAT, 0600), "/work/first");
+  int other = need(open("/tmp/first", O_RDWR | O_CREAT, 0600), "/tmp/first");
+  say("one", flock(one, LOCK_EX | LOCK_NB));
+  say("the other", flock(other, LOCK_EX | LOCK_NB));
+  unlink("/tmp/first");
 }
 
 static const struct scene SCENES[] = {
     {"copies", copies}, {"access-modes", access_modes}, {"errors", errors},         {"ranges", ranges},
     {"holders", holders}, {"same-name", same_name},     {"not-stored", not_stored},
+    {"joined", joined}, {"two-systems", two_systems},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

@@ -126,7 +126,9 @@ static void has_no_bytes(void) {
   need(fstat(fd, &about), "fstat");
   printf("fstat: %d bytes\n", (int)about.st_size);
   int copy = dup(fd);
-  printf("a copy: path only %d\n", (fcntl(copy, F_GETFL) & O_PATH) != 0);
+  printf("a copy: path only %d, ", (fcntl(copy, F_GETFL) & O_PATH) != 0);
+  copy = dup2(fd, need(open("plain", O_RDONLY), "plain"));
+  printf("one of dup2: %d\n", (fcntl(copy, F_GETFL) & O_PATH) != 0);
 }
 static void refuses(void) {
   make("plain", "plain");
