@@ -111,6 +111,7 @@ row! {
         uses_too: Word<OrZero<FileId>> = USES_TOO;
         /// A file that no descriptor of the process has any more, and that is still to be closed.
         closing: Word<OrZero<FileId>> = CLOSING;
+        taken: Word<OrZero<Signal>> = TAKEN;
         exec_cpu: Word<u32> = EXEC_CPU;
         /// The program that it goes on with.
         program: Word<OrZero<FileId>> = PROGRAM;

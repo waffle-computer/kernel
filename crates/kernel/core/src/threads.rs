@@ -65,7 +65,7 @@ pub extern "C" fn retire(caller: u32) -> Answer {
     .into()
 }
 /// A program that is stopped takes what else would end it only once it goes on.
-fn has_to_end(process: &Process, thread: &Process) -> bool {
+pub fn has_to_end(process: &Process, thread: &Process) -> bool {
     match thread.kill().get() {
         None => false,
         Some(Reason::Leaving | Reason::Signal(Signal::KILL)) => true,

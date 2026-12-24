@@ -211,6 +211,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     if is_over {
         return finish(me, home, status);
     }
+    give_back(me, row, process);
     if status != Status::THREAD_OVER {
         dismiss(me, home, status, Reason::Leaving);
     }
@@ -229,6 +230,18 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     finish_or_go_on(me, home, now);
     // It may be the last one that ran of a program that was told to stop.
     stands_still(me, home);
+}
+/// The thread leaves, and has taken a signal for its process whose handler has not begun. The next program gets it, if there is one.
+#[inline(always)]
+fn give_back(me: Locked, row: &Process, process: &Process) {
+    let Some(taken) = row.taken().get() else {
+        return;
+    };
+    me.set(row.taken(), None);
+    if !process.after().is(Job::None) {
+        let shared = process.shared();
+        me.set(shared, shared.get().and(SignalSet::of(taken)));
+    }
 }
 /// Whether no thread is left in it.
 #[inline(always)]

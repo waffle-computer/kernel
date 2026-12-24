@@ -1071,14 +1071,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
         kernel.critical(p.slot, 1)
         return 0
       case SignalMode.CRITICAL_EXIT:
-        kernel.critical(p.slot, -1)
-        if (this.gone(p)) return GONE
-        p.taken = 0
-        return 0
+        // The answer and not a later look, because from here on the signal counts as handled.
+        return kernel.critical(p.slot, -1) || !this.gone(p) ? 0 : GONE
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return fromTables(this.take(p))
+        return fromTables(kernel.claimSignal(p.slot))
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
@@ -1126,13 +1124,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
   }
-  private take(p: Task): number {
-    const signal = this.kernel.claimSignal(p.slot)
-    p.taken = this.kernel.isFromThread ? 0 : signal
-    return signal
-  }
   claim(p: Task, out: SignalInfo): number {
-    const signal = this.take(p)
+    const signal = this.kernel.claimSignal(p.slot)
     this.describeSignal(p, signal, out)
     return fromTables(signal)
   }

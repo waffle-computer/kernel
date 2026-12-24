@@ -1299,6 +1299,7 @@ export class Kernel {
     this.set(row + P.Caught, 0)
     this.set(row + P.Critical, 0)
     this.set(row + P.Suspended, 0)
+    this.set(row + P.Taken, 0)
     this.set(row + P.LastThread, 0)
     this.set(row + P.Executed, 1)
   }
@@ -1678,14 +1679,20 @@ export class Kernel {
     return this.proc(slot, P.Ignored) & bitOf(signal) ? Disposition.Ignore : Disposition.Default
   }
 
-  /** Signals are deferred while the depth is above zero. */
-  critical(slot: number, change: 1 | -1): void {
-    const row = PROC_BASE + slot * P.WORDS
-    if (!this.core?.critical(slot, change > 0)) this.change(this, this.criticalLocked, change, row)
+  /**
+   * Signals are deferred while the depth is above zero. The end of such a part is where the handler of a signal begins that the
+   * thread has taken. Answers false when the thread has to leave, and then no handler begins.
+   */
+  critical(slot: number, change: 1 | -1): boolean {
+    return this.core?.critical(slot, change > 0) ?? this.change(this, this.criticalLocked, change, slot)
   }
-  private criticalLocked(change: 1 | -1, row: number): void {
+  private criticalLocked(change: 1 | -1, slot: number): boolean {
+    const row = rowOf(slot)
     this.set(row + P.Critical, Math.max(0, this.words[row + P.Critical]! + change))
     if (change < 0) this.settle(row)
+    if (this.isEnding(slot)) return false
+    if (change < 0) this.set(row + P.Taken, 0)
+    return true
   }
 
   /**
@@ -1813,20 +1820,24 @@ export class Kernel {
     const open = words[home + P.Caught]! & ~words[row + P.Blocked]!
     const own = words[row + P.Pending]! & open
     const due = own || words[home + P.Shared]! & open
-    if (due === 0) return 0
+    if (due === 0) {
+      this.set(row + P.Taken, 0)
+      return 0
+    }
     const signal = lowest(due) || Signal.CANCEL
     const from = own ? row + P.Pending : home + P.Shared
     this.isFromThread = own !== 0 && words[home + P.Threads] !== 0
     this.set(from, words[from]! & ~bitOf(signal))
+    this.set(row + P.Taken, this.isFromThread ? 0 : signal)
     return signal
   }
-  /** A thread took this signal for its process and leaves before the handler has begun. The next program gets it, if there is one. */
-  giveBack(slot: number, signal: number): void {
-    if (!this.core?.giveBack(slot, signal)) this.change(this, this.giveBackLocked, rowOf(this.homeOf(slot)), signal)
-  }
-  private giveBackLocked(home: number, signal: number): void {
+  /** The thread leaves, and has taken a signal for its process whose handler has not begun. The next program gets it, if there is one. */
+  private giveBack(row: number, home: number): void {
     const { words } = this
-    if (words[home + P.After] !== Job.None) this.set(home + P.Shared, words[home + P.Shared]! | bitOf(signal))
+    const taken = words[row + P.Taken]!
+    if (taken === 0) return
+    this.set(row + P.Taken, 0)
+    if (words[home + P.After] !== Job.None) this.set(home + P.Shared, words[home + P.Shared]! | bitOf(taken))
   }
 
   // Threads
@@ -1929,6 +1940,7 @@ export class Kernel {
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     const isOver = slot === home && words[row + P.Threads] === 0 && words[row + P.After] === Job.None
     if (isOver) return this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : status)
+    this.giveBack(row, process)
     if (status !== THREAD_OVER) this.dismiss(home, status, LEAVING)
     this.stopWaiting(slot)
     this.set(row + P.Active, 0)

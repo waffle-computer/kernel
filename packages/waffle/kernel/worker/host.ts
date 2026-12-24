@@ -684,7 +684,6 @@ export abstract class Host implements Lifecycle {
     if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
-    if (p.taken !== 0) this.kernel.giveBack(p.slot, p.taken)
     this.kernel.end(p.slot, p.over!)
   }
   /**

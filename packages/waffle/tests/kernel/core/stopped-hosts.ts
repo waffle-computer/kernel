@@ -59,7 +59,11 @@ const MASKS: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.critical(h.task.slot, 1),
   },
   "end a part that no signal cuts short": {
-    prepare: (h) => h.world.kernel.critical(h.task.slot, 1),
+    prepare: (h) => {
+      isSignaled(h)
+      h.world.kernel.critical(h.task.slot, 1)
+      h.world.kernel.claimSignal(h.task.slot)
+    },
     call: (h) => h.world.kernel.critical(h.task.slot, -1),
   },
   "a signal to handle": {
@@ -74,9 +78,13 @@ const MASKS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => takeSignal(h, Signal.INT),
   },
-  "give a signal back": {
-    prepare: goesOn,
-    call: (h) => h.world.kernel.giveBack(h.task.slot, Signal.INT),
+  "leave with a signal whose handler has not begun": {
+    prepare: (h) => {
+      isSignaled(h)
+      h.world.kernel.claimSignal(h.task.slot)
+      goesOn(h)
+    },
+    call: (h) => h.world.kernel.end(h.task.slot, 0),
   },
   "say again that a thread was woken": { call: (h) => h.world.kernel.wakeAgain(h.task.slot) },
   "the last thread of a stopped program stands still": {

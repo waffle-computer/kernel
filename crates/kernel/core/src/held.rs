@@ -31,6 +31,11 @@ impl Step {
     pub fn is_late(self) -> bool {
         self.0 & step::LATE != 0
     }
+    /// It takes a signal for a handler.
+    #[inline(always)]
+    pub fn handles(self) -> bool {
+        self.0 & step::HANDLES != 0
+    }
     /// Its bytes have to go out together.
     #[inline(always)]
     pub fn is_whole(self) -> bool {

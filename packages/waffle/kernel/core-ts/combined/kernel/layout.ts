@@ -222,6 +222,8 @@ export enum P {
   AfterMask = 68,
   /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
   Closing = 77,
+  /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
+  Taken = 80,
   /** How long the thread had run that called `exec`, until its program goes on as the first thread. */
   ExecCpu = 82,
   /**
