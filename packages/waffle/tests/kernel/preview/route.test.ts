@@ -1,9 +1,11 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
+import { heapStats } from "bun:jsc"
 import { afterEach, expect, test } from "bun:test"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
-import { NetErrno } from "../core.ts"
+import { Domain, Errno, NetErrno, newAddress, P, Shut, SocketType } from "../core.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
 
 const PORT = 3000
@@ -223,6 +225,32 @@ test("one that is replaced between the look and the connection is an error", asy
   expect([heard.said, next.hasNobody()]).toEqual([[GONE], true])
 })
 
+test("of two listeners on one port, the route of the one that nobody can reach leads nowhere", async () => {
+  const { place, program, server } = await begun()
+  server.close()
+  // It has the port, connects to another computer in vain, and listens when somebody else does so already.
+  const other = place.process()
+  const { sockets } = addedTo(place.worker)
+  const way = { connect: () => Promise.reject(new Error("no way")) }
+  place.worker.setProc(other.slot, P.Gateway, await place.outside.gateway(way))
+  const fd = sockets.open(other.slot, Domain.INET4, SocketType.STREAM, true, true)
+  const file = place.worker.file(other.slot, fd)
+  sockets.bind(file, { ...newAddress(), port: PORT })
+  const far = { ...newAddress(), port: 80, isLocal: false, host: new Uint8Array([9, 9, 9, 9]) }
+  sockets.connect(other.slot, file, far, true)
+  const wanted = program.listen(PORT)
+  await settle()
+  sockets.connect(other.slot, file, far, true)
+  expect([sockets.listen(file, 1), sockets.listeners().length]).toEqual([0, 2])
+
+  const heard = new Heard()
+  const route = routeTo(place.outside, wanted.listener)
+  expect([route.request(GET, heard), route.connect(heard)]).toEqual([false, null])
+  await settle()
+  expect(sockets.accept(other.slot, file, false, true, true)).toBe(-Errno.AGAIN)
+  expect([wanted.hasNobody(), heard.said]).toEqual([true, []])
+})
+
 test("a port of this computer is out of reach", async () => {
   let asked = 0
   const native = Bun.serve({
@@ -312,6 +340,34 @@ test("a server that goes before it has read all is an error, also after the clos
   expect(heard.said).toEqual(["the server reset the connection"])
 })
 
+test("so is one that has ended its side before", async () => {
+  const { place, server, route } = await begun()
+  const heard = new Heard()
+  const line = route.connect(heard)!
+  line.write(large())
+  line.close()
+  const peer = await server.accept()
+  await settle()
+  addedTo(place.worker).sockets.shutdown(peer.file, Shut.WRITE)
+  peer.close()
+  await until(heard.isOver)
+  await settle()
+  expect(heard.said).toEqual(["the server has closed the connection"])
+})
+
+test("what is written after a server has closed is lost without a word, as with TCP", async () => {
+  const { server, route } = await begun()
+  const heard = new Heard()
+  const line = route.connect(heard)!
+  const peer = await server.accept()
+  await settle()
+  peer.close()
+  line.write(bytesOf("lost"))
+  line.close()
+  await settle()
+  expect(heard.said).toEqual([])
+})
+
 for (const [what, bytes] of [
   ["read all", LARGE],
   ["read the first bytes", 1],
@@ -358,6 +414,28 @@ async function slow(
   heard.receipt = undefined
   receipt.resolve()
   await until(() => Buffer.concat(heard.chunks).length === sent)
+}
+
+test("an answer in many pieces keeps nothing of those that the sink has taken", async () => {
+  const { server, route } = await begun()
+  let count = 0
+  const sink = { head() {}, data: async () => void count++, end() {}, error() {} }
+  route.request(GET, sink)
+  const peer = await server.accept()
+  const before = arrays()
+  const head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+  const all = bytesOf(head + "1\r\na\r\n".repeat(PIECES))
+  let sent = 0
+  await until(() => {
+    sent += Math.max(0, peer.send(all.subarray(sent)))
+    return count === PIECES
+  }, "all pieces")
+  expect(arrays() - before).toBeLessThan(PIECES / 10)
+})
+const PIECES = 50_000
+function arrays(): number {
+  Bun.gc(true)
+  return heapStats().objectTypeCounts.Array ?? 0
 }
 
 test("a sink that refuses its bytes ends the connection with a reset, said once", async () => {
