@@ -47,10 +47,10 @@ export enum SocketOption {
 }
 export const TCP_NODELAY = 1
 export const IPV6_V6ONLY = 26
-/** An address begins with its domain. A port follows with its high byte first, and then the host. */
-export const INET4_BYTES = 7
 /** The domain of no address. With it a datagram socket lets go of its peer in `connect`. */
 export const NO_DOMAIN = 0
+/** An address begins with its domain. A port follows with its high byte first, and then the host. */
+export const INET4_BYTES = 7
 export const INET6_BYTES = 23
 /** Or a path follows. */
 export const LONGEST_ADDRESS = 1 + PATH_MAX

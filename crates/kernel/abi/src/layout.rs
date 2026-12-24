@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -870056330;
+pub const VERSION: i32 = 392580473;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -841,9 +841,7 @@ pub mod network {
 pub mod datagram {
     pub const LENGTH: u32 = 0;
     pub const DOMAIN: u32 = 4;
-    pub const PORT: u32 = 8;
-    pub const PID: u32 = 12;
-    pub const WORDS: u32 = 16;
+    pub const WORDS: u32 = 8;
 }
 pub mod lock {
     pub const KIND: u32 = 0;
@@ -961,6 +959,8 @@ crate::numbered! { InotifyState
 }
 pub mod feature {
     pub const APP_BASE: i32 = 333904;
+    pub const DATAGRAM_PID_BIT: i32 = 4;
+    pub const DATAGRAM_PORT_BIT: i32 = 16;
     pub const EPOLL_BASE: i32 = 205040;
     pub const EVENT_BASE: i32 = 191280;
     pub const FIFO_BASE: i32 = 328568;
@@ -972,6 +972,7 @@ pub mod feature {
     pub const LOCK_LISTS: i32 = 8;
     pub const LOCK_WAIT_BASE: i32 = 326256;
     pub const LONGEST_DATAGRAM: i32 = 65507;
+    pub const LONGEST_DATAGRAM6: i32 = 65527;
     pub const MAX_APPS: i32 = 256;
     pub const MAX_EPOLLS: i32 = 64;
     pub const MAX_EVENTS: i32 = 128;

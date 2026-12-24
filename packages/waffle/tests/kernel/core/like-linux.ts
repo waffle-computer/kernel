@@ -388,6 +388,24 @@ const cases: Cases = {
     f.isWhole(h)
     isInRust(f, h, "connect", "sendto", "recvfrom")
   },
+  "a datagram by IPv6 may be 20 bytes longer"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const there = talker.socket(Domain.INET6, SocketType.DGRAM)
+    talker.bind(there, inet6(PORT, []))
+    const sender = talker.socket(Domain.INET6, SocketType.DGRAM)
+    const [longest, longest6] = [65_507, 65_527]
+    for (const [to, bytes] of [
+      [inet6(PORT), longest6],
+      [inet6(PORT, MAPPED), longest],
+    ] as const) {
+      f.equal(`${bytes} bytes`, talker.sendTo(sender, to, ONE, bytes), 0)
+      talker.receives(there, ONE, bytes)
+      f.equal("one more", talker.sendTo(sender, to, ONE, bytes + 1), NetErrno.MSGSIZE)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "sendto", "recvfrom")
+  },
 }
 
 /** On the core in TypeScript a case is right when it finds something. */

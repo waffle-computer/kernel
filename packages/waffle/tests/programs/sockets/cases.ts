@@ -597,7 +597,7 @@ const alone: readonly Case[] = [
     name: "a datagram of IPv6 may be 20 bytes longer",
     script: "udp sizes-six",
     out: lines("IPv6: 65527 arrives, 65528 too long"),
-    fails: { new: "it has the limit of IPv4" },
+    fails: { typescript: "it has the limit of IPv4" },
   },
   {
     name: "a datagram without room is dropped whole",

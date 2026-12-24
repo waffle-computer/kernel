@@ -8,7 +8,7 @@ use crate::streams::{
 use crate::turns::{Call, Done, caller, elsewhere, finish, spend, turns};
 use crate::waits::Tried;
 use crate::{Here, host, once_free};
-use abi::layout::{Errno, SocketType, answer, area, message, step, wire};
+use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
 use abi::{Answer, Failure, RefusalOf, Reply, StopOf};
 
 mod kernel {
@@ -490,7 +490,7 @@ struct Came {
 }
 #[inline(always)]
 fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
-    const PORT: u32 = 16;
+    const PORT: u32 = feature::DATAGRAM_PORT_BIT as u32;
     const LENGTH: u32 = (1 << PORT) - 1;
     let mut tries = tries_for(total > READ_AT_ONCE).saying(saying);
     let (mut done, mut left) = (0, pieces);

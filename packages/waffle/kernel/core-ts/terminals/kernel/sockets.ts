@@ -6,7 +6,7 @@ import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { Kind, NONBLOCK } from "./kinds.ts"
-import { Datagram, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
+import { Datagram, DATAGRAM_PID_BIT, DATAGRAM_PORT_BIT, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
 
 export enum SocketState {
   FREE = 0,
@@ -610,10 +610,8 @@ export class Sockets implements FileType {
     // One that finds no room is lost, as on every network.
     if (words[row + I.Bytes]! - held < bytes) return
     const head = words[row + I.Head]!
-    record[Datagram.Length] = from.length
-    record[Datagram.Domain] = byIpv4 ? Domain.INET4 : Domain.INET6
-    record[Datagram.Port] = this.get(source, K.Port)
-    record[Datagram.Pid] = pid
+    record[Datagram.Length] = from.length | (this.get(source, K.Port) << DATAGRAM_PORT_BIT)
+    record[Datagram.Domain] = (byIpv4 ? Domain.INET4 : Domain.INET6) | (pid << DATAGRAM_PID_BIT)
     this.copyIn(pipe, head, new Uint8Array(record.buffer))
     this.copyIn(pipe, (head + RECORD_BYTES) | 0, from)
     kernel.set(row + I.Head, (head + bytes) | 0)
@@ -634,13 +632,14 @@ export class Sockets implements FileType {
       }
       const tail = kernel.words[row + I.Tail]!
       this.copyOut(pipe, tail, new Uint8Array(record.buffer))
-      const [length, domain, port, pid] = record as unknown as readonly [number, Domain, number, number]
+      const [first, second] = record as unknown as readonly [number, number]
+      const length = first & ((1 << DATAGRAM_PORT_BIT) - 1)
       const count = Math.min(length, into.length)
       this.copyOut(pipe, (tail + RECORD_BYTES) | 0, into.subarray(0, count))
       out.length = length
-      out.domain = domain
-      out.port = port
-      out.pid = pid
+      out.domain = second & ((1 << DATAGRAM_PID_BIT) - 1)
+      out.port = first >>> DATAGRAM_PORT_BIT
+      out.pid = second >>> DATAGRAM_PID_BIT
       if (!peek) kernel.set(row + I.Tail, (tail + RECORD_BYTES + ((length + EVEN) & ~EVEN)) | 0)
       return count
     })

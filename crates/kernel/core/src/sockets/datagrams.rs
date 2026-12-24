@@ -22,7 +22,12 @@ use ground::tables::processes::Pid;
 use ground::tables::sockets::{Marks, Shut, Socket};
 
 const HEAD_BYTES: u32 = datagram::WORDS;
+/// By IPv4, and by IPv6.
 const LONGEST: u32 = feature::LONGEST_DATAGRAM as u32;
+const LONGEST6: u32 = feature::LONGEST_DATAGRAM6 as u32;
+// Where the port begins in the word of the length, and the process in that of the domain.
+const PORT: u32 = feature::DATAGRAM_PORT_BIT as u32;
+const PID: u32 = feature::DATAGRAM_PID_BIT as u32;
 /// Each one takes whole words.
 #[inline(always)]
 fn room_for(length: u32) -> u32 {
@@ -54,6 +59,19 @@ pub extern "C" fn send(caller: u32, fd: i32, bytes: u32, how: u32, to: u32) -> R
         if !row.kind().is(SocketType::Dgram) {
             return Err(Refusal::NotHere);
         }
+        let to = if to == TO_PEER {
+            None
+        } else {
+            Some(Address::from_number(to))
+        };
+        let longest = if is_by_ipv4(row, to) {
+            LONGEST
+        } else {
+            LONGEST6
+        };
+        if bytes > longest {
+            return Err(Errno::EMSGSIZE.into());
+        }
         let is_last = bytes <= STAGE_BYTES;
         let from = if step.is_later() || !is_last {
             Source::Pipe(collect(locked, caller, file, bytes, step).unpack()?)
@@ -70,6 +88,12 @@ pub extern "C" fn send(caller: u32, fd: i32, bytes: u32, how: u32, to: u32) -> R
         Ok(bytes.min(STAGE_BYTES))
     })
     .into()
+}
+/// Whether a datagram goes out by IPv4, to this address or to the peer.
+#[inline(always)]
+fn is_by_ipv4(row: &Socket, to: Option<Address>) -> bool {
+    let has_ipv4 = row.domain().is(Domain::Inet4) || row.marks().get().has(Marks::PEER_IPV4);
+    to.map_or(has_ipv4, Address::is_ipv4)
 }
 /// Puts a part of a large one behind the others. The thread keeps the pipe for it as the second open file of its call, so it goes
 /// with the call, however that ends.
@@ -95,9 +119,6 @@ fn add_part(
     let pipe = if step.is_later() {
         own.get().ok_or(Errno::ENOBUFS)?.row().pipe().get()
     } else {
-        if bytes > LONGEST {
-            return Err(Errno::EMSGSIZE.into());
-        }
         // An exception has ended an earlier call before it could let go.
         if !can_drop(me.quiet(), own.get()) {
             return Err(Refusal::NotHere);
@@ -137,16 +158,11 @@ fn deliver(
     pid: Pid,
     from: Source,
     length: u32,
-    to: u32,
+    to: Option<Address>,
 ) -> Result<(), Errno> {
     if let Some(error) = row.error().get() {
         return Err(told(me, row, error));
     }
-    let to = if to == TO_PEER {
-        None
-    } else {
-        Some(Address::from_number(to))
-    };
     let marks = row.marks().get();
     let port = to.map_or(row.peer_port().get(), Address::port);
     if to.is_some_and(|to| !to.is_for(row)) {
@@ -155,7 +171,7 @@ fn deliver(
     if port == 0 {
         return Err(Errno::EDESTADDRREQ);
     }
-    let is_ipv4 = to.map_or(marks.has(Marks::PEER_IPV4), Address::is_ipv4);
+    let is_ipv4 = is_by_ipv4(row, to);
     let heard = if is_ipv4 {
         Marks::HEARS_IPV4
     } else {
@@ -207,15 +223,19 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
         return;
     }
     let head = row.head().get();
-    put_word(pipe, head.wrapping_add(datagram::LENGTH), length);
     let domain = if sender.is_ipv4 {
         Domain::Inet4
     } else {
         Domain::Inet6
     };
-    put_word(pipe, head.wrapping_add(datagram::DOMAIN), domain as u32);
-    put_word(pipe, head.wrapping_add(datagram::PORT), sender.port);
-    put_word(pipe, head.wrapping_add(datagram::PID), sender.pid.0 as u32);
+    let (length_at, domain_at) = (datagram::LENGTH, datagram::DOMAIN);
+    put_word(
+        pipe,
+        head.wrapping_add(length_at),
+        length | sender.port << PORT,
+    );
+    let whose = (sender.pid.0 as u32) << PID;
+    put_word(pipe, head.wrapping_add(domain_at), domain as u32 | whose);
     let (first, rest) = parts(pipe, head.wrapping_add(HEAD_BYTES), length);
     let source = match from {
         Source::Stage => me.worker().area().stage(),
@@ -229,16 +249,10 @@ fn put_down(me: Locked, target: SocketId, sender: Sender, from: Source, length: 
 
 // Receiving
 
-/// How long the whole datagram is, and the port of whoever has sent it above that.
-#[inline(always)]
-fn told_of(length: u32, port: u32) -> u32 {
-    const PORT: u32 = 16;
-    length | port << PORT
-}
 /// A part of the first datagram onto the stage, from `from` on. `bytes` is all that the call still wants. The last step takes the
 /// datagram away, with whatever nobody wanted.
 ///
-/// The number that comes back is of `told_of`, and the answer is the `Form` of the sender's address. Both are 0 when there is
+/// The number that comes back is the length of the whole datagram, and from bit `PORT` on the port of whoever has sent it. The answer is the `Form` of the sender's address. Both are 0 when there is
 /// nothing and nothing to wait for. After a first step that means that somebody else has taken the datagram meanwhile.
 #[unsafe(no_mangle)]
 pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply {
@@ -268,9 +282,9 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
             let list = queue.read_wait();
             return Err(wait(locked, me, file, step, list, row.receive_limit()));
         }
-        let length = word_at(pipe, tail.wrapping_add(datagram::LENGTH));
-        let port = word_at(pipe, tail.wrapping_add(datagram::PORT));
-        let domain = word_at(pipe, tail.wrapping_add(datagram::DOMAIN));
+        let told = word_at(pipe, tail.wrapping_add(datagram::LENGTH));
+        let length = told & ((1 << PORT) - 1);
+        let domain = word_at(pipe, tail.wrapping_add(datagram::DOMAIN)) & ((1 << PID) - 1);
         let form = Form::of(row, domain == Domain::Inet4 as u32);
         let wanted = bytes.min(length.saturating_sub(from));
         let count = wanted.min(STAGE_BYTES);
@@ -284,11 +298,13 @@ pub extern "C" fn receive(caller: u32, fd: i32, bytes: u32, how: u32, from: u32)
         } else if !step.is_peek() {
             locked.add(queue.tail(), room_for(length) as i32);
         }
-        Ok::<_, Stop>((told_of(length, port), form as i32))
+        Ok::<_, Stop>((told, form as i32))
     });
     match came {
         Ok((told, form)) => Reply::with(Answer::from_number(form), told),
         Err(stop) => Err::<u32, Stop>(stop).into(),
     }
 }
-const _: () = assert!(LONGEST < 1 << 16 && PIPE_BUF <= STAGE_BYTES);
+const _: () = assert!(LONGEST6 < 1 << PORT && PIPE_BUF <= STAGE_BYTES);
+// The longest one fits into a pipe with its head.
+const _: () = assert!(HEAD_BYTES + LONGEST6.next_multiple_of(4) <= 1 << 16);
