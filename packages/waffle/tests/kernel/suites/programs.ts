@@ -1,5 +1,6 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
-import { DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { type Case, DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { Core, coreNamed } from "../core/builds.ts"
 import { ENV, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
@@ -20,7 +21,7 @@ async function programs(run: TestRun): Promise<void> {
   if (chosen.some(({ each }) => each.python)) await machine.addPython()
   for (const found of chosen) {
     const { name, each } = found
-    const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
+    const known = noteOf(run, each)
     await run.test(name, () => check(machine, found, longestFor(known)), { known })
   }
   const wrong = await machine.audit()
@@ -29,6 +30,13 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
+/** Why the kernel of this run is known to fail a case. */
+function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string | undefined {
+  if (engine === Engine.Linux) return fails?.linux
+  const isInRust = engine !== Engine.Bun && coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+  if (kernel === Kernel.Today || isInRust) return fails?.[kernel]
+  return fails?.typescript ?? fails?.new
+}
 async function check(
   machine: Machine,
   { area, shell, each }: FoundCase,

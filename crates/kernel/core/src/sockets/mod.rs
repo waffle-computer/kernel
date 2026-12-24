@@ -183,6 +183,7 @@ fn create(me: Locked, domain: Domain, kind: SocketType) -> Option<SocketId> {
     new.clear(me.quiet());
     me.fill(new.field(Socket::domain), domain);
     me.fill(new.field(Socket::kind), kind);
+    me.fill(new.field(Socket::marks), Marks::heard_by(domain));
     me.set(new.id().row().state(), SocketState::New);
     if kind == SocketType::Dgram {
         let pipe = new_pipe_within(me)?;

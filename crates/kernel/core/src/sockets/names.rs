@@ -128,30 +128,76 @@ pub extern "C" fn address(caller: u32, bytes: u32) -> Answer {
 
 // Finding
 
-/// The socket that somebody finds with this address, whose name is on the stage. Not one that is a side of a connection.
+/// What somebody looks for a port or a name for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Purpose {
+    /// To talk to whoever has it. A side of a connection talks to nobody else.
+    Talk,
+    /// To have it alone.
+    Have,
+    /// To have it beside connections whose sockets have `SO_REUSEADDR` too.
+    Share,
+}
+impl Purpose {
+    #[inline(always)]
+    fn of_binding(row: &Socket) -> Purpose {
+        if row.marks().get().has(Marks::REUSEADDR) {
+            Purpose::Share
+        } else {
+            Purpose::Have
+        }
+    }
+    /// Whether it is about a socket of this kind that those in `heard` find, and that is in this state.
+    #[inline(always)]
+    fn is_about(self, row: &Socket, heard: Marks, kind: SocketType) -> bool {
+        let state = row.state().get();
+        let marks = row.marks().get();
+        if state == Some(SocketState::Free) || !row.kind().is(kind) || !marks.has(heard) {
+            return false;
+        }
+        let is_side = kind == SocketType::Stream
+            && matches!(
+                state,
+                Some(SocketState::Connected | SocketState::Connecting)
+            );
+        match self {
+            Purpose::Have => true,
+            Purpose::Talk => !is_side,
+            Purpose::Share => !(is_side && marks.has(Marks::REUSEADDR)),
+        }
+    }
+}
+/// The socket that has this address. A name is on the stage.
 #[inline(always)]
-pub fn find(worker: WorkerId, address: Address, bytes: u32, kind: SocketType) -> Option<SocketId> {
+pub fn find(
+    worker: WorkerId,
+    address: Address,
+    bytes: u32,
+    kind: SocketType,
+    purpose: Purpose,
+) -> Option<SocketId> {
     if address.is_unix() {
-        with_name(worker, bytes - NAME, kind)
+        with_name(worker, bytes - NAME, kind, purpose)
     } else {
-        at_port(address.port(), kind)
+        at_port(address.port(), kind, purpose)
     }
 }
 #[inline(never)]
-pub fn at_port(port: u32, kind: SocketType) -> Option<SocketId> {
+pub fn at_port(port: u32, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
     if port == 0 {
         return None;
     }
     for socket in SocketId::first(SocketId::MOST) {
         let row = socket.row();
-        if row.port().is(port) && can_be_found(row, kind) && !row.domain().is(Domain::Unix) {
+        if row.port().is(port) && purpose.is_about(row, Marks::HEARS_IP, kind) {
             return Some(socket);
         }
     }
     None
 }
 #[inline(never)]
-fn with_name(worker: WorkerId, bytes: u32, kind: SocketType) -> Option<SocketId> {
+fn with_name(worker: WorkerId, bytes: u32, kind: SocketType, purpose: Purpose) -> Option<SocketId> {
     if bytes == 0 {
         return None;
     }
@@ -160,24 +206,12 @@ fn with_name(worker: WorkerId, bytes: u32, kind: SocketType) -> Option<SocketId>
         // One that has a file is found by that.
         let may_be = row.name_length().is(bytes)
             && row.inode().is(0)
-            && row.domain().is(Domain::Unix)
-            && can_be_found(row, kind);
+            && purpose.is_about(row, Marks::HEARS_LOCAL, kind);
         if may_be && has_name(worker, row, bytes) {
             return Some(socket);
         }
     }
     None
-}
-#[inline(always)]
-fn can_be_found(row: &Socket, kind: SocketType) -> bool {
-    let state = row.state().get();
-    let is_connected = matches!(
-        state,
-        Some(SocketState::Connected | SocketState::Connecting)
-    );
-    state != Some(SocketState::Free)
-        && row.kind().is(kind)
-        && !(is_connected && kind == SocketType::Stream)
 }
 #[inline(always)]
 fn has_name(worker: WorkerId, row: &Socket, bytes: u32) -> bool {
@@ -205,7 +239,7 @@ pub fn free_port(me: Locked, kind: SocketType) -> u32 {
         } else {
             FIRST_FREE_PORT
         };
-        if at_port(found, kind).is_none() {
+        if at_port(found, kind, Purpose::Have).is_none() {
             me.set(next, port);
             return found;
         }
@@ -252,7 +286,8 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
         return Err(Errno::EAFNOSUPPORT);
     }
     let kind = kind_of(row);
-    if find(me.worker(), address, bytes, kind).is_some() {
+    let purpose = Purpose::of_binding(row);
+    if find(me.worker(), address, bytes, kind, purpose).is_some() {
         return Err(Errno::EADDRINUSE);
     }
     if address.is_unix() {

@@ -78,7 +78,7 @@ export default cases
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
 2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away. `typescript` in place of `new` is for a fault that is repaired in Rust alone. It counts as long as the calls run in TypeScript.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## A call in both versions of the core

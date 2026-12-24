@@ -3,7 +3,7 @@
 //!
 //! One that is larger than the stage crosses in several steps. On its way out it is put together in a pipe that only this call
 //! has, so whoever reads sees all of it or nothing. On its way in it stays where it is until the last step has brought the rest.
-use super::names::{Address, at_port, have_port};
+use super::names::{Address, Purpose, at_port, have_port};
 use super::{socket_of, told, wait};
 use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_from};
@@ -155,7 +155,7 @@ fn deliver(
         return Err(Errno::ENETUNREACH);
     }
     have_port(me, row, SocketType::Dgram, port);
-    let Some(target) = at_port(port, SocketType::Dgram) else {
+    let Some(target) = at_port(port, SocketType::Dgram, Purpose::Talk) else {
         if row.peer_port().is(port) {
             me.set(row.error(), Some(Errno::ECONNREFUSED));
         }

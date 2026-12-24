@@ -1,6 +1,6 @@
 //! Connections: `listen`, `connect` and `accept`. On one computer a connection is there at once, and the other side learns of it
 //! when it accepts. One to another computer goes to whoever holds the gateway of the process, and that says when it is there.
-use super::names::{self, HOST, find, free_port, have_port, is_path, kind_of, parse};
+use super::names::{self, HOST, Purpose, find, free_port, have_port, is_path, kind_of, parse};
 use super::{Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket};
 use crate::calls::{Caller, begin};
 use crate::held::Step;
@@ -106,7 +106,13 @@ impl Try {
             _ => return Err(Errno::EINVAL.into()),
         }
         let listener = if address.is_local() {
-            find(me.worker(), address, self.bytes, SocketType::Stream)
+            find(
+                me.worker(),
+                address,
+                self.bytes,
+                SocketType::Stream,
+                Purpose::Talk,
+            )
         } else {
             Some(gateway_of(self.me).ok_or(Errno::ENETUNREACH)?)
         };
@@ -154,7 +160,7 @@ impl Try {
         me.set(row.peer_port(), address.port());
         let new = child.row();
         let marks = there.marks().get();
-        me.set(new.marks(), marks.without(Marks::ANY.and(Marks::GATEWAY)));
+        me.set(new.marks(), marks.without(Marks::OF_LISTENER));
         me.set(new.receive_limit(), there.receive_limit().get());
         me.set(new.send_limit(), there.send_limit().get());
         me.set(new.peer_port(), row.port().get());

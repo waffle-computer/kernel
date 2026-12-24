@@ -126,6 +126,21 @@ impl Marks {
     pub const FRESH: Marks = Marks(socket_mark::FRESH);
     /// It listens for connections to other computers.
     pub const GATEWAY: Marks = Marks(socket_mark::GATEWAY);
+    /// What the socket of a new connection doesn't get from its listener. Its name is the listener's, so nobody finds it by that.
+    pub const OF_LISTENER: Marks =
+        Marks(socket_mark::ANY | socket_mark::GATEWAY | socket_mark::HEARS_LOCAL);
+    // Who finds it by its port or its name.
+    pub const HEARS_LOCAL: Marks = Marks(socket_mark::HEARS_LOCAL);
+    pub const HEARS_IP: Marks = Marks(socket_mark::HEARS_IPV4 | socket_mark::HEARS_IPV6);
+    /// Those who find a new socket of this domain.
+    #[inline(always)]
+    pub fn heard_by(domain: Domain) -> Marks {
+        match domain {
+            Domain::Inet4 => Marks(socket_mark::HEARS_IPV4),
+            Domain::Inet6 => Marks::HEARS_IP,
+            Domain::Unix => Marks::HEARS_LOCAL,
+        }
+    }
     // What a program has asked for and can ask about.
     pub const REUSEADDR: Marks = Marks(socket_mark::REUSEADDR);
     pub const KEEPALIVE: Marks = Marks(socket_mark::KEEPALIVE);

@@ -86,7 +86,18 @@ export enum Option {
   FRESH = 1 << 9,
   /** A listener for connections to other computers. */
   GATEWAY = 1 << 10,
+  /** Who finds it by its port or its name: those who speak IPv4 and IPv6, and those on this computer who know a name. */
+  HEARS_IPV4 = 1 << 11,
+  HEARS_IPV6 = 1 << 12,
+  HEARS_LOCAL = 1 << 13,
 }
+const HEARD: Readonly<Record<Domain, number>> = {
+  [Domain.INET4]: Option.HEARS_IPV4,
+  [Domain.INET6]: Option.HEARS_IPV4 | Option.HEARS_IPV6,
+  [Domain.UNIX]: Option.HEARS_LOCAL,
+}
+/** What the socket of a new connection doesn't get from its listener. Its name is the listener's, so nobody finds it by that. */
+const OF_LISTENER = Option.ANY | Option.GATEWAY | Option.HEARS_LOCAL
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const RECORD_BYTES = Datagram.WORDS * 4
 const EVEN = 3
@@ -130,6 +141,7 @@ export class Sockets implements FileType {
       words.fill(0, row + 1, row + K.WORDS)
       words[row + K.Domain] = domain
       words[row + K.Type] = type
+      words[row + K.Options] = HEARD[domain]
       this.kernel.set(row, SocketState.NEW)
       if (type === SocketType.STREAM) return socket
       const pipe = this.kernel.newPipe()
@@ -416,7 +428,7 @@ export class Sockets implements FileType {
       }
       if (isInternet(address.domain)) this.havePort(socket, type, address.port)
       for (const field of [K.Port, K.ReceiveLimit, K.SendLimit]) this.put(child, field, this.get(listener, field))
-      this.put(child, K.Options, this.get(listener, K.Options) & ~(Option.ANY | Option.GATEWAY))
+      this.put(child, K.Options, this.get(listener, K.Options) & ~OF_LISTENER)
       this.put(child, K.PeerPort, this.get(socket, K.Port))
       this.put(socket, K.PeerPort, address.port)
       this.setName(child, isOut ? address.host : this.nameOf(listener))

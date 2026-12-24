@@ -350,7 +350,7 @@ const alone: readonly Case[] = [
       "connect: 0, the same port: 1, and the listener sees it: 1, taken: EADDRINUSE",
       "it hears: x, the end: 1, then the port is free: 0",
     ),
-    fails: { new: "another socket can take the port of a client that is connected" },
+    fails: { typescript: "another socket can take the port of a client that is connected" },
   },
   {
     name: "a queue for N connections takes one more",

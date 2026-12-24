@@ -1,0 +1,111 @@
+/**
+ * What sockets do as on Linux, where the core in TypeScript has a fault that nobody repairs any more. So on that core each case has
+ * to find something, which shows that it can see the fault.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/like-linux.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { OptionLevel, SocketOption } from "../../../kernel/abi/socket-wire.ts"
+import { Domain, NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
+import { type Case, type Cases, Findings, runCases } from "./findings.ts"
+import { inet, putAddress, unix, VALUE } from "./socket-steps.ts"
+import { isInRust, Talker } from "./talker.ts"
+import { chooseCore } from "./version.ts"
+
+const [PORT, OTHER_PORT] = [5000, 5001] as const
+const HERE = inet(PORT)
+function bindErrno(talker: Talker, fd: number, address: Uint8Array): number | undefined {
+  return talker.net("bind", fd, ...putAddress(talker.program.place.memory!, address))
+}
+function sharesPort(talker: Talker, fd: number): void {
+  talker.program.view.setInt32(VALUE, 1, true)
+  talker.must("setsockopt", fd, OptionLevel.SOCKET, SocketOption.REUSEADDR, VALUE, 4)
+}
+
+const cases: Cases = {
+  "a connection keeps the port that its side has"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const listener = talker.listener(HERE)
+    const client = talker.socket()
+    talker.bind(client, inet(OTHER_PORT))
+    f.equal("connect", talker.connect(client, HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    const taken = talker.told
+    const another = talker.socket()
+    f.equal(
+      "the port of the client",
+      bindErrno(talker, another, inet(OTHER_PORT)),
+      NetErrno.ADDRINUSE,
+    )
+    talker.must("shutdown", client, 1)
+    f.equal("after its end", bindErrno(talker, another, inet(OTHER_PORT)), NetErrno.ADDRINUSE)
+    talker.program.close(client)
+    f.equal("once it is closed", bindErrno(talker, another, inet(OTHER_PORT)), 0)
+    talker.program.close(listener)
+    f.equal(
+      "the port of the one that was taken",
+      bindErrno(talker, talker.socket(), HERE),
+      NetErrno.ADDRINUSE,
+    )
+    talker.program.close(taken)
+    f.equal("once that is closed", bindErrno(talker, talker.socket(), HERE), 0)
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
+  },
+  "a server begins anew beside its old connections when it says so"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const listener = talker.socket()
+    sharesPort(talker, listener)
+    talker.bind(listener, HERE)
+    talker.must("listen", listener, 1)
+    f.equal("connect", talker.connect(talker.socket(), HERE), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    const next = talker.socket()
+    sharesPort(talker, next)
+    f.equal("while the old one listens", bindErrno(talker, next, HERE), NetErrno.ADDRINUSE)
+    talker.program.close(listener)
+    f.equal("one that doesn't say so", bindErrno(talker, talker.socket(), HERE), NetErrno.ADDRINUSE)
+    f.equal("one that does", bindErrno(talker, next, HERE), 0)
+    f.isWhole(h)
+  },
+  "a connection keeps the name that its side has, and one that was taken has none of its own"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [there, here] = [unix("\0there"), unix("\0here")]
+    const listener = talker.listener(there)
+    const client = talker.socket(Domain.UNIX)
+    talker.bind(client, here)
+    f.equal("connect", talker.connect(client, there), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.equal(
+      "the name of the client",
+      bindErrno(talker, talker.socket(Domain.UNIX), here),
+      NetErrno.ADDRINUSE,
+    )
+    talker.program.close(listener)
+    f.equal("the name of the listener", bindErrno(talker, talker.socket(Domain.UNIX), there), 0)
+    f.isWhole(h)
+  },
+}
+
+/** On the core in TypeScript a case is right when it finds something. */
+const findsFault =
+  (run: Case): Case =>
+  async (f) => {
+    const findings = new Findings()
+    await run(findings)
+    f.isTrue("it finds nothing", findings.wrong.length > 0)
+  }
+
+const chosen = coreNamed(process.env.LAB_CORE)
+await chooseCore(chosen, coreFile)
+const hasFaults = chosen === Core.TYPESCRIPT
+await runCases(
+  hasFaults
+    ? Object.fromEntries(Object.entries(cases).map(([name, run]) => [name, findsFault(run)]))
+    : cases,
+  () => false,
+)
