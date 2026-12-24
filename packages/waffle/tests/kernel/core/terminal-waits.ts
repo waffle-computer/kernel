@@ -16,7 +16,7 @@ import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { clearSeat } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Disposition, Errno, P, Task } from "../core.ts"
+import { Disposition, Errno, P, ProcState, Task, THREAD_OVER } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -510,7 +510,8 @@ const cases: Readonly<Record<string, Case>> = {
     one.list([BUFFER, OUT_RING + 100])
     f.equal("write", one.write(slave), undefined)
     f.isTrue("nobody prints", terminalsOf(h.world.kernel).get(FIRST, Y.Writer) !== 0)
-    f.equal("a read that finds nothing", one.readText(slave), "")
+    // A short one, because a call that may take several steps clears up behind itself.
+    f.equal("a read that finds nothing", one.readText(slave, 10), "")
     f.equal("bytes that are read", two.readText(master, 20_000).length, 20_000)
     f.equal("the other one", two.writeText(slave, "b"), 0)
     f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
@@ -634,6 +635,28 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the terminals that are left at last", terminalsOf(kernel).isOpen(FIRST), false)
     f.isWhole(h)
   },
+  "a hang-up ends a leader whose file is for TypeScript"(f) {
+    const h = new Hand(false)
+    const { kernel, seat } = h.world
+    const [program, shell] = [new Program(h), new Program(h)]
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    const leader = childOf(h, h.task, WORKER)
+    shell.by = leader
+    kernel.setsid(leader.slot)
+    f.equal("TIOCSCTTY", shell.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
+    shell.close(master)
+    const { task } = h
+    seat.proc = leader
+    f.isTrue("it has a file", h.open("/open/a") >= 0)
+    seat.proc = task
+    h.unlink("/open/a")
+    // Its first thread has left and nobody begins the other one, so a signal ends it at once.
+    thread(h, leader, false)
+    kernel.end(leader.slot, THREAD_OVER)
+    f.equal("close", program.close(master), 0)
+    f.equal("the leader", kernel.proc(leader.slot, P.State), ProcState.Zombie)
+    f.isWhole(h)
+  },
   async "a program that a hang-up has ended gets no answer from its next call"(f) {
     const calls: Readonly<Record<string, (program: Program, fd: number) => Promise<number>>> = {
       read: (program, fd) => program.promised("fd_read", fd),
@@ -679,6 +702,21 @@ const cases: Readonly<Record<string, Case>> = {
     program.close(slave)
     f.equal("the master once the other side has gone", program.poll(toRead(master)), 0)
     f.equal("its answer", program.heard, "1 in+hup")
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "a poll for room in line mode wants it for the end of a line"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    const asks = (what: string, want: string): void => {
+      f.equal(what, program.poll(toWrite(slave), toWrite(master)), 0)
+      f.equal(`${what}, the answers`, program.heard, want)
+    }
+    f.equal("print", program.writeText(slave, "x".repeat(OUT_RING - 1)), 0)
+    asks("room for one byte", "2 out")
+    f.equal("one byte", program.readText(master, 1), "x")
+    asks("room for two", "1 out, 2 out")
     f.isWhole(h)
     isInRust(f, h)
   },

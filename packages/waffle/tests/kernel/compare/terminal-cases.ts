@@ -231,6 +231,14 @@ const OPENING: Cases = {
     },
     call: (p) => openPeer(p, MASTER, PtyFlag.NOCTTY | PtyFlag.NONBLOCK),
   },
+  "open the other side of a terminal that is somebody else's": {
+    prepare: (p) => {
+      terminal(p)
+      p.as(child(p))
+      p.call("setsid")
+    },
+    call: (p) => openPeer(p, MASTER),
+  },
   "open the other side only to read": {
     prepare: (p) => {
       openMaster(p)
@@ -288,6 +296,16 @@ const OPENING: Cases = {
     call: (p) => close(p, SLAVE),
   },
   "close the master": { isInPieces: true, prepare: strange, call: (p) => close(p, MASTER) },
+  "close the master while the output is stopped and half a line is typed": {
+    isInPieces: true,
+    prepare: (p) => {
+      strange(p)
+      print(p, "shown")
+      flow(p, FlowCall.STOP)
+      type(p, "half")
+    },
+    call: (p) => close(p, MASTER),
+  },
   "close the master after the other side": {
     isInPieces: true,
     prepare: (p) => {
@@ -361,6 +379,15 @@ const TYPING: Cases = {
     call: (p) => type(p, "\x12"),
   },
   "type an end of file": { prepare: terminal, call: (p) => type(p, "ab\x04\x04") },
+  "type an end of file behind more than a program has room for": {
+    prepare: (p) => {
+      strange(p)
+      set(p, { local: Lflag.ECHO })
+      for (let i = 0; i < 3; i++) type(p, `${"y".repeat(4000)}\r`)
+      type(p, "z".repeat(300))
+    },
+    call: (p) => type(p, "\x04"),
+  },
   "type more than a line holds": {
     prepare: (p) => {
       terminal(p)
@@ -388,9 +415,20 @@ const TYPING: Cases = {
   "type a stop key": {
     prepare: (p) => {
       terminal(p)
+      set(p, { input: Iflag.IXON })
       print(p, "shown")
     },
     call: (p) => type(p, "\x13ab"),
+  },
+  "type more than a line holds while the output is stopped": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { input: Iflag.IXON })
+      p.write(SLAVE, OUT_RING - 10)
+      type(p, `\x13${"x".repeat(4095)}`)
+      p.read(MASTER, 100)
+    },
+    call: (p) => type(p, "yz"),
   },
   "type a key that lets go on": {
     prepare: (p) => {
@@ -450,6 +488,29 @@ const TYPING: Cases = {
     },
     call: (p) => type(p, "\x15next"),
   },
+  "type the key that kills the line, and there is none to wipe letters": {
+    prepare: (p) => {
+      terminal(p)
+      set(p, { local: Lflag.ECHOE })
+      type(p, "ab")
+    },
+    call: (p) => type(p, "\x15"),
+  },
+  "type and erase a tab behind what a program has printed": {
+    prepare: (p) => {
+      terminal(p)
+      print(p, "$ ")
+      type(p, "a\t")
+    },
+    call: (p) => type(p, "\x7f"),
+  },
+  "type and erase a word with an underscore": {
+    prepare: (p) => {
+      terminal(p)
+      type(p, "one two_three")
+    },
+    call: (p) => type(p, "\x17"),
+  },
   "type an interrupt": {
     prepare: (p) => {
       terminal(p)
@@ -504,6 +565,14 @@ const TYPING: Cases = {
       as(p, child(p), () => p.read(SLAVE, 100))
     },
     call: (p) => type(p, "\x03\r\x7f"),
+  },
+  "type a byte for somebody who began to read before more were needed": {
+    prepare: (p) => {
+      strangeAndRaw(p)
+      as(p, child(p), () => p.read(SLAVE, 100))
+      set(p, { keys: { [Cc.MIN]: 5 } })
+    },
+    call: (p) => type(p, "a"),
   },
   "type into raw mode that is full": {
     prepare: (p) => {
@@ -684,6 +753,10 @@ const READING: Cases = {
     },
     call: (p) => p.read(MASTER, 5, 100),
   },
+  "read the master when nobody has had the other side yet": {
+    prepare: (p) => openMaster(p),
+    call: (p) => p.read(MASTER, 10),
+  },
   "read the master when there is nothing": { prepare: terminal, call: (p) => p.read(MASTER, 10) },
   "read the master, and let somebody print": {
     prepare: (p) => {
@@ -752,7 +825,7 @@ const PRINTING: Cases = {
     prepare: (p) => {
       strangeAndRaw(p)
       neverWaits(p, SLAVE)
-      p.write(SLAVE, OUT_RING - 9)
+      p.write(SLAVE, OUT_RING - 11)
       set(p, { output: Oflag.OPOST })
     },
     call: (p) => print(p, "ab\ncd\nef\n"),
@@ -850,6 +923,14 @@ const SETTING: Cases = {
     prepare: (p) => {
       terminal(p)
       type(p, "one\rhalf")
+      keep(p, { local: Lflag.ICANON | Lflag.ECHO })
+    },
+    call: (p) => ioctl(p, SLAVE, Ioctl.TCSETS, kept(p)),
+  },
+  "turn to raw mode right behind a quote": {
+    prepare: (p) => {
+      terminal(p)
+      type(p, "ab\x16")
       keep(p, { local: Lflag.ICANON | Lflag.ECHO })
     },
     call: (p) => ioctl(p, SLAVE, Ioctl.TCSETS, kept(p)),
@@ -969,6 +1050,14 @@ const SETTING: Cases = {
     prepare: fullOutput,
     call: (p) => type(p, "\x16a\x03c"),
   },
+  "type an interrupt behind a quoted key whose echo has no room": {
+    prepare: (p) => {
+      terminal(p)
+      isOwn(p, Signal.INT, SignalMode.HANDLE)
+      p.write(SLAVE, OUT_RING - 2)
+    },
+    call: (p) => type(p, "\x16a\x03c"),
+  },
   "type a quoted interrupt when nobody has read what is printed": {
     prepare: fullOutput,
     call: (p) => type(p, "a\x16\x03c"),
@@ -996,7 +1085,7 @@ const SETTING: Cases = {
       terminal(p)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
       set(p, { local: Lflag.ICANON | Lflag.ECHO })
-      for (let i = 0; i < 3; i++) p.write(MASTER, 5000)
+      for (let i = 0; i < 3; i++) type(p, "x".repeat(5000))
     },
     call: (p) => type(p, "\x03"),
   },
@@ -1072,6 +1161,18 @@ const SETTING: Cases = {
       inBackground(p)
     },
     call: (p) => ioctl(p, SLAVE, 0x5499 as Ioctl),
+  },
+  "ask a terminal whose master has gone": {
+    prepare: (p) => {
+      isOwn(p, Signal.HUP, SignalMode.HANDLE)
+      terminal(p)
+      close(p, MASTER)
+    },
+    call: (p) =>
+      [Ioctl.TCGETS, Ioctl.TIOCGWINSZ, Ioctl.TIOCGPGRP, Ioctl.TIOCSPGRP, Ioctl.FIONREAD]
+        .map((request) => ioctl(p, SLAVE, request, new Uint8Array(CC_BYTE * 3)))
+        .concat(ioctl(p, SLAVE, Ioctl.TCFLSH, number(Flush.BOTH)))
+        .join(),
   },
   "ask what is no terminal": {
     prepare: (p) => pipe(p),
@@ -1299,6 +1400,15 @@ const PAGE: Cases = {
   },
 }
 
+/** The caller leads a session with a terminal, and only TypeScript can end it: it has a file open that has no name any more. */
+function endsInTypeScript(p: Program, leader: Child): void {
+  as(p, leader, () => {
+    open(p, "/open/a")
+    unlink(p, "/open/a")
+  })
+  leavesOne(p, leader)
+}
+
 const ENDS: Cases = {
   "end of the leader of a terminal's session": {
     isLost: true,
@@ -1331,16 +1441,20 @@ const ENDS: Cases = {
     call: (p) => type(p, "a\x03b"),
   },
   "type what ends somebody whose file is for TypeScript": {
-    prepare: (p) =>
-      ledByChild(p, (_, leader) => {
-        as(p, leader, () => {
-          open(p, "/open/a")
-          unlink(p, "/open/a")
-        })
-        leavesOne(p, leader)
-      }),
+    prepare: (p) => ledByChild(p, endsInTypeScript),
     call: (p) => type(p, "a\x03b"),
     notInRust: true,
+  },
+  "keys of the page that end somebody whose file is for TypeScript": {
+    isInPieces: true,
+    prepare: (p) => {
+      const leader = child(p)
+      as(p, leader, () => ofPage(p))
+      endsInTypeScript(p, leader)
+      pipe(p)
+      pageTypes(p, "a\x03b")
+    },
+    call: (p) => p.write(1, 1),
   },
   "hang-up of the page that ends the leader at once": {
     isInPieces: true,
