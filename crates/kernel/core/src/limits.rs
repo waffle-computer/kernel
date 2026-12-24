@@ -30,12 +30,19 @@ impl Resource {
     fn bit(self) -> u32 {
         1 << self.0
     }
-    /// How much there is of it, which is also what every process may have at first.
+    /// What every process may have at first.
     #[inline(always)]
-    fn most(self) -> u64 {
+    fn at_first(self) -> u64 {
+        match self {
+            Resource::PROCESSES => u64::from(Slot::count()),
+            _ => self.highest(),
+        }
+    }
+    /// What root may raise it to. As on Linux, only the descriptors have an end.
+    #[inline(always)]
+    fn highest(self) -> u64 {
         match self {
             Resource::DESCRIPTORS => u64::from(Fd::MOST),
-            Resource::PROCESSES => u64::from(Slot::count()),
             _ => u64::MAX,
         }
     }
@@ -74,7 +81,11 @@ pub extern "C" fn prlimit_into(
         let limited = Resource::from_program(number).ok_or(Errno::EINVAL)?;
         let before = limit_of(row, limited);
         if changes != 0 {
-            let highest = if is_root { limited.most() } else { before.hard };
+            let highest = if is_root {
+                limited.highest()
+            } else {
+                before.hard
+            };
             set(locked, row, limited, Pair { soft, hard }, highest)?;
         }
         Ok::<Pair, Refusal>(before)
@@ -89,18 +100,18 @@ pub extern "C" fn prlimit_into(
 }
 #[inline(always)]
 fn limit_of(row: &Process, limited: Resource) -> Pair {
-    let most = limited.most();
+    let at_first = limited.at_first();
     if limited == Resource::DESCRIPTORS {
-        let or_most = |limit: Option<u32>| limit.map_or(most, u64::from);
+        let or_first = |limit: Option<u32>| limit.map_or(at_first, u64::from);
         return Pair {
-            soft: or_most(row.file_limit().get()),
-            hard: or_most(row.file_limit_hard().get()),
+            soft: or_first(row.file_limit().get()),
+            hard: or_first(row.file_limit_hard().get()),
         };
     }
     if row.limits().get() & limited.bit() == 0 {
         return Pair {
-            soft: most,
-            hard: most,
+            soft: at_first,
+            hard: at_first,
         };
     }
     let own = limited.of(row);

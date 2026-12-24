@@ -306,6 +306,8 @@ const cases: Cases = {
     f.equal("a limit", setLimits(h, Resource.PROCESSES, [1n, 1n]), 0)
     f.isTrue("a child", kernel.fork(h.task.slot) > 0)
     f.equal("a higher one", setLimits(h, Resource.PROCESSES, [2n, 3n]), 0)
+    f.equal("no limit", setLimits(h, Resource.PROCESSES, [INFINITE, INFINITE]), 0)
+    f.equal("then", String(limitsOf(h, Resource.PROCESSES)), `${INFINITE},${INFINITE}`)
     f.equal("a lower one of descriptors", setLimits(h, Resource.DESCRIPTORS, [1n, 1n]), 0)
     const all = BigInt(MAX_FDS)
     f.equal("the highest", setLimits(h, Resource.DESCRIPTORS, [all, all]), 0)
