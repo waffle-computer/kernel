@@ -53,11 +53,60 @@ a regression test and remove the replay options.
 `tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
 and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
 decides the workload, the order of events, the delays and the faults, so one seed always gives the
-same run. `bun run test:sim` runs the simulator's own tests, as CI does. The suites that drove the
-file system before the new kernel are gone, and the new file store has none here yet.
+same run.
+
+The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, which is one file on disk
+(`packages/waffle/store/disk/`):
+
+- `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
+  every mount with a model. `cases.ts` has the histories that somebody wrote down.
+- `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
+  `disk-torn-order` tear root records.
+- `disk-late` and its variants have one volume on such a disk, with a second power cut, an ended Worker
+  or a volume that is nearly full.
+- `disk-turns` and its variants have three tabs that take the volume from each other. `disk-roots` has
+  the two root records alone.
+- `disk-fixed` and `disk-left-out` try every power cut in a few short histories.
+
+`known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
+is gone, so that the repair takes it off the list.
+
+```sh
+bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
+bun run sim --suite disk --seed 0x40        # repeat one seed
+bun run sim --suite disk-late --mutant freed-block-used-at-once   # plant a fault that has to be found
+bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
+bun run test:sim                            # the simulator's own tests and all suites, as CI runs them
+bun run sim:long --jobs 4                   # what takes too long for CI, see below
+```
+
+A failure names the promise that broke. The command prints two traces: the run of the seed, and
+the smallest case that fails in the same way. `--trace` stops at the first line that differs. The
+top line names the build, so a trace only replays on the code that made it. Its seed and input still
+show the case after the code changes.
+
+A campaign also fails when a declared check never ran or a declared rare state was never reached.
 
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
 version. Never let a program reach the host.
+
+### Run the simulator for hours
+
+`bun run sim:long` is for a new version of the volume or of its lock. It runs many more seeds of
+every disk suite, every pair of torn root records, and every fixed case again with one more crash or
+failure at each of its first 100 steps. That is about five hours of work for one process. It stops at the first
+failure and prints the seed or the case, and the command that repeats it.
+
+The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
+run gets the same. `--seed` chooses another number, `--list` prints the parts, `--only` runs some of
+them, and `--seconds 60` shows each for a minute.
+
+### Plant a fault
+
+Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
+change touches such a line, the suite says that it cannot find the text. Write the new line into the
+list in the same commit. `test:sim` plants all of them but one. `left-out-commits-come-back` shows in
+about one seed of a hundred, so only `sim:long` plants it.
 
 ## Run the browser suites
 

@@ -96,6 +96,8 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   findFailures = 0
   systemsEndAtOnce = true
   startLimitMs: number | undefined
+  /** Those that the starts were given. */
+  readonly limits: SystemOptions["startLimit"][] = []
   /** The words of a real store for the next system. */
   store: Int32Array | undefined
   /** A start waits for this before it asks for its disk Worker, as a real one waits for the programs. */
@@ -174,6 +176,7 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
     await settle()
   }
   async boot(options: SystemOptions): Promise<PlayedSystem> {
+    this.limits.push(options.startLimit)
     await this.beforeMount
     await options.startDisk!(SETUP)
     await this.afterMount
