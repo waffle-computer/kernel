@@ -1,6 +1,13 @@
 /** What the disk Worker does on a disk that takes nothing more: when it tries again, and what it keeps meanwhile. */
 import { expect, spyOn, test } from "bun:test"
-import { Head, layoutOf, PAGE, ROOT_INO, StoreErrno as Errno } from "../../kernel/core.ts"
+import {
+  checkDisk,
+  Head,
+  layoutOf,
+  PAGE,
+  ROOT_INO,
+  StoreErrno as Errno,
+} from "../../kernel/core.ts"
 import { Retries } from "../../../store/disk/retries.ts"
 import {
   afterPowerCut,
@@ -25,9 +32,15 @@ const MIB = 2 ** 20
 /** A disk that says when it is written to while it is full. */
 class FullFile extends LoopFile {
   readonly tries: number[] = []
+  /** So long the disk takes to say no. */
+  slowMs = 0
   now = (): number => 0
+  spend = (_ms: number): void => {}
   override write(from: Uint8Array, options: { at: number }): number {
-    if (this.isDiskFull) this.tries.push(this.now())
+    if (this.isDiskFull) {
+      this.tries.push(this.now())
+      this.spend(this.slowMs)
+    }
     return super.write(from, options)
   }
 }
@@ -36,6 +49,7 @@ async function longFull(goOn: (day: Day, file: FullFile) => ReturnType<DayProgra
   const file = new FullFile()
   await liveDay(file, function* (day) {
     file.now = day.now
+    file.spend = day.spend
     const { store } = day
     put(store, "/old", 1, 20)
     put(store, "/other", 1, 20)
@@ -87,6 +101,22 @@ test("a disk that stays full is asked once for each pause in what programs chang
   })
 })
 
+test("a disk that takes long to refuse is kept busy a tenth of the time at most", async () => {
+  await longFull(function* (day, file) {
+    const { store } = day
+    file.slowMs = 100
+    const from = day.now()
+    // After each of these pauses a try is due.
+    for (let mode = 0; day.now() < from + 100 * SECOND_MS; mode ^= 1) {
+      expect(store.chmod(ROOT_INO, "/other", 0o600 + mode)).toBe(0)
+      yield 2 * QUIET_MS
+    }
+    const busyMs = file.tries.length * file.slowMs
+    expect(busyMs).toBeGreaterThan(5 * SECOND_MS)
+    expect(busyMs / (day.now() - from)).toBeLessThan(0.11)
+  })
+})
+
 test("programs that ask in vain do not put off the next try", async () => {
   const file = new FullFile()
   await liveDay(file, function* (day) {
@@ -111,11 +141,11 @@ test("a try that takes long is followed by nine times that without one, unless i
   try {
     const w = new Int32Array(new SharedArrayBuffer(layoutOf(SIZES).bytes))
     const retries = new Retries(w)
-    const tryFor = (tookMs: number, errno: number): void => {
+    const tryFor = (tookMs: number, errno: number, isRefusing = errno !== 0): void => {
       retries.begin()
       ms += tookMs
       w[Head.SYNC_ERRNO] = errno
-      retries.end(errno !== 0)
+      retries.end(isRefusing)
     }
     tryFor(200, Errno.NOSPC)
     expect(retries.restUntil).toBe(ms + 1800)
@@ -125,17 +155,38 @@ test("a try that takes long is followed by nine times that without one, unless i
     expect(retries.hasNews).toBe(true)
     // Nothing that a program changes helps a disk that fails.
     tryFor(200, Errno.IO)
+    expect(retries.waitsForNews).toBe(false)
     w[Head.CHANGES] = 2
     expect(retries.hasNews).toBe(false)
-    expect(retries.waitsForNews).toBe(false)
+    // It took all there was, and has no room for more.
+    tryFor(200, 0, true)
+    expect(retries.restUntil).toBe(0)
+    expect(retries.at).toBeGreaterThan(ms)
     tryFor(200, 0)
     expect(retries.restUntil).toBe(0)
     expect(retries.at).toBe(0)
+    // The pauses are short again.
+    tryFor(200, Errno.NOSPC)
+    expect(retries.at).toBe(ms + 1000)
   } finally {
     clock.mockRestore()
   }
 })
 
+/**
+ * On a system that writes every block to a new place, and has the old one back only after a commit of its own. So each save
+ * finds some room, and it is never enough.
+ */
+class ScarceFile extends MemoryFile {
+  /** Blocks for each save, and what is left of them for this one. */
+  most = Infinity
+  left = Infinity
+  override write(from: Uint8Array, options: { at: number }): number {
+    this.left -= from.length / PAGE
+    if (this.left < 0) throw new DOMException("no space left on device", "QuotaExceededError")
+    return super.write(from, options)
+  }
+}
 const REFUSALS = {
   "takes no write": { refuse: (file: MemoryFile) => void (file.isDiskFull = true), waits: true },
   // Its log goes on in the segments that the file has.
@@ -143,16 +194,25 @@ const REFUSALS = {
     refuse: (file: MemoryFile) => void (file.limit = file.getSize()),
     waits: false,
   },
+  // All records that may wait would fit, and the 200 changed pages do not.
+  "has too little room for a save": {
+    refuse: (file: ScarceFile) => void (file.most = 180),
+    waits: true,
+  },
 }
 const { inode, handle } = layoutOf(SIZES)
 /** As many words of records as wait at most: a segment of the log, and one save of all rows. */
 const [WAIT_LONG, WAIT_MOST] = [MIB / 8, MIB / 8 + handle - inode]
 for (const [how, { refuse, waits }] of Object.entries(REFUSALS)) {
   test(`while the disk ${how}, programs can go on for ever, and the store does not grow`, () => {
-    const file = new MemoryFile()
+    const file = new ScarceFile()
     const { store, disk } = mounted(file, SIZES)
+    const sync = (): number => {
+      file.left = file.most
+      return store.sync()
+    }
     for (let i = 0; i < 40; i++) put(store, `/${i}`, 1, 5)
-    expect(store.sync()).toBe(0)
+    expect(sync()).toBe(0)
     refuse(file)
     for (let i = 0; i < 40 && put(store, `/full ${i}`, 2, 5) > 0; i++);
     let most = 0
@@ -164,7 +224,7 @@ for (const [how, { refuse, waits }] of Object.entries(REFUSALS)) {
       if (errno === 0) names = names.toReversed()
       else refused = Math.min(refused, errno)
       expect(store.chmod(ROOT_INO, names[0]!, 0o600 + (i % 2))).toBe(0)
-      store.sync()
+      sync()
       most = Math.max(most, disk.waitingWords)
     }
     expect([0, -Errno.NOSPC]).toContain(refused)
@@ -173,8 +233,10 @@ for (const [how, { refuse, waits }] of Object.entries(REFUSALS)) {
     expect(store.unlink(ROOT_INO, "/1")).toBe(0)
     file.isDiskFull = false
     file.limit = Infinity
-    expect(store.sync()).toBe(0)
+    file.most = Infinity
+    expect(sync()).toBe(0)
     expect(disk.waitingWords).toBe(0)
+    expect(checkDisk(store, disk)).toEqual([])
     const found = afterPowerCut(file)
     expect(names.map((name) => valueOf(found, name))).toEqual([1, -Errno.NOENT])
     expect(valueOf(found, "/1")).toBe(-Errno.NOENT)
