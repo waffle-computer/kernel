@@ -1,0 +1,224 @@
+/**
+ * The file systems beside the root. The kernel's tables say what is mounted, and only the page changes that. This class knows
+ * what the tables don't: the name that a caller has for each, and its kind.
+ *
+ * As `mount` of Linux does, it follows links, but not one that a program can have made: that could cover what belongs to the
+ * system.
+ */
+import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
+import {
+  FileType,
+  FIRST_VOLUME,
+  LockTaken,
+  MountField,
+  type MountOptions,
+  mountRow,
+  MountState,
+  newStat,
+  PAGE,
+  ROOT_INO,
+  StoreErrno,
+  Volumes,
+  volumesOf,
+} from "../../../core.ts"
+import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
+import {
+  MountKind,
+  type MountOrder,
+  SYSTEM_PLACES,
+  type SystemKind,
+} from "../../api/mounts/options.ts"
+import { NotBuiltYet } from "../../api/not-built.ts"
+import type { PageFiles } from "../../page-files.ts"
+import type { MountInfo, MountType } from "../../types/mounts.ts"
+import { fromStore } from "../files/paths.ts"
+import { ROOT } from "../files/rights.ts"
+import { failure, must, Steps } from "../files/steps.ts"
+import type { Tree } from "../files/tree.ts"
+import { End, Links, Walk } from "../rooted/walk.ts"
+
+interface Mounted {
+  readonly id: string
+  readonly type: MountType
+  readonly volume: number
+  /** The row of its root. */
+  readonly root: number
+  /** Where it was when somebody looked last. A directory above it can get another name. */
+  place: string
+}
+const TOP = "/"
+
+export class Mounts {
+  private readonly all: Mounted[] = []
+  private readonly steps: Steps
+  private readonly volumes: Volumes
+  private lastId = 0
+  /** The change that runs. Each looks at what the one before it has left. */
+  private running: Promise<unknown> = Promise.resolve()
+
+  constructor(
+    private readonly files: PageFiles,
+    private readonly tree: Tree,
+    /** What the files of one file system in memory may take at the most. */
+    private readonly budgetBytes = Infinity,
+  ) {
+    this.steps = new Steps(files)
+    this.volumes = new Volumes(files)
+    const type = files.isDurable ? MountKind.Saved : MountKind.Memory
+    this.enter({ type, volume: FIRST_VOLUME, root: ROOT_INO, place: TOP })
+  }
+
+  list(): MountInfo[] {
+    return this.all.map((mounted) => this.infoOf(mounted))
+  }
+  /** Those that were mounted before the page looked count too. */
+  mount(order: MountOrder): Promise<MountInfo> {
+    return this.inTurn(async () => this.infoOf(await this.add(order)))
+  }
+  unmount(id: string, isDetached: boolean): Promise<void> {
+    return this.inTurn(async () => {
+      const mounted = this.all.find((each) => each.id === id)
+      if (!mounted) throw new VfsErrnoError(Errno.ENOENT, "Unknown mount id")
+      await this.remove(mounted, isDetached)
+    })
+  }
+  /** What the system has mounted there itself, if it has. */
+  async adopt(type: SystemKind): Promise<boolean> {
+    const place = SYSTEM_PLACES[type]
+    const stat = newStat()
+    const errno = await this.steps.attempt(() => this.files.stat(ROOT_INO, place, true, stat))
+    if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, place)
+    const { volume, row: root } = stat
+    if (errno < 0 || !this.isRoot(volume, root)) return false
+    this.enter({ type, volume, root, place })
+    return true
+  }
+  /** Takes away what `adopt` has found. */
+  async removeAdopted(type: SystemKind): Promise<void> {
+    const mounted = this.all.find((each) => each.type === type)
+    if (mounted) await this.remove(mounted, false)
+  }
+  /** No more calls from here on. Settled once those that run are over. */
+  end(): Promise<void> {
+    return this.steps.end()
+  }
+
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    return this.steps.admit(() => {
+      const mine = this.running.then(work)
+      this.running = mine.catch(() => {})
+      return mine
+    })
+  }
+  private enter(mounted: Omit<Mounted, "id">): Mounted {
+    const entry: Mounted = { ...mounted, id: `mnt-${this.lastId++}` }
+    this.all.push(entry)
+    return entry
+  }
+  private infoOf(mounted: Mounted): MountInfo {
+    const { id, type, volume } = mounted
+    const at = Uint8Array.from(this.placeOf(mounted), (char) => char.charCodeAt(0))
+    return { id, at, type, readOnly: false, volume: String(volume) }
+  }
+  private placeOf(mounted: Mounted): string {
+    try {
+      const place = this.files.pathOf(mounted.root)
+      if (typeof place === "string") mounted.place = place
+    } catch (error) {
+      // Somebody changes names all the time. The page may not wait for them here.
+      if (!(error instanceof LockTaken)) throw error
+    }
+    return mounted.place
+  }
+  /** Whether this directory is what is mounted in a volume. */
+  private isRoot(volume: number, root: number): boolean {
+    const { w } = this.files
+    const row = mountRow(volume)
+    return (
+      volume !== FIRST_VOLUME &&
+      w[row + MountField.STATE] === MountState.MOUNTED &&
+      w[row + MountField.ROOT] === root
+    )
+  }
+
+  private async add(order: MountOrder): Promise<Mounted> {
+    const { files, steps, tree } = this
+    const { type } = order
+    if (order.isMade) await tree.makeDirs(fromStore(order.place))
+    const { place, volume } = await this.mountAt(order.place, this.optionsOf(order))
+    if (type === MountKind.Devices)
+      for (const [name, work] of devices(files)) await steps.step(name, work)
+    const root = files.w[mountRow(volume) + MountField.ROOT]!
+    return this.enter({ type, volume, root, place })
+  }
+  private optionsOf(order: MountOrder): MountOptions {
+    if (order.type !== MountKind.Memory)
+      return order.type === MountKind.Processes ? { computed: true } : { pages: DEVICE_PAGES }
+    const { mode, maxBytes = Infinity } = order
+    // A page that is begun counts as a whole one.
+    const pages = Math.min(Math.ceil(maxBytes / PAGE), Math.floor(this.budgetBytes / PAGE))
+    // The row of the first one says what all of them may have together.
+    const all = this.files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
+    return { mode, pages: Math.min(pages, all) }
+  }
+  /** Looks where the path leads and mounts in one hold of the lock, so nobody can put a link there in between. */
+  private async mountAt(
+    name: string,
+    options: MountOptions,
+  ): Promise<Pick<Mounted, "place" | "volume">> {
+    const { files, steps, volumes } = this
+    // It needs the lock for longer, and would give it back in the middle of the next step.
+    await this.freeEnded()
+    const walk = new Walk(files)
+    let place = name
+    const look = (): number => {
+      const start = { row: ROOT_INO, ino: 0, links: Links.FOLLOWED, user: ROOT }
+      const user = walk.to(start, name, End.FILE)
+      if (user < 0) return user
+      if (!walk.isThere) return -StoreErrno.NOENT
+      if (walk.found.type !== FileType.DIR) return -StoreErrno.NOTDIR
+      if (user !== ROOT) return -StoreErrno.ACCES
+      const own = files.pathOf(walk.found.row)
+      if (typeof own === "number") return own
+      place = own
+      return user
+    }
+    const volume = must(await steps.inOneHold(look, () => volumes.mount(place, options)), name)
+    return { place, volume }
+  }
+
+  private async remove(mounted: Mounted, isDetached: boolean): Promise<void> {
+    const { files, steps, volumes } = this
+    const { root, volume } = mounted
+    if (volume === FIRST_VOLUME) throw failure(StoreErrno.BUSY, TOP)
+    await this.freeEnded()
+    let path = mounted.place
+    let isThere = true
+    const look = (): number => {
+      // A try before this one can have done it, and then found the lock taken while it freed the files.
+      isThere = this.isRoot(volume, root)
+      if (!isThere) return -StoreErrno.INVAL
+      const now = files.pathOf(root)
+      if (typeof now === "number") return now
+      path = now
+      return ROOT
+    }
+    const errno = await steps.inOneHold(look, () => volumes.unmount(path))
+    if (isThere && isDetached && errno === -StoreErrno.BUSY)
+      throw new NotBuiltYet("mounts.unmount with detach, of a mount in use,")
+    if (isThere) must(errno, path)
+    this.all.splice(this.all.indexOf(mounted), 1)
+    await this.freeEnded()
+  }
+  /**
+   * Frees the files of those that are not mounted any more. When the lock is taken, the next try goes on where this one was.
+   */
+  private async freeEnded(): Promise<void> {
+    const { files, steps, volumes } = this
+    const { w } = files
+    const isLeft = (): boolean =>
+      volumesOf(w).some((volume) => w[mountRow(volume) + MountField.STATE] === MountState.ENDING)
+    // Every call does that first, and this one does nothing else: the root cannot be taken away.
+    if (isLeft()) await steps.attempt(() => volumes.unmount(TOP))
+  }
+}

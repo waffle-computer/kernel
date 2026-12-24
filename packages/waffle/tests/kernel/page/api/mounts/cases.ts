@@ -1,0 +1,105 @@
+/** File systems beside the root in a real browser, with real programs in them and a real disk below. */
+import { type PageCase, sleep } from "../case.ts"
+import { errnoOf, inOwn, saved } from "../files/cases.ts"
+
+const MIB = 1024 * 1024
+const LOOKS = 200
+const LOOK_MS = 10
+const decoder = new TextDecoder()
+
+export const mountCases: readonly PageCase[] = [
+  {
+    name: "programs write where they always may, and move files from there",
+    right: ["x\ny\nz\n", ["app"], [0o1777, 0o755, 0o1777]],
+    async got(place) {
+      const { filesystem } = place.runtime
+      const { out } = await place.sh(
+        "echo x > /tmp/a && echo y > /dev/shm/b && mkdir /run/app && echo z > /run/app/c && mv /tmp/a /dev/shm/b /run/app/c /work && cat /work/a /work/b /work/c",
+      )
+      const stats = await Promise.all(
+        ["/tmp", "/run", "/dev/shm"].map((path) => filesystem.stat(path)),
+      )
+      const inRun = await filesystem.lookup("/run")
+      const names = inRun?.kind === "dir" ? Array.from(inRun.children.keys()) : []
+      return [out, names, stats.map((stat) => stat?.mode)]
+    },
+  },
+  {
+    name: "a mount hides a directory for programs, and stays as long as one is in it",
+    right: ["above\n", 16, "none", "below\n"],
+    async got(place) {
+      const { filesystem, mounts } = place.runtime
+      await filesystem.writeFile("/work/dir/file", "below\n")
+      const { id } = await mounts.mount({ at: "/work/dir", type: "tmpfs" })
+      const ending = new AbortController()
+      const running = place.sh("cd /work/dir; echo above > file; echo > ready; read line", {
+        stdin: new ReadableStream({
+          start: (input) => ending.signal.addEventListener("abort", () => input.close()),
+        }),
+      })
+      for (let look = 0; look < LOOKS; look++) {
+        if (await filesystem.stat("/work/dir/ready")) break
+        await sleep(LOOK_MS)
+      }
+      const above = await filesystem.readText("/work/dir/file")
+      const busy = await errnoOf(mounts.unmount(id))
+      ending.abort()
+      await running
+      const free = await errnoOf(mounts.unmount(id))
+      return [above, busy, free, (await place.sh("cat /work/dir/file")).out]
+    },
+  },
+  {
+    name: "what is saved comes back, and files in memory do not",
+    right: ["/ diskfs", "kept", "none"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const options = saved()
+      await inOwn(options, async ({ runtime: { filesystem } }) => {
+        await filesystem.writeFile("/tmp/file", "x")
+        await filesystem.writeFileDurable("/work/file", "kept")
+      })
+      return inOwn(options, async ({ runtime: { filesystem, mounts } }) => {
+        const kept = await filesystem.readText("/work/file")
+        const [root] = mounts.list()
+        const lost = (await filesystem.readText("/tmp/file")) ?? "none"
+        return [`${decoder.decode(root!.at)} ${root!.type}`, kept, lost]
+      })
+    },
+  },
+  {
+    // More than what the cache has for them, so the disk's Worker keeps a part.
+    name: "all files in memory share the budget, and it is as much as was said",
+    right: ["none", 28, "none", 28, "none"],
+    async got({ runtime }) {
+      await runtime.dispose()
+      const options = { ...saved(), filesystemBudget: { tmpfsBytes: 12 * MIB } }
+      return inOwn(options, async ({ runtime: { filesystem } }) => {
+        const write = (path: string, mib: number): Promise<unknown> =>
+          errnoOf(filesystem.writeFile(path, new Uint8Array(mib * MIB).fill(1)))
+        return [
+          await write("/tmp/most", 7),
+          await write("/dev/shm/much", 5),
+          await write("/dev/shm/rest", 4),
+          await write("/tmp/more", 1),
+          await write("/work/on-disk", 16),
+        ]
+      })
+    },
+  },
+  {
+    name: "a directory that is held open costs one file, until it is released",
+    right: [1, {}],
+    async got(place) {
+      const { filesystem } = place.runtime
+      let more = 0
+      const left = await place.left(async () => {
+        const before = place.counts().files
+        const { release } = await filesystem.directoryHandle("/run")
+        more = place.counts().files - before
+        release()
+      })
+      return [more, left]
+    },
+  },
+]

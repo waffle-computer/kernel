@@ -25,17 +25,17 @@ runtime no longer has.
 The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
 kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
-`mounts.mount is not built yet`.
+`mounts.bind is not built yet`.
 
 | Works now                                                                                                                                    | Not built yet                                                                               |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
 | Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
 | `run()` and commands with input, output and error streams                                                                                    | A command's `terminal` option and `openTerminal()`                                          |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | Sharing a workspace between tabs                                                            |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
+| Files in memory or OPFS, and `runtime.mounts`                                                                                                | `mounts.bind()`, `noexec`, `maxBytes` of the root, and `detach` of a mount in use           |
 |                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 
