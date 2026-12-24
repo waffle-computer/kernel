@@ -115,7 +115,7 @@ fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
     }
 }
 #[inline(always)]
-fn worker_of(caller: u32) -> WorkerId {
+pub fn worker_of(caller: u32) -> WorkerId {
     WorkerId::at(caller >> caller::SLOT_BITS)
 }
 /// What is behind an open file, and so what its end does.

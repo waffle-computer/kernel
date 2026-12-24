@@ -160,6 +160,12 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   thread_id: "it only reads",
+  count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
+  reserve_memory: "the same word",
+  set_memory_pages: "one word, which only the programs in the memory use",
+  grow_memory: "the same word",
+  begin_starving: "a bit of the Worker's own, which is cleared when somebody buries it",
+  end_starving: "the same bit",
   runs: "what `/proc` tells about a process, whose sequence word is odd until the next change when this one is cut short",
 }
 

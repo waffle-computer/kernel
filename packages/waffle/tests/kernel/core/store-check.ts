@@ -45,6 +45,11 @@ const WITHOUT_LOCK: Reasons = {
   "reads::mark_used": "a hint for the disk Worker",
   "loads::ask_and_wait": "the word on which the disk Worker sleeps",
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
+  "memories::count_memory": "only the Worker itself counts what its programs have",
+  "memories::set_memory_pages":
+    "only the program that has the memory says how much of it is its own",
+  "memories::grow_memory": "the same, and it looks again when another thread was faster",
+  "tables::global::starves": "a bit of each Worker, which only that one changes",
   "lock::take": "the lock itself",
   "lock::release": "the lock itself, and what wakes others",
   "lock::release_for": "the lock itself",

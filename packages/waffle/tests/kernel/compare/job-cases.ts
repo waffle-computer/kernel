@@ -429,6 +429,67 @@ function freeMemories(p: Program, count: number): void {
 const lose = (p: Program, memory: number, worker: number): void => {
   p.world.words[MEMORY_BASE + memory * M.WORDS + M.Lost + (worker >>> 5)] = 1 << (worker & 31)
 }
+const REST = 300
+/** What a Worker counts and says without the lock. */
+const PAGES: Cases = {
+  "count what the programs of a Worker have": {
+    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    call: (p) => {
+      p.kernel.countMemory(REST)
+      p.kernel.countMemory(-1)
+      return p.kernel.memoryHeld()
+    },
+  },
+  "reserve pages until there are none left": {
+    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    call: (p) => {
+      const most = SOME_PAGES + REST
+      return [REST - 1, 2, 1, 1]
+        .map((pages) => p.kernel.reserveMemory(pages, most))
+        .concat(p.kernel.memoryHeld() === most)
+        .join()
+    },
+  },
+  "make a memory larger, up to its end": {
+    prepare: (p) => p.kernel.addMemory(p.task.slot, SOME_PAGES),
+    call: (p) => {
+      p.kernel.setMemoryPages(0, 7)
+      const grown = [3, SOME_PAGES, SOME_PAGES - 10, 1].map((pages) =>
+        p.kernel.growMemory(0, pages, () => {}),
+      )
+      return grown.concat(p.kernel.memoryPages(0)).join()
+    },
+  },
+  "make a memory larger that another thread makes larger too": {
+    prepare: (p) => p.kernel.addMemory(p.task.slot, SOME_PAGES),
+    call: (p) => {
+      const asked: number[] = []
+      const grown = p.kernel.growMemory(0, 5, (pages) => {
+        asked.push(pages)
+        if (asked.length === 1) p.kernel.setMemoryPages(0, 11)
+      })
+      return asked.concat(grown, p.kernel.memoryPages(0)).join()
+    },
+  },
+  "ask all Workers for a memory": {
+    prepare: comes,
+    call: (p) => {
+      const { kernel } = p
+      const { onWake } = kernel
+      let heard = 0
+      kernel.onStarving = () => void heard++
+      kernel.onWake = (slot) => {
+        kernel.helpStarving()
+        onWake?.(slot)
+      }
+      kernel.starve(0)
+      kernel.onWake = onWake
+      const during = heard > 0
+      kernel.helpStarving()
+      return [during, heard].join()
+    },
+  },
+}
 const MEMORIES: Cases = {
   "a memory that this Worker has made": {
     call: (p) =>
@@ -481,4 +542,4 @@ const MEMORIES: Cases = {
   },
   "give back a memory that nobody has": { call: (p) => p.kernel.releaseMemory(p.task.slot) },
 }
-export const JOB_CASES: Cases = { ...JOBS, ...THREADS, ...EXEC, ...MEMORIES }
+export const JOB_CASES: Cases = { ...JOBS, ...THREADS, ...EXEC, ...PAGES, ...MEMORIES }

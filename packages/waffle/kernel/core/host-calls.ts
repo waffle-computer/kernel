@@ -88,6 +88,15 @@ export interface KernelExports {
   revive(caller: number, gone: number): number
   end_disk_waits(caller: number): number
 }
+/** These need no lock, so they always do what they are asked for. */
+interface WithoutLock {
+  count_memory(caller: number, pages: number): void
+  reserve_memory(caller: number, pages: number, most: number): number
+  set_memory_pages(memory: number, pages: number): void
+  grow_memory(memory: number, from: number, to: number): number
+  begin_starving(caller: number): void
+  end_starving(caller: number): void
+}
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
@@ -104,6 +113,9 @@ export abstract class HostCalls {
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
+  }
+  private get withoutLock(): WithoutLock {
+    return this.kernel as unknown as WithoutLock
   }
   caller(slot: number): number {
     return slot | (this.worker << Caller.SLOT_BITS)
@@ -337,8 +349,31 @@ export abstract class HostCalls {
     return this.call("end_everybody", this.caller(0))
   }
 
-  // Memories of programs
+  // Memories of programs. The first six take no lock.
 
+  countMemory(pages: number): true {
+    this.withoutLock.count_memory(this.caller(0), pages)
+    return true
+  }
+  reserveMemory(pages: number, most: number): boolean {
+    return this.withoutLock.reserve_memory(this.caller(0), pages, most) !== 0
+  }
+  setMemoryPages(memory: number, pages: number): true {
+    this.withoutLock.set_memory_pages(memory, pages)
+    return true
+  }
+  /** Whether it was as large as `from`, and is as large as `to` now. */
+  growMemory(memory: number, from: number, to: number): boolean {
+    return this.withoutLock.grow_memory(memory, from, to) !== 0
+  }
+  beginStarving(): true {
+    this.withoutLock.begin_starving(this.caller(0))
+    return true
+  }
+  endStarving(): true {
+    this.withoutLock.end_starving(this.caller(0))
+    return true
+  }
   releaseMemory(slot: number): true {
     return this.do("release_memory", this.caller(slot))
   }

@@ -525,7 +525,7 @@ export class Kernel {
    * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
   countMemory(pages: number): void {
-    Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
+    if (!this.core?.countMemory(pages)) Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
   }
   /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
   memoryHeld(): number {
@@ -535,6 +535,7 @@ export class Kernel {
   }
   /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
   reserveMemory(pages: number, most: number): boolean {
+    if (this.core) return this.core.reserveMemory(pages, most)
     this.countMemory(pages)
     if (this.memoryHeld() <= most) return true
     this.countMemory(-pages)
@@ -543,12 +544,13 @@ export class Kernel {
 
   /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
   starve(ms: number): void {
-    const { words, worker } = this
-    const at = G.Starving + (worker >>> 5)
-    Atomics.or(words, at, bitOf(worker))
-    this.wakeEveryone()
+    if (!this.core?.beginStarving()) this.beginStarving()
     sleep(this.never, 0, 0, ms)
-    Atomics.and(words, at, ~bitOf(worker))
+    if (!this.core?.endStarving()) Atomics.and(this.words, G.Starving + (this.worker >>> 5), ~bitOf(this.worker))
+  }
+  private beginStarving(): void {
+    Atomics.or(this.words, G.Starving + (this.worker >>> 5), bitOf(this.worker))
+    this.wakeEveryone()
   }
 
   // Death of a Worker
@@ -2329,7 +2331,7 @@ export class Kernel {
     return Atomics.load(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages)
   }
   setMemoryPages(memory: number, pages: number): void {
-    Atomics.store(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages, pages)
+    if (!this.core?.setMemoryPages(memory, pages)) Atomics.store(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages, pages)
   }
   /** Makes the program in a memory larger. `reserve` makes room for that many pages, or throws. Answers the old size, or -1. */
   growMemory(memory: number, delta: number, reserve: (pages: number) => void): number {
@@ -2343,7 +2345,7 @@ export class Kernel {
       } catch {
         return -1
       }
-      if (Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
+      if (this.core?.growMemory(memory, pages, wanted) ?? Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
     }
   }
 

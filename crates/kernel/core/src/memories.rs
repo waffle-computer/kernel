@@ -1,14 +1,62 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
-use crate::calls::begin;
+use crate::calls::{begin, worker_of};
 use abi::layout::MemoryState;
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{MemoryId, Slot, WorkerId};
 use ground::lock::{self, Locked};
+use ground::tables::global;
 use ground::tables::processes::{Memory, Process};
 use ground::word::Word;
+
+/// This Worker has so many pages more, or fewer. Only it writes the word, so it needs no lock. It is there until the Worker has
+/// provably stopped, because its memory is in use until then.
+#[unsafe(no_mangle)]
+pub extern "C" fn count_memory(caller: u32, pages: i32) {
+    worker_of(caller).row().pages().without_lock().add(pages);
+}
+/// Counts so many pages more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no.
+#[unsafe(no_mangle)]
+pub extern "C" fn reserve_memory(caller: u32, pages: i32, most: u32) -> bool {
+    count_memory(caller, pages);
+    let held = WorkerId::first(WorkerId::MOST).map(|worker| worker.row().pages().load());
+    let has_room = held.fold(0, u32::wrapping_add) <= most;
+    if !has_room {
+        count_memory(caller, pages.wrapping_neg());
+    }
+    has_room
+}
+/// How much of a memory its program has. A program with one thread says so itself.
+#[unsafe(no_mangle)]
+pub extern "C" fn set_memory_pages(memory: u32, pages: u32) {
+    MemoryId::at(memory)
+        .row()
+        .pages()
+        .without_lock()
+        .store(pages);
+}
+/// The same when several threads may ask at once: only if it is still as large as `from`. Whether it was.
+#[unsafe(no_mangle)]
+pub extern "C" fn grow_memory(memory: u32, from: u32, to: u32) -> bool {
+    MemoryId::at(memory)
+        .row()
+        .pages()
+        .without_lock()
+        .replace(from, to)
+}
+/// All Workers that sleep look whether they can give up memories, and go on doing so until `end_starving`.
+#[unsafe(no_mangle)]
+pub extern "C" fn begin_starving(caller: u32) {
+    let (me, mut outside) = begin(caller);
+    global::starves(me.worker, true);
+    lock::wake_everybody(&mut outside, me.worker);
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn end_starving(caller: u32) {
+    global::starves(worker_of(caller), false);
+}
 
 /// Whether the bit with this number is set.
 #[inline(always)]

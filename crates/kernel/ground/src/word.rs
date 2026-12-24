@@ -175,10 +175,16 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     pub fn store(self, value: T::Written) {
         self.0.store(value);
     }
-    /// Stores `to` if it is `from`.
+    /// Stores `to` if it is `from`, and says whether it was.
     #[inline(always)]
-    pub fn replace(self, from: T::Written, to: T::Written) {
-        self.0.exchange(from, to);
+    pub fn replace(self, from: T::Written, to: T::Written) -> bool {
+        self.0.exchange(from, to)
+    }
+}
+impl<T: Count> WithoutLock<'_, T> {
+    #[inline(always)]
+    pub fn add(self, more: i32) {
+        self.0.raw().atomic().fetch_add(more, SeqCst);
     }
 }
 impl WithoutLock<'_, i32> {
