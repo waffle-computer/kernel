@@ -10,6 +10,7 @@ import {
   FD_CLOEXEC,
   FILE_ACCESS,
   Ioctl,
+  type Kernel,
   P,
   ProcState,
   Signal,
@@ -20,6 +21,7 @@ import {
 import {
   LAST,
   ORDERS,
+  PROGRAM,
   type Prepare,
   type Scene,
   WORKERS,
@@ -41,20 +43,36 @@ const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const STATUS = exited(7)
 const EVERYBODY = Object.values(Who)
 
-/** `fdFlags` are those of the end that types. */
-function leader(fdFlags = 0): Scene {
-  const all = scene()
-  const { page, starter, next, first, second, third, slot } = all
-  for (const kernel of [page, starter, next, second.kernel, third.kernel]) new Terminals(kernel)
-  const { kernel } = first
-  const terminals = new Terminals(kernel)
-  kernel.setsid(slot)
-  const master = kernel.file(slot, terminals.openMaster(slot, READ_WRITE, fdFlags))
+/** Who has the end that types. */
+interface Typist {
+  readonly slot: number
+  readonly kernel: Kernel
+}
+/** The process leads a session with a terminal. Answers the descriptor of the end that types, which has `fdFlags`. */
+function giveTerminal(all: Scene, typist: Typist, fdFlags = 0): number {
+  const { page, first, slot } = all
+  const typing = new Terminals(typist.kernel)
+  const fd = typing.openMaster(typist.slot, READ_WRITE, fdFlags)
+  const master = typist.kernel.file(typist.slot, fd)
   const unlocked = new DataView(new ArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  expect(terminals.ioctl(slot, master, Ioctl.TIOCSPTLCK, 0, unlocked)).toBe(0)
-  const terminal = kernel.fileWord(master, F.Target)
-  kernel.update(() => terminals.open(slot, terminal, READ_WRITE, 0, true))
+  expect(typing.ioctl(typist.slot, master, Ioctl.TIOCSPTLCK, 0, unlocked)).toBe(0)
+  const terminal = page.fileWord(master, F.Target)
+  const terminals = new Terminals(first.kernel)
+  first.kernel.setsid(slot)
+  first.kernel.update(() => terminals.open(slot, terminal, READ_WRITE, 0, true))
   expect(page.proc(slot, P.Terminal)).toBe(terminal + 1)
+  return fd
+}
+function withTerminals(): Scene {
+  const all = scene()
+  const { page, starter, next, second, third } = all
+  for (const kernel of [page, starter, next, second.kernel, third.kernel]) new Terminals(kernel)
+  return all
+}
+/** It has both ends. `fdFlags` are those of the end that types. */
+function leader(fdFlags = 0): Scene {
+  const all = withTerminals()
+  giveTerminal(all, all.first, fdFlags)
   return all
 }
 /** How the process ended. Nobody has the lock then. */
@@ -168,6 +186,34 @@ for (const [name, { prepare, expected }] of Object.entries(EXECS)) {
         expect(await atAnyStep(() => begun(Who.Second), outcome, order, gone)).toEqual([expected])
   })
 }
+
+/** How a process has nobody left who could end it later, so that a signal does it at once. */
+const LEFT_ALONE: Readonly<Record<string, (all: Scene) => void>> = {
+  "threads that nobody has begun": ({ first, second, third }) => {
+    for (const { slot, kernel } of [second, third]) kernel.end(slot, THREAD_OVER)
+    for (const { kernel } of [second, third]) kernel.setIdle(false)
+    expect(first.kernel.spawnThread(first.slot, PROGRAM, 0)).toBeGreaterThan(0)
+    first.kernel.end(first.slot, THREAD_OVER)
+  },
+  "a next program that waits for a Worker which was told to stop": ({ page, second, third }) => {
+    exec(second)
+    page.condemn(WORKERS.first)
+    for (const thread of [second, third]) leave(thread)
+  },
+}
+for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
+  test(`another process hangs up, and that ends the leader at once, which has ${what}`, async () => {
+    const all = withTerminals()
+    const { page, starter, parent, slot } = all
+    const fd = giveTerminal(all, { slot: parent, kernel: starter })
+    leaveAlone(all)
+    expect(page.proc(slot, P.State)).toBe(ProcState.Running)
+    expect(page.audit()).toEqual([])
+    starter.close(parent, fd)
+    expect(endOf(all)).toBe(HUP)
+    await page.recover(WORKERS.first)
+    expect(endOf(all)).toBe(HUP)
+  })
 
 test("a thread that has left can't leave again, and that doesn't keep the lock", () => {
   const all = scene()

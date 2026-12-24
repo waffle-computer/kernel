@@ -1,4 +1,4 @@
-/** Files and names that come late: what a page brings, when, and what programs see of it. Run by `check.ts` and in browsers. */
+/** Files and names that come late: what a page brings, when, and what programs see of it. Run in browsers. */
 import type { Result } from "../combined/driver.ts"
 import { Errno } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { CannotBring, type Supplier } from "./pending.ts"
@@ -7,10 +7,25 @@ import type { MountOptions } from "../../packages/waffle/kernel/core-ts/late/vol
 
 const encoder = new TextEncoder()
 export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-/** How long a download takes when the test wants something to happen meanwhile. */
-const SLOW_MS = 400
-/** When the test wants it to be stopped: longer than a busy computer takes until then. */
-const STOPPED_MS = 10_000
+/** When a download that nobody wants goes on for so long, nobody will stop it. */
+const HANG_MS = 10_000
+/** So often the page looks who still waits, before a file comes that a script holds back. */
+const LOOKS = 3
+/**
+ * With one of these names a script waits for the page, or tells it something. The answer is always that there is no such name. They
+ * are not in `asked`: a command in the background asks for its file before or after that.
+ */
+const Sign = {
+  /** Answered when the first file is on its way and as many wait for it as the case wants. */
+  BEGUN: "/later/begun",
+  /** From now on the first file may come. */
+  NOW: "/later/now",
+  /** Answered when a download was stopped. */
+  STOPPED: "/later/stopped",
+} as const
+const BEGUN = `[ -e ${Sign.BEGUN} ]`
+const NOW = `[ -e ${Sign.NOW} ]`
+const STOPPED = `[ -e ${Sign.STOPPED} ]`
 
 /** A running system, under Bun or in a page. */
 export interface Machine {
@@ -35,8 +50,14 @@ export class Shelf implements Supplier {
   asked: string[] = []
   aborted: string[] = []
   delayMs = 10
-  /** How long the first one takes, when that is not the same. */
-  firstMs: number | undefined
+  /** The first file comes when this is settled. */
+  private held: Promise<void> | undefined
+  /** How many have to wait for files until these are `begun`. */
+  private wanted = 1
+  private waiting = 0
+  private begun = Promise.withResolvers<void>()
+  private now = Promise.withResolvers<void>()
+  private stopped = Promise.withResolvers<void>()
   machine!: Machine
   /** The number that the next file gets. */
   nextId = 1
@@ -47,8 +68,31 @@ export class Shelf implements Supplier {
     this.asked = []
     this.aborted = []
     this.delayMs = 10
-    this.firstMs = undefined
+    this.held = undefined
+    this.wanted = 1
+    this.waiting = 0
+    this.begun = Promise.withResolvers()
+    this.now = Promise.withResolvers()
+    this.stopped = Promise.withResolvers()
     this.nextId = 1
+  }
+  /** The first file comes only after `NOW`, and `BEGUN` waits for so many who want it. */
+  hold(wanted = 1): void {
+    this.held = this.now.promise
+    this.wanted = wanted
+  }
+  /** Lets every script go on, so that a case ends that has gone wrong. */
+  giveUp(): void {
+    this.now.resolve()
+    this.stopped.resolve()
+  }
+  /** The page heard of one more who waits for a file. Several may share one download. */
+  noteWaiting(): void {
+    this.waiting++
+    this.noteBegun()
+  }
+  private noteBegun(): void {
+    if (this.asked.length > 0 && this.waiting >= this.wanted) this.begun.resolve()
   }
   async contents(source: Int32Array, signal: AbortSignal): Promise<Uint8Array> {
     const id = this.ids.get(hexOf(source)) ?? 0
@@ -58,15 +102,29 @@ export class Shelf implements Supplier {
     throw found === undefined ? new Error("nobody has it") : new CannotBring(found)
   }
   async name(path: string, signal: AbortSignal): Promise<void> {
+    if (path === Sign.BEGUN) return this.begun.promise
+    if (path === Sign.STOPPED) return this.stopped.promise
+    if (path === Sign.NOW) return this.lookAndLetCome()
     await this.deliver(path, signal)
     const found = this.names.get(path)
     if (typeof found === "number") throw new CannotBring(found)
     if (found !== undefined) await this.machine.put(path, encoder.encode(found))
   }
+  private async lookAndLetCome(): Promise<void> {
+    for (let look = 0; look < LOOKS; look++) {
+      this.machine.look()
+      await pause(0)
+    }
+    this.now.resolve()
+  }
   private async deliver(what: string, signal: AbortSignal): Promise<void> {
     this.asked.push(what)
-    signal.addEventListener("abort", () => this.aborted.push(what))
-    await pause((this.asked.length === 1 ? this.firstMs : undefined) ?? this.delayMs)
+    signal.addEventListener("abort", () => {
+      this.aborted.push(what)
+      this.stopped.resolve()
+    })
+    this.noteBegun()
+    await (this.asked.length === 1 && this.held ? this.held : pause(this.delayMs))
   }
   /** A file of `text` that comes when it is wanted, or fails with an errno. */
   async file(path: string, text: string | Uint8Array, mode = 0o644, fails?: number): Promise<number> {
@@ -99,24 +157,21 @@ const STRANGER = Uint8Array.from(
   (letter) => letter.charCodeAt(0),
 )
 const file = (shelf: Shelf): Promise<number> => shelf.file("/work/a", HELLO)
-const slowly = async (shelf: Shelf): Promise<void> => {
-  shelf.delayMs = SLOW_MS
+const held = async (shelf: Shelf): Promise<void> => {
+  shelf.hold()
   await file(shelf)
 }
-const stopped = async (shelf: Shelf): Promise<void> => {
-  shelf.firstMs = STOPPED_MS
-  await slowly(shelf)
+const heldForTwo = async (shelf: Shelf): Promise<void> => {
+  shelf.hold(2)
+  await file(shelf)
 }
-const lookSoon = async (shelf: Shelf): Promise<void> => {
-  await pause(SLOW_MS / 2)
-  shelf.machine.look()
-}
-/** Also when it takes long until nobody waits for it. */
+/** The page looks until it has stopped the first download. If it never does, the file comes after all, and the case is wrong. */
 const lookUntilStopped = async (shelf: Shelf): Promise<void> => {
-  for (let waited = 0; shelf.aborted.length === 0 && waited < STOPPED_MS; waited += LOOK_MS) {
+  for (let waited = 0; shelf.aborted.length === 0 && waited < HANG_MS; waited += LOOK_MS) {
     await pause(LOOK_MS)
     shelf.machine.look()
   }
+  if (shelf.aborted.length === 0) shelf.giveUp()
 }
 /**
  * The shell says "Killed" or "Terminated" only when `wait` itself hears of the end first. With a quick end the command before
@@ -137,14 +192,14 @@ export const CASES: readonly Case[] = [
   ["cut in the middle", file, "late truncate a 4; cat a", { out: "hell", asked: ["1"] }],
   ["added to", file, "echo new >>a; cat a", { out: "hello\nnew\n", asked: ["1"] }],
   ["it is there, so O_EXCL fails", file, "set -C; echo new >a; echo $?", { out: "2\n", err: "/usr/bin/dash: 1: cannot create a: File exists\n", asked: [] }],
-  ["removed on the way", slowly, "cat a & late nap 100 -- rm a; wait $!; echo $?", { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"] }],
-  ["replaced on the way", slowly, "cat a & echo new >b; late nap 100 -- mv b a; wait $!; cat a", { out: "new\nnew\n", asked: ["1"] }],
-  ["written on the way", slowly, "cat a & late nap 100; echo new >a; wait $!; cat a", { out: "new\nnew\n", asked: ["1"] }],
-  ["the program ends", stopped, "cat a & p=$!; late nap 100; kill $p; wait $p 2>/dev/null; echo $?", { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
-  ["it ends and another one comes", stopped, "cat a & p=$!; late nap 100; kill $p; late nap 200; cat a", { out: HELLO, asked: ["1", "1"], aborted: ["1"] }, lookUntilStopped],
-  ["one of two ends", slowly, "cat a & p=$!; cat a & late nap 100; kill $p; wait", { out: HELLO, asked: ["1"], aborted: [] }, lookSoon],
-  ["a handler runs, and open goes on", slowly, "late ring a 100 again", { out: "1 hello\n", asked: ["1"] }],
-  ["a handler ends open", stopped, "late ring a 100; late nap 400", { out: "1 Interrupted system call\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["removed on the way", held, `cat a & ${BEGUN}; rm a; ${NOW}; wait $!; echo $?`, { out: "1\n", err: "cat: a: No such file or directory\n", asked: ["1"] }],
+  ["replaced on the way", held, `cat a & echo new >b; ${BEGUN}; late mv b a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
+  ["written on the way", held, `cat a & ${BEGUN}; echo new >a; ${NOW}; wait $!; cat a`, { out: "new\nnew\n", asked: ["1"] }],
+  ["the program ends", held, `cat a & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`, { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  ["it ends and another one comes", held, `cat a & p=$!; ${BEGUN}; kill $p; ${STOPPED}; cat a`, { out: HELLO, asked: ["1", "1"], aborted: ["1"] }, lookUntilStopped],
+  ["one of two ends", heldForTwo, `cat a & p=$!; cat a & ${BEGUN}; kill $p; wait $p 2>/dev/null; ${NOW}; wait`, { out: HELLO, asked: ["1"], aborted: [] }],
+  ["a handler runs, and open goes on", held, `late ring a ${Sign.BEGUN} ${Sign.NOW}`, { out: "1 hello\n", asked: ["1"] }],
+  ["a handler ends open", held, `late ring a ${Sign.BEGUN}`, { out: "1 Interrupted system call\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
   ["a program", async (s) => s.file("/work/a", await s.machine.program("echo"), 0o755), "./a hi; ./a you", { out: "hi\nyou\n", asked: ["1"] }],
   ["a program that the page has already", async (s) => {
     const bytes = await s.machine.program("echo")
@@ -169,9 +224,9 @@ export const CASES: readonly Case[] = [
   }, "late spawn ./a once in; ls", { out: "ended 0\na\nin\nonce\n", asked: ["1", "2"] }],
   ["posix_spawn gets no file", async (s) => s.file("/work/in", HELLO, 0o644, Errno.IO), "late spawn /usr/bin/cat once in; echo $?", { out: "I/O error\n1\n", asked: ["1"] }],
   ["the parent ends in posix_spawn", async (s) => {
-    s.firstMs = STOPPED_MS
+    s.hold()
     await s.file("/work/in", HELLO)
-  }, "late spawn /usr/bin/cat once in & p=$!; late nap 100; kill $p; wait $p 2>/dev/null; echo $?", { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
+  }, `late spawn /usr/bin/cat once in & p=$!; ${BEGUN}; kill $p; wait $p 2>/dev/null; echo $?`, { out: "143\n", asked: ["1"], aborted: ["1"] }, lookUntilStopped],
   ["names that come", (s) => s.names.set("/later/a", HELLO), "cat /later/a; cat /later/a; cat /later/b; [ -e /later/c ] || echo none; cat /later/b/d", {
     out: "hello\nhello\nnone\n", err: "cat: /later/b: No such file or directory\ncat: /later/b/d: No such file or directory\n", asked: ["/later/a", "/later/b", "/later/c", "/later/b"],
   }],
