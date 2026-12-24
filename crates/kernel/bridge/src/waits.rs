@@ -11,26 +11,22 @@
 use crate::turns::caller;
 use crate::{Here, host, once_free};
 use abi::layout::step;
+pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
 
 mod kernel {
     use abi::Answer;
+    use abi::times::{Milliseconds, Moment};
     // SAFETY: the kernel's module offers functions with these types. They take numbers.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn let_go(caller: u32) -> Answer;
         pub safe fn file_over(caller: u32);
+        pub safe fn look_at(caller: u32) -> Moment;
+        pub safe fn limit(caller: u32) -> Milliseconds;
     }
 }
 
-/// What becomes of a call that waits when a signal handler has run.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Handled {
-    /// It is made again when the handler has `SA_RESTART`, and ends with `EINTR` otherwise.
-    Restarts,
-    /// It ends with `EINTR`.
-    Ends,
-}
 /// What a try came to.
 pub enum Tried {
     Done(u32),
@@ -50,6 +46,8 @@ pub struct Tries {
     is_for_child: bool,
     /// When the call stops waiting, on the clock of `host::now`.
     until: f64,
+    /// Whether the kernel has told a limit, which is in `until` since then.
+    is_limited: bool,
     /// How often it has waited for the disk.
     loads: u32,
     /// What there is to do when the call is over, in the bits of `left`.
@@ -72,6 +70,7 @@ impl Tries {
             handled,
             is_for_child: false,
             until: f64::INFINITY,
+            is_limited: false,
             loads: 0,
             left: 0,
         }
@@ -79,7 +78,11 @@ impl Tries {
     /// The call waits no longer than until then, on the clock of `host::now`.
     #[inline(always)]
     pub fn until(self, until: f64) -> Tries {
-        Tries { until, ..self }
+        Tries {
+            how: self.how | late(until),
+            until,
+            ..self
+        }
     }
     /// It waits for a child of the program, so its Worker begins nothing else before that ends.
     #[inline(always)]
@@ -113,49 +116,68 @@ impl Tries {
     /// What the next try says about itself.
     #[inline(always)]
     pub fn how(&self) -> u32 {
-        // Without a time limit nobody has to look at the clock.
-        if self.until < f64::INFINITY && host::now() >= self.until {
-            self.how | step::LATE
-        } else {
-            self.how
-        }
+        self.how
     }
     /// What the kernel has answered. When the call cannot go on, this waits until it may.
     #[inline(always)]
     pub fn after(&mut self, reply: Reply) -> Tried {
         let called = if reply.is_called() { left::CALLED } else { 0 };
         self.left = self.left & !left::CALLED | called;
-        match reply.result() {
-            Ok(value) => Tried::Done(value),
-            Err(StopOf::NotYet(seen)) => self.wait(seen),
-            Err(StopOf::FromDisk(seen)) => self.wait_for_disk(seen),
+        let (seen, until) = match reply.result() {
+            Ok(value) => return Tried::Done(value),
+            Err(StopOf::NotYet(seen)) => (seen, self.until),
+            Err(StopOf::FromDisk(seen)) => {
+                if !self.may_load() {
+                    return Tried::NotHere;
+                }
+                (seen, self.until)
+            }
+            Err(StopOf::LookAt(seen)) => (seen, sooner(self.until)),
+            Err(stop @ (StopOf::Limited(seen) | StopOf::LimitedOnce(seen))) => {
+                if let StopOf::LimitedOnce(_) = stop {
+                    self.handled = Handled::Ends;
+                }
+                (seen, self.limited())
+            }
             Err(StopOf::Refused(RefusalOf::Busy)) => {
                 host::wait_for_lock();
-                Tried::Again
+                return Tried::Again;
             }
-            Err(StopOf::Refused(RefusalOf::NotHere)) => Tried::NotHere,
-            Err(StopOf::Refused(RefusalOf::Errno(failure))) => Tried::Failed(failure),
-        }
+            Err(StopOf::Refused(RefusalOf::NotHere)) => return Tried::NotHere,
+            Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Tried::Failed(failure),
+        };
+        self.wait(seen, until)
     }
     #[inline(always)]
-    fn wait(&mut self, seen: Seen) -> Tried {
+    fn wait(&mut self, seen: Seen, until: f64) -> Tried {
         self.how |= step::AGAIN;
         self.left |= left::FILE;
-        match host::wait(seen, self.until, self.is_for_child, self.handled) {
-            Ok(()) => Tried::Again,
+        match host::wait(seen, until, self.is_for_child, self.handled) {
+            Ok(()) => {
+                self.how |= late(self.until);
+                Tried::Again
+            }
             Err(failure) => Tried::Failed(failure),
         }
     }
+    /// Whether the call may wait for the disk once more.
     #[inline(always)]
-    fn wait_for_disk(&mut self, seen: Seen) -> Tried {
+    fn may_load(&mut self) -> bool {
         /// A call asks the disk this often. More means that its pages push each other out of memory.
         const MOST_LOADS: u32 = 32;
         if self.loads == MOST_LOADS {
-            return Tried::NotHere;
+            return false;
         }
         self.loads += 1;
         self.left |= left::QUESTION;
-        self.wait(seen)
+        true
+    }
+    /// When a call with a limit gives up. The limit begins with its first wait, and later ones find it here.
+    #[inline(always)]
+    fn limited(&mut self) -> f64 {
+        self.until = end_of_limit(self.until, self.is_limited);
+        self.is_limited = true;
+        self.until
     }
     /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
     #[inline(always)]
@@ -198,7 +220,33 @@ impl Tries {
     }
 }
 
-/// Not inlined, because every call that can wait has all of the above in it.
+// Not inlined, because every call that can wait has all of the above in it.
+
+/// Whether a call that waits until then is late by now, in the bits of `layout::step`. Time goes by while a call waits, so it asks
+/// after that, and not before every try.
+#[inline(never)]
+fn late(until: f64) -> u32 {
+    // Without an end nobody has to look at the clock.
+    if until < f64::INFINITY && host::now() >= until {
+        step::LATE
+    } else {
+        0
+    }
+}
+
+/// The moment when the kernel wants to look again, on the clock of `host::now`, or `until` if that is sooner.
+#[inline(never)]
+fn sooner(until: f64) -> f64 {
+    until.min(kernel::look_at(caller()).0 - host::origin())
+}
+/// When a limit is over that begins now, on the same clock.
+#[inline(never)]
+fn end_of_limit(until: f64, is_limited: bool) -> f64 {
+    if is_limited {
+        return until;
+    }
+    until.min(host::now() + kernel::limit(caller()).0)
+}
 #[inline(never)]
 fn clear_up(what: u32) {
     if what & left::QUESTION != 0 {

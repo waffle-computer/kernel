@@ -7,6 +7,7 @@
 #[allow(dead_code)]
 pub mod layout;
 pub mod stored;
+pub mod times;
 use layout::{Errno, answer};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
@@ -130,6 +131,13 @@ pub enum StopOf<E> {
     NotYet(Seen),
     /// The same, and the disk Worker is what it waits for.
     FromDisk(Seen),
+    /// As `NotYet`, but nobody changes the wake word when the moment comes that the caller's Worker has in its area. The step is made
+    /// again then too, and that is all: the time of the call itself isn't over.
+    LookAt(Seen),
+    /// As `NotYet`, for a call with a [`Limit`](times::Limit), whose time is in the area. A handler with `SA_RESTART` lets it go on.
+    Limited(Seen),
+    /// The same, but every handler ends it.
+    LimitedOnce(Seen),
 }
 pub type Stop = StopOf<Errno>;
 impl From<Refusal> for Stop {
@@ -185,6 +193,9 @@ impl From<Stop> for Answer {
             Stop::Refused(refusal) => refusal.into(),
             Stop::NotYet(_) => Answer(answer::NOT_YET),
             Stop::FromDisk(_) => Answer(answer::FROM_DISK),
+            Stop::LookAt(_) => Answer(answer::LOOK_AT),
+            Stop::Limited(_) => Answer(answer::LIMITED),
+            Stop::LimitedOnce(_) => Answer(answer::LIMITED_ONCE),
         }
     }
 }
@@ -257,9 +268,14 @@ impl Reply {
         };
         match result {
             Ok(value) => Reply::with(Answer(word), value),
-            Err(Stop::NotYet(seen)) => Reply::with(Answer(answer::NOT_YET), seen.0),
-            Err(Stop::FromDisk(seen)) => Reply::with(Answer(answer::FROM_DISK), seen.0),
             Err(Stop::Refused(refusal)) => Reply::with(refusal.into(), word as u32),
+            Err(
+                stop @ (Stop::NotYet(seen)
+                | Stop::FromDisk(seen)
+                | Stop::LookAt(seen)
+                | Stop::Limited(seen)
+                | Stop::LimitedOnce(seen)),
+            ) => Reply::with(stop.into(), seen.0),
         }
     }
     /// The answer and the number that comes with it, for a call that says more than that.
@@ -279,15 +295,18 @@ impl Reply {
     pub const fn result(self) -> Result<u32, StopOf<Failure>> {
         let value = self.0 as u32;
         let answer = Answer((self.0 >> 32) as i32);
-        match answer.0 {
-            answer::NOT_YET => return Err(StopOf::NotYet(Seen(value))),
-            answer::FROM_DISK => return Err(StopOf::FromDisk(Seen(value))),
-            _ => {}
-        }
-        match answer.result() {
-            Ok(_) => Ok(value),
-            Err(refusal) => Err(StopOf::Refused(refusal)),
-        }
+        let refusal = match answer.result() {
+            Ok(_) => return Ok(value),
+            Err(refusal) => refusal,
+        };
+        Err(match answer.0 {
+            answer::NOT_YET => StopOf::NotYet(Seen(value)),
+            answer::FROM_DISK => StopOf::FromDisk(Seen(value)),
+            answer::LOOK_AT => StopOf::LookAt(Seen(value)),
+            answer::LIMITED => StopOf::Limited(Seen(value)),
+            answer::LIMITED_ONCE => StopOf::LimitedOnce(Seen(value)),
+            _ => StopOf::Refused(refusal),
+        })
     }
 }
 impl From<Result<u32, Refusal>> for Reply {

@@ -79,7 +79,7 @@ impl Caller {
     /// such a call returns.
     #[inline(always)]
     pub fn reply(self, result: Result<u32, Stop>) -> Reply {
-        let is_over = !matches!(result, Err(Stop::NotYet(_) | Stop::FromDisk(_)));
+        let is_over = matches!(result, Ok(_) | Err(Stop::Refused(_)));
         Reply::of(result, is_over && self.is_called())
     }
     /// Whether the program has to do something before its call returns: run a handler, stop or leave.
@@ -126,7 +126,13 @@ pub fn is_stored(kind: Option<FileKind>) -> bool {
             | FileKind::Image
             | FileKind::Computed,
         ) => true,
-        Some(FileKind::Free | FileKind::PipeRead | FileKind::PipeWrite | FileKind::Terminal)
+        Some(
+            FileKind::Free
+            | FileKind::PipeRead
+            | FileKind::PipeWrite
+            | FileKind::Terminal
+            | FileKind::Timer,
+        )
         | None => false,
     }
 }

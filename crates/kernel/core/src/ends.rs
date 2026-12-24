@@ -522,7 +522,7 @@ fn wait_for(
         }
         // The end of a child moves the wake word also when nobody has said that they wait. So this word, read while the lock is
         // held, is all there is to it.
-        Err(wait_alone(me.slot))
+        Err(Stop::NotYet(wait_alone(me.slot)))
     })
 }
 /// Whether a child has stopped or gone on since its parent was last told.

@@ -15,6 +15,12 @@ export const Answer = {
   NOT_YET: -0x1_0000,
   /** The same, and the disk Worker is what it waits for. */
   FROM_DISK: -0x1_0001,
+  /** The same as `NOT_YET`, but nobody wakes the caller when the moment comes that `LOOK_AT` of its Worker's area has. It looks again then. */
+  LOOK_AT: -0x1_0002,
+  /** The same as `NOT_YET`, for a call that gives up after so long as `LIMIT` of the area says. */
+  LIMITED: -0x1_0003,
+  /** And this one ends with `EINTR` after every signal handler. */
+  LIMITED_ONCE: -0x1_0004,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** This call is not made in Rust, or not for this case. It goes when the last call is. */

@@ -10,6 +10,7 @@
 use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
 use crate::pipes;
+use crate::timers;
 use crate::waits::wait_on;
 use abi::layout::{FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
@@ -41,8 +42,13 @@ fn read_to_stage(
     step: Step,
 ) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
-    if !file.row().kind().is(FileKind::Regular) {
-        return pipes::read(outside, me, fd, bytes, step);
+    let kind = file.row().kind();
+    if !kind.is(FileKind::Regular) {
+        return if kind.is(FileKind::Timer) {
+            timers::read(outside, me, fd, bytes, step)
+        } else {
+            pipes::read(outside, me, fd, bytes, step)
+        };
     }
     // Another thread could close it meanwhile, and whoever watches files wants to hear of reads.
     let is_usual = file.row().flags().get().may_read()

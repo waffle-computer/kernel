@@ -46,6 +46,7 @@ import {
   ROOT_INO,
 } from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
 import { EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
 import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
@@ -155,7 +156,8 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
-  states("FileKind", kernel.FileKind),
+  // Those that Rust knows. The rest of `Kind` comes with the calls for them.
+  states("FileKind", { ...kernel.FileKind, Timer: Kind.TIMER }),
   values("access", kernel.Access),
   values("ready", Ready),
   values("signal", kernel.Signal),

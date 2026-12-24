@@ -2,6 +2,7 @@
 //! the memory, so reading it is always right. Changing one takes a [`Locked`](crate::lock::Locked) or a
 //! [`Marked`](crate::undo::Marked), and everything else says so with [`Word::without_lock`].
 use crate::abi::stored::Stored;
+use crate::abi::times::Moment;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicI32, Ordering::SeqCst};
 
@@ -255,5 +256,24 @@ impl<T: Stored<Bits = i32, Read = T, Written = T>> Stored for OneMore<T> {
     #[inline(always)]
     fn bits(value: Option<T>) -> i32 {
         value.map_or(0, |value| T::bits(value).wrapping_add(1))
+    }
+}
+/// A moment that is 0 when there is none.
+pub struct OrNever;
+impl Stored for OrNever {
+    type Bits = f64;
+    type Read = Option<Moment>;
+    type Written = Option<Moment>;
+    #[inline(always)]
+    fn read(bits: f64) -> Option<Moment> {
+        if bits == 0.0 {
+            None
+        } else {
+            Some(Moment(bits))
+        }
+    }
+    #[inline(always)]
+    fn bits(moment: Option<Moment>) -> f64 {
+        moment.map_or(0.0, |Moment(moment)| moment)
     }
 }

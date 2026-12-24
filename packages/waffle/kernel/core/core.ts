@@ -1,5 +1,6 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -92,6 +93,7 @@ export class RustCore {
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     const host = {
       now: () => this.now(),
+      moment: () => this.moment(),
       woken: (slot: number) => this.woken(slot),
       notes: () => this.notes(),
     }
@@ -107,6 +109,10 @@ export class RustCore {
   }
   protected now(): number {
     return Date.now()
+  }
+  /** On the clock of the times in the tables, which nobody sets. Those of files are on the other one. */
+  protected moment(): number {
+    return sharedNow()
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)
@@ -135,9 +141,7 @@ export class RustCore {
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
   fork(caller: number): number | undefined {
-    return this.onceFree(() =>
-      this.calls.fork(this.caller(caller), performance.timeOrigin + performance.now()),
-    )
+    return this.onceFree(() => this.calls.fork(this.caller(caller), sharedNow()))
   }
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {

@@ -83,6 +83,8 @@ function readsTimer(program: Program, fd: number, bytes = TIMER_BYTES): number |
   program.list([BUFFER, bytes])
   return program.read(fd)
 }
+/** How often the timer was due, as the last read brought it. */
+const ticksOf = (program: Program): number => Number(program.view.getBigUint64(BUFFER, true))
 /** Until when the program sleeps, in milliseconds from now on. */
 const sleepsFor = (task: Task): number => task.deadline - performance.now()
 /** Time goes on while a test runs. */
@@ -256,6 +258,74 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits", waits, 4)
     f.isWhole(h)
   },
+  "a read waits until a timer is due"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    let waits = 0
+    program.onPark = () => void waits++
+    const begin = performance.now()
+    timing.set(timer, SHORT_SLEEP_MS)
+    f.equal("read", readsTimer(program, timer), 0)
+    f.isTrue("it was over too soon", performance.now() - begin > SHORT_SLEEP_MS - 0.01)
+    f.isTrue("it did not wait", waits > 0)
+    f.equal("its count", program.moved, TIMER_BYTES)
+    f.equal("how often it was due", ticksOf(program), 1)
+    onFirstWait(program, () => {
+      f.equal("a timer that is off: until when it waits", h.task.deadline, Infinity)
+      timing.set(timer, -1)
+    })
+    f.equal("read once it is set again", readsTimer(program, timer), 0)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "somebody sets a timer while a read waits for it"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    timing.set(timer, LONG_SLEEP_MS)
+    const sleeps: number[] = []
+    const sets = [() => timing.set(timer, LONG_SLEEP_MS / 2), () => timing.set(timer, undefined)]
+    const last = (): void => timing.set(timer, -1)
+    program.onPark = () => {
+      sleeps.push(sleepsFor(h.task))
+      const set = sets.shift() ?? last
+      set()
+    }
+    f.equal("read", readsTimer(program, timer), 0)
+    f.equal("how often it was due", ticksOf(program), 1)
+    const [first = 0, second = 0, third = 0] = sleeps
+    f.equal("waits", sleeps.length, 3)
+    f.isTrue(`first it sleeps for ${first} ms`, isAbout(first, LONG_SLEEP_MS))
+    f.isTrue(`then for ${second} ms`, isAbout(second, LONG_SLEEP_MS / 2))
+    f.equal("then for ever", third, Infinity)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "a timer with a period counts what nobody has read"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    // Three periods and a half after it was due first.
+    timing.set(timer, -3.5 * LONG_SLEEP_MS, LONG_SLEEP_MS)
+    f.equal("read", readsTimer(program, timer, LITTLE), 0)
+    f.equal("its count", program.moved, TIMER_BYTES)
+    f.equal("how often it was due", ticksOf(program), 4)
+    let sleeps = 0
+    onFirstWait(program, () => {
+      sleeps = sleepsFor(h.task)
+      timing.set(timer, 0)
+    })
+    f.equal("the next read", readsTimer(program, timer), 0)
+    f.isTrue(`it sleeps for ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS / 2))
+    f.equal("too little room", readsTimer(program, timer, TIMER_BYTES - 1), Errno.INVAL)
+    const other = timing.create(true)
+    f.equal("a timer that nobody waits for", readsTimer(program, other), Errno.AGAIN)
+    timing.set(other, -1)
+    f.equal("and once it is due", readsTimer(program, other), 0)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
   "an epoll watches one of many timers"(f) {
     const h = new Hand(false)
     const [program, timing, watching] = [new Program(h), new Timing(h), new Watching(h)]
@@ -276,6 +346,23 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue(`timer ${timer} is due in ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS))
     }
     f.isWhole(h)
+  },
+  "a handler runs while a read waits for a timer"(f) {
+    const h = new Hand(false)
+    const [program, timing] = [new Program(h), new Timing(h)]
+    const timer = timing.create()
+    timing.set(timer, LONG_SLEEP_MS)
+    let handled = handles(h, program, RAN_AND_RESTARTS, () => timing.set(timer, -1))
+    onFirstWait(program, () => send(h))
+    f.equal("read with SA_RESTART", readsTimer(program, timer), 0)
+    f.equal("handlers that ran", handled(), 1)
+    timing.set(timer, LONG_SLEEP_MS)
+    handled = handles(h, program, RAN)
+    onFirstWait(program, () => send(h))
+    f.equal("read without it", readsTimer(program, timer), Errno.INTR)
+    f.equal("handlers that ran then", handled(), 1)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
   },
   "an epoll hears of what a pipe's calls do"(f) {
     const h = new Hand(false)

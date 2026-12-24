@@ -1611,6 +1611,7 @@ jobs:
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/thrown.ts
           LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/waiting.ts
+          bun packages/waffle/tests/kernel/core/times.ts
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
       - name: Try both versions of the core, also stopped at each step

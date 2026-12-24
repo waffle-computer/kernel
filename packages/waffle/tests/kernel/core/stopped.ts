@@ -41,9 +41,13 @@ import {
   WORKER,
 } from "../world.ts"
 import { pipe, read, wait, waits, write } from "./programs.ts"
+import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
 class Stopped extends Error {}
+
+const TIMER_BYTES = 8
+const LONG_MS = 1e9
 
 // ---- Processes ----
 
@@ -212,6 +216,34 @@ const single: Readonly<Record<string, Stop>> = {
       read(h, 0, 5000)
     },
     wakes: true,
+  },
+  "read of a timer that is due": {
+    prepare: (h) => {
+      const timing = new Timing(h)
+      const timer = timing.create()
+      going(h, () => waits(() => read(h, timer, TIMER_BYTES)), child(h))
+      const watching = new Watching(h)
+      watching.control(watching.create(), Ctl.ADD, timer)
+      // Its period is so long that every try finds it due once.
+      timing.set(timer, -1, LONG_MS)
+    },
+    call: (h) => {
+      epollsOf(h.world.kernel)
+      new Timing(h)
+      read(h, 0, TIMER_BYTES)
+    },
+    wakes: true,
+  },
+  "read of a timer that has to wait": {
+    prepare: (h) => {
+      const timing = new Timing(h)
+      timing.set(timing.create(), LONG_MS)
+      thread(h, true)
+    },
+    call: (h) => {
+      new Timing(h)
+      waits(() => read(h, 0, TIMER_BYTES))
+    },
   },
   "write into a pipe that grows for somebody who waits": {
     prepare: (h) => {
@@ -590,7 +622,11 @@ async function tryEnd(
 }
 
 /** TypeScript keeps the open file of a thread's call in a change of its own, before the one that puts the thread on the list. */
-const KEEPS_FIRST = ["write in a thread that has to wait", "read in a thread that has to wait"]
+const KEEPS_FIRST = [
+  "write in a thread that has to wait",
+  "read in a thread that has to wait",
+  "read of a timer that has to wait",
+]
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {

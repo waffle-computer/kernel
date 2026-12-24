@@ -28,6 +28,8 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "read of several steps in a thread",
     "read in a thread that has to wait",
     "read that an epoll hears of",
+    "read of a timer that is due",
+    "read of a timer that has to wait",
   ],
   write: [
     "write a little",
@@ -51,6 +53,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   take_long: "bytes from the stage",
   file_over: "the row for questions to the disk, which is the process's own",
   pause: "it only tells the wake word of the thread",
+  look_at: "a number that the Worker left for itself",
+  limit: "a number that the Worker left for itself",
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */

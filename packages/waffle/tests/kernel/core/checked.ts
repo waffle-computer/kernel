@@ -98,6 +98,10 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("now")
     return super.now()
   }
+  protected override moment(): number {
+    this.mustBeFree("moment")
+    return super.moment()
+  }
   protected override woken(slot: number): void {
     this.mustBeFree("woken")
     super.woken(slot)
