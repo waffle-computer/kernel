@@ -1,0 +1,38 @@
+/** The table of programs that the page vouches for, as the page and a Worker see it. */
+import { expect, test } from "bun:test"
+import { sourceOf } from "../../../../../kernel/late/source.ts"
+import { SystemImage } from "../../../../../kernel/late/system-image.ts"
+import { FOREIGN, makeVouched } from "../../../../../kernel/late/vouched.ts"
+import { NONE } from "../../../core.ts"
+import { bytesOf } from "./world.ts"
+
+const SYSTEM = bytesOf("system")
+async function imageData() {
+  const bytes = new SharedArrayBuffer(SYSTEM.length)
+  new Uint8Array(bytes).set(SYSTEM)
+  const entry = { name: "one", source: await sourceOf(SYSTEM), paths: ["/bin/one"], at: 0 }
+  const entries = [{ ...entry, size: SYSTEM.length }]
+  return { entries, bytes, vouched: makeVouched() }
+}
+const add = async ({ vouched }: SystemImage, bytes: Uint8Array): Promise<boolean> =>
+  vouched.add(await sourceOf(bytes), bytes.length)
+
+test("a Worker knows a program by exactly its bytes, with a number behind those of the system", async () => {
+  const data = await imageData()
+  const page = new SystemImage(data)
+  const worker = new SystemImage(structuredClone(data))
+  expect(await worker.vouched.numberOf(bytesOf("first"))).toBe(NONE)
+  for (const text of ["first", "second", "first"]) expect(await add(page, bytesOf(text))).toBe(true)
+  const texts = ["first", "second", "firsT", "first ", "system"]
+  const numbers = await Promise.all(texts.map((text) => worker.vouched.numberOf(bytesOf(text))))
+  expect(numbers).toEqual([1, 2, NONE, NONE, NONE])
+  expect([0, 1].map((number) => worker.nameOf(number))).toEqual(["one", "program 1"])
+})
+test("no program gets a number that the kernel does not have", async () => {
+  const image = new SystemImage(await imageData())
+  const size = 1
+  for (let number = 1; number < FOREIGN; number++)
+    expect(image.vouched.add(new Int32Array(8).fill(number), size)).toBe(true)
+  expect(image.vouched.add(new Int32Array(8).fill(FOREIGN), size)).toBe(false)
+  expect(image.vouched.add(new Int32Array(8).fill(1), size)).toBe(true)
+})

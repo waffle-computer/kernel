@@ -8,11 +8,11 @@ import {
   type MountOptions,
   Volumes,
   Device,
-  MAX_PROGRAMS,
   NONE,
   type Files,
 } from "../core.ts"
-import { endsAsPrepared, isSameSource, sourceOf } from "./source.ts"
+import { isSameSource, sourceOf } from "./source.ts"
+import { FOREIGN, makeVouched, Vouched } from "./vouched.ts"
 
 export interface ProgramRow {
   readonly id: string
@@ -26,28 +26,27 @@ export interface ImageEntry {
   readonly paths: readonly string[]
   readonly at: number
   readonly size: number
-  /** Whether its file was prepared when it was built. Only the list says that, since anybody can make a file that looks so. */
-  readonly isPrepared: boolean
 }
 export interface ImageData {
   readonly entries: readonly ImageEntry[]
   readonly bytes: SharedArrayBuffer
+  /** Without it nobody hears of a program that the page vouches for. */
+  readonly vouched?: SharedArrayBuffer
 }
-
-/** Stands for every program that is not in the image, where the tables want a number: any Worker can start a thread of one. */
-export const FOREIGN = MAX_PROGRAMS - 1
 
 export class SystemImage {
   readonly entries: readonly ImageEntry[]
   private readonly bytes: Uint8Array
   /** What stands for the bytes of each, one after another. */
   private readonly sources: Int32Array
-  constructor({ entries, bytes }: ImageData) {
+  readonly vouched: Vouched
+  constructor({ entries, bytes, vouched = makeVouched() }: ImageData) {
     if (entries.length > FOREIGN)
       throw new RangeError(
         `the system has ${entries.length} programs, and at most ${FOREIGN} are possible`,
       )
     this.entries = entries
+    this.vouched = new Vouched(vouched, entries.length)
     this.bytes = new Uint8Array(bytes)
     this.sources = new Int32Array(entries.length * SOURCE_WORDS)
     for (const [i, { source }] of entries.entries()) this.sources.set(source, i * SOURCE_WORDS)
@@ -66,6 +65,10 @@ export class SystemImage {
     }
     return NONE
   }
+  /** For reports. A program that the page vouches for has only its number. */
+  nameOf(number: number): string {
+    return this.entries[number]?.name ?? `program ${number}`
+  }
   bytesOf(index: number): Uint8Array {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
@@ -80,10 +83,7 @@ export class SystemImage {
   }
 }
 
-/**
- * A page would take the hashes from its build. Here the programs are often others than the build says. Whoever calls this
- * vouches for all of them, so here a file may say itself whether it was prepared.
- */
+/** A page would take the hashes from its build. Here the programs are often others than the build says. */
 export async function loadImage(
   rows: readonly ProgramRow[],
   bytesOf: (id: string) => Promise<Uint8Array>,
@@ -100,13 +100,12 @@ export async function loadImage(
       paths: [path].concat(aliases, id === "dash" ? "/bin/sh" : []),
       at,
       size: all[i]!.length,
-      isPrepared: endsAsPrepared(all[i]!),
     }
     view.set(all[i]!, at)
     at += entry.size
     return entry
   })
-  return { entries, bytes }
+  return { entries, bytes, vouched: makeVouched() }
 }
 
 const DEVICES = {

@@ -1,8 +1,14 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
+import { catalogCases } from "./catalog/cases.ts"
 import { commandCases } from "./commands/cases.ts"
+import { filesCases } from "./files/cases.ts"
 
-const CASES: Readonly<Record<string, readonly PageCase[]>> = { commands: commandCases }
+const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  catalog: catalogCases,
+  commands: commandCases,
+  files: filesCases,
+}
 const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
     cases.map((one) => [`${part}: ${one.name}`, one] as const),

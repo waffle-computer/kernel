@@ -4,7 +4,7 @@ import { exited, Signal } from "./layout.ts"
 
 const signalOf = (status: number): number => status & 0x7f
 /** In place of a signal it says that the process has only stopped. */
-const STOPPED = 0x7f
+export const STOPPED = 0x7f
 export const stoppedBy = (signal: number): number => (signal << 8) | STOPPED
 export const CONTINUED = 0xffff
 /** No child: another process sent SIGCHLD. */

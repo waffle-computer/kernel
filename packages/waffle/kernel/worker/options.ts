@@ -1,9 +1,9 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Question } from "../core.ts"
+import type { Around, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
-import type { Compiled, Program } from "./program.ts"
+import type { Compiled } from "./program.ts"
 import type { SlotLimits } from "./slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -18,6 +18,10 @@ export enum Spread {
   STAGES = "stages",
 }
 export interface HostOptions {
+  /** The calls that programs make most in Rust. Without it they are in TypeScript. */
+  readonly core?: CoreModules | undefined
+  /** Makes this Worker's core from them. A test puts one here that counts the calls and can be stopped in the middle. */
+  readonly coreOf?: (modules: CoreModules, around: Around) => RustCore
   readonly sliceMs?: number
   /** The same for a program that has used up one already, while one that has not could go on. */
   readonly sharedSliceMs?: number
@@ -55,7 +59,7 @@ export interface HostOptions {
    * waits for it any more. A `CompileError` says that the program is wrong, and any other error that it could not be done now.
    */
   readonly compile: (
-    program: Program,
+    id: number,
     source: Uint8Array<ArrayBuffer>,
     checked: boolean | undefined,
     signal: AbortSignal,

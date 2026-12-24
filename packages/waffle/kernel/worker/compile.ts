@@ -3,16 +3,16 @@
  * follows when it first forks. The first and the third step always give the same result, so a build does them once, when
  * the programs are built. Only a program that somebody brings along is prepared here.
  *
- * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself.
+ * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself. One that the page has a
+ * receipt for has a number, see `late/vouched.ts`.
  */
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { type FirstMemory, MAIN, type Prepared } from "./first-memory.ts"
-import { NONE } from "../core.ts"
-import { PREPARED_END } from "../late/source.ts"
+import { memoryOutside, NONE } from "../core.ts"
 import { prepare, prepareCompanion } from "./prepare.ts"
-import { type Compiled, type ForkParts, type Program, wantedBy } from "./program.ts"
+import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 
@@ -28,6 +28,9 @@ export interface Packed {
   readonly build: string
 }
 const SECTION = "waffle.start"
+const LAST = `"waffle":"prepared"}`
+export const isPacked = (source: Uint8Array): boolean =>
+  new TextDecoder().decode(source.slice(-LAST.length)) === LAST
 export const packedOf = (module: WebAssembly.Module): Packed =>
   JSON.parse(
     new TextDecoder().decode(WebAssembly.Module.customSections(module, SECTION)[0]),
@@ -35,7 +38,7 @@ export const packedOf = (module: WebAssembly.Module): Packed =>
 /** The name and the content of that section. */
 export const sectionOf = (packed: Packed): readonly [string, string] => [
   SECTION,
-  `${JSON.stringify(packed).slice(0, -1)},${PREPARED_END}`,
+  `${JSON.stringify(packed).slice(0, -1)},${LAST}`,
 ]
 /** A small second module is part of the packed program. A large one is a file of its own. */
 export const FORK_SECTION = "waffle.fork"
@@ -64,6 +67,8 @@ export interface Admission {
         signal?: AbortSignal,
       ) => Promise<Prepared>)
     | undefined
+  /** Its memory is made before the instance, because a core in Wasm needs it too. */
+  readonly outside?: boolean
 }
 /** Preparing so many bytes of code takes an engine about as long as a program's turn. */
 const MOST_ADMITTED_HERE = 1 << 17
@@ -78,30 +83,47 @@ async function letIn(
     : admitted(source, await admitter(), checked)
 }
 
-type Origin = Pick<Program, "id" | "isPrepared">
 export async function compile(
-  { id, isPrepared }: Origin,
+  id: number,
   source: Uint8Array<ArrayBuffer>,
   admission: Admission,
   checked = false,
   signal?: AbortSignal,
 ): Promise<Compiled> {
-  if (isPrepared) return unpack(id, await WebAssembly.compile(source))
+  const { outside } = admission
+  if (id !== NONE && isPacked(source)) {
+    const { bytes, memory } = shaped(source, outside)
+    return { ...unpack(id, await WebAssembly.compile(bytes)), outside: memory }
+  }
   const prepared =
     id === NONE ? await letIn(source, admission, checked, signal) : prepare(source, checked)
-  return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
+  const { bytes, memory } = shaped(prepared.bytes, outside)
+  return {
+    ...compiledFrom(id, await WebAssembly.compile(bytes), prepared, source),
+    outside: memory,
+  }
 }
+const shaped = (bytes: Uint8Array<ArrayBuffer>, outside = false) =>
+  outside ? memoryOutside(bytes) : { bytes, memory: undefined }
 /** The same without a turn of the event loop. */
 export function compileNow(
-  { id, isPrepared }: Origin,
+  id: number,
   source: Uint8Array<ArrayBuffer>,
   admit: Admit | undefined,
   checked = false,
+  outside = false,
 ): Compiled {
-  if (isPrepared) return unpack(id, new WebAssembly.Module(source))
+  if (id !== NONE && isPacked(source)) {
+    const { bytes, memory } = shaped(source, outside)
+    return { ...unpack(id, new WebAssembly.Module(bytes)), outside: memory }
+  }
   if (id === NONE && !admit) throw new Error("nothing here can check a program from outside")
   const prepared = id === NONE ? admitted(source, admit!, checked) : prepare(source, checked)
-  return compiledFrom(id, new WebAssembly.Module(prepared.bytes), prepared, source)
+  const { bytes, memory } = shaped(prepared.bytes, outside)
+  return {
+    ...compiledFrom(id, new WebAssembly.Module(bytes), prepared, source),
+    outside: memory,
+  }
 }
 function compiledFrom(
   id: number,
@@ -126,7 +148,7 @@ export function forkPartsOf(
     return undefined
   // The kernel calls functions of a program that forks, and believes what they answer.
   if (!isTrusted)
-    throw new WebAssembly.CompileError("a program that is not from the system image cannot fork")
+    throw new WebAssembly.CompileError("a program that nobody vouches for cannot fork")
   // To go on, a copy runs from the beginning and skips what is done. It would not skip this.
   if (WebAssembly.Module.exports(module).some(({ name }) => name === MAIN))
     throw new WebAssembly.CompileError("a program with a start function cannot fork")

@@ -5,14 +5,19 @@ export const hexOf = (source: Int32Array): string =>
     byte.toString(16).padStart(2, "0"),
   ).join("")
 
+const HEX = 16
+/** Two of them write a byte. */
+const DIGITS = 2
+/** The other way round, for a hash that a build has written down. Not every project that uses these types knows `Uint8Array.fromHex`. */
+export function wordsOf(hex: string): Int32Array {
+  const byteAt = (_: unknown, at: number): number =>
+    Number.parseInt(hex.slice(at * DIGITS, (at + 1) * DIGITS), HEX)
+  return new Int32Array(Uint8Array.from({ length: hex.length / DIGITS }, byteAt).buffer)
+}
+
 /** `bytes` may be shared, which the browser's own hash does not take. */
 export async function sourceOf(bytes: Uint8Array): Promise<Int32Array> {
   return new Int32Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
 }
 export const isSameSource = (one: Int32Array, other: Int32Array): boolean =>
   one.every((word, i) => word === other[i])
-
-/** The last bytes of a file that was prepared when it was built. Anybody can write them, so they say nothing about who made it. */
-export const PREPARED_END = `"waffle":"prepared"}`
-export const endsAsPrepared = (source: Uint8Array): boolean =>
-  new TextDecoder().decode(source.slice(-PREPARED_END.length)) === PREPARED_END

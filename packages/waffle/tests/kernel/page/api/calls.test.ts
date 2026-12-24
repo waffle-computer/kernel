@@ -6,7 +6,7 @@ import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})
-const { filesystem, mounts, programs, sharedMemory } = runtime
+const { filesystem, mounts, sharedMemory } = runtime
 afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
@@ -18,11 +18,8 @@ const later: Record<string, () => unknown> = {
   openTerminal: () => runtime.openTerminal(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "filesystem.root": () => filesystem.root("/"),
-  "filesystem.stat": () => filesystem.stat("/"),
-  "filesystem.state": () => filesystem.state,
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
-  "programs.status": () => programs.status(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
   runtimeAvailability: () => entry.runtimeAvailability(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
@@ -43,7 +40,7 @@ test("there is no runtime without a page yet", async () => {
 test("an option that would do nothing is refused at once", () => {
   const refused: readonly RuntimeOptions[] = [
     { workers: {} },
-    { programs: {} },
+    { memoryGroups: {} },
     { timezone: "UTC" },
     { filesystem: { onBusy: "wait" } },
   ]

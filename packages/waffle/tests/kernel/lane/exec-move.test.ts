@@ -10,7 +10,7 @@ import { ChangingGuest, flip } from "../abi/changing.ts"
 
 const PAGE = 65536
 const EXEC_BYTES = 12
-const SPAWN_BYTES = 28
+const SPAWN_BYTES = 36
 const ACTION_BYTES = 28
 const REQUESTS = 500
 /** Where a request begins to be written, so that no address in it is null. */
@@ -26,6 +26,9 @@ const KINDS: readonly number[] = [
   FileActionKind.CLOSEFROM,
 ]
 const UNKNOWN_KIND = 7
+/** `RESETIDS`, `SETPGROUP`, `SETSID` and all of them. */
+const FLAGS = [0, 1, 2, 128, 131]
+const GROUPS = [0, 1, 77, 0x7fffffff, 0xffffffff, 0x80000000]
 
 type Random = (below: number) => number
 /** The same numbers for the same seed. */
@@ -90,7 +93,10 @@ class Writer {
   request(): number {
     const [path, argv, envp] = [this.text(1, 20), this.list(), this.list()]
     const search = this.random(2) === 0 ? 0 : this.text(0, 40)
-    return this.words([path, argv, envp, search, this.actions(), this.mask(), this.mask()])
+    const [actions, mask, defaults] = [this.actions(), this.mask(), this.mask()]
+    const flags = FLAGS[this.random(FLAGS.length)]!
+    const group = GROUPS[this.random(GROUPS.length)]!
+    return this.words([path, argv, envp, search, actions, mask, defaults, flags, group])
   }
 }
 /** A lane, and the kernel's side of it. */
@@ -164,10 +170,10 @@ test("what does not fit into the window is E2BIG, and the next request arrives",
   expect(move(LONG, 0, 0)).toBe(-E2BIG)
   // An action that comes after itself.
   words(ACTION, [ACTION, 0, FileActionKind.CLOSE, 5])
-  expect(move(TEXT, 0, 0, 0, ACTION, 0, 0)).toBe(-E2BIG)
+  expect(move(TEXT, 0, 0, 0, ACTION, 0, 0, 0, 0)).toBe(-E2BIG)
   // One with a path that is too long.
   words(LONG - ACTION_BYTES, [0, 0, FileActionKind.CHDIR])
-  expect(move(TEXT, 0, 0, 0, LONG - ACTION_BYTES, 0, 0)).toBe(-E2BIG)
+  expect(move(TEXT, 0, 0, 0, LONG - ACTION_BYTES, 0, 0, 0, 0)).toBe(-E2BIG)
   const next = readAnyExec(kernel, move(TEXT, 0, 0), EXEC_BYTES)
   expect(next).toMatchObject({ executable: "a", argv: { count: 0 }, environ: { count: 0 } })
 })

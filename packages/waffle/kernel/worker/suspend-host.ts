@@ -30,7 +30,8 @@ import {
   type Snapshot,
 } from "./program.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { FOREIGN, type SystemImage } from "../late/system-image.ts"
+import type { SystemImage } from "../late/system-image.ts"
+import { FOREIGN } from "../late/vouched.ts"
 import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
@@ -392,6 +393,7 @@ export class SuspendHost extends Host {
   }
   /** This Worker has woken a process of its own, or given itself a job. */
   private woken(slot: number): void {
+    this.calls.atOnce.get(slot)?.()
     const p = this.waiting.get(slot)
     if (p) this.wake(p)
     else if (this.kernel.proc(slot, P.Job) !== Job.None) this.later(() => this.takeJobs())
@@ -453,23 +455,22 @@ export class SuspendHost extends Host {
   }
   private async startLater(
     p: Task,
-    wanted: Program,
+    program: Program,
     file: ProgramFile,
     start: (program: Program) => Image | undefined,
   ): Promise<void> {
-    let program = wanted
     let missing = this.bring(p, file)
     while (missing === BLOCK && !this.calls.gone(p)) {
       await this.pause(p)
       missing = this.bring(p, file)
     }
-    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
+    const isMissing = (): boolean => !(program.same ?? program).module && !program.failure
+    while (missing === 0 && isMissing() && !this.calls.gone(p)) {
       this.load(program, file.bytes)
       this.waitFor(p, program)
       await this.pause(p)
-      program = program.same ?? program
     }
-    const image = start(program)
+    const image = start(program.same ?? program)
     if (image) this.enter(image)
     else this.suspended()
   }

@@ -1,4 +1,4 @@
-/** Whether a program is ours shows in its bytes and in the list of the system image. What its file says counts for nothing. */
+/** Whether a program is ours shows in its bytes. What its file says about itself counts for nothing. */
 import { expect, test } from "bun:test"
 import { readFile } from "node:fs/promises"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
@@ -38,7 +38,7 @@ const boastful = (): Uint8Array<ArrayBuffer> => {
   })
 }
 
-test("a file that says it was prepared is prepared, unless the list of our programs says so too", async () => {
+test("a file that says it was prepared is prepared, unless it is known by its bytes", async () => {
   let asked = 0
   const admission = {
     admitter: async () => {
@@ -46,12 +46,11 @@ test("a file that says it was prepared is prepared, unless the list of our progr
       return rewriteInterruptsOwned
     },
   }
-  const pagesOf = async (id: number, isPrepared: boolean): Promise<number> =>
-    (await compile({ id, isPrepared }, boastful(), admission)).first.pages
-  expect(await pagesOf(NONE, false)).toBe(1)
+  const pagesOf = async (id: number): Promise<number> =>
+    (await compile(id, boastful(), admission)).first.pages
+  expect(await pagesOf(NONE)).toBe(1)
   expect(asked).toBe(1)
-  expect(await pagesOf(0, false)).toBe(1)
-  expect(await pagesOf(0, true)).toBe(CLAIMED_PAGES)
+  expect(await pagesOf(0)).toBe(CLAIMED_PAGES)
   expect(asked).toBe(1)
 })
 
@@ -73,9 +72,9 @@ async function bootCounting(): Promise<{ host: SuspendHost; prepared: number[] }
   const prepared: number[] = []
   const admission = { admitter: async () => rewriteInterruptsOwned }
   const host = await bootImage(await hashesOnly(), undefined, {
-    compile: (program, source, checked) => {
-      prepared.push(program.id)
-      return compile(program, source, admission, checked)
+    compile: (id, source, checked) => {
+      prepared.push(id)
+      return compile(id, source, admission, checked)
     },
     diagnostic: () => {},
   })

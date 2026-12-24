@@ -74,10 +74,8 @@ export class StartHost extends SuspendHost {
     const contents = new Contents(programs, urlOf, newRequest)
     super(kernel, files, new Headers(contents), {
       ...options,
-      compile: (program, source, checked, signal) =>
-        program.id === NONE
-          ? compileOther(program, source, checked, signal)
-          : modules.get(program.id),
+      compile: (id, source, checked, signal) =>
+        id === NONE ? compileOther(source, checked, signal) : modules.get(id),
       companion: (_, module, file) => copiesFor(module, file, urlOf),
     })
     Object.assign(this.calls, { image: contents })
@@ -112,13 +110,12 @@ async function copiesFor(
 }
 /** A program that a user made or brought along. What it needs comes with the first of them. */
 async function compileOther(
-  program: Program,
   source: Uint8Array<ArrayBuffer>,
   checked: boolean | undefined,
   signal: AbortSignal,
 ): Promise<Compiled> {
   const { admission }: { admission: Admission } = await import("./admission-office.ts")
-  return compile(program, source, admission, checked, signal)
+  return compile(NONE, source, admission, checked, signal)
 }
 
 /** One request for each program, however many wait for it. */

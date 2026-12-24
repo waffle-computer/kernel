@@ -66,11 +66,30 @@ enum Ioctl {
 const TERMIOS_BYTES = TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT
 /** Bytes behind the pointer, where it is not a `termios`. */
 const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
-/** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
+/** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 enum LibcOpen {
+  FDFLAGS = 0x1f,
   OFLAGS_SHIFT = 12,
+  OFLAGS = 0xf,
+  NOFOLLOW = 0x01000000,
+  EXEC = 0x02000000,
   READ = 0x04000000,
+  PATH = 0x08000000,
   WRITE = 0x10000000,
+  CLOEXEC = 0x20000000,
+  NOCTTY = 0x40000000,
+}
+/** Both open only the name, as in libc's `openat`. */
+const PATH_ONLY = LibcOpen.PATH | LibcOpen.EXEC
+/** Preview 1's flags for `open`, with those that Waffle adds. */
+function openFlagsOf(oflags: number): number {
+  return ((oflags >> LibcOpen.OFLAGS_SHIFT) & LibcOpen.OFLAGS) | (oflags & PATH_ONLY ? Open.PATH : 0)
+    | (oflags & LibcOpen.CLOEXEC ? Open.CLOEXEC : 0) | (oflags & LibcOpen.NOCTTY ? Open.NOCTTY : 0)
+}
+/** Code for Linux names no access when it only reads, because `O_RDONLY` is 0 there. */
+function accessOfFlags(oflags: number): number {
+  const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
+  return access || Access.READ
 }
 
 /** Preview 1 has no number for a FIFO. */
@@ -117,7 +136,7 @@ export interface Lifecycle {
 /** `SI_TKILL`. */
 const FROM_THREAD = -6
 /** The number that libc gives the signal of `pthread_cancel`. */
-const LIBC_CANCEL = 34
+export const LIBC_CANCEL = 34
 const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
 /** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
@@ -146,8 +165,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
   readonly nodes: (NodeCalls | undefined)[] = []
   /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
   halfOpen = 0
-  /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
-  onOutput: ((pipe: number) => void) | undefined
+  /** Those who start programs from outside and take what these print within the write, by their process. See `Launch.atOnce`. */
+  readonly atOnce = new Map<number, () => void>()
 
   readonly fast: Fast
   constructor(
@@ -211,11 +230,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
       proc.deadline = Infinity
     }
     return {
-      putAside() {
+      putAside: () => {
         const { proc } = seat
-        const { ticket } = proc
+        const { ticket, slot } = proc
+        const wasWoken = this.kernel.endWaitAt(slot)
         clear(seat)
-        return () => void (proc.ticket = ticket)
+        return () => {
+          proc.ticket = ticket
+          if (wasWoken) this.kernel.wakeAgain(slot)
+        }
       },
       forget: () => {
         clear(seat)
@@ -313,6 +336,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
    */
   openProgram(slot: number, dir: number, path: string): number {
+    this.letGoOfLeftover(slot)
     return this.untilThere(() => this.openProgramOnce(slot, dir, path))
   }
   private openProgramOnce(slot: number, dir: number, path: string): number {
@@ -374,9 +398,19 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
   madeFile(p: Task, fd: number): number {
     if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
+    if (p.uses.length === 0) this.letGoOfLeftover(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
+  }
+  /** A call in Rust that an exception ended has left its file. */
+  private letGoOfLeftover(slot: number): void {
+    if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
+  }
+  /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
+  goOnWith(p: Task, fd: number): void {
+    const file = this.kernel.proc(p.slot, P.Uses) - 1
+    if (file >= 0) p.uses.push({ fd, file })
   }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
@@ -488,7 +522,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
-    this.onOutput?.(pipe)
     return n === -EPIPE ? this.brokenPipe(p) : n
   }
   /** Nobody can read what a program writes. */
@@ -890,10 +923,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
   }
   private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
-    const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
-    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    const follow = (oflags & LibcOpen.NOFOLLOW) === 0
+    const opened = this.open(p, AT_CWD, path, follow, openFlagsOf(oflags), accessOfFlags(oflags), oflags & LibcOpen.FDFLAGS, mode & 0o7777)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened
