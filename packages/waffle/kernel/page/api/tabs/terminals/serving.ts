@@ -125,7 +125,6 @@ class Viewer {
   }
   /** What comes for a terminal that it had before is too late. */
   private hear(message: FromViewer): void {
-    if (message.kind === ViewerSays.Gone) return this.end()
     const copy = this.copies.get(message.copy)
     if (!copy) return
     if (message.kind === ViewerSays.Want) copy.want(message.at)
@@ -157,16 +156,12 @@ export class Serving {
     this.grants = grants
     for (const [id, viewer] of Array.from(this.viewers)) viewer.grant(this.grantedTo(id))
   }
-  /** A tab asks for what it may show. It asks again when it got no answer. */
+  /** A tab asks for what it may show. */
   show(id: string): void {
-    const viewer = this.viewers.get(id) ?? this.add(id)
-    viewer.grant(this.grantedTo(id))
-  }
-  private add(id: string): Viewer {
     const forget = (): void => void this.viewers.delete(id)
     const viewer = new Viewer(this.links, id, forget, this.onLost)
     this.viewers.set(id, viewer)
-    return viewer
+    viewer.grant(this.grantedTo(id))
   }
   end(): void {
     for (const viewer of Array.from(this.viewers.values())) viewer.end()

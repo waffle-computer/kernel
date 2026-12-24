@@ -2,22 +2,15 @@
 import { reportLater } from "../../../own/callbacks.ts"
 import type { RemoteTerminal } from "../../../types/tabs.ts"
 import type { Channel, ViewLinks } from "../surroundings.ts"
-import {
-  type FromLeader,
-  type FromViewer,
-  type Granted,
-  LeaderSays,
-  ViewerSays,
-} from "./messages.ts"
+import { type FromLeader, type FromViewer, type Granted, LeaderSays } from "./messages.ts"
 import { Remote } from "./remote.ts"
 
 /** While somebody looks at the tab, it has a channel to the leader, and a lock that says that it is still there. */
 interface Line {
-  readonly viewer: string
   readonly channel: Channel<FromViewer>
   readonly over: AbortController
-  hasLock: boolean
-  isAnswered: boolean
+  /** The app has closed these, and the leader may not know it yet. */
+  readonly closed: Set<number>
 }
 
 export class Watching {
@@ -34,14 +27,10 @@ export class Watching {
   ) {}
   /** Somebody looks at the tab, and the leader has terminals for it. */
   show(): void {
-    const { line } = this
-    if (!line) return this.open()
-    // The leader may have forgotten the question, or never heard it.
-    if (line.hasLock && !line.isAnswered) this.ask(line.viewer)
+    if (!this.line) this.open()
   }
   /** Until somebody looks again, nothing comes here, and this tab's sizes count for nothing. */
   hide(): void {
-    this.line?.channel.post({ kind: ViewerSays.Gone })
     this.hangUp()
     for (const terminal of this.terminals.values()) terminal.pause()
   }
@@ -55,13 +44,11 @@ export class Watching {
     const viewer = this.newId()
     const over = new AbortController()
     const channel = this.links.open<FromViewer>(viewer, (data) => this.hear(data as FromLeader))
-    const line: Line = { viewer, channel, over, hasLock: false, isAnswered: false }
+    const line: Line = { channel, over, closed: new Set() }
     this.line = line
     this.links.hold(viewer, over.signal).then(
       () => {
-        if (this.line !== line) return
-        line.hasLock = true
-        this.ask(viewer)
+        if (this.line === line) this.ask(viewer)
       },
       (error: unknown) => {
         if (!over.signal.aborted) reportLater(error)
@@ -92,10 +79,10 @@ export class Watching {
   }
   /** One that was here before somebody looked away goes on. */
   private have(granted: readonly Granted[]): void {
-    if (this.line) this.line.isAnswered = true
     const before = Array.from(this.terminals.values())
     this.terminals.clear()
     for (const one of granted) {
+      if (this.line?.closed.has(one.copy)) continue
       const old = before.find((terminal) => isSame(terminal, one))
       const terminal = old ?? this.make(one)
       this.terminals.set(one.id, terminal)
@@ -107,7 +94,10 @@ export class Watching {
     if (!isUnchanged) this.onChange(now)
   }
   private make(granted: Granted): Remote {
-    const terminal: Remote = new Remote(granted, this.say, () => this.forget(terminal))
+    const terminal: Remote = new Remote(granted, this.say, (copy) => {
+      if (copy !== undefined) this.line?.closed.add(copy)
+      this.forget(terminal)
+    })
     return terminal
   }
   private forget(terminal: Remote): void {
@@ -123,7 +113,5 @@ export class Watching {
   }
 }
 
-const isSame = (terminal: Remote, { id, copy, isWritable }: Granted): boolean =>
-  terminal.id === id &&
-  terminal.readOnly === !isWritable &&
-  (terminal.copy === undefined || terminal.copy === copy)
+const isSame = (terminal: Remote, { id, isWritable }: Granted): boolean =>
+  terminal.id === id && terminal.readOnly === !isWritable

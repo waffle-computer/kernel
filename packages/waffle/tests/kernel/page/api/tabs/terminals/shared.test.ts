@@ -138,7 +138,8 @@ test("only keys that the terminal takes decide the size, and what an emulator an
   expect(terminal.typed).toBe("a\x1b[3;7Rb")
 })
 test("a tab that pastes more than there is room for has to come back with the rest", async () => {
-  const { b, terminal } = await twoTabs(site())
+  const all = site()
+  const { b, terminal } = await twoTabs(all)
   terminal.open(0)
   const paste = bytesOf("x".repeat(KEYS + 4096))
   expect(only(b).write(paste)).toBe(KEYS)
@@ -154,6 +155,10 @@ test("a tab that pastes more than there is room for has to come back with the re
   expect(only(b).write(paste.subarray(KEYS))).toBe(4096)
   await until(() => terminal.typed.length === paste.length, "all of it")
   expect(only(b).write(new Uint8Array())).toBe(0)
+  // The browser sends all of the buffer that a view is a part of.
+  const sent = all.channels.traffic.map(({ message }) => message as { readonly bytes?: Uint8Array })
+  const sizes = sent.flatMap(({ bytes }) => bytes?.buffer.byteLength ?? [])
+  expect(Math.max(...sizes)).toBe(KEYS)
 })
 test("what an app does with its keys after it has typed them changes nothing", async () => {
   const { b, terminal } = await twoTabs(site())

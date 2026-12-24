@@ -9,10 +9,8 @@ export const ViewerSays = Object.freeze({
   Want: "want",
   Type: "type",
   Size: "size",
-  /** It shows this terminal no more. */
+  /** It shows this terminal no more. When it shows nothing any more, it only gives its lock back. */
   Leave: "leave",
-  /** It shows nothing any more. */
-  Gone: "gone",
 } as const)
 export const LeaderSays = Object.freeze({
   /** All terminals that the tab may show now. */
@@ -54,7 +52,6 @@ export type FromViewer =
   | ({ readonly kind: typeof ViewerSays.Type; readonly bytes: Uint8Array } & Copy)
   | ({ readonly kind: typeof ViewerSays.Size } & Size & Copy)
   | ({ readonly kind: typeof ViewerSays.Leave } & Copy)
-  | { readonly kind: typeof ViewerSays.Gone }
 export type FromLeader =
   | { readonly kind: typeof LeaderSays.Terminals; readonly terminals: readonly Granted[] }
   | Output

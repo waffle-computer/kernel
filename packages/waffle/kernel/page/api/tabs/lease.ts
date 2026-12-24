@@ -33,7 +33,6 @@ export class Lease implements LeaderLease {
     this.onNews()
   }
   readonly serve = (grants: GrantFollower): void => {
-    if (this.signal.aborted) return
     this.grants = grants
     if (this.serving) this.serving.change(grants)
     else void this.load()

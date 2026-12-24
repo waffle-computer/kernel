@@ -74,7 +74,8 @@ presence.lease?.serve(() => ({ terminals: [{ terminal: shell, writable: true }] 
   local read rejects with the original error and the views end. A cancelled reader stays closed.
 - `scrollbackBytes` (default 64 KiB, at most 16 MiB) is how much recent output is kept for a view that
   comes later. Once a view has shown the terminal, at least 1 MiB is kept.
-- Closing `local` closes the terminal. A view's `close()` detaches only that view.
+- Closing `local` closes the terminal. A view's `close()` detaches only that view. The view gets the
+  terminal again with the next `serve`, or when its page has been hidden and is shown again.
 
 A view's terminals are `RemoteTerminal`s, with the shape a terminal UI attaches to: `output`,
 `write`, `writable()`, `resize`, `close` and `closeAndDrain`. `readOnly` is set for a grant with
@@ -86,7 +87,8 @@ removes or closes terminals, and `onTerminalsChange` hears each new list.
 `shareTerminal` decides the terminal's size, as tmux does. The page's own UI starts in charge.
 Each party can record its size with `resize`. When the PTY accepts the first byte of a party's
 input, that party takes control. A blocked write leaves the size alone. When the active party
-leaves, control returns to the previous typist.
+leaves, control returns to the previous typist. So the page calls `local.resize` when its UI
+attaches. Without that there is no size to return to.
 
 Send keystrokes through `local.write(bytes)` and terminal emulator responses, such as cursor
 position and focus reports, through `local.reply(bytes)`. Only the local emulator should answer

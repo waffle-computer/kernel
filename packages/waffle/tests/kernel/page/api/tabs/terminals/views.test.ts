@@ -2,6 +2,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
 import { Say, viewName } from "../../../../../../kernel/page/api/tabs/messages.ts"
+import { ViewerSays } from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
 import type { SharedTerminal } from "../../../../../../kernel/page/types/tabs.ts"
 import { Errno } from "../../../../../../vfs/errno.ts"
 import { PlayedSite, type PlayedTab, quiet, until } from "../played-site.ts"
@@ -67,9 +68,7 @@ test("each tab has what the app grants to it", async () => {
   })
   const [b, c] = [await follower(all, "b", a), await follower(all, "c", a)]
   await Promise.all([has(b, 1), has(c, 1)])
-  expect([namesOf(b), namesOf(c)]).toEqual([[one.id], [two.id]])
-  // A tab asks again when it hears of the leader before it has an answer.
-  expect(Array.from(new Set(asked))).toEqual(["b-1", "c-1"])
+  expect([namesOf(b), namesOf(c), asked]).toEqual([[one.id], [two.id], ["b-1", "c-1"]])
 })
 test("the list changes with what is granted and with each terminal that ends, and the rest stays", async () => {
   const all = site()
@@ -117,6 +116,31 @@ test("a tab that closes a terminal leaves it to the others, and gets it anew wit
   await has(b, 1)
   expect(only(b)).not.toBe(first)
   await new Reader(only(b).output).sees("on\n")
+})
+test("a tab that closes a terminal just when the app grants it again doesn't get a dead one", async () => {
+  const { a, b, shared } = await twoTabs(site())
+  const lists: number[] = []
+  b.presence.view!.onTerminalsChange = (list) => lists.push(list.length)
+  grant(a, true, shared)
+  only(b).close()
+  await quiet()
+  expect([lists, b.presence.view!.terminals]).toEqual([[0], []])
+  grant(a, true, shared)
+  await has(b, 1)
+  await new Reader(only(b).output).isShown()
+})
+test("the leader takes no keys from a tab that may only look, whatever that says", async () => {
+  const all = site()
+  const { a, b, terminal, shared } = await twoTabs(all)
+  grant(a, false, shared)
+  await until(() => b.presence.view!.terminals[0]?.readOnly === true, "b may only look")
+  const isView = (channel: string): boolean => channel.startsWith(VIEWS!)
+  const { channel } = all.channels.traffic.find((one) => isView(one.channel))!
+  const forged = all.channels.open(b, channel, () => {})
+  for (const copy of [1, 2]) forged.post({ kind: ViewerSays.Type, copy, bytes: bytesOf("x") })
+  await quiet()
+  forged.close()
+  expect(terminal.typed).toBe("")
 })
 test("a tab that cancels the output of a terminal closes it", async () => {
   const { b } = await twoTabs(site())
@@ -286,6 +310,15 @@ test("when the leader goes, its terminals end in the other tab, which then leads
   expect([lists, view!.terminals, b.presence.view, a.left]).toEqual([[0], [], undefined, {}])
   await b.presence.leave()
   expect(b.left).toEqual({})
+})
+test("a leader that goes lets go at once of a tab that hears nothing", async () => {
+  const all = site()
+  const { a, b } = await twoTabs(all)
+  all.channels.hold(b)
+  await a.presence.leave()
+  expect(a.left).toEqual({})
+  all.channels.release(b)
+  await b.leads()
 })
 test("a tab that disconnects its view has no terminals any more", async () => {
   const all = site()

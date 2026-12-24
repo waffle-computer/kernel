@@ -35,7 +35,8 @@ export class Remote implements RemoteTerminal {
   constructor(
     { id, title, isWritable }: Granted,
     private readonly say: (message: FromViewer) => void,
-    private readonly onClose: () => void,
+    /** The app closes it, and it had this number. */
+    private readonly onClose: (copy: number | undefined) => void,
   ) {
     this.id = id
     this.title = title
@@ -101,7 +102,7 @@ export class Remote implements RemoteTerminal {
     if (!(bytes instanceof Uint8Array)) throw new TypeError("Terminal write expects a Uint8Array")
     const { copy } = this
     if (copy === undefined || this.readOnly) return 0
-    // A copy, because the app may go on using its own.
+    // A copy, because all of the app's buffer would be sent with a part of it.
     const taken = bytes.slice(0, MOST_KEYS - this.keys)
     if (taken.length === 0) return 0
     this.keys += taken.length
@@ -128,9 +129,10 @@ export class Remote implements RemoteTerminal {
   }
   close(): void {
     if (this.isOver) return
-    if (this.copy !== undefined) this.say({ kind: ViewerSays.Leave, copy: this.copy })
+    const { copy } = this
+    if (copy !== undefined) this.say({ kind: ViewerSays.Leave, copy })
     this.end()
-    this.onClose()
+    this.onClose(copy)
   }
   async closeAndDrain(): Promise<void> {
     this.close()

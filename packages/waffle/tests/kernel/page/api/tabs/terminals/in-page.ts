@@ -96,6 +96,8 @@ export function terminalsIn(
       const terminal = runtime.openTerminal({ cols: 80, rows: 24 })
       runtime.spawn(DASH, ["-i"], { terminal, env: { ...ENV, PS1: PROMPT } })
       const shared = shareTerminal(asBooted(terminal))
+      // Every screen says its size when it begins. This page gets it back when another tab goes.
+      shared.local.resize(80, 24)
       glass = new Glass(shared.local)
       presence().lease!.serve(() => ({ terminals: [{ terminal: shared, writable: true }] }))
       await glass.sees(PROMPT)
