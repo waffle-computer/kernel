@@ -126,11 +126,12 @@ pub fn may_open(quiet: Quiet, uid: Uid, file: ProcId, flags: i32) -> Result<(), 
     const OWNER_WRITES: u32 = 0o200;
     let has = |flag: i32| flags & flag != 0;
     let is_directory = is_directory(file);
-    if is_link(file) && !has(open_flag::PATH) {
-        return Err(Errno::ELOOP);
-    }
+    // Also for a link that nobody follows, before that counts.
     if !is_directory && has(open_flag::DIRECTORY) {
         return Err(Errno::ENOTDIR);
+    }
+    if is_link(file) && !has(open_flag::PATH) {
+        return Err(Errno::ELOOP);
     }
     if has(open_flag::PATH) {
         return Ok(());

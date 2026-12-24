@@ -278,6 +278,19 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`less than nothing of ${path}`, program.truncate(path, -1), Errno.INVAL)
     f.isWhole(look.h)
   },
+  "a link that nobody follows is no directory"(f) {
+    const look = new Look(f)
+    const { program } = look
+    for (const path of ["/proc/self", "/proc/self/cwd", "/dev/stdin"]) {
+      f.equal(`${path} as a directory`, program.open(path, Open.DIRECTORY, 0), Errno.NOTDIR)
+      f.equal(`${path} to read it`, program.open(path, 0, 0), Errno.LOOP)
+      const both = Open.PATH | Open.DIRECTORY
+      f.equal(`the name ${path} as a directory`, program.open(path, both, 0), Errno.NOTDIR)
+      f.equal(`the name ${path}`, program.open(path, Open.PATH, 0), 0)
+      f.equal(`close ${path}`, program.close(program.moved!), 0)
+    }
+    f.isWhole(look.h)
+  },
   "the links of files without a name say what they are"(f) {
     const look = new Look(f)
     f.equal("pipe", look.program.pipe(), 0)

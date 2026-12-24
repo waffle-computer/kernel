@@ -210,6 +210,8 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     name === "path_readlink" &&
     [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&
     errnoOf(got) === errnoOf(want),
+  "a link that nobody follows is no directory": ({ name }, { got, want }) =>
+    name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
   "the mode of a link itself": ({ name, args }, { got }) =>
     name === "path_filestat_set_mode" && args[3] === 0 && errnoOf(got) === FileErrno.NOTSUP,
   // Whoever may write a file can only give it the time that it is.
