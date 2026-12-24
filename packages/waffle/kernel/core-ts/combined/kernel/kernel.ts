@@ -1656,9 +1656,12 @@ export class Kernel {
   }
   private endSuspendLocked(row: number): void {
     if (!this.words[row + P.Suspended]) return
+    const old = this.words[row + P.Blocked]!
+    const saved = this.words[row + P.SavedMask]!
     this.set(row + P.Suspended, 0)
-    this.set(row + P.Blocked, this.words[row + P.SavedMask]!)
+    this.set(row + P.Blocked, saved)
     this.settle(row)
+    this.passOn(row, saved & ~old)
   }
 
   /** The signals whose handlers are due. */
