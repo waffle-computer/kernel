@@ -88,10 +88,18 @@ static int console(void) {
   return errno == ENXIO ? EXITS_WITH : 4;
 }
 
+static int size(void) {
+  struct winsize found;
+  if (ioctl(1, TIOCGWINSZ, &found) != 0) return 1;
+  printf("%d %d\n", found.ws_row, found.ws_col);
+  return 0;
+}
+
 int main(int count, char **args) {
   if (count < 2) return 2;
   if (strcmp(args[1], "letters") == 0) return letters(args + 2);
   if (strcmp(args[1], "shell") == 0) return shell();
   if (strcmp(args[1], "console") == 0) return console();
+  if (strcmp(args[1], "size") == 0) return size();
   return about(args + 2);
 }

@@ -1,9 +1,12 @@
+import { ROOT_INO, USER } from "../../core.ts"
 import { CONSOLE } from "../../devices/number.ts"
 import type { AsRoot } from "./as-root.ts"
 
 const PATH = "/dev/console"
 
-/** Gives a booted system the name of its console. What it leads to is in `kernel/devices/`. */
+/** Gives a booted system the name of its console, which belongs to the user as the terminal does. Where it leads is in `kernel/devices/`. */
 export async function makeConsole(root: AsRoot): Promise<void> {
-  await root.act(PATH, () => root.files.device(PATH, CONSOLE))
+  const { files } = root
+  await root.act(PATH, () => files.device(PATH, CONSOLE))
+  await root.act(PATH, () => files.chown(ROOT_INO, PATH, USER, USER))
 }

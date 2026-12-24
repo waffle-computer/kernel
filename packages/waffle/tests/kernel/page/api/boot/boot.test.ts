@@ -6,7 +6,7 @@ import { startLater } from "../start-later.ts"
 import { messageOf } from "../terminals/looking.ts"
 
 const INIT = "/bin/init"
-const STOPPED = { kind: "stopped" }
+const STOPPED = { kind: "stopped" } as const
 /** More than all blocks of these tables. */
 const TOO_LONG = "x".repeat(8 << 20)
 

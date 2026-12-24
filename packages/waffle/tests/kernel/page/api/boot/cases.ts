@@ -66,6 +66,8 @@ export const bootCases: readonly PageCase[] = [
     ],
     async got(place) {
       const { runtime } = place
+      await runtime.filesystem.ready()
+      await addDevices(place.files)
       const system = await runtime.boot(FIRST, { args: ["console"] })
       await hasPrinted(place.runtime)
       await system.console.closeAndDrain()
@@ -134,7 +136,7 @@ export const bootCases: readonly PageCase[] = [
         return screen.until(PROMPT)
       }
       await screen.until(PROMPT)
-      const size = await say("stty size")
+      const size = await say(`${FIRST} size`)
       type(console, "sleep 100\n")
       await screen.until("\r\n")
       await sleep(100)
