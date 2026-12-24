@@ -25,5 +25,11 @@ const cases: readonly Case[] = [
     out: lines("before", "status 1", 1),
     fails: { linux: "a signal ends it, and nobody writes a message" },
   },
+  {
+    name: "an alarm while the program computes",
+    script: "alarm-computes",
+    out: lines("with a handler: rang 1", "in the next program: rang 1"),
+    status: 142,
+  },
 ]
 export default cases
