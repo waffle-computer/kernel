@@ -66,9 +66,13 @@ runtime aborts its URL fetch, including while waiting for headers or body bytes.
 `installPrograms` caller can also abort its installation with `options.signal`.
 
 Removal waits for the fetch and body cancellation to settle before releasing ownership.
-A custom fetch or loader that ignores cancellation, or a body whose cancellation never
-settles, keeps removal pending. Custom loader signatures and physical-settlement holds
-are unchanged. Cleanup errors do not replace a download's primary failure.
+A custom fetch that ignores cancellation, or a body whose cancellation never settles, keeps
+removal pending. Cleanup errors do not replace a download's primary failure.
+
+`source(signal)` and `script.source(signal)` get an abort signal too. It is aborted when the
+program is removed or the runtime ends, and nobody waits for the loader after that. A late answer
+or error is dropped. The package's `dispose` can run while such a loader still works, so a loader
+that writes files should stop when the signal is aborted, or `dispose` should wait for it.
 
 There are no automatic retries, including for HTTP errors, network errors and aborts
 wrapped in a `TypeError` cause. After a failed attempt settles, an explicit preload or
@@ -95,7 +99,7 @@ await rg?.remove();
 
 The collection is iterable and has `forEach`. `status()` returns its current handles. A handle's desired `mode` is `onDemand` or `preload`. Its actual `state.kind` is `registered`, `preparing`, `loaded`, `error`, or `removed`. An error state also contains `error`. Switching a loaded program to on-demand mode does not discard its compiled module.
 
-Removal closes new loading immediately, removes unchanged owned files, and waits for in-flight loads and physically stopped consumers. It does not kill running processes. A retiring program keeps its path reserved until removal completes. Await removal before readding it. An old handle cannot preload or remove its replacement. The last selected member releases its family's payload. `runtime.dispose()` stops its owned consumers through the existing fences and releases collection-owned payloads before closing the filesystem.
+Removal closes new loading immediately, removes unchanged owned files, aborts loads that go on, and waits for closed downloads and physically stopped consumers. It does not kill running processes. A retiring program keeps its path reserved until removal completes. Await removal before readding it. An old handle cannot preload or remove its replacement. The last selected member releases its family's payload. `runtime.dispose()` stops its owned consumers through the existing fences and releases collection-owned payloads before closing the filesystem.
 
 A program already accepted before removal may still need to finish or report cancellation. Files that another writer replaced are not owned by the installation and survive removal. A persistent marker reused from a previous page remains on disk but is not registered after removal.
 
@@ -155,7 +159,7 @@ The context has the real PID, original parent PID, a copied request, asynchronou
 
 Host commands are trusted page code, not sandboxed guests. Cancellation aborts the signal and revokes borrowed capabilities immediately. It cannot preempt JavaScript. The command's physical stop waits for its callback and every admitted I/O operation to settle or fence. A callback that ignores abort keeps its package hold and prevents runtime disposal from completing. No timeout changes that result.
 
-Removal closes new admission synchronously but does not kill running commands. It waits for lazy preparation and physical stop before releasing package resources. Declared script packages still require a module interpreter. A user-written shebang may name a command and receives the normal argv rewrite.
+Removal closes new admission synchronously but does not kill running commands. It ends the wait for a `source` loader, and waits for physical stop before releasing package resources. Declared script packages still require a module interpreter. A user-written shebang may name a command and receives the normal argv rewrite.
 
 ## Grant sibling signaling explicitly
 

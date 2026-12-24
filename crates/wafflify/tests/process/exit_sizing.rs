@@ -20,7 +20,7 @@ fn checked(input: &[u8], limit: u32) -> wafflify::Processed {
     let options = options(limit);
     let output = process(input, &options).unwrap();
     let transformed = fork_transform(input, &options).unwrap();
-    let targets = oracle::check_targets(&transformed, &output.bytes).unwrap();
+    let targets = oracle::check_targets(&transformed, &output, &options.interrupt).unwrap();
     assert_eq!(targets.over.len(), output.functions_over_target as usize);
     let largest = oracle::body_sizes(&output.bytes)
         .into_iter()

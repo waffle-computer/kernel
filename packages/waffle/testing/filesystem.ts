@@ -4,14 +4,10 @@
  * `runtime.filesystem`. Nothing in the runtime imports this module.
  */
 import { filesOf } from "../kernel/page/api/files.ts"
-import type { Page, Started } from "../kernel/page/api/page.ts"
+import { readLife } from "../kernel/page/api/life/options.ts"
+import { live } from "../kernel/page/api/life/run.ts"
 import type { RuntimeFilesystem } from "../kernel/page/types/files.ts"
 import { rootedOf } from "../kernel/page/api/rooted.ts"
-import { Ending } from "../kernel/page/own/ending.ts"
-import { Notices } from "../kernel/page/own/notices.ts"
-import { PageProcess } from "../kernel/page/own/process.ts"
-import { PageStore } from "../kernel/page/own/store.ts"
-import { Supplies } from "../kernel/page/own/supplies.ts"
 import { Errno, VfsErrnoError } from "../vfs/errno.ts"
 import { memoryMachine } from "./memory-machine.ts"
 
@@ -37,36 +33,24 @@ export interface TestFilesystem extends Pick<RuntimeFilesystem, "root" | "sync" 
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024
 const SOME_DISK_BYTES = 8 * 1024 * 1024
 
-async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Started> {
-  const isOnDisk = storage === "disk"
-  const machine = memoryMachine(
-    isOnDisk,
-    maxBytes ?? (isOnDisk ? SOME_DISK_BYTES : DEFAULT_MAX_BYTES),
-  )
-  const { kernel, files, image } = machine
-  const notices = new Notices(kernel.words)
-  const process = await PageProcess.open(kernel, files, image, notices)
-  return { ...machine, notices, process, store: new PageStore(files) }
-}
-async function stop({ process, notices, stop: stopDisk }: Started): Promise<void> {
-  await process.stop()
-  notices.stop()
-  await stopDisk()
-}
-
 type Calls = Pick<RuntimeFilesystem, "root" | "sync" | "reconcile">
 interface Live extends Calls {
   readonly end: () => Promise<void>
 }
-function liveOf(started: Started): Live {
-  const ending = new Ending()
-  const begun = Promise.resolve(started)
-  const supplies = new Supplies()
-  const page: Page = { options: {}, ending, started: begun, supplies, installed: begun }
+/** It starts and ends as a runtime does, only without the Workers. */
+async function start({ storage, maxBytes }: TestFilesystemOptions): Promise<Live> {
+  const isOnDisk = storage === "disk"
+  const most = maxBytes ?? (isOnDisk ? SOME_DISK_BYTES : DEFAULT_MAX_BYTES)
+  const { page, api } = live({}, readLife({}), {
+    start: async (_options, _onError, { lastCalls }) => memoryMachine(isOnDisk, most, lastCalls),
+    view: undefined,
+    onError: reportError,
+    leavePage: () => {},
+  })
   const { sync } = filesOf(page)
   const { root, reconcile } = rootedOf(page)
-  const kill = (): Promise<void> => started.process.endPrograms()
-  return { root, sync, reconcile, end: () => ending.end({ kill, save: () => stop(started) }) }
+  await page.started
+  return { root, sync, reconcile, end: api.dispose }
 }
 
 /** Create an empty filesystem. Open roots with `root(path, options)`, as on `runtime.filesystem`. */
@@ -74,14 +58,14 @@ export async function createTestFilesystem(
   options: TestFilesystemOptions = {},
 ): Promise<TestFilesystem> {
   // The caller may keep the fixture after its end, but not the memory of all its files.
-  let live: Live | undefined = liveOf(await start(options))
+  let running: Live | undefined = await start(options)
   const calls = (): Live => {
-    if (live) return live
+    if (running) return running
     throw new VfsErrnoError(Errno.EBADF, "The filesystem is disposed")
   }
   const end = (): Promise<void> => {
     const last = calls()
-    live = undefined
+    running = undefined
     return last.end()
   }
   let disposing: Promise<void> | undefined

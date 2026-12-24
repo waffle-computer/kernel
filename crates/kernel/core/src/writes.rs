@@ -18,7 +18,7 @@ use abi::layout::{Device, Errno, FileKind, FileType, may, open_flag, store, told
 use abi::{Answer, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use core::arch::wasm32::v128;
 use ground::bytes::Bytes;
-use ground::edit::{Edit, edit};
+use ground::edit::{Edit, edit, edit_hot};
 use ground::host;
 use ground::ids::{FileId, InodeId, PageId};
 use ground::lock::Outside;
@@ -98,7 +98,7 @@ fn write_file(
     step: Step,
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
-    let written = edit(outside, me.worker, |edit| {
+    let written = edit_hot(outside, me.worker, |edit| {
         let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, target.handle, target.inode, spot, from, ms)?;
@@ -177,7 +177,7 @@ fn write_from(
     replaced.before(cleared).free(edit);
     let end = start + count as f64;
     if spot.is_position() {
-        edit.set(handle.position(), end);
+        edit.set_hot(handle.position(), end);
     }
     let size = if end > size { end } else { size };
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms));

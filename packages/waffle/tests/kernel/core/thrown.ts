@@ -5,8 +5,8 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { P, ROOT_INO, THREAD_OVER } from "../core.ts"
-import { stopClock, WORKER } from "../world.ts"
+import { P, THREAD_OVER } from "../core.ts"
+import { keepProgram, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
@@ -229,8 +229,7 @@ const cases: Readonly<Record<string, Case>> = {
       isThrown(() => void program.write(1)),
       true,
     )
-    h.world.calls.actFor(h.task.slot)
-    f.equal("the program opens", h.world.calls.openProgram(h.task.slot, ROOT_INO, "/bin/tool"), 0)
+    f.equal("the program is kept", keepProgram(h.world, h.task.slot), 0)
     f.isWhole(h)
   },
   "a write threw, and a rename and a short write follow"(f) {

@@ -2,7 +2,11 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
-export { type JobRequest, WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export {
+  type ChildStart,
+  type JobRequest,
+  WaitEvent,
+} from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
@@ -32,7 +36,7 @@ export {
   WORKER_BASE,
   WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
-export { beganIn } from "../../kernel/core-ts/combined/kernel/memory.ts"
+export { beganIn, FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   COLD_MAP,
@@ -67,9 +71,10 @@ export {
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
 export { freePage } from "../../kernel/core-ts/files/src/shared/changes.ts"
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
-export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
+export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
+export { Waiter } from "../../kernel/core-ts/late/askings.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"

@@ -38,7 +38,7 @@ impl Pass for Transform {
             };
         }
         let policy = if mode == 1 {
-            Policy::Countdown
+            Policy::Circles
         } else {
             Policy::Entry
         };

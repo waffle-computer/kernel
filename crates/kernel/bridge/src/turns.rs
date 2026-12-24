@@ -192,11 +192,8 @@ pub enum Call {
     ThreadIdOf = 49,
     ThreadKill = 50,
     ThreadExit = 51,
-    #[cfg(feature = "shared")]
     WaitForWord = 52,
-    #[cfg(feature = "shared")]
     WaitForLong = 53,
-    #[cfg(feature = "shared")]
     Wake = 54,
     CloseWithExec = 55,
     FdStat = 56,
@@ -205,11 +202,12 @@ pub enum Call {
     Umask = 59,
     Suspend = 60,
     Pending = 61,
-    #[cfg(feature = "shared")]
     SpawnThread = 62,
     TakeSignal = 63,
     GoTo = 64,
     GoToOpen = 65,
+    ClaimSignal = 66,
+    Limit = 67,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

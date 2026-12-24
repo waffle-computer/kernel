@@ -1,8 +1,8 @@
 /**
  * What a change of the core's Rust costs: the calls of `costs.ts`, each timed in two builds by turns. The builds are directories
  * as `build-kernel.ts` makes them, for the same tables. `typescript` in the place of one is the core in TypeScript.
- * `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its own. This file, `costs.ts` and `caller.ts` have
- * to be the same there. It runs in Bun. The suite `costs` compares both versions of the core in browsers.
+ * `DIRECTORY@CHECKOUT` is a build of another checkout, which has tables of its own. This file, `costs.ts`, `caller.ts`
+ * and `rounds.ts` have to be the same there. It runs in Bun. The suite `costs` compares both versions of the core in browsers.
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
 import { Core } from "./builds.ts"

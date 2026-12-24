@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import { FdFlag, Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   InodeField,
@@ -592,6 +592,33 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
     f.isWhole(h)
   },
+  "a spawned child that may not have its group is not there"(f) {
+    const h = new Hand(false)
+    h.open("/etc")
+    const { kernel } = h.world
+    const before = processes(h)
+    const spawn = (start: Partial<ChildStart>): number =>
+      kernel.spawnChild(h.task.slot, {
+        beginsSession: false,
+        group: 0,
+        mask: 0,
+        defaults: 0,
+        ...start,
+      })
+    const NOBODY = 30_000
+    f.equal("in a group that is not there", spawn({ group: NOBODY }), -Errno.PERM)
+    f.equal("in a group below 0", spawn({ group: -1 }), -Errno.INVAL)
+    f.equal("with a session, and in a group", spawn({ beginsSession: true }), -Errno.PERM)
+    f.equal("processes", processes(h), before)
+    f.equal(
+      "a wait for a child",
+      new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED),
+      -Errno.CHILD,
+    )
+    f.isTrue("one that may", spawn({}) > 0)
+    f.equal("processes then", processes(h), before + 1)
+    f.isWhole(h)
+  },
   "fork of a thread that was told to end"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
@@ -638,6 +665,9 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const child = childOf(h, h.task)
     const second = thread(h, child, true)
+    const CPU = 7
+    kernel.setProc(second, P.Cpu, CPU)
+    kernel.setProc(second, P.Active, 1)
     kernel.setProc(child.slot, P.NextThread, 0)
     let threw = false
     try {
@@ -646,9 +676,13 @@ const cases: Readonly<Record<string, Case>> = {
       threw = true
     }
     f.isTrue("its end throws, and nobody looks for it for ever", threw)
+    // What the core in Rust had changed is taken back before the next change of this Worker, which is this one.
     kernel.setProc(child.slot, P.NextThread, second + 1)
+    f.equal("whether the thread still runs", kernel.proc(second, P.Active), 1)
+    f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
     kernel.end(second, THREAD_OVER)
+    f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
     f.isWhole(h)
   },
