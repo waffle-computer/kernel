@@ -23,7 +23,7 @@ and `runtime_net` lists with the imports that the kernel answers. The graphics, 
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
-- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
+- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
@@ -35,7 +35,7 @@ The kernel does not have these imports yet. A call of one answers `ENOSYS`, nega
 and the sections below that describe them say how they will behave.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `children_cpu_time`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
-- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `fd_statfs`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
+- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
 - Not built yet in `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 
 `__waffle_wait32` and `__waffle_wait64` stand in a prepared program for the instructions
@@ -1028,10 +1028,11 @@ are zero for this import. `fd_kind` on success reports the source's kind.
 For regular files, the new description retains the same inode, even after unlink, starts
 at offset zero, and owns its flags independently of the source description. `TRUNC` resizes
 the inode to zero, `APPEND` selects EOF for each write, and fdstat retains `NONBLOCK`.
-`path_open`, `fd_fdstat_set_flags`, and `runtime_proc.fd_reopen` return `ENOTSUP`
-(58) for `DSYNC`, `RSYNC`, or `SYNC` before changing files or descriptors.
-Explicit `fd_sync` and `fd_datasync` still invoke the backend barrier. `CREAT` or `EXCL` returns `EINVAL` (28),
-`DIRECTORY` returns `ENOTDIR` (54), and unknown flag bits return `EINVAL`.
+`path_open` takes `DSYNC`, `RSYNC` and `SYNC`: with any of them, `fd_write` and `fd_pwrite` to a
+regular file return when the bytes are saved, or with the error that kept them from being saved. The
+file has the bytes in both cases, and no signal ends that wait. As on Linux, `fd_fdstat_set_flags`
+leaves these three as they are. `CREAT` or `EXCL` returns `EINVAL` (28), `DIRECTORY` returns `ENOTDIR`
+(54), and unknown flag bits return `EINVAL`.
 
 A regular-file reopen is a fresh open of the inode, and the filesystem's open decides its
 [access](permissions.md) as Linux's `may_open` does: from the caller's uid and groups, the inode's
@@ -1349,9 +1350,9 @@ own table.
 `runtime_proc.spawn` also accepts:
 
 - `fileActions` (requires `exactDescriptors: true`): ordered `posix_spawn` actions (`open` with
-  wasi-libc POSIX `O_*` flags and optional `mode`, rejecting `O_DSYNC`/`O_RSYNC` as `-ENOTSUP`,
-  `close`, `dup2` clearing `FD_CLOEXEC` even when `oldFd === newFd`, `chdir`, `fchdir`, and
-  `closefrom`). Actions run on a reversible staged successor context; any failure leaves the
+  wasi-libc POSIX `O_*` flags and optional `mode`, `close`, `dup2` clearing `FD_CLOEXEC` even when
+  `oldFd === newFd`, `chdir`, `fchdir`, and `closefrom`). Actions run on a reversible staged
+  successor context; any failure leaves the
   parent's working directory, descriptors, and advisory locks untouched. At each `open`, `chdir`,
   and `fchdir` action in action order, the staged table must still hold a live root (`/`) preopen
   pointing at the filesystem root (closing it in an earlier action revokes subsequent path actions
@@ -3559,9 +3560,9 @@ supplies `f_fsid` and `f_flags`, as Linux's `statfs_by_dentry` and `calculate_f_
 
 - tmpfs, including `/tmp` and `/dev/shm`, reports `TMPFS_MAGIC` (`0x01021994`) and its byte
   budget as 4096-byte blocks; free inodes are the budget's remaining room for empty inodes;
-- Diskfs reports `0x46464157` (the bytes `WAFF`) and the
-  [volume's virtual capacity](storage.md#diskfs-capacity) in 4096-byte blocks.
-  Both inode counts are zero because there is no fixed inode pool.
+- a saved volume reports `0x46464157` (the bytes `WAFF`) and
+  [its room](storage.md#room-on-the-disk) in 4096-byte blocks. Both inode counts are zero because
+  there is no fixed inode pool;
 - procfs reports `PROC_SUPER_MAGIC` (`0x9fa0`) with zero counts;
 - devfs reports `TMPFS_MAGIC` for `/dev` and `DEVPTS_SUPER_MAGIC` (`0x1cd1`) for `/dev/pts` and
   every node beneath it, with zero counts and `ST_RDONLY`;

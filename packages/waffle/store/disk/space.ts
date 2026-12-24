@@ -9,14 +9,20 @@ export const ROOT_BLOCKS = 2
 export const BIT_WORDS = SEGMENT_BLOCKS / 32
 /** A segment with this many free blocks is filled up before an empty one is started. */
 const WORTH_FILLING = 64
+/** 4 GiB, as long as the browser has not said how much it gives this site. */
+const MOST_UNKNOWN = 4096
+/** So that the number of a block, or of a page, still fits into a word. */
+const MOST_SEGMENTS = Math.floor(0x7fffffff / SEGMENT_BLOCKS)
 /** Runs shorter than this are only taken when the file cannot grow, or when no more is wanted. */
 const SHORT_RUN = 8
 /** The next save finds this many empty segments beside those for its contents: what it begins, and one for the log. */
 const SPARE = 2
 /** The file grows by this many more than it has to, so that few saves have to wait for that. */
 const AHEAD = 4
-/** Empty segments to keep for a new tree of so many blocks with its map, and for more log. */
-export const reserveFor = (blocks: number): number => 2 + Math.ceil((blocks + 1) / SEGMENT_BLOCKS)
+/** Empty segments that contents may not take: only a whole one can take more log, and without that no file can be deleted. */
+const RESERVE = 2
+/** A log is in one segment and has the next one already. As long as it does not, contents may not take that one either. */
+const FOR_LOG = 2 + RESERVE
 
 export const SegmentUse = { EMPTY: 0, CONTENTS: 1, LOG: 2 } as const
 
@@ -67,11 +73,13 @@ export class Space {
   private uses = new Uint8Array(0)
   segments = 0
   empty = 0
-  /** Empty segments that contents may not take, so that names can still be saved and files deleted on a full disk. */
-  reserve = 2
   /** Segments that hold logs. */
   logs = 0
+  /** Segments that the file could have, as the browser said last, or as its answers to a larger file show. */
+  most = MOST_UNKNOWN
   private mustFit = false
+  /** The file could not grow when it was last asked to. */
+  private isAtLimit = false
   /** Where the last run ended. */
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
@@ -113,6 +121,11 @@ export class Space {
     }
     this.empty += segments - this.segments
     this.segments = segments
+    this.most = Math.max(this.most, segments)
+  }
+  /** The browser gives this site so many bytes more. */
+  learnMost(bytesLeft: number): void {
+    this.most = Math.min(this.segments + Math.floor(bytesLeft / SEGMENT), MOST_SEGMENTS)
   }
 
   /** After a mount: the file may be shorter than what was in use when the map was written, or than the log says. */
@@ -138,7 +151,10 @@ export class Space {
   private setSize(segments: number): void {
     try {
       this.file.truncate(segments * SEGMENT)
+      this.isAtLimit = false
     } catch (error) {
+      this.isAtLimit = true
+      if (isFull(error)) this.most = this.segments
       throw notWritten(error)
     }
   }
@@ -149,9 +165,17 @@ export class Space {
     return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
   }
 
-  /** Keep so many empty segments from now on. */
-  keepBack(segments: number): void {
-    this.reserve = segments
+  /** Blocks that nothing uses, also those that the file does not have yet. */
+  get unused(): number {
+    return (this.most - this.logs) * SEGMENT_BLOCKS - this.contents
+  }
+
+  get reserve(): number {
+    return Math.max(RESERVE, FOR_LOG - this.logs)
+  }
+  /** The log could soon need an empty segment that is not there. */
+  get isShortOfSegments(): boolean {
+    return this.empty < this.reserve
   }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number, more = 0): number {
@@ -300,8 +324,8 @@ export class Space {
     }
     const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING, isForTree)
     if (found) return found
-    const isShort = !this.mayGrow && this.empty <= reserve
-    const piece = isShort && this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
+    const piece =
+      this.savesSegments(isForTree) && this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
     if (piece) return piece
     try {
       while (this.empty <= reserve) this.grow()
@@ -311,6 +335,14 @@ export class Space {
       if (last) return last
       throw error
     }
+  }
+
+  /**
+   * With only the reserve left, single blocks come before an empty segment. A tree may take one of those, but contents would
+   * then fill the rest of it, and the log might never get it back.
+   */
+  private savesSegments(isForTree: boolean): boolean {
+    return this.empty <= this.reserve && (isForTree || this.isAtLimit || !this.mayGrow)
   }
 
   private search(

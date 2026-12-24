@@ -1,0 +1,232 @@
+/** What the disk Worker does on a disk that takes nothing more: when it tries again, and what it keeps meanwhile. */
+import { expect, spyOn, test } from "bun:test"
+import { Head, layoutOf, PAGE, ROOT_INO, StoreErrno as Errno } from "../../kernel/core.ts"
+import { Retries } from "../../../store/disk/retries.ts"
+import {
+  afterPowerCut,
+  type Day,
+  type DayProgram,
+  liveDay,
+  LoopFile,
+  put,
+  SIZES,
+  synced,
+  valueOf,
+} from "../disk-day.ts"
+import { MemoryFile } from "../memory-file.ts"
+import { mounted } from "../mounted.ts"
+
+const QUIET_MS = 40
+const SECOND_MS = 1000
+/** Until the disk is asked only every 30 s. */
+const LONG_MS = 100 * SECOND_MS
+const MIB = 2 ** 20
+
+/** A disk that says when it is written to while it is full. */
+class FullFile extends LoopFile {
+  readonly tries: number[] = []
+  now = (): number => 0
+  override write(from: Uint8Array, options: { at: number }): number {
+    if (this.isDiskFull) this.tries.push(this.now())
+    return super.write(from, options)
+  }
+}
+/** Two files are saved, `/new` is not, and the disk has been full for so long that it is hardly asked any more. */
+async function longFull(goOn: (day: Day, file: FullFile) => ReturnType<DayProgram>): Promise<void> {
+  const file = new FullFile()
+  await liveDay(file, function* (day) {
+    file.now = day.now
+    const { store } = day
+    put(store, "/old", 1, 20)
+    put(store, "/other", 1, 20)
+    expect(yield* synced(day)).toBe(0)
+    file.isDiskFull = true
+    put(store, "/new", 2, 8)
+    for (let ms = 0; ms < LONG_MS; ms += SECOND_MS) yield SECOND_MS
+    file.tries.length = 0
+    yield* goOn(day, file)
+  })
+}
+const isSaved = ({ file }: Day, path: string, value: number): boolean =>
+  valueOf(afterPowerCut(file), path) === value
+
+test("a file that is deleted on a full disk makes room at once for what waits", async () => {
+  await longFull(function* (day, file) {
+    // The disk has room because the file is gone, and nobody says so.
+    expect(day.store.unlink(ROOT_INO, "/old")).toBe(0)
+    file.isDiskFull = false
+    yield QUIET_MS - 1
+    expect(isSaved(day, "/new", 2)).toBe(false)
+    yield 2
+    expect(isSaved(day, "/new", 2)).toBe(true)
+    expect(valueOf(afterPowerCut(file), "/old")).toBe(-Errno.NOENT)
+  })
+})
+
+test("a disk that stays full is asked once for each pause in what programs change, and not in between", async () => {
+  await longFull(function* (day, file) {
+    const { store } = day
+    expect(store.unlink(ROOT_INO, "/old")).toBe(0)
+    yield QUIET_MS + 1
+    const once = file.tries.length
+    expect(once).toBeGreaterThan(0)
+    expect(once).toBeLessThan(6)
+    yield 5 * SECOND_MS
+    expect(file.tries.length).toBe(once)
+    // Without a pause, it is asked every 5 s.
+    const end = day.now() + 20 * SECOND_MS
+    for (let mode = 0; day.now() < end; mode ^= 1) {
+      expect(store.chmod(ROOT_INO, "/other", 0o600 + mode)).toBe(0)
+      yield 10
+    }
+    expect(new Set(file.tries).size).toBeLessThan(7)
+    // And everything is there once it has room.
+    file.isDiskFull = false
+    yield 30 * SECOND_MS
+    expect(isSaved(day, "/new", 2)).toBe(true)
+  })
+})
+
+test("programs that ask in vain do not put off the next try", async () => {
+  const file = new FullFile()
+  await liveDay(file, function* (day) {
+    const { store } = day
+    put(store, "/old", 1)
+    expect(yield* synced(day)).toBe(0)
+    file.isDiskFull = true
+    put(store, "/new", 2)
+    for (let i = 0; i < 20; i++) {
+      expect(yield* synced(day)).toBe(-Errno.NOSPC)
+      yield 10
+    }
+    file.isDiskFull = false
+    yield 2 * SECOND_MS
+    expect(isSaved(day, "/new", 2)).toBe(true)
+  })
+})
+
+test("a try that takes long is followed by nine times that without one, unless it worked", () => {
+  let ms = 5000
+  const clock = spyOn(performance, "now").mockImplementation(() => ms)
+  try {
+    const w = new Int32Array(new SharedArrayBuffer(layoutOf(SIZES).bytes))
+    const retries = new Retries(w)
+    const tryFor = (tookMs: number, errno: number): void => {
+      retries.begin()
+      ms += tookMs
+      w[Head.SYNC_ERRNO] = errno
+      retries.end(errno !== 0)
+    }
+    tryFor(200, Errno.NOSPC)
+    expect(retries.restUntil).toBe(ms + 1800)
+    expect(retries.at).toBe(ms + 1000)
+    expect(retries.hasNews).toBe(false)
+    w[Head.CHANGES] = 1
+    expect(retries.hasNews).toBe(true)
+    // Nothing that a program changes helps a disk that fails.
+    tryFor(200, Errno.IO)
+    w[Head.CHANGES] = 2
+    expect(retries.hasNews).toBe(false)
+    expect(retries.waitsForNews).toBe(false)
+    tryFor(200, 0)
+    expect(retries.restUntil).toBe(0)
+    expect(retries.at).toBe(0)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+const REFUSALS = {
+  "takes no write": { refuse: (file: MemoryFile) => void (file.isDiskFull = true), waits: true },
+  // Its log goes on in the segments that the file has.
+  "does not let the file grow": {
+    refuse: (file: MemoryFile) => void (file.limit = file.getSize()),
+    waits: false,
+  },
+}
+const { inode, handle } = layoutOf(SIZES)
+/** As many words of records as wait at most: a segment of the log, and one save of all rows. */
+const [WAIT_LONG, WAIT_MOST] = [MIB / 8, MIB / 8 + handle - inode]
+for (const [how, { refuse, waits }] of Object.entries(REFUSALS)) {
+  test(`while the disk ${how}, programs can go on for ever, and the store does not grow`, () => {
+    const file = new MemoryFile()
+    const { store, disk } = mounted(file, SIZES)
+    for (let i = 0; i < 40; i++) put(store, `/${i}`, 1, 5)
+    expect(store.sync()).toBe(0)
+    refuse(file)
+    for (let i = 0; i < 40 && put(store, `/full ${i}`, 2, 5) > 0; i++);
+    let most = 0
+    let names = ["/0", "/moved"]
+    let refused = 0
+    for (let i = 0; i < 12_000; i++) {
+      const errno = store.rename(ROOT_INO, names[0]!, ROOT_INO, names[1]!)
+      // Once the tables hold all that can wait, only what needs no row works.
+      if (errno === 0) names = names.toReversed()
+      else refused = Math.min(refused, errno)
+      expect(store.chmod(ROOT_INO, names[0]!, 0o600 + (i % 2))).toBe(0)
+      store.sync()
+      most = Math.max(most, disk.waitingWords)
+    }
+    expect([0, -Errno.NOSPC]).toContain(refused)
+    expect(most > WAIT_LONG).toBe(waits)
+    expect(most).toBeLessThan(WAIT_MOST)
+    expect(store.unlink(ROOT_INO, "/1")).toBe(0)
+    file.isDiskFull = false
+    file.limit = Infinity
+    expect(store.sync()).toBe(0)
+    expect(disk.waitingWords).toBe(0)
+    const found = afterPowerCut(file)
+    expect(names.map((name) => valueOf(found, name))).toEqual([1, -Errno.NOENT])
+    expect(valueOf(found, "/1")).toBe(-Errno.NOENT)
+    expect(valueOf(found, "/39")).toBe(1)
+    expect(valueOf(found, "/full 0")).toBe(2)
+  })
+}
+
+test("what was deleted on a nearly full disk is free before a program needs it", async () => {
+  const file = new LoopFile()
+  const flushedAt: number[] = []
+  await liveDay(file, function* (day) {
+    const { store, now } = day
+    const flush = file.flush.bind(file)
+    file.flush = () => {
+      flushedAt.push(now())
+      flush()
+    }
+    put(store, "/keep", 1)
+    expect(yield* synced(day)).toBe(0)
+    file.limit = 12 * MIB
+    let count = 0
+    while (day.w[Head.FULL] === 0 && put(store, `/${count}`, 1, 64) > 0) {
+      expect(yield* synced(day)).toBe(0)
+      count++
+    }
+    // So that there is just room again, and nothing is refused.
+    const first = 8
+    expect(count).toBeGreaterThan(2 * first)
+    for (let i = 0; i < first; i++) expect(store.unlink(ROOT_INO, `/${i}`)).toBe(0)
+    yield 5 * SECOND_MS
+    expect(day.w[Head.FULL]).toBe(0)
+    flushedAt.length = 0
+    for (let i = first; i < count; i++) expect(store.unlink(ROOT_INO, `/${i}`)).toBe(0)
+    expect(yield* synced(day)).toBe(0)
+    expect(flushedAt.length).toBe(1)
+    flushedAt.length = 0
+    yield QUIET_MS - 2
+    // Whoever has just synced is not made to wait for this.
+    expect(flushedAt).toEqual([])
+    yield 10
+    expect(flushedAt.length).toBeGreaterThan(0)
+    expect(flushedAt.length).toBeLessThan(6)
+    flushedAt.length = 0
+    // Nothing is left to flush for.
+    yield 60 * SECOND_MS
+    expect(flushedAt).toEqual([])
+    // As much as was deleted fits again, with one flush for each sync.
+    for (let i = 0; i < count - 2; i++) {
+      expect(put(store, `/${i}`, 3, 64)).toBe(64 * PAGE)
+      expect(yield* synced(day)).toBe(0)
+      expect(flushedAt.length).toBe(i + 1)
+    }
+  })
+})

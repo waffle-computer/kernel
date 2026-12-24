@@ -1,0 +1,84 @@
+/** What can be wrong with the browser's storage. A disk Worker with one of these names has it from its first line on. */
+export const Trouble = {
+  /** The browser gives this site no storage. */
+  NO_DIRECTORY: "no directory",
+  NO_HANDLES: "no handles",
+  NO_VOLUME_LOCK: "no lock for the volume",
+  NO_LIFE_LOCK: "no lock for the Worker's life",
+  /** The first look at the storage fails. */
+  LOOKUP_NOT_READABLE: "the lookup cannot be read",
+  LOOKUP_ABORTED: "the lookup is aborted",
+  LOOKUP_NO_ROOM: "the lookup has no room",
+  /** The device fails at every read. Chromium says it like this. */
+  UNREADABLE: "nothing can be read",
+  /** Every flush fails once a program has written `LAST_WORDS`. */
+  NO_FLUSH: "no flush from some moment on",
+  /** The disk takes nothing from the moment on when `LAST_WORDS` should be saved, until the page says `go`. */
+  FULL: "full from some moment on",
+  /** The disk Worker stops before a step of the start until the page says `go`. */
+  PAUSE_ROOT: "pause at the root",
+  PAUSE_LOCK: "pause at the lock",
+  PAUSE_COMPARE: "pause when the root is compared",
+  PAUSE_NAMES: "pause at the names of the files",
+  PAUSE_FILE: "pause at the file",
+  PAUSE_OPEN: "pause when the file is opened",
+} as const
+export type Trouble = (typeof Trouble)[keyof typeof Trouble]
+/** Where a start may be when the site is cleared. */
+export const PLACES = [
+  Trouble.PAUSE_ROOT,
+  Trouble.PAUSE_LOCK,
+  Trouble.PAUSE_COMPARE,
+  Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_FILE,
+  Trouble.PAUSE_OPEN,
+] as const
+
+/** The file begins with them. */
+export const LAST_WORDS = "from now on"
+
+/** What a case knows of an error that the page got. */
+export interface Told {
+  readonly name: string
+  readonly code: string | undefined
+  readonly errno: number | undefined
+  readonly message: string
+}
+/**
+ * The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one.
+ * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
+ */
+export interface Gate {
+  readonly gate: MessagePort
+  readonly room: Int32Array
+}
+/** What the Worker that looks after the files of a test can do. */
+export const Deed = {
+  NAMES: "names",
+  /** How large the file beside the volume is that only keeps room, or null. */
+  SPARE: "spare",
+  /** A sum of all bytes of a volume. */
+  SUM: "sum",
+  /** Both root records are there in part. */
+  TEAR: "tear",
+  /** As a later version of the store would have written it. */
+  RENEW: "renew",
+  /** Has the file open until `RELEASE`, without the volume's lock. A tab that is just ending can do that. */
+  HOLD: "hold",
+  RELEASE: "release",
+  /** Deletes the volume's file, as a person can in the browser's tools. */
+  DELETE: "delete",
+  /** Remembers a directory, for `BREAK`. */
+  STALE: "stale",
+  /**
+   * After the site's data were cleared: makes a file in the directory from before. Chromium before 161 then answers every
+   * call that makes or opens a file with InvalidStateError, until the site is cleared again. A closing tab can do that.
+   * Says whether it is so now.
+   */
+  BREAK: "break",
+} as const
+export type Deed = (typeof Deed)[keyof typeof Deed]
+export interface Order {
+  readonly deed: Deed
+  readonly volume: string
+}
