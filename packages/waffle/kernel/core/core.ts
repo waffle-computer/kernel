@@ -1,5 +1,5 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
-import { sharedNow } from "../../store/clock.ts"
+import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
@@ -115,6 +115,7 @@ export class RustCore extends HostCalls {
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
+      of_wall: (ms: number) => toShared(ofWall(ms)),
       woken: (slot: number) => this.woken(slot),
       ring: () => this.ring(),
       notes: () => this.notes(),

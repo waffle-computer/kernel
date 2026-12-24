@@ -51,15 +51,24 @@ pub fn clock_of(name: i32) -> Result<Clock, Errno> {
 pub extern "C" fn set_timer(caller: u32, fd: i32, flags: i32, first: f64, period: f64) -> Answer {
     const KNOWN: i32 = timer_flag::ABSTIME | timer_flag::CANCEL_ON_SET;
     let (me, outside) = begin(caller);
+    let is_moment = flags & timer_flag::ABSTIME != 0;
+    // Only whoever has the lock can look which clock the timer has, and nobody can ask for a time then.
+    let on_wall = if is_moment {
+        host::of_wall(&outside, first)
+    } else {
+        Moment(first)
+    };
     with_moment(outside, me, fd, |locked, timer, now| {
         if flags & !KNOWN != 0 || first < 0.0 || period < 0.0 {
             return Err(Errno::EINVAL);
         }
         tell(locked, me, timer, now);
-        let due = if flags & timer_flag::ABSTIME != 0 {
-            Moment(first)
-        } else {
+        let due = if !is_moment {
             now.after(Milliseconds(first))
+        } else if timer.clock().is(Clock::Realtime.number()) {
+            on_wall
+        } else {
+            Moment(first)
         };
         locked.set(timer.due(), (first > 0.0).then_some(due));
         locked.set(timer.period(), Milliseconds(period));

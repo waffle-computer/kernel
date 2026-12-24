@@ -10,7 +10,7 @@ import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Flag, TimerClockName, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
 import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { sharedNow, wallNow } from "../../../store/clock.ts"
+import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -25,7 +25,7 @@ import { chooseCore } from "./version.ts"
 
 const MOST = 2n ** 64n - 1n
 const NO_SUCH_FD = 40
-const [SHORT_MS, LONG_MS] = [20, 100_000]
+const [SHORT_MS, LONG_MS, AN_HOUR_MS] = [20, 100_000, 3_600_000]
 const NS_PER_MS = 1e6
 const RAN_AND_RESTARTS = 1 | 2
 const NONBLOCK = 4
@@ -350,6 +350,29 @@ const cases: Readonly<Record<string, Case>> = {
     const left = Number(program.times.first) / NS_PER_MS
     f.isTrue(`until the next one: ${left}`, left > 0 && left <= 3000)
     f.equal("every 3 seconds", program.take(fd), 4n)
+    f.isWhole(h)
+    isInRust(f, h, ...CALLS)
+  },
+  "a timer until a moment asks the clock that it names"(f) {
+    const [h, program] = programOf()
+    // Somebody has set the computer's clock back by an hour since the page began.
+    setShared(performance.timeOrigin + AN_HOUR_MS)
+    try {
+      for (const [clock, now] of [
+        [Clock.REALTIME, wallNow],
+        [Clock.MONOTONIC, sharedNow],
+        [TimerClockName.BOOTTIME, sharedNow],
+      ] as const) {
+        const fd = program.timerfd(clock)!
+        const first = BigInt(Math.round(now() + LONG_MS)) * BigInt(NS_PER_MS)
+        const isSet = program.setTime(fd, { first, period: 0n }, TimerFlag.ABSTIME)
+        f.equal(`set one of clock ${clock}`, isSet, 0)
+        program.look(fd)
+        isSetTo(f, `one of clock ${clock}`, program, LONG_MS + 1)
+      }
+    } finally {
+      setShared(performance.timeOrigin)
+    }
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },

@@ -11,6 +11,8 @@ unsafe extern "C" {
     safe fn host_now() -> f64;
     #[link_name = "moment"]
     safe fn host_moment() -> Moment;
+    #[link_name = "of_wall"]
+    safe fn host_of_wall(moment: f64) -> Moment;
     #[link_name = "woken"]
     safe fn host_woken(slot: u32);
     #[link_name = "ring"]
@@ -29,6 +31,11 @@ pub fn now(_: &Outside) -> f64 {
 #[inline(always)]
 pub fn moment(_: &Outside) -> Moment {
     host_moment()
+}
+/// The moment in the tables at which `CLOCK_REALTIME` will say `ms`, as long as nobody sets that clock.
+#[inline(always)]
+pub fn of_wall(_: &Outside, ms: f64) -> Moment {
+    host_of_wall(ms)
 }
 /// A process of this Worker may go on. Its stack is a promise of this Worker.
 pub(crate) fn woken(slot: Slot) {

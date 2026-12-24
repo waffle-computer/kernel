@@ -25,6 +25,7 @@ export const KERNEL: Allowed = {
     "at.*",
     "host.now",
     "host.moment",
+    "host.of_wall",
     "host.woken",
     "host.ring",
     "host.notes",

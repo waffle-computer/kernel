@@ -7,7 +7,7 @@ import { Sub } from "../../../kernel/abi/imports.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { sharedNow, wallNow } from "../../../store/clock.ts"
+import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { Disposition, Errno, P, Signal } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -26,6 +26,7 @@ const PIPE_BYTES = 65536
 const LITTLE = 100
 const LONG_MS = 100_000
 const SHORT_MS = 20
+const AN_HOUR_MS = 3_600_000
 const RAN_AND_RESTARTS = 1 | 2
 const NO_SUCH_FD = 40
 const HIGHEST = 0xffff_ffff
@@ -286,6 +287,23 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "a file that is ready before", "2 in", ...ask)
     asks(f, program, "and one that is ready at once", "2 in", inTime(Clock.MONOTONIC, 0), toRead(0))
     f.isWhole(h)
+    isInRust(f, h, "poll_oneoff")
+  },
+  "a poll until a moment asks the clock that it names"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    // Somebody has set the computer's clock back by an hour since the page began.
+    setShared(performance.timeOrigin + AN_HOUR_MS)
+    try {
+      for (const [clock, now] of CLOCKS)
+        sleeps(f, h, program, LONG_MS, toRead(0), atMoment(clock, now() + LONG_MS))
+      const [moment, sooner] = [atMoment(Clock.REALTIME, wallNow() + LONG_MS), LONG_MS / 2]
+      sleeps(f, h, program, sooner, moment, inTime(Clock.MONOTONIC, sooner))
+      sleeps(f, h, program, LONG_MS, moment, inTime(Clock.REALTIME, 2 * LONG_MS))
+    } finally {
+      setShared(performance.timeOrigin)
+    }
     isInRust(f, h, "poll_oneoff")
   },
   "the sooner of a timer and the time of the call counts"(f) {
