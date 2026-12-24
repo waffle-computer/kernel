@@ -875,10 +875,14 @@ export class SharedDisk {
   private hurryTree(): boolean {
     if (!this.lacksSegments && !this.log.isLong) return true
     if (isDirty(this.w)) this.claim()
-    if (!this.next && !this.outdated && !this.begin()) return true
+    if (this.next || this.outdated) this.finishTree()
+    // That one gave back only the log before its own place. A new one gives back what has come since.
+    if (this.w[Head.FAILED] === 0 && this.begin()) this.finishTree()
+    return this.w[Head.FAILED] === 0
+  }
+  private finishTree(): void {
     while (this.next && this.w[Head.FAILED] === 0) this.stepTree(this.next)
     while (this.outdated && this.flushAgain());
-    return this.w[Head.FAILED] === 0
   }
 
   /** A whole segment that the log no longer needs would help. */
