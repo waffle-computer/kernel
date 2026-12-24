@@ -1,11 +1,6 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
-import {
-  type Around,
-  type CoreModules,
-  type Imports,
-  type KernelExports,
-  RustCore,
-} from "../../../kernel/core/core.ts"
+import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import type { KernelExports } from "../../../kernel/core/host-calls.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"

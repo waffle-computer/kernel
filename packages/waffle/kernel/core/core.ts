@@ -1,13 +1,10 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
-import type { JobRequest } from "../core-ts/combined/kernel/kernel.ts"
-import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
-import { Answer, Caller } from "./shared-numbers.ts"
+import { HostCalls } from "./host-calls.ts"
 import { addressesOf, areaOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
@@ -85,51 +82,17 @@ export interface Around {
    */
   awaitLock(): void
 }
-/** The words of a job: its kind, program, block, value, bytes, arena and from. */
-type JobWords = [number, number, number, number, number, number, number]
-const wordsOf = (job: JobRequest): JobWords => [
-  job.kind,
-  job.module,
-  job.block,
-  job.value,
-  job.bytes,
-  job.arena,
-  job.from,
-]
 interface Versioned {
   version(): number
 }
-/** What the module offers to the Worker around it. */
-export interface KernelExports {
-  fork(caller: number, now: number): number
-  end(caller: number, status: number, now: number): number
-  forget_child(caller: number): number
-  spawn_thread(caller: number, program: number, argument: number, now: number): number
-  hold_threads(caller: number): number
-  release_threads(caller: number): number
-  send_job(caller: number, to: number, now: number, ...job: JobWords): number
-  next_job(caller: number, mayQueue: number, now: number): number
-  finish_job(caller: number): number
-  add_program(caller: number, program: number, kind: number): number
-  reserve(caller: number, bytes: number): number
-  release_blocks(caller: number, first: number, bytes: number): number
-  prepare_exec(caller: number): number
-  replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
-  runs(caller: number, pathBytes: number, argumentBytes: number): number
-  release_memory(caller: number): number
-  take_memory(caller: number, preferred: number): number
-  add_memory(caller: number, maximum: number): number
-  learn_memory(caller: number, memory: number): number
-  pass_memory(caller: number, to: number): number
-}
-
-export class RustCore {
+export class RustCore extends HostCalls {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
   private readonly offered: Readonly<Record<BridgeSection, readonly Offered[]>>
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
-  private readonly stage: Uint8Array
+  protected readonly stage: Uint8Array
+  protected readonly words: Int32Array
   /** How many more calls the programs of this Worker may make before one looks at the clock. */
   private budget: WebAssembly.Global | undefined
   /** `sim` is what the build for tests imports too. */
@@ -138,8 +101,10 @@ export class RustCore {
     public around: Around,
     sim: Imports = {},
   ) {
+    super()
     const { at, worker } = around
     this.worker = worker
+    this.words = new Int32Array(modules.tables.buffer)
     this.offered = {
       [BridgeSection.OWN]: offeredBy(modules.bridge),
       [BridgeSection.SHARED]: offeredBy(modules.sharedBridge),
@@ -185,128 +150,6 @@ export class RustCore {
   /** A call has done the work of so many more. */
   private spend(calls: number): void {
     if (this.budget) this.budget.value -= calls
-  }
-  private get calls(): KernelExports {
-    return this.kernel as unknown as KernelExports
-  }
-  caller(slot: number): number {
-    return slot | (this.worker << Caller.SLOT_BITS)
-  }
-  /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
-  protected call<Name extends keyof KernelExports>(
-    name: Name,
-    ...given: Parameters<KernelExports[Name]>
-  ): number | undefined {
-    const call: (...given: number[]) => number = this.calls[name]
-    for (;;) {
-      const answer = call(...given)
-      if (answer === Answer.NOT_HERE) return undefined
-      if (answer !== Answer.BUSY) return answer
-      this.around.awaitLock()
-    }
-  }
-  /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
-  fork(slot: number): number | undefined {
-    return this.call("fork", this.caller(slot), sharedNow())
-  }
-  /** Whether the process goes on with another program that nobody is there to start, or `undefined` when TypeScript has to do it. */
-  end(slot: number, status: number): boolean | undefined {
-    const answer = this.call("end", this.caller(slot), status, sharedNow())
-    return answer === undefined ? undefined : answer !== 0
-  }
-  /** `undefined` when TypeScript has to do it. */
-  prepareExec(slot: number): true | undefined {
-    return this.call("prepare_exec", this.caller(slot)) === undefined ? undefined : true
-  }
-
-  /** A call that is all in Rust. */
-  private ask<Name extends keyof KernelExports>(
-    name: Name,
-    ...given: Parameters<KernelExports[Name]>
-  ): number {
-    const answer = this.call(name, ...given)
-    if (answer === undefined) throw new Error(`the kernel's module does not do this: ${name}`)
-    return answer
-  }
-  /** The same for one that has nothing to say. */
-  private do<Name extends keyof KernelExports>(
-    name: Name,
-    ...given: Parameters<KernelExports[Name]>
-  ): true {
-    this.ask(name, ...given)
-    return true
-  }
-  forgetChild(slot: number): true {
-    return this.do("forget_child", this.caller(slot))
-  }
-  /** Another thread for the process of `slot`. Answers its number or a negative errno. */
-  spawnThread(slot: number, program: number, argument: number): number {
-    return this.ask("spawn_thread", this.caller(slot), program, argument, sharedNow())
-  }
-  holdThreads(slot: number): boolean {
-    return this.ask("hold_threads", this.caller(slot)) !== 0
-  }
-  releaseThreads(slot: number): true {
-    return this.do("release_threads", this.caller(slot))
-  }
-  /** Gives the process to the Worker `to`, or as `JobFor` says. Answers whether it goes. */
-  sendJob(slot: number, to: number, job: JobRequest): boolean {
-    return this.ask("send_job", this.caller(slot), to, sharedNow(), ...wordsOf(job)) !== 0
-  }
-  /** The row of a process that this Worker shall go on with, or -1. */
-  nextJob(mayQueue: boolean): number {
-    return this.ask("next_job", this.caller(0), Number(mayQueue), sharedNow()) - 1
-  }
-  finishJob(slot: number): true {
-    return this.do("finish_job", this.caller(slot))
-  }
-  addProgram(program: number, kind: Job): true {
-    return this.do("add_program", this.caller(0), program, kind)
-  }
-  /** The first of the blocks that hold so many bytes, or -1. */
-  reserve(slot: number, bytes: number): number {
-    return this.ask("reserve", this.caller(slot), bytes) - 1
-  }
-  releaseBlocks(first: number, bytes: number): true {
-    return this.do("release_blocks", this.caller(0), first, bytes)
-  }
-  /** The process goes on with another program when all of its threads have left this one, in the Worker `only` or with -1 in any. */
-  replace(slot: number, only: number, job: JobRequest, runs: Runs): true {
-    return this.do("replace", this.caller(slot), only, ...wordsOf(job), ...this.stageName(runs))
-  }
-  runs(slot: number, runs: Runs): true {
-    return this.do("runs", this.caller(slot), ...this.stageName(runs))
-  }
-  /** Puts them where the module takes them from, and tells how long the path is and how long the arguments. */
-  private stageName({ name, path, args }: Runs): [number, number] {
-    const { stage } = this
-    const last = name.slice(name.lastIndexOf("/") + 1)
-    for (let i = 0; i <= NAME_BYTES; i++)
-      stage[i] = i < NAME_BYTES && i < last.length ? last.charCodeAt(i) : 0
-    const from = NAME_BYTES + 1
-    const pathBytes = Math.min(path.length, AREA.PATH_BYTES)
-    for (let i = 0; i < pathBytes; i++) stage[from + i] = path.charCodeAt(i)
-    // `/proc` keeps less of them than there is room for here.
-    const some = args.subarray(0, stage.length - from - pathBytes)
-    stage.set(some, from + pathBytes)
-    return [pathBytes, some.length]
-  }
-  releaseMemory(slot: number): true {
-    return this.do("release_memory", this.caller(slot))
-  }
-  /** A free memory of those that this Worker has, if possible one with its bit in `preferred`, or -1. */
-  takeMemory(slot: number, preferred: number): number {
-    return this.ask("take_memory", this.caller(slot), preferred) - 1
-  }
-  /** The number of a memory that this Worker has made for the process, or -1 when there are too many. */
-  addMemory(slot: number, maximum: number): number {
-    return this.ask("add_memory", this.caller(slot), maximum) - 1
-  }
-  learnMemory(memory: number): true {
-    return this.do("learn_memory", this.caller(0), memory)
-  }
-  passMemory(from: number, to: number): true {
-    return this.do("pass_memory", this.caller(from), to)
   }
   /**
    * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the

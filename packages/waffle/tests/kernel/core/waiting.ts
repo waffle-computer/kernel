@@ -217,12 +217,11 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   const bare = (whole: string): Bare => {
     const [from, name] = whole.split(".") as [string, string]
     const call = imports[from]![name] as unknown as (...args: readonly unknown[]) => number
-    // A text becomes a number of whatever type the argument has.
-    const rest = Array.from({ length: call.length }, () => "0")
     return (most, first = 0) => {
       budget.value = most
       said = []
-      call(...rest.with(0, String(first)))
+      // A text becomes a number of whatever type the argument has. Some calls have none.
+      call(...Array.from({ length: call.length }, (_, place) => (place === 0 ? `${first}` : "0")))
       return said
     }
   }

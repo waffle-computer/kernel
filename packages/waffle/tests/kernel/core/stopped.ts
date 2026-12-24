@@ -78,6 +78,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { HOST_STOPS } from "./stopped-hosts.ts"
 import { Timing } from "./timers.ts"
 import { epollsOf, Watching } from "./watching.ts"
 
@@ -779,6 +780,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: aChild,
     call: (h) => going(h, () => setsid(h), new Task(LAST.at, LAST.pid)),
   },
+  ...HOST_STOPS,
 }
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */

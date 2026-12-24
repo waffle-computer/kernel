@@ -7,6 +7,7 @@
 #![no_std]
 #![feature(asm_experimental_arch)]
 
+mod apps;
 mod calls;
 mod create;
 mod descriptors;
@@ -14,6 +15,7 @@ mod ends;
 mod entries;
 mod exec;
 mod files;
+mod first;
 mod futexes;
 mod groups;
 mod handlers;
@@ -23,6 +25,7 @@ mod jobs;
 mod kill;
 mod leaf;
 mod loads;
+mod masks;
 mod memories;
 mod names;
 mod pages;

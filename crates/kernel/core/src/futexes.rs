@@ -8,7 +8,7 @@ use crate::held::Step;
 use crate::signals::threads_of;
 use crate::waits::wait_alone;
 use abi::layout::{Futex, WaitResult};
-use abi::{Answer, Reply, Small, Stop};
+use abi::{Answer, Refusal, Reply, Small, Stop};
 use ground::ids::Slot;
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::processes::Process;
@@ -68,6 +68,16 @@ pub extern "C" fn leave_wait(caller: u32) -> Answer {
     }
     lock::with(&mut outside, me.worker, |locked| {
         Ok(leave(locked, me.thread, WaitResult::Changed))
+    })
+    .into()
+}
+/// A handler ran while the caller waited, so [`leave_wait`] came first. The wake that it had then is still for that wait.
+#[unsafe(no_mangle)]
+pub extern "C" fn wake_again(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        locked.set(me.thread.futex(), Futex::Woken);
+        Ok::<_, Refusal>(())
     })
     .into()
 }

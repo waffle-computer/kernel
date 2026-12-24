@@ -40,6 +40,7 @@ row! {
         critical: Word<i32> = CRITICAL;
         /// It waits in `sigsuspend`, which puts back another mask at its end.
         suspended: Word<bool> = SUSPENDED;
+        saved_mask: Word<SignalSet> = SAVED_MASK;
         /// The signal that has stopped it.
         stopped: Word<OrZero<Signal>> = STOPPED;
         /// What its parent has not been told yet.
@@ -315,14 +316,13 @@ impl SignalSet {
     pub const fn has(self, signal: Signal) -> bool {
         !self.within(SignalSet::of(signal)).is_empty()
     }
-    /// The one with the lowest number.
+    /// The one at the lowest bit.
     #[inline(always)]
     pub fn lowest(self) -> Option<Signal> {
         if self.is_empty() {
-            None
-        } else {
-            Signal::from_word(self.0.trailing_zeros() as i32)
+            return None;
         }
+        Some(Signal::from_word(self.0.trailing_zeros() as i32).unwrap_or(Signal::CANCEL))
     }
 }
 
@@ -478,6 +478,8 @@ row! {
 }
 impl Command {
     pub const NAME_BYTES: u32 = command::PATH_BYTES - command::NAME;
+    /// The name and the two lengths behind it.
+    pub const HEAD_BYTES: u32 = command::TEXT - command::NAME;
     /// There is so much room for the path and the arguments together.
     pub const TEXT_BYTES: u32 = kernel::COMMAND_WORDS as u32 * WORD - command::TEXT;
     /// The name, the two lengths, and as much of the text as they say.
@@ -488,7 +490,7 @@ impl Command {
             .get()
             .wrapping_add(self.argument_bytes().get())
             .min(Command::TEXT_BYTES);
-        self.named(command::TEXT - command::NAME + text.next_multiple_of(WORD))
+        self.named(Command::HEAD_BYTES + text.next_multiple_of(WORD))
     }
     /// So many bytes from the name on.
     #[inline(always)]

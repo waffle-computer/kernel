@@ -2,8 +2,8 @@
 use crate::calls::{Caller, begin};
 use crate::jobs::{Request, place, set_job};
 use crate::processes::{begin_row, free_slot, is_at_limit};
-use crate::signals::{pass_on, send_to_thread, threads_of, wake_threads};
-use abi::layout::{Errno, Job, kernel};
+use crate::signals::{pass_on, send_to_thread, stands_still, threads_of, wake_threads};
+use abi::layout::{ChildNews, Errno, Job, kernel};
 use abi::stored::Stored;
 use abi::times::Moment;
 use abi::{Answer, Refusal, Small};
@@ -173,6 +173,20 @@ pub extern "C" fn release_threads(caller: u32) -> Answer {
             locked.set(still, None);
             wake_threads(locked, me.thread.home().get());
         }
+        Ok::<_, Refusal>(())
+    })
+    .into()
+}
+/// The caller runs no code of its program for now. Its process may be one that was told to stop, and this the last thread that ran.
+#[unsafe(no_mangle)]
+pub extern "C" fn stood_still(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    // Without the lock, the caller has said that it runs no more before it looks here. Whoever stops it sees one or the other.
+    if me.process.news().load() != Some(ChildNews::Stopping) {
+        return Answer::DONE;
+    }
+    lock::with(&mut outside, me.worker, |locked| {
+        stands_still(locked, me.thread.home().get());
         Ok::<_, Refusal>(())
     })
     .into()

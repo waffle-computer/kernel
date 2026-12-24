@@ -81,7 +81,8 @@ import {
   WOULD_BLOCK,
 } from "./layout.ts"
 import type { KernelLayout } from "./memory.ts"
-import { JobFor } from "../../../core/shared-numbers.ts"
+import type { HostCalls } from "../../../core/host-calls.ts"
+import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
@@ -213,31 +214,6 @@ export interface JobRequest {
   readonly from: number
 }
 
-/** The calls that the Rust module makes in place of the methods here with the same names. `undefined` leaves one to TypeScript. */
-interface InRust {
-  fork(caller: number): number | undefined
-  /** Whether the process goes on with another program that nobody is there to start. */
-  end(slot: number, status: number): boolean | undefined
-  forgetChild(slot: number): true
-  spawnThread(caller: number, module: number, argument: number): number
-  holdThreads(caller: number): boolean
-  releaseThreads(caller: number): true
-  sendJob(slot: number, to: number, job: JobRequest): boolean
-  nextJob(mayQueue: boolean): number
-  finishJob(slot: number): true
-  addProgram(module: number, kind: Job): true
-  reserve(slot: number, bytes: number): number
-  releaseBlocks(first: number, bytes: number): true
-  prepareExec(slot: number): true | undefined
-  replace(caller: number, only: number, job: JobRequest, runs: Runs): true
-  runs(slot: number, runs: Runs): true
-  releaseMemory(slot: number): true
-  takeMemory(slot: number, preferred: number): number
-  addMemory(slot: number, maximum: number): number
-  learnMemory(memory: number): true
-  passMemory(from: number, to: number): true
-}
-
 type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unknown?, unknown?]
 
 /** A bell and the Worker that sleeps on it. */
@@ -273,8 +249,8 @@ export class Kernel {
   onAway: ((slot: number) => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
-  /** The core in Rust: it makes these changes, or answers `undefined` or false when TypeScript has to. */
-  core: InRust | undefined
+  /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. */
+  core: HostCalls | undefined
   /** Gives the leader of a session this terminal, or says why not. The lock is held. */
   giveTerminal: ((slot: number, terminal: number) => number) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -899,7 +875,7 @@ export class Kernel {
 
   /** The agent that starts the first program and reads its output, or an errno. */
   createHost(worker: number): number {
-    return this.change(this, this.createHostLocked, worker)
+    return this.core?.createHost() ?? this.change(this, this.createHostLocked, worker)
   }
   private createHostLocked(worker: number): number {
     const slot = this.freeSlot(true)
@@ -1424,7 +1400,16 @@ export class Kernel {
 
   /** Collects a child: writes [pid, status] into `out`, or zeros when there is none yet. */
   wait(slot: number, which: WaitFor, id: number, hang: boolean, out: Int32Array, keep = false, events: number = WaitEvent.Ended): number {
-    return this.change(this, this.waitLocked, slot, which, id, hang, out, keep, events)
+    const how = (hang ? 0 : WaitHow.RETURNS) | (keep ? WaitHow.KEEPS : 0) | (events << WaitHow.EVENTS_SHIFT)
+    const waited = this.core?.wait(slot, which, id, how)
+    if (!waited) return this.change(this, this.waitLocked, slot, which, id, hang, out, keep, events)
+    const { answer, value, status } = waited
+    if (answer < 0 && answer !== Answer.NOT_YET) return answer
+    out[0] = answer === Answer.NOT_YET ? 0 : value
+    out[1] = status
+    if (answer !== Answer.NOT_YET) return 0
+    this.parkedAt = value
+    return WOULD_BLOCK
   }
   private waitLocked(slot: number, which: WaitFor, id: number, hang: boolean, out: Int32Array, keep: boolean, events: number): number {
     const { words } = this
@@ -1598,20 +1583,21 @@ export class Kernel {
   }
 
   killGroup(group: number, signal: number, from = NONE): number {
-    return this.change(this, this.killGroupLocked, group, signal, from)
+    const signaled = from === NONE ? this.core?.signalGroup(group, signal) : undefined
+    return signaled ?? this.change(this, this.killGroupLocked, group, signal, from)
   }
   private killGroupLocked(group: number, signal: number, from: number): number {
     return signalGroup(this, group, signal, from)
   }
   /** `slot` begins as process number 1, see `first.ts`. */
   beFirst(slot: number): number {
-    return this.change(this, beFirst, this, slot)
+    return this.core?.beFirst(slot) ?? this.change(this, beFirst, this, slot)
   }
   signalEverybody(signal: number, from: number): number {
     return this.change(this, signalEverybody, this, signal, from)
   }
   reboot(command: number): number {
-    return this.change(this, reboot, this, command)
+    return this.core?.reboot(command) ?? this.change(this, reboot, this, command)
   }
   setsid(slot: number): number {
     return this.change(this, this.setsidLocked, slot)
@@ -1663,7 +1649,7 @@ export class Kernel {
   /** Signals are deferred while the depth is above zero. */
   critical(slot: number, change: 1 | -1): void {
     const row = PROC_BASE + slot * P.WORDS
-    this.change(this, this.criticalLocked, change, row)
+    if (!this.core?.critical(slot, change > 0)) this.change(this, this.criticalLocked, change, row)
   }
   private criticalLocked(change: 1 | -1, row: number): void {
     this.set(row + P.Critical, Math.max(0, this.words[row + P.Critical]! + change))
@@ -1680,7 +1666,7 @@ export class Kernel {
 
   changeMask(slot: number, how: MaskChange, set: number): void {
     const row = PROC_BASE + slot * P.WORDS
-    this.change(this, this.changeMaskLocked, how, set, row)
+    if (!this.core?.changeMask(slot, how, set)) this.change(this, this.changeMaskLocked, how, set, row)
   }
   private changeMaskLocked(how: MaskChange, set: number, row: number): void {
     const old = this.words[row + P.Blocked]!
@@ -1700,7 +1686,9 @@ export class Kernel {
   /** Puts `set` in place of the mask until `endSuspend`, and answers WOULD_BLOCK. */
   suspend(slot: number, set: number | undefined): number {
     const row = PROC_BASE + slot * P.WORDS
-    return this.change(this, this.suspendLocked, slot, set, row)
+    // Before the call, which may wake its own thread.
+    const blocked = this.block(slot)
+    return this.core?.suspend(slot, set) ? blocked : this.change(this, this.suspendLocked, slot, set, row)
   }
   private suspendLocked(slot: number, set: number | undefined, row: number): number {
     const { words } = this
@@ -1717,7 +1705,7 @@ export class Kernel {
   /** For a handler that runs meanwhile and may call `suspend` too. */
   setSuspended(slot: number, isSuspended: number, saved: number): void {
     const row = PROC_BASE + slot * P.WORDS
-    this.change(this, this.setSuspendedLocked, isSuspended, saved, row)
+    if (!this.core?.setSuspended(slot, isSuspended, saved)) this.change(this, this.setSuspendedLocked, isSuspended, saved, row)
   }
   private setSuspendedLocked(isSuspended: number, saved: number, row: number): void {
     this.set(row + P.Suspended, isSuspended)
@@ -1726,7 +1714,7 @@ export class Kernel {
 
   endSuspend(slot: number): void {
     const row = PROC_BASE + slot * P.WORDS
-    this.change(this, this.endSuspendLocked, row)
+    if (!this.core?.endSuspend(slot)) this.change(this, this.endSuspendLocked, row)
   }
   private endSuspendLocked(row: number): void {
     if (!this.words[row + P.Suspended]) return
@@ -1781,7 +1769,10 @@ export class Kernel {
   /** Takes the next signal whose handler is due, or answers 0. */
   claimSignal(slot: number): number {
     const row = PROC_BASE + slot * P.WORDS
-    return this.change(this, this.claimSignalLocked, row)
+    if (!this.core) return this.change(this, this.claimSignalLocked, row)
+    const claimed = this.core.claimSignal(slot)
+    if (claimed) this.isFromThread = claimed.isFromThread
+    return claimed?.signal ?? 0
   }
   private claimSignalLocked(row: number): number {
     const { words } = this
@@ -1799,7 +1790,7 @@ export class Kernel {
   }
   /** A thread took this signal for its process and leaves before the handler has begun. The next program gets it, if there is one. */
   giveBack(slot: number, signal: number): void {
-    this.change(this, this.giveBackLocked, rowOf(this.homeOf(slot)), signal)
+    if (!this.core?.giveBack(slot, signal)) this.change(this, this.giveBackLocked, rowOf(this.homeOf(slot)), signal)
   }
   private giveBackLocked(home: number, signal: number): void {
     const { words } = this
@@ -2028,7 +2019,7 @@ export class Kernel {
 
   /** Sends a signal to one thread of the caller's process. 0 only looks for it. */
   tell(caller: number, thread: number, signal: number): number {
-    return this.change(this, this.tellLocked, caller, thread, signal)
+    return this.core?.tell(caller, thread, signal) ?? this.change(this, this.tellLocked, caller, thread, signal)
   }
   private tellLocked(caller: number, thread: number, signal: number): number {
     const slot = this.threadOf(caller, thread)
@@ -2091,7 +2082,8 @@ export class Kernel {
    */
   endWaitAt(slot: number): boolean {
     // No lock when it does not wait. Only the thread itself begins to.
-    return this.proc(slot, P.Futex) !== Futex.None && this.change(this, this.endWaitAtLocked, slot)
+    if (this.proc(slot, P.Futex) === Futex.None) return false
+    return this.core?.endWaitAt(slot) ?? this.change(this, this.endWaitAtLocked, slot)
   }
   private endWaitAtLocked(slot: number): boolean {
     const wasWoken = this.words[rowOf(slot) + P.Futex] === Futex.Woken
@@ -2099,7 +2091,7 @@ export class Kernel {
     return wasWoken
   }
   wakeAgain(slot: number): void {
-    this.change(this, this.set, rowOf(slot) + P.Futex, Futex.Woken)
+    if (!this.core?.wakeAgain(slot)) this.change(this, this.set, rowOf(slot) + P.Futex, Futex.Woken)
   }
   /** Wakes up to `count` threads that wait for `address`, the one that waits longest first. Answers how many. */
   wakeAt(caller: number, address: number, count: number): number {
@@ -2173,7 +2165,8 @@ export class Kernel {
   }
   /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
   stoodStill(home: number): void {
-    if (this.proc(home, P.News) === ChildNews.STOPPING) this.change(this, this.stoodStillLocked, home)
+    if (this.proc(home, P.News) !== ChildNews.STOPPING) return
+    if (!this.core?.stoodStill(home)) this.change(this, this.stoodStillLocked, home)
   }
   private stoodStillLocked(home: number): void {
     standsStill(this, home)

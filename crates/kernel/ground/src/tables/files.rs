@@ -109,6 +109,12 @@ impl Descriptor {
     pub fn file(self) -> FileId {
         FileId::at((self.0.get() & kernel::FD_FILE as u32).wrapping_sub(1))
     }
+    /// The same descriptor, but `exec` keeps it.
+    #[inline(always)]
+    pub fn kept_by_exec(self) -> Descriptor {
+        let bits = self.0.get() & !(kernel::FD_CLOEXEC as u32);
+        Descriptor(NonZeroU32::new(bits).unwrap_or(NonZeroU32::MIN))
+    }
     #[inline(always)]
     pub fn closes_with_exec(self) -> bool {
         self.0.get() & kernel::FD_CLOEXEC as u32 != 0

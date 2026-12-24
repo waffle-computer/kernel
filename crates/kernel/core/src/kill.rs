@@ -32,21 +32,31 @@ pub extern "C" fn kill_group(caller: u32, group: i32, signal: i32) -> Answer {
         group => group,
     };
     let is_meant = |slot: Slot| slot.row().group().is(group);
+    let from = Some(me.process);
     Sent::from_program(signal)
-        .and_then(|what| kill_each(&mut outside, me, what, is_meant))
+        .and_then(|what| kill_each(&mut outside, me, from, what, is_meant))
+        .into()
+}
+/// The system signals a group: a terminal does, or the page. It may signal everybody.
+#[unsafe(no_mangle)]
+pub extern "C" fn signal_group(caller: u32, group: i32, signal: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let is_meant = |slot: Slot| slot.row().group().is(Pid(group));
+    Sent::from_program(signal)
+        .and_then(|what| kill_each(&mut outside, me, None, what, is_meant))
         .into()
 }
 
 /// What somebody sends.
 #[derive(Clone, Copy)]
-enum Sent {
+pub enum Sent {
     /// Number 0, which only asks whether a signal may be sent.
     Nothing,
     Signal(Signal),
 }
 impl Sent {
     #[inline(always)]
-    fn from_program(number: i32) -> Result<Sent, Refusal> {
+    pub fn from_program(number: i32) -> Result<Sent, Refusal> {
         if !(0..=kernel::MAX_SIGNAL).contains(&number) {
             return Err(Errno::EINVAL.into());
         }
@@ -102,7 +112,7 @@ fn kill_everybody(outside: &mut Outside, me: Caller, what: Sent) -> Result<(), R
     let Some(first) = global::first().load() else {
         return Err(Errno::ENOSYS.into());
     };
-    kill_each(outside, me, what, |slot| {
+    kill_each(outside, me, Some(me.process), what, |slot| {
         let row = slot.row();
         let is_over = row.state().is(ProcessState::Zombie);
         slot != own
@@ -112,11 +122,12 @@ fn kill_everybody(outside: &mut Outside, me: Caller, what: Sent) -> Result<(), R
             && what.may_go(me.process, row)
     })
 }
-/// An error when there is nobody, or nobody that the caller may signal.
+/// An error when there is nobody, or nobody that `from` may signal. The system may signal everybody, and so it is nobody here.
 #[inline(always)]
 fn kill_each(
     outside: &mut Outside,
     me: Caller,
+    from: Option<&Process>,
     what: Sent,
     is_meant: impl Fn(Slot) -> bool,
 ) -> Result<(), Refusal> {
@@ -127,7 +138,7 @@ fn kill_each(
         }
         let mut answer = Err(Errno::ESRCH);
         for home in meant() {
-            if !what.may_go(me.process, home.row()) {
+            if from.is_some_and(|from| !what.may_go(from, home.row())) {
                 answer = answer.or(Err(Errno::EPERM));
                 continue;
             }
