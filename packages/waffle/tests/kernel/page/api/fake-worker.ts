@@ -1,25 +1,34 @@
 /** A runtime on real tables, whose Worker is played by this thread. Its programs are functions. */
-import { unpack, unpackState } from "../../../../kernel/worker/hand-over.ts"
-import type { StringBlock } from "../../../../kernel/abi/calls.ts"
+import { unpackStart } from "../../../../kernel/worker/start-request.ts"
+import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
+import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
-import { Pending } from "../../../../kernel/late/pending.ts"
+import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
+import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
+  Errno,
   exited,
   F,
   Files,
+  FileType,
+  hasBegun,
   Kernel,
   type KernelLayout,
   kernelLayout,
   newMemory,
+  newStat,
   NONE,
+  notStarted,
+  OpenFlag,
   P,
   PAGE_OWNER,
+  ROOT_INO,
   SharedStore,
   signaled,
-  Task,
+  USER,
   WOULD_BLOCK,
 } from "../../core.ts"
 
@@ -28,6 +37,9 @@ const SIZES = { pages: 512, processes: 64 }
 const PIPE_BYTES = 65536
 const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const RUNNABLE = 0o755
+const MOST_SCRIPTS = 5
+const SCRIPT_LINE = 256
+const NEVER = new AbortController().signal
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
@@ -52,13 +64,20 @@ class Killed extends Error {}
 class FakeWorker {
   private isOver = false
   readonly started: string[] = []
+  /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
+  bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private constructor(
     private readonly kernel: Kernel,
+    private readonly files: Files,
     private readonly programs: Readonly<Record<string, Behaviour>>,
   ) {}
 
-  static start(kernel: Kernel, programs: Readonly<Record<string, Behaviour>>): FakeWorker {
-    const worker = new FakeWorker(kernel, programs)
+  static start(
+    kernel: Kernel,
+    files: Files,
+    programs: Readonly<Record<string, Behaviour>>,
+  ): FakeWorker {
+    const worker = new FakeWorker(kernel, files, programs)
     kernel.begin()
     void worker.work()
     return worker
@@ -76,18 +95,83 @@ class FakeWorker {
   private async live(slot: number): Promise<void> {
     const { kernel } = this
     const { block, bytes } = kernel.takeJob(slot)
-    const data = kernel.data(block, bytes).slice()
+    const { cwd, request } = unpackStart(kernel.data(block, bytes).slice())
     kernel.finishJob(slot)
-    const [argv, environ] = unpack(unpackState(data, new Task(slot, kernel.proc(slot, P.Pid))))
-    const program = this.programOf(slot, linesOf(argv), linesOf(environ))
-    const path = program.argv[0]!
-    this.started.push(path)
-    await this.play(slot, () => this.programs[path]!(program))
+    await this.play(slot, async () => {
+      const found = await this.find(slot, cwd, request)
+      if (typeof found === "number") return notStarted(-found)
+      hasBegun(kernel, slot)
+      const program = this.programOf(slot, found, linesOf(request.environ))
+      const path = found[0]!
+      kernel.commands.runs(slot, path, encoder.encode(`${found.join("\0")}\0`))
+      this.started.push(path)
+      return exited(await this.programs[path]!(program))
+    })
   }
+  private headOf(path: string): Uint8Array {
+    const { files } = this
+    const head = new Uint8Array(SCRIPT_LINE)
+    // Whoever may run a file need not be allowed to read it.
+    files.actFor(0, 0)
+    const handle = files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
+    const length = files.read(handle, head, 0)
+    files.close(handle)
+    return head.subarray(0, length)
+  }
+  /** The arguments of what runs in the end, or why nothing can. */
+  private async find(
+    slot: number,
+    cwd: string,
+    { executable, argv }: ExecRequest,
+  ): Promise<readonly string[] | number> {
+    const { files } = this
+    files.actFor(USER, USER)
+    const stat = newStat()
+    const folder = files.stat(ROOT_INO, cwd, true, stat)
+    if (folder < 0) return folder
+    if (stat.type !== FileType.DIR) return -Errno.NOTDIR
+    let found = linesOf(argv)
+    for (let path = executable, scripts = 0; scripts < MOST_SCRIPTS; scripts++) {
+      files.actFor(USER, USER)
+      const errno = files.stat(ROOT_INO, path, true, stat)
+      if (errno < 0) return errno
+      if (!files.mayRun(stat.row)) return -Errno.ACCES
+      const missing = await this.whole(slot, path)
+      if (missing < 0) return missing
+      const head = this.headOf(path)
+      if (WASM.every((byte, at) => head[at] === byte)) return found
+      const names = interpreterOf(head)
+      if (!names) return -Errno.NOEXEC
+      found = names.concat(path, found.slice(1))
+      path = names[0]!
+    }
+    return -Errno.LOOP
+  }
+  /** Brings what is still to come of the file. 0, or why it does not come. */
+  private async whole(slot: number, path: string): Promise<number> {
+    const { files } = this
+    const stat = newStat()
+    for (;;) {
+      this.checkKilled(slot)
+      files.actFor(USER, USER)
+      const errno = files.stat(ROOT_INO, path, true, stat)
+      if (errno < 0 || stat.type !== FileType.FILE || stat.aux === 0) return errno
+      let failed: number | undefined
+      void this.bring(stat.row, stat.source.slice(), NEVER)
+        .catch((error: unknown) => (error instanceof CannotBring ? -error.errno : -Errno.IO))
+        .then((result) => (failed = result))
+      while (failed === undefined) {
+        await Bun.sleep(1)
+        this.checkKilled(slot)
+      }
+      if (failed < 0) return failed
+    }
+  }
+  /** `behaviour` answers the status word. */
   private async play(slot: number, behaviour: () => Promise<number>): Promise<void> {
     const { kernel } = this
     try {
-      kernel.end(slot, exited(await behaviour()))
+      kernel.end(slot, await behaviour())
     } catch (error) {
       if (!(error instanceof Killed)) throw error
       if (!this.isOver) kernel.end(slot, signaled(kernel.proc(slot, P.Kill)))
@@ -182,21 +266,22 @@ export function makeRuntime(
   files.lock.mayPark = kernel.mutex.mayPark = false
   const own = new Kernel(memory, at, WORKER)
   // The file of a program is open while it runs, and its end closes it.
-  own.handles = new Files(memory, at, WORKER + 1)
-  const worker = FakeWorker.start(own, { ...programs, ...later })
+  const ownFiles = new Files(memory, at, WORKER + 1)
+  own.handles = ownFiles
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
+  const worker = FakeWorker.start(own, ownFiles, { ...programs, ...later })
   const runtime = createRuntime(options, async (_options, _onError, supplier) => {
     await beside?.(memory, at)
     const pending = new Pending(kernel, files, supplier, (ino, source, bytes) =>
       files.patient(() => files.fillContents(ino, source, bytes)),
     )
+    worker.bring = (...file) => pending.bringContents(...file)
     return {
       kernel,
       files,
       image,
       watches: () => addedTo(kernel).watches,
-      prepare: () => Promise.resolve(),
-      bring: (...file) => pending.bringContents(...file),
+      bring: worker.bring,
       stop: () => {
         worker.stop()
         return Promise.resolve(true)

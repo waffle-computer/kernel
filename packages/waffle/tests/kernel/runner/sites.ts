@@ -18,10 +18,10 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
-  /** The page's own calls, as a product makes them. */
-  Calls: "calls",
   /** What an app gets: `createRuntime()`, and the Workers that the package ships instead of those for tests. */
   Package: "package",
+  /** Each call of the page, with the same Workers. */
+  Calls: "calls",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 

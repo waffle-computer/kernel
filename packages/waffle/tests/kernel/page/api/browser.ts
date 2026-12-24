@@ -1,15 +1,37 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
-import { type PageCase, Place } from "./case.ts"
+import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
 import { catalogCases } from "./catalog/cases.ts"
+import { commandCases } from "./commands/cases.ts"
 
-const CASES: Readonly<Record<string, readonly PageCase[]>> = { catalog: catalogCases }
-const all = new Map<string, PageCase>(
+const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  catalog: catalogCases,
+  commands: commandCases,
+}
+const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
     cases.map((one) => [`${part}: ${one.name}`, one] as const),
   ),
 )
+/** Where the suite `c-programs` starts them too. */
+const WORK = "/work"
+const LOOKS = 200
+const LOOK_MS = 25
 /** Where it stands, for one that hangs. */
 let place: Place | undefined
+
+/** Every Worker of a system holds a lock of the browser for as long as it lives. */
+async function endOf({ runtime }: Place): Promise<string | undefined> {
+  await runtime.dispose()
+  for (let look = 0; look < LOOKS; look++) {
+    if ((await locks()).length === 0) return undefined
+    await sleep(LOOK_MS)
+  }
+  return `left after dispose(): ${(await locks()).join(" ")}`
+}
+async function locks(): Promise<(string | undefined)[]> {
+  const { held = [], pending = [] } = await navigator.locks.query()
+  return held.concat(pending).map(({ name }) => name)
+}
 
 const pageCases = {
   names: (): string[] => Array.from(all.keys()),
@@ -17,12 +39,19 @@ const pageCases = {
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
     const own = (place = new Place())
+    const answer = await got(own).then((answer) => JSON.stringify(answer), String)
+    const left = await endOf(own)
+    const wanted = JSON.stringify(right)
+    return answer === wanted ? left : `got ${answer}, not ${wanted}`
+  },
+  /** What a program prints, and its status. */
+  async start(path: string): Promise<string> {
+    const { runtime } = (place = new Place())
     try {
-      const answer = JSON.stringify(await got(own))
-      const wanted = JSON.stringify(right)
-      return answer === wanted ? undefined : `got ${answer}, not ${wanted}`
+      const { exit, stdout } = await runtime.run(path, [], { cwd: WORK, env: ENV })
+      return JSON.stringify([textOf(stdout.bytes), exit?.status])
     } finally {
-      await own.runtime.dispose()
+      await runtime.dispose()
     }
   },
   describe: (): string => JSON.stringify(place?.counts()),

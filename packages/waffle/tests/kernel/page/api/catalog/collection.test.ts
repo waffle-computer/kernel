@@ -24,6 +24,7 @@ import {
   World,
 } from "./world.ts"
 import { NONE } from "../../../core.ts"
+import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 
 afterEach(endWorlds)
 
@@ -364,7 +365,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   const changed = structuredClone(good)
   const wrong: Record<string, unknown> = {
     other: await receiptFor(bytesOf("others")),
-    old: { ...good, revision: 6 },
+    old: { ...good, revision: WAFFLIFY_REVISION - 1 },
     more: { ...good, more: true },
     self: Object.assign(structuredClone(good), { self: good }),
   }
@@ -372,7 +373,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
     one("good", { prepared: good }),
     one("changed", { prepared: changed }),
   ])
-  Object.assign(changed, { revision: 6 })
+  Object.assign(changed, { revision: WAFFLIFY_REVISION - 1 })
   expect(await world.exit("/bin/good")).toMatchObject({ code: 0 })
   expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
   for (const [name, prepared] of Object.entries(wrong)) {

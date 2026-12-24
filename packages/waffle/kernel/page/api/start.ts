@@ -93,11 +93,10 @@ async function begin(
   supplies: Supplies,
 ): Promise<Started> {
   const machine = await start(options, errorsOf(options), supplies)
-  const { kernel, files, image, prepare } = machine
+  const { kernel, files, image } = machine
   const notices = new Notices(kernel.words)
   try {
-    const bring = (path: string): Promise<void> => supplies.bring(machine, path)
-    const process = await PageProcess.open(kernel, files, image, notices, prepare, bring)
+    const process = await PageProcess.open(kernel, files, image, notices)
     return { ...machine, notices, process, store: new PageStore(files) }
   } catch (error) {
     notices.stop()

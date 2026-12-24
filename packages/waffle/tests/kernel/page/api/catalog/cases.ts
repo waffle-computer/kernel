@@ -167,10 +167,8 @@ class Watch {
   }
 }
 
-/** The Worker that should run a program does not take it. For the page the program has begun by then, so it is killed. */
-const REFUSED = "signaled 9"
-/** The page itself refuses a program that does not fit its receipt, with the number of `ENOEXEC`. */
-const NOT_STARTED = "start-failed 8"
+/** With the number of `ENOEXEC`, whether the page refuses it or the Worker that should run it. */
+const REFUSED = "start-failed 8"
 /**
  * What this `grep` finds in a file that has the word, or how it ended. Without a shell, because that one reads a program
  * that is refused as a script.
@@ -244,7 +242,7 @@ const preparedCases: readonly PageCase[] = [
   },
   {
     name: "a prepared program without its receipt is refused, and a wrong receipt too",
-    right: [REFUSED, NOT_STARTED],
+    right: [REFUSED, REFUSED],
     got: (place) =>
       without("grep", place, async (own) => {
         const { prepared: other } = (await released("sed")).programs[0]!

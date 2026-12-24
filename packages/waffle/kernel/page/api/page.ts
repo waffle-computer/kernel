@@ -5,7 +5,7 @@ import type { Supplier } from "../../late/pending.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Notices } from "../own/notices.ts"
-import type { PageProcess, Prepare } from "../own/process.ts"
+import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
 import type { Supplies } from "../own/supplies.ts"
 
@@ -15,7 +15,6 @@ export interface Machine {
   readonly files: Files
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
-  readonly prepare: Prepare
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
   /** Answers whether all files were saved. */

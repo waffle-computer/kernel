@@ -11,11 +11,12 @@ import type { SystemImage } from "../../../late/system-image.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/process.ts"
 import type { PageStore } from "../../own/store.ts"
-import type { Fetching, Supplies } from "../../own/supplies.ts"
+import type { Supplies } from "../../own/supplies.ts"
+import type { Machine } from "../page.ts"
 import { check, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 
-export interface PayloadParts extends Fetching {
+export interface PayloadParts extends Pick<Machine, "image" | "bring"> {
   readonly places: Places
   readonly store: PageStore
 }
