@@ -8,8 +8,17 @@ import { inOwn, saved, settled } from "../files/cases.ts"
 import { count } from "../files/leftovers.ts"
 
 const LOOK_MS = 5
-/** Of WebAssembly: a custom section, its length, and that of its name. */
-const NOTHING = [0, 1, 0]
+/** A program that does nothing and ends well. No program of the system has these bytes. */
+const TOOL = Uint8Array.of(
+  ...[0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00],
+  // One type without arguments, one function of it, and one page of memory.
+  ...[0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x05, 0x03, 0x01, 0x00, 0x01],
+  // The exports `memory` and `_start`.
+  ...[0x07, 0x13, 0x02, 0x06, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 0x02, 0x00],
+  ...[0x06, 0x5f, 0x73, 0x74, 0x61, 0x72, 0x74, 0x00, 0x00],
+  // The function is empty.
+  ...[0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b],
+)
 const LARGE = 3_000_001
 const TEXT = "brought later\n"
 const visible = { durability: "visible" } as const
@@ -42,14 +51,6 @@ class Store {
     await this.root.fillPending(file, stage, visible)
   }
 }
-/** A program that the page can't have from elsewhere: a section without a name is added, which says nothing. */
-async function ownDash({ filesystem }: Runtime): Promise<Uint8Array<ArrayBuffer>> {
-  const dash = (await filesystem.readFile(DASH))!
-  const own = new Uint8Array(dash.length + NOTHING.length)
-  own.set(dash)
-  own.set(NOTHING, dash.length)
-  return own
-}
 async function storeIn({ filesystem }: Runtime, path = "/work"): Promise<Store> {
   const store = new Store(await filesystem.root(path))
   filesystem.servePending(store.bring)
@@ -63,7 +64,7 @@ export const lateFileCases: readonly PageCase[] = [
       "-rwxrwxrwx 14\n0\n",
       ["126\n", 0],
       TEXT + TEXT,
-      "42\n",
+      "ran\n",
       `${TEXT}more\n`,
       ["brou", "\0asm", "long"],
       LARGE,
@@ -85,8 +86,8 @@ export const lateFileCases: readonly PageCase[] = [
       await root.symlink("twin", "link")
       const both = await place.sh("cat /work/link /work/twin")
       // A program, which another one starts.
-      await store.add("tool", await ownDash(runtime))
-      const tool = await place.sh("/work/tool -c 'echo $((6*7))'")
+      await store.add("tool", TOOL)
+      const tool = await place.sh("/work/tool && echo ran")
       const added = await place.sh("echo more >> /work/text; cat /work/text")
       await store.add("large", bytesOf("long".padEnd(LARGE, "x")))
       const large = await place.sh("wc -c < /work/large")
@@ -104,14 +105,14 @@ export const lateFileCases: readonly PageCase[] = [
   },
   {
     name: "the page starts a program that is still to come",
-    right: ["42\n", "from a script\n", ["\0asm", "#!/u"]],
+    right: [0, "from a script\n", ["\0asm", "#!/u"]],
     async got({ runtime }) {
       const store = await storeIn(runtime)
-      await store.add("tool", await ownDash(runtime))
-      const tool = await runtime.run("/work/tool", ["-c", "echo $((6*7))"], { env: ENV })
+      await store.add("tool", TOOL)
+      const tool = await runtime.run("/work/tool", [], { env: ENV })
       await store.add("script", bytesOf(`#!${DASH}\necho from a script\n`))
       const script = await runtime.run("/work/script", [], { env: ENV })
-      return [textOf(tool.stdout.bytes), textOf(script.stdout.bytes), store.asked]
+      return [tool.exit?.status, textOf(script.stdout.bytes), store.asked]
     },
   },
   {
