@@ -691,6 +691,23 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a device keeps its time", times("/dev/null").join(), before.join())
     f.isWhole(h)
   },
+  "a new file has all bits of its mode that the mask leaves"(f) {
+    const h = new Hand(false)
+    const ALL = 0o7777
+    for (const [mask, mode, want] of [
+      [0o022, 0o1777, 0o1755],
+      [0o022, 0o4755, 0o4755],
+      [0o022, 0o2755, 0o2755],
+      [0o077, 0o7777, 0o7700],
+      [0o022, 0o170644, 0o644],
+    ] as const) {
+      h.world.calls.umask(h.task, mask)
+      const path = `/open/mode-${mode}-${mask}`
+      h.open(path, { flags: Open.CREAT, write: true, mode })
+      f.equal(path, h.look(path).mode & ALL, want)
+    }
+    f.isWhole(h)
+  },
   // A reader sees all of a write or nothing. With a change for each piece it would see a part.
   "a list of pieces goes into a file as one change"(f) {
     const h = new Hand(true)
@@ -829,6 +846,7 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "a handler runs while a part of a write is out",
   "a list of pieces goes into a file as one change",
   "an open that empties a file tells the time, also of one that was empty",
+  "a new file has all bits of its mode that the mask leaves",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([

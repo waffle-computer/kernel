@@ -8,6 +8,7 @@ use crate::writes::{empty, is_long};
 use abi::Refusal;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
+    store,
 };
 use ground::bytes::Bytes;
 use ground::change;
@@ -163,7 +164,6 @@ impl Opening {
     }
     #[inline(always)]
     fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> Fd {
-        const PERMISSIONS: u32 = 0o777;
         let Opening {
             fd,
             file,
@@ -179,7 +179,9 @@ impl Opening {
                 inode
             }
             Target::New(new) => {
-                let permissions = wanted.mode & !me.process.umask().get() & PERMISSIONS;
+                // Also the bits for the user, the group and the names in a directory, as on Linux.
+                let all = store::PERMISSIONS as u32;
+                let permissions = wanted.mode & all & !me.process.umask().get();
                 new.make(
                     edit,
                     Maker {
