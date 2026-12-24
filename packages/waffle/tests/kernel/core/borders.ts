@@ -11,6 +11,8 @@ import {
   LoadField,
   LoadState,
 } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
+import { LANES } from "../../../kernel/lane/runners.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
@@ -26,7 +28,7 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, idle, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
@@ -649,6 +651,43 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the old mask", h.mask(0, INT), 0n)
     f.isTrue("nobody came in between", looks > 1)
     f.equal("the mask", h.mask(0, 0n), INT)
+    f.isWhole(h)
+  },
+  "a program without the tables hears of what it waits for"(f) {
+    const h = new Hand(false)
+    const { kernel, at, tasks } = h.world
+    const bell = { worker: LANES, words: new Int32Array(makeBell()) }
+    h.with(newWorker(kernel.memory, at, WORKER, tasks, undefined, idle, bell))
+    const program = new Program(h)
+    program.pipe()
+    // The Worker that answers for the first one sleeps on the bell.
+    const [there, elsewhere] = [childOf(h, h.task, LANES), childOf(h, h.task, OTHER)]
+    const child = childOf(h, there)
+    const readBy = (task: Task): void => {
+      const reader = new Program(h)
+      reader.list([BUFFER, PIPE_BYTES])
+      as(h, task, () => reader.read(0))
+    }
+    const ringsOf = (act: () => void): number => {
+      const before = bell.words[Bell.Rings]!
+      act()
+      return bell.words[Bell.Rings]! - before
+    }
+    const write = (): void => {
+      program.list([BUFFER, 5])
+      f.equal("write", program.write(1), 0)
+    }
+    readBy(there)
+    f.equal("rings when bytes come", ringsOf(write), 1)
+    f.equal(
+      "rings when its child ends",
+      ringsOf(() => h.world.kernel.end(child.slot, 0)),
+      1,
+    )
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("what came is taken", program.read(0), 0)
+    readBy(elsewhere)
+    f.equal("rings for a program of another Worker", ringsOf(write), 0)
     f.isWhole(h)
   },
 }
