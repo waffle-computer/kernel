@@ -175,7 +175,7 @@ jobs:
               - "tools/waffle-sim/**"
               - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
               - "lab/files/src/shared/**"
-              - "lab/isolation/**"
+              - "lab/{abi,combined/core,isolation}/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
               - "package.json"
               - "bun.lock"
