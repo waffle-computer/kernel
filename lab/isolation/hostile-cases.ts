@@ -89,6 +89,22 @@ export const HOSTILE: readonly Hostile[] = [
       functions: [start(constant(USR1).concat(constant(SignalMode.HANDLE), call(1), DROP, constant(0), constant(USR1), call(0), DROP)), { results: [I32], code: constant(1), export: "__waffle_signal_dispatch" }],
     })],
   },
+  ...[
+    { what: "never ends", code: LOOP_FOREVER.concat(constant(0)) },
+    { what: "says that it forks", code: constant(ContinuationAbi.modes.CAPTURED) },
+    { what: "says that it saves its stack", code: constant(ContinuationAbi.modes.CAPTURE) },
+  ].map(({ what, code }): Hostile => ({
+    name: `${what} in the function that says whether it forks, after a signal handler`, should: "it is not asked, and status 0",
+    programs: [only({
+      imports: [KILL, SIGNAL, CLAIM],
+      functions: [
+        start(constant(USR1).concat(constant(SignalMode.HANDLE), call(1), DROP, constant(0), constant(USR1), call(0), DROP)),
+        { results: [I32], code: constant(128).concat(call(2), DROP, constant(1)), export: "__waffle_signal_dispatch" },
+        forks(code),
+      ],
+    })],
+    script: "/work/h0; echo $?", look: (_, out) => (out === "0\n" ? undefined : `says ${JSON.stringify(out)}`),
+  })),
   { name: "never ends in its start function", should: "killed, and others go on", programs: [only({ functions: [start([]), { code: LOOP_FOREVER }], start: 1 })] },
   { name: "calls the kernel in its start function", should: "status 3", programs: [only({ imports: [EXIT], functions: [start([]), { code: constant(3).concat(call(0)) }], start: 2 })], script: "/work/h0; echo $?; /work/h0; echo $?", look: (_, out) => (out === "3\n3\n" ? undefined : `says ${JSON.stringify(out)}`) },
   { name: "fills its stack in the middle of calls", should: "status 139", programs: [DEEP], script: "/work/h0; echo $?; /work/h0; echo $?" },
