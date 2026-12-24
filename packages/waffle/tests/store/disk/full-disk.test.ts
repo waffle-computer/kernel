@@ -90,7 +90,7 @@ const FULL_DEVICES = {
   },
 }
 test.each(Object.entries(FULL_DEVICES))(
-  "a file that is deleted on a full device makes room at once in %s",
+  "a delete brings the next try at once, with the error that %s has for a full device",
   async (_, { say, errno }) => {
     const full = new FullFile()
     full.say = say
