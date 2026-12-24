@@ -7,6 +7,7 @@ import { EAGAIN } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
+  alarmOf,
   type Files,
   Condemned,
   type Kernel,
@@ -226,6 +227,7 @@ export class SuspendHost extends Host {
     if (host.calling) return 0
     if (this.kernel.isStopped(p.slot)) return this.kernel.blockWhileStopped(p.slot)
     if (this.calls.gone(p)) return GONE
+    if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     const time = performance.now()
     if (this.current !== p) {
@@ -287,6 +289,8 @@ export class SuspendHost extends Host {
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
+      // The thread that saw to it may have left since.
+      if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
       if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
       // A timer drops the part of a millisecond. The program would find itself too early, and Chromium lets the timer after that take 4 ms.

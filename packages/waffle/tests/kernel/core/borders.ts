@@ -17,6 +17,8 @@ import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
 import { LANES } from "../../../kernel/lane/runners.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
+  alarmOf,
+  type AlarmSetting,
   Disposition,
   Errno,
   G,
@@ -30,6 +32,8 @@ import {
   PIPE_BASE,
   PROC_BASE,
   ProcState,
+  readAlarm,
+  setAlarm,
   Signal,
   Task,
   THREAD_OVER,
@@ -85,6 +89,50 @@ function blockAtOnce({ world: { five, guest } }: Hand, signal: number): number {
   // A program's masks begin with signal 1.
   guest.view.setBigUint64(BUFFER, 1n << BigInt(signal - 1), true)
   return five.quickMask(MaskChange.Block, BUFFER, 0)
+}
+/** Long after the test. */
+const LATER: AlarmSetting = { left: 60_000, every: 0 }
+const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
+  const now = { left: 0, every: 0 }
+  readAlarm(kernel, slot, now)
+  return now
+}
+const setLater = ({ world: { kernel } }: Hand, slot: number): void =>
+  setAlarm(kernel, slot, LATER, { left: 0, every: 0 })
+/** All orders in which a process loses its first thread and two others. */
+const ORDERS = [
+  [0, 1, 2],
+  [0, 2, 1],
+  [1, 0, 2],
+  [1, 2, 0],
+  [2, 0, 1],
+  [2, 1, 0],
+] as const
+/** `setter` has set the alarm. When whoever sees to it leaves, the first thread does if it is there, or else the next in the list. */
+function leaveWithAlarm(f: Findings, order: readonly number[], setter: number): void {
+  const h = new Hand(false)
+  const { kernel } = h.world
+  const process = childOf(h, h.task)
+  const { slot: first } = process
+  const threads = [first, thread(h, process, true), thread(h, process, true)]
+  setLater(h, threads[setter]!)
+  let keeper = threads[setter]!
+  const going = new Set(threads)
+  for (const slot of order.slice(0, -1).map((at) => threads[at]!)) {
+    const wakes = new Map(threads.map((one) => [one, kernel.proc(one, P.Wake)]))
+    going.delete(slot)
+    kernel.end(slot, THREAD_OVER)
+    const isPassedOn = slot === keeper
+    if (isPassedOn) keeper = going.has(first) ? first : kernel.nextThread(first)
+    const course = `${order.join(" ")}, set by ${setter}, after ${threads.indexOf(slot)}`
+    const seen = Array.from(going).filter((one) => alarmOf(kernel, one) !== Infinity)
+    f.equal(`${course}: who sees to it`, seen.join(), String(keeper))
+    if (isPassedOn)
+      f.isTrue(`${course}: it was not woken`, kernel.proc(keeper, P.Wake) !== wakes.get(keeper))
+  }
+  kernel.end(threads[order.at(-1)!]!, 0)
+  f.equal("how it ends", kernel.proc(first, P.State), ProcState.Zombie)
+  f.isWhole(h)
 }
 const processes = ({ world: { at, kernel } }: Hand): number =>
   Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.State)).filter(
@@ -487,6 +535,42 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(last, 0)
     f.equal("how it ends", kernel.proc(process.slot, P.State), ProcState.Zombie)
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
+    f.isWhole(h)
+  },
+  "the thread that sees to the alarm leaves"(f) {
+    for (const order of ORDERS) for (const setter of order) leaveWithAlarm(f, order, setter)
+  },
+  "the alarm goes to a thread that runs, and not to one that still waits for a Worker"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const process = childOf(h, h.task)
+    const { slot: first } = process
+    const [setter, running] = [thread(h, process, true), thread(h, process, true)]
+    const waiting = thread(h, process, false)
+    const keepers = (slots: readonly number[]): string =>
+      slots.filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
+    setLater(h, setter)
+    kernel.end(first, THREAD_OVER)
+    kernel.end(setter, THREAD_OVER)
+    f.equal("who sees to it", keepers([running, waiting]), String(running))
+    kernel.end(running, THREAD_OVER)
+    f.equal("who sees to it when no other runs", keepers([waiting]), String(waiting))
+    f.isWhole(h)
+  },
+  "a child begins without an alarm"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const { slot } = h.task
+    setLater(h, slot)
+    const child = childOf(h, h.task)
+    f.equal("in a new row", alarm(h, child.slot).left, 0)
+    setLater(h, child.slot)
+    kernel.end(child.slot, 0)
+    f.equal("wait", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+    const next = childOf(h, h.task)
+    f.equal("the row", next.slot, child.slot)
+    f.equal("in a row that had one", alarm(h, next.slot).left, 0)
+    f.isTrue("the parent has none any more", alarm(h, slot).left > 0)
     f.isWhole(h)
   },
   "fork of a thread that was told to end"(f) {

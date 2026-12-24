@@ -9,6 +9,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import {
+  alarmOf,
   FileType,
   newStat,
   OpenFlag,
@@ -892,6 +893,7 @@ export abstract class Host implements Lifecycle {
     const home = kernel.proc(slot, P.Home)
     const task = new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
     task.ran = kernel.proc(slot, P.Cpu) / TIME_UNITS
+    task.alarm = alarmOf(kernel, slot)
     this.startClock(task)
     this.tasks.set(slot, task)
     this.files.greet(slot)
@@ -1070,6 +1072,8 @@ export abstract class Host implements Lifecycle {
     )
     p.entry = undefined
     p.threaded = false
+    // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
+    p.alarm = alarmOf(this.kernel, p.slot)
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
