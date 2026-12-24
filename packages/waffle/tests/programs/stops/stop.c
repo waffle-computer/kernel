@@ -1,7 +1,7 @@
 /*
  * stop WHERE WHAT SIGNAL: ends a busy program eight times, and prints how it ended and whether that was soon.
  *
- * With `times` behind it, it prints how long each took, in microseconds.
+ * With `times` behind it, it prints for each how long that took and how long a round is, in microseconds.
  */
 #include "work.h"
 #include <signal.h>
@@ -9,6 +9,11 @@
 #include <sys/wait.h>
 
 enum { TIMES = 8, BEGUN_US = 30000 };
+/*
+ * An end is soon within a quarter of a round. Whoever waits for the end of the round is that quick about twice in eight
+ * times, so more than half have to be. Now and then one is late because the computer has something else to do.
+ */
+enum { PART = 4, ENOUGH = TIMES / 2 + 1 };
 extern char **environ;
 
 static pid_t start(const char *where, char *what, int ends[2]) {
@@ -28,7 +33,7 @@ static pid_t start(const char *where, char *what, int ends[2]) {
 int main(int count, char **args) {
   if (count < 4) return 2;
   int signal = atoi(args[3]), status = 0;
-  int64_t all = 0, rounds = 0;
+  int soon = 0, is_long = 0;
   for (int i = 0; i < TIMES; i++) {
     int ends[2];
     Said round;
@@ -39,24 +44,24 @@ int main(int count, char **args) {
     if (read(ends[0], &round, sizeof round) != sizeof round) return 3;
     close(ends[0]);
     /* Not at the same place of a round each time. */
-    usleep(BEGUN_US + i * round / 1000 / TIMES);
-    int64_t start = now();
+    int64_t wait = BEGUN_US * INT64_C(1000) + i * round / TIMES;
+    int64_t due = now() + wait;
+    usleep(wait / 1000);
     kill(child, signal);
     waitpid(child, &status, 0);
-    int64_t took = now() - start;
-    all += took;
-    rounds += round;
-    if (count > 4) printf("%lld ", (long long)took / 1000);
+    /* From when the signal was due: a program that shares its Worker with this one also keeps this one asleep. */
+    int64_t took = now() - due;
+    soon += took < round / PART;
+    is_long |= round > 0;
+    if (count > 4) printf("%lld/%lld ", (long long)took / 1000, (long long)round / 1000);
   }
-  if (count > 4) printf("of %lld\n", (long long)rounds / TIMES / 1000);
+  if (count > 4) putchar('\n');
   if (!WIFSIGNALED(status)) return 4;
   printf("ended by %d\n", WTERMSIG(status));
-  /* Whoever waits for the end of a round needs half of one. */
-  int is_soon = all < rounds / 4;
 #ifdef __linux__
   /* It gives back the memory page by page before the program has ended, which takes as long as a round. */
-  is_soon = 1;
+  soon = TIMES;
 #endif
-  if (rounds > 0) puts(is_soon ? "soon" : "at the end of its round");
+  if (is_long) puts(soon >= ENOUGH ? "soon" : "at the end of its round");
   return 0;
 }
