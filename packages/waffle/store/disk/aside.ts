@@ -1,6 +1,6 @@
 import { PAGE, PAGE_WORDS } from "../../kernel/core.ts"
 import { HandleLost } from "./disk-file.ts"
-import { ASIDE, SEGMENT_BLOCKS, SegmentUse, type Space, writeAll } from "./space.ts"
+import { ASIDE, RESERVE, SEGMENT_BLOCKS, SegmentUse, type Space, writeAll } from "./space.ts"
 
 /** Written and flushed at once. A save that comes meanwhile waits for no more than this. */
 const PIECE = 64
@@ -21,10 +21,17 @@ const MARK = [0x1f7ad5ee, 0x5e6a51de] as const
 export class Aside {
   /** Segments below this one were looked at. */
   private looked = 0
+  /** All of it was there at some time since this volume was opened. */
+  private wasDone = false
   constructor(private readonly space: Space) {}
 
   get isDone(): boolean {
-    return this.space.marked.size >= this.space.reserve + ASIDE && this.hollowLog === undefined
+    return this.hasSegments && this.hollowLog === undefined
+  }
+  /** A long log gives its old segments back with the next tree. */
+  private get hasSegments(): boolean {
+    const { marked, logs, reserve } = this.space
+    return marked.size + Math.max(0, logs - RESERVE) >= reserve + ASIDE
   }
   /** The log goes on there, and nothing else can take its place. */
   private get hollowLog(): number | undefined {
@@ -35,28 +42,23 @@ export class Aside {
   }
   /** What is left to do needs an empty segment that nothing was written to. */
   get needsRoom(): boolean {
-    if (this.hollowLog !== undefined || this.looked < this.space.segments) return false
-    const next = this.next()
-    return next === undefined || !this.space.written.isWhole(next)
+    if (this.hasSegments || this.looked < this.space.segments) return false
+    const empty = this.nextEmpty()
+    return empty === undefined || !this.space.written.isWhole(empty)
   }
 
   /** One short piece of work. False when nothing was written. Throws `NotWritten`. */
   step(): boolean {
-    const { space } = this
-    const log = this.hollowLog
-    if (log !== undefined) return this.fill(log)
     if (this.look(LOOKS)) return false
-    const segment = this.next()
+    const segment = this.hasSegments ? this.hollowLog : this.nextEmpty()
     if (segment === undefined) return false
-    if (!space.written.isWhole(segment)) return this.fill(segment)
-    const words = new Int32Array(PAGE_WORDS)
-    words.set([...MARK, segment])
-    writeAll(space.file, new Uint8Array(words.buffer), segment * SEGMENT_BLOCKS * PAGE)
-    space.marked.add(segment)
+    if (this.space.written.isWhole(segment)) this.mark(segment)
+    else this.fill(segment)
+    this.wasDone ||= this.isDone
     return true
   }
   /** An empty segment without a mark, and best one that needs nothing else. */
-  private next(): number | undefined {
+  private nextEmpty(): number | undefined {
     const { space } = this
     let hollow: number | undefined
     for (let segment = 0; segment < space.segments; segment++) {
@@ -66,8 +68,14 @@ export class Aside {
     }
     return hollow
   }
+  private mark(segment: number): void {
+    const words = new Int32Array(PAGE_WORDS)
+    words.set([...MARK, segment])
+    writeAll(this.space.file, new Uint8Array(words.buffer), segment * SEGMENT_BLOCKS * PAGE)
+    this.space.marked.add(segment)
+  }
   /** Write the next blocks of a segment that nothing was written to. */
-  private fill(segment: number): true {
+  private fill(segment: number): void {
     const { space } = this
     const first = segment * SEGMENT_BLOCKS
     let from = first
@@ -76,6 +84,15 @@ export class Aside {
     while (to < Math.min(from + PIECE, first + SEGMENT_BLOCKS) && !space.written.has(to)) to++
     writeAll(space.file, new Uint8Array((to - from) * PAGE), from * PAGE)
     space.wrote(from, to - from)
+  }
+
+  /**
+   * The device has no room for all of it. Then programs get what there is, as if nothing had been set aside. Once all of it
+   * was there it stays, because the device may be full by now, and this is what it was for. True when it was given back.
+   */
+  giveBack(): boolean {
+    if (this.wasDone) return false
+    this.space.giveBack()
     return true
   }
 
@@ -90,6 +107,7 @@ export class Aside {
       space.wrote(this.looked * SEGMENT_BLOCKS, SEGMENT_BLOCKS)
       space.marked.add(this.looked)
     }
+    this.wasDone ||= this.looked === space.segments && this.isDone
     return this.looked > from
   }
   private isMarked(segment: number): boolean {

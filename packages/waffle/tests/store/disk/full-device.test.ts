@@ -50,7 +50,7 @@ function put(store: SharedStore, path: string, value: number, pages: number): nu
 }
 /** How many pages of this value the file has, or -1 without it. */
 function pagesOf(store: SharedStore, path: string, value: number): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ)
+  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   if (h < 0) return -1
   const page = new Uint8Array(PAGE)
   let count = 0
@@ -175,7 +175,7 @@ test(
     const { store, disk } = filled(file)
     file.room = 0
     while (put(store, "/new", 50, PIECE) === 0 && store.sync() === 0)
-      expect(store.link(ROOT_INO, "/new", `/again${disk.commits}`)).toBe(0)
+      expect(store.link(ROOT_INO, "/new", ROOT_INO, `/again${disk.commits}`)).toBe(0)
     file.room = Infinity
     expect(store.sync()).toBe(0)
     for (let i = 0; i < 64; i++) {
@@ -252,12 +252,40 @@ function fitting(file: MemoryFile, hasAside: boolean): number {
   return count
 }
 
-test.each([4, 12, 40])(
+test.each([4, 12, 20])(
   "with a device that has room for %i MiB, nobody hears of it, and just as much fits",
   (mib) => {
     const [plain, other] = [new SparseFile(), new SparseFile()]
     plain.room = other.room = mib * SEGMENT_BLOCKS
-    expect(fitting(other, true)).toBeGreaterThanOrEqual(fitting(plain, false))
+    expect(fitting(other, true)).toBe(fitting(plain, false))
+  },
+  HANG_MS,
+)
+test(
+  "on a larger device programs get what is set aside too, but for what they may have changed and what deletions need",
+  () => {
+    const [plain, other] = [new SparseFile(), new SparseFile()]
+    plain.room = other.room = 40 * SEGMENT_BLOCKS
+    const kept = Math.ceil((SIZES.pages + 5 * SEGMENT_BLOCKS) / PIECE)
+    expect(fitting(other, true)).toBeGreaterThan(fitting(plain, false) - kept)
+  },
+  HANG_MS,
+)
+test(
+  "programs that save while it is being written get all the room there is",
+  () => {
+    const [plain, other] = [new SparseFile(), new SparseFile()]
+    plain.room = other.room = 12 * SEGMENT_BLOCKS
+    const { store, disk } = mounted(other, SIZES)
+    expect(put(store, "/a", 1, 1) || store.sync()).toBe(0)
+    let count = 0
+    for (let errno = 0; errno === 0; count++) {
+      for (let i = 0; i < 40 && disk.lacksAside; i++)
+        if (disk.needsRoomAside) disk.growForAside()
+        else disk.setAside()
+      errno = put(store, `/new${count}`, 50, PIECE) || store.sync()
+    }
+    expect(count - 1).toBe(fitting(plain, false))
   },
   HANG_MS,
 )

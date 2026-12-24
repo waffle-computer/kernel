@@ -24,7 +24,7 @@ import { Flag } from "./head-values.ts"
 const QUIET_MS = 40
 /** And at the latest this long after the first change, as today. */
 const LATEST_MS = 5000
-/** Room for deletions is set aside when no program has synced for this long. */
+/** Room for deletions is set aside when nothing was saved for this long. */
 const ASIDE_AFTER_MS = 1000
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
@@ -111,6 +111,8 @@ class DiskLoop {
   private losses = 0
   /** When the last commit was made that a program waited for. */
   private syncedAt = 0
+  /** When the last one of all was made, or this began. */
+  private savedAt = performance.now()
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
   private refusal: number | undefined
   private hadFailed = false
@@ -206,7 +208,7 @@ class DiskLoop {
     // Whoever has just synced may do so again, and would wait for this too.
     const calmMs = disk.isShortOfFree ? this.syncedAt + QUIET_MS - now : Infinity
     if (calmMs <= 0) return disk.freeSome()
-    const asideMs = disk.lacksAside ? this.syncedAt + ASIDE_AFTER_MS - now : Infinity
+    const asideMs = disk.lacksAside ? this.savedAt + ASIDE_AFTER_MS - now : Infinity
     if (asideMs <= 0) return this.setAside()
     const limitMs = Math.min(leftMs, calmMs, asideMs, Math.max(0, this.askAgainAt - now))
     if (!this.asking) return this.rest(wake, limitMs)
@@ -275,7 +277,7 @@ class DiskLoop {
     if (!isAsked || now > trustedUntil || !disk.canSaveNow)
       return this.rest(wake, Math.max(0, end - now))
     disk.save(true, true)
-    this.syncedAt = performance.now()
+    this.syncedAt = this.savedAt = performance.now()
     this.tellUnsaved()
     // What did not work, or took too long, is tried again once the browser has answered.
     if (file.isLost || disk.isRefused || this.syncedAt > trustedUntil) return
@@ -319,7 +321,8 @@ class DiskLoop {
     early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
     disk.save(isSync, isLast)
-    if (isSync) this.syncedAt = performance.now()
+    this.savedAt = performance.now()
+    if (isSync) this.syncedAt = this.savedAt
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
     // A save can take so long that whoever waits for it needs a newer answer.

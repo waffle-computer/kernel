@@ -21,7 +21,7 @@ const SPARE = 2
 /** The file grows by this many more than it has to, so that few saves have to wait for that. */
 const AHEAD = 4
 /** Empty segments that contents may not take: only a whole one can take more log, and without that no file can be deleted. */
-const RESERVE = 2
+export const RESERVE = 2
 /**
  * So many more are set aside for a device that is full, see `Aside`. That is as much as the pages in memory usually are. So
  * when all of them have changed, they can still be saved, and a deletion with them.
@@ -558,11 +558,18 @@ export class Space {
   shrink(blocks: number): void {
     const kept = this.reserve + Math.ceil(blocks / SEGMENT_BLOCKS) + SPARE + AHEAD + ASIDE
     if (this.empty < kept + Math.max(8, this.segments >> 1)) return
+    this.cutEnd(this.empty - kept)
+  }
+  /** The same with all of them. The file has room on the device again for what comes, and grows when it has to. */
+  giveBack(): void {
+    this.cutEnd(this.empty)
+    this.forgetRefusal()
+  }
+  private cutEnd(most: number): void {
     let end = this.segments
-    let spare = this.empty - kept
-    while (end > 1 && spare > 0 && this.useOf(end - 1) === SegmentUse.EMPTY) {
+    for (let left = most; end > 1 && left > 0; left--) {
+      if (this.useOf(end - 1) !== SegmentUse.EMPTY) break
       end--
-      spare--
     }
     if (end === this.segments) return
     this.file.truncate(end * SEGMENT)

@@ -262,6 +262,7 @@ export class SharedDisk {
       this.guarded(() => {
         // Nobody may have asked yet what an earlier owner has set aside.
         this.aside.look(Infinity)
+        this.giveBackAside()
         this.saveAll(isSync)
       })
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
@@ -790,22 +791,35 @@ export class SharedDisk {
     return this.aside.needsRoom && !this.space.hasRoomAside(this.promised)
   }
   growForAside(): void {
-    this.tryAside(() => this.space.growForAside(this.promised))
+    this.tryAside(
+      () => this.space.growForAside(this.promised),
+      () => void (this.asideAt = performance.now() + ASIDE_AGAIN_MS),
+    )
   }
   /** One piece of it, on the disk when this returns. */
   setAside(): void {
-    this.tryAside(() => void (this.aside.step() && this.flush()))
+    this.tryAside(
+      () => void (this.aside.step() && this.flush()),
+      () => {
+        this.asideAt = performance.now() + ASIDE_AGAIN_MS
+        this.giveBackAside()
+      },
+    )
   }
   /** Without room for it everything goes on as before, and nobody has to hear of that. */
-  private tryAside(work: () => void): void {
+  private tryAside(work: () => void, refused: () => void): void {
     this.guarded(() => {
       try {
         work()
       } catch (error) {
         if (!(error instanceof NotWritten)) throw error
-        this.asideAt = performance.now() + ASIDE_AGAIN_MS
+        refused()
       }
     })
+  }
+  /** Not again with this mount, or it would be written every minute. */
+  private giveBackAside(): void {
+    if (this.aside.giveBack()) this.asideAt = Infinity
   }
 
   /** False when there is nothing to do for the tree on disk. */
