@@ -3,11 +3,15 @@
 import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { Files, Kernel, DISK_OWNER, type KernelLayout, MEMORY_PLACES } from "../core.ts"
 import { installNow, SystemImage } from "../late/system-image.ts"
-import { VolumeFile } from "../../store/disk/disk-file.ts"
-import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
-import { openVolume } from "../../store/disk/volume.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { lostSince } from "../../store/disk/disk-hold.ts"
+import { holdLife } from "../../store/disk/disk-watch.ts"
+import { openWithRetries } from "../../store/disk/volume.ts"
+import { isTaken } from "../../store/disk/web-locks.ts"
 import { LateFile } from "../../store/disk/late-file.ts"
+import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.ts"
+import type { DiskTrouble, Patience } from "./disk-messages.ts"
+import { openOwn, type OwnVolume, takeAgain } from "./disk-open.ts"
+import { troubleOf } from "./disk-trouble.ts"
 import { mark, marks } from "../worker/marks.ts"
 import { imageOf, type PackedProgram } from "../worker/programs.ts"
 
@@ -22,24 +26,26 @@ export interface DiskSetup {
   /** Web Locks: one that the page has, and one for this Worker to hold as long as it lives. */
   readonly pageLock: string
   readonly life: string
+  /** How long to wait for whoever has the volume. */
+  readonly patience: Patience
   /** Nobody has used this volume yet, so programs need not wait until its file is open. */
   readonly isNew: boolean
   readonly programs: readonly PackedProgram[]
   /** Where to say that the files are there. */
   readonly ready: readonly MessagePort[]
 }
-export type FromDisk = { readonly opened: true } | { readonly error: string }
+export type FromDisk =
+  /** `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
+  | { readonly opened: true; readonly lostSince: number | undefined }
+  | { readonly trouble: DiskTrouble }
 const post = (message: FromDisk): void => postMessage(message)
-let giveBack: GiveBack
 
-async function openFile(name: string): Promise<VolumeFile> {
-  // The root from before the wait for the lock: a clear meanwhile has made it another one.
-  const root = await VolumeFile.root()
-  giveBack = await holdVolume(name)
-  mark("disk: has the lock")
-  const file = await VolumeFile.open(name, root)
+async function openFile(name: string, patience: Patience): Promise<OwnVolume> {
+  const volume = await openOwn(name, patience, (stage) => {
+    if (stage === RuntimeStartupStage.LockAcquired) mark("disk: has the lock")
+  })
   mark("disk: opened the file")
-  return file
+  return volume
 }
 async function start({
   memory,
@@ -47,6 +53,7 @@ async function start({
   name,
   pageLock,
   life,
+  patience,
   isNew,
   programs,
   ready,
@@ -54,7 +61,7 @@ async function start({
   mark("disk: told what to open")
   let kernel: Kernel | undefined
   try {
-    const opening = openFile(name)
+    const opening = openFile(name, patience)
     // It counts once it is waited for.
     opening.catch(() => {})
     const [seesPage] = await Promise.all([isTaken(navigator.locks, pageLock), holdLife(life)])
@@ -62,8 +69,8 @@ async function start({
     const tables = new Kernel(memory, at, DISK_OWNER)
     kernel = tables
     const late = isNew ? new LateFile() : undefined
-    const file = late ?? (await opening)
-    const disk = openVolume(memory, at, STORE_OWNER, file, MEMORY_PLACES)
+    const file = late ?? (await opening).file
+    const disk = await openWithRetries(memory, at, STORE_OWNER, file, MEMORY_PLACES)
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
     mark("disk: read the volume")
@@ -74,12 +81,21 @@ async function start({
     for (const furnish of furnishing) await furnish(files)
     mark("disk: put the programs in")
     ready.forEach((port, at) => port.postMessage(at === 0 ? marks : []))
-    late?.attach(await opening)
-    post({ opened: true })
-    await keepSaving({ memory, at, kernel: tables, disk, file, name, giveBack })
+    const { file: opened, giveBack } = await opening
+    late?.attach(opened)
+    post({ opened: true, lostSince: lostSince(files.w) })
+    await keepSaving({
+      memory,
+      at,
+      kernel: tables,
+      disk,
+      file,
+      giveBack,
+      take: () => takeAgain(name),
+    })
   } catch (error) {
     kernel?.wakeDiskWaiters()
-    post({ error: String((error as Error).stack ?? error) })
+    post({ trouble: troubleOf(error) })
   }
 }
 addEventListener("message", ({ data }: MessageEvent<DiskSetup>) => void start(data))

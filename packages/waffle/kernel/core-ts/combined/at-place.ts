@@ -15,6 +15,8 @@ const ENDED = 1
 export function movesAtPlace(seat: Seat<Task>, guest: Guest, calls: CombinedCalls): { readonly read: BlockingImport; readonly write: BlockingImport } {
   /** What was moved so far is on the seat. */
   function pieces(move: Move, fd: number, iovs: number, count: number, position: number, out: number): number {
+    // All of it is written, and only the disk has not said so.
+    if (seat.proc.ticket !== 0) return end(out, 0)
     if (position < 0 || count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(out >>> 0, 4)) return EFAULT
     let skip = seat.progress
@@ -53,7 +55,10 @@ export function movesAtPlace(seat: Seat<Task>, guest: Guest, calls: CombinedCall
   }
   function end(out: number, errno: number): number {
     const moved = seat.progress
+    const saved = calls.saveWritten(seat.proc, moved)
+    if (saved === BLOCK) return BLOCK
     seat.progress = 0
+    if (saved < 0) return -saved
     if (errno !== 0 && moved === 0) return errno
     guest.view.setUint32(out >>> 0, moved, true)
     return 0

@@ -27,16 +27,17 @@ kernel that replaces it. [Kernel architecture](architecture.md) describes the ne
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.mount is not built yet`.
 
-| Works now                                                               | Not built yet                                                                                              |
-| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`              | A runtime in Node or Bun, see below                                                                        |
-| `run()` and commands with input, output and error streams               | `boot()`, `joinWorkspace()` and `shareTerminal()`                                                          |
-| `openTerminal()` and a command's `terminal` option                      |                                                                                                            |
-| Whole files by path: every `filesystem` call except those on the right  | `filesystem.root()`, `filesystem.reconcile()` and every `mounts` call                                      |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                |
-| Files in memory or OPFS                                                 | Sharing a workspace between tabs                                                                           |
-|                                                                         | `runtime.network()`, windows, graphics and sound                                                           |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups` |
+| Works now                                                                                                                                    | Not built yet                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                                                                                   | A runtime in Node or Bun, see below                                                         |
+| Options for the start, the volume and the Workers, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`                       | `workers.display`, `workers.media` and `workers.audioWorklet`                               |
+| `run()` and commands with input, output and error streams                                                                                    | `boot()`, `joinWorkspace()` and `shareTerminal()`                                           |
+| `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                             |
+| Whole files by path: every `filesystem` call except those on the right                                                                       | `filesystem.root()`, `filesystem.reconcile()` and every `mounts` call                       |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
+| Files in memory or OPFS                                                                                                                      | Sharing a workspace between tabs                                                            |
+|                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
@@ -51,7 +52,8 @@ with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript 
 
 ### Files the app has to serve
 
-`createRuntime()` loads these from the root of the site. No package entry has the Workers yet, and the
+`createRuntime()` loads these from the root of the site. The option `workers` names another place for the
+Workers of programs and of the disk. No package entry has the Workers yet, and the
 Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
 
 | File                                                  | Made from                                                                                              |

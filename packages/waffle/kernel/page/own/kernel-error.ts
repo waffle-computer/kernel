@@ -1,4 +1,4 @@
-/** The kernel has refused something that the page asked for. */
+/** What the kernel has refused the page. */
 export class KernelError extends Error {
   constructor(
     readonly errno: number,

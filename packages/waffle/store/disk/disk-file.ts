@@ -40,6 +40,7 @@ export interface Directory {
 }
 export interface SiteStorage {
   getDirectory(): Promise<Directory>
+  estimate(): Promise<{ readonly quota?: number; readonly usage?: number }>
 }
 interface Openable {
   createSyncAccessHandle(): Promise<DiskFile>
@@ -176,6 +177,16 @@ export class VolumeFile implements DiskFile {
     return false
   }
 
+  /** How much more the browser would let this site store, or `undefined` when it does not say. */
+  async bytesLeft(): Promise<number | undefined> {
+    try {
+      const { quota, usage } = await this.storage.estimate()
+      return quota === undefined || usage === undefined ? undefined : Math.max(0, quota - usage)
+    } catch {
+      return undefined
+    }
+  }
+
   /**
    * The browser refuses to answer. Firefox does so while it clears the site's data and waits for this file to be closed. So
    * close it, and ask until there is an answer. If the root is the same, `reopen` finds out whether the file is still there,
@@ -211,6 +222,10 @@ export class VolumeFile implements DiskFile {
     this.isLost = false
   }
 }
+
+/** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
+export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
+  (await findPath(volume, await storage.getDirectory())) !== undefined
 
 async function findPath(volume: string, root: Directory): Promise<string | undefined> {
   const mine = `${volume}.`
