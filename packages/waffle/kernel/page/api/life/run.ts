@@ -96,7 +96,7 @@ async function furnished(machine: Machine, life: Life): Promise<Started> {
   try {
     const opening = PageProcess.open(kernel, files, image, notices, life)
     const process = await unlessAborted(opening, signal)
-    const lastCalls = new LastCalls(files.w, ending, plan.shutdownTimeoutMs)
+    const lastCalls = new LastCalls(files.w, plan.shutdownTimeoutMs, ending)
     return { ...machine, notices, process, store: new PageStore(files, lastCalls) }
   } catch (error) {
     notices.stop()

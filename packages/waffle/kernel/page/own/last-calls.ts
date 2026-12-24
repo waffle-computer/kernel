@@ -11,15 +11,15 @@ export class LastCalls {
   /** One has waited for all of `limitMs`. What it waited for won't come for the others either. */
   private isHopeless = false
 
-  /** `w` are the words of the files. `ending` is aborted when the end begins. */
+  /** `w` are the words of the files. One of `ends` is aborted when the runtime begins to end, or its start is given up. */
   constructor(
     private readonly w: Int32Array,
-    ending: AbortSignal,
     private readonly limitMs: number,
+    ...ends: readonly AbortSignal[]
   ) {
-    const begin = (): void => void (this.endedAt = performance.now())
-    if (ending.aborted) begin()
-    else ending.addEventListener("abort", begin, { once: true })
+    const begin = (): void => void (this.endedAt = Math.min(this.endedAt, performance.now()))
+    for (const signal of ends) signal.addEventListener("abort", begin, { once: true })
+    if (ends.some(({ aborted }) => aborted)) begin()
   }
 
   /**

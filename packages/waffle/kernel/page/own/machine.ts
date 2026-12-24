@@ -7,9 +7,9 @@ import { SystemImage } from "../../late/system-image.ts"
 import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
+import { AsRoot } from "./as-root.ts"
 import { LastCalls } from "./last-calls.ts"
 import { nameMachine } from "./machine-id.ts"
-import { PageStore } from "./store.ts"
 import { Zones } from "./zones.ts"
 
 export async function startMachine(
@@ -59,15 +59,14 @@ async function furnish(
   system: System,
   zones: Zones,
   onError: (error: unknown) => void,
-  { plan, signal }: Life,
+  { plan, signal, ending }: Life,
 ): Promise<void> {
   const { files } = system
   const { machineId, shutdownTimeoutMs } = plan
+  const root = new AsRoot(files, new LastCalls(files.w, shutdownTimeoutMs, signal, ending))
   try {
-    await unlessAborted(zones.open(files), signal)
-    if (!machineId) return
-    const store = new PageStore(files, new LastCalls(files.w, signal, shutdownTimeoutMs))
-    await unlessAborted(nameMachine(store, machineId), signal)
+    await unlessAborted(zones.open(root), signal)
+    if (machineId) await unlessAborted(nameMachine(root, machineId), signal)
   } catch (error) {
     if (!signal.aborted) return onError(error)
     await system.stop()

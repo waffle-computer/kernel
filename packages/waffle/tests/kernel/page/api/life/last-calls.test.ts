@@ -21,7 +21,7 @@ afterEach(() => stopClock())
 function lastCalls() {
   const { w } = machineOf().files
   const end = new AbortController()
-  return { w, end: () => end.abort(), calls: new LastCalls(w, end.signal, LIMIT_MS) }
+  return { w, end: () => end.abort(), calls: new LastCalls(w, LIMIT_MS, end.signal) }
 }
 /** What the next try of a call answers, or why there is none. */
 function tryOf(step: () => number): unknown {
