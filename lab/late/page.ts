@@ -21,8 +21,7 @@ function machineOf(running: System): Machine {
     sh: (script) => running.call<Result>("sh", [script]),
     pend: (path, source, size, mode) => running.call("pend", [path, source, size, mode]),
     put: (path, bytes) => running.call("put", [path, bytes]),
-    program: async (name) =>
-      new Uint8Array(await (await fetch(`/programs/${name}.wasm`)).arrayBuffer()),
+    program: async (name) => new Uint8Array(await (await fetch(`/programs/${name}.wasm`)).arrayBuffer()),
     look: () => running.pending.look(),
     running: () => running.pending.running,
     mount: (path, options) => running.call("mount", [path, options]),
@@ -39,17 +38,12 @@ function tellWhoWaits(pending: Pending): void {
   }
 }
 async function whereItHangs(running: System): Promise<string[]> {
-  const told = await Promise.race([
-    running.call<string>("describe", []),
-    new Promise<string>((resolve) => setTimeout(() => resolve("the Worker does not answer"), 1000)),
-  ])
+  const told = await Promise.race([running.call<string>("describe", []), new Promise<string>((resolve) => setTimeout(() => resolve("the Worker does not answer"), 1000))])
   return [`hangs: ${told}`, running.whereabouts()]
 }
 
 /** The names of the cases that went wrong, and how. */
-async function each(
-  cases: readonly (readonly [name: string, run: () => Promise<string[]>])[],
-): Promise<object> {
+async function each(cases: readonly (readonly [name: string, run: () => Promise<string[]>])[]): Promise<object> {
   const bad: (readonly [string, readonly string[]])[] = []
   for (const [name, run] of cases) {
     const limit = new Promise<undefined>((resolve) => setTimeout(resolve, LIMIT_MS))
@@ -63,12 +57,7 @@ async function each(
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot(options: SystemOptions = {}) {
     await system?.stop()
-    system = await System.boot({
-      guests: GUEST_NAMES.concat("late"),
-      supplier: shelf,
-      ...pageCore,
-      ...options,
-    })
+    system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...pageCore, ...options })
     shelf.machine = machineOf(system)
     tellWhoWaits(system.pending)
     // A volume from before may have it already.
@@ -79,24 +68,13 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     const chosen = CASES.filter(([name]) => name.includes(word))
     return each(chosen.map((one) => [one[0], () => runCase(shelf.machine, shelf, one)]))
   },
-  volumes: async (word = "") =>
-    each(
-      VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [
-        one[0],
-        () => runVolumeCase(shelf.machine, one),
-      ]),
-    ),
+  volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
   numbers: async () => system!.diskNumbers(),
   audit: async () => (await system!.audit()).concat(await auditStore(system!.files)),
   /** As the page does it for a program that it has the receipt of. */
-  vouch: async (bytes: readonly number[]) =>
-    new SystemImage(system!.image).vouched.add(
-      await sourceOf(Uint8Array.from(bytes)),
-      bytes.length,
-    ),
+  vouch: async (bytes: readonly number[]) => new SystemImage(system!.image).vouched.add(await sourceOf(Uint8Array.from(bytes)), bytes.length),
   storm: async (seconds: number) => lateStorm(system!, shelf, seconds),
 }
 Object.assign(globalThis, {
-  lab: (op: string, ...args: unknown[]): Promise<unknown> =>
-    ops[op] ? ops[op](...(args as never[])) : system!.call(op, args),
+  lab: (op: string, ...args: unknown[]): Promise<unknown> => (ops[op] ? ops[op](...(args as never[])) : system!.call(op, args)),
 })
