@@ -1,5 +1,5 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { watchesFor } from "../../../../../kernel/core-install.ts"
 import { Pending } from "../../../../../kernel/late/pending.ts"
 import {
   installImage,
@@ -78,9 +78,9 @@ export async function fileRuntime({
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const { watches } = addedTo(kernel)
   const { runtime, lastCalls, supplies, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
+  const watches = watchesFor(kernel, files)
   kernel.mutex.mayPark = false
   const image = await toolImage(tool)
   await installImage(files, image)

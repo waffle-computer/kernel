@@ -40,6 +40,7 @@ async function listen(
     onClose: () => void closes++,
   })
   while (batches.length === 0) {
+    if (closes > 0) throw new Error(`nobody can watch ${path}`)
     await filesystem.writeFile(`${path}/probe`, "")
     await filesystem.sync()
   }
