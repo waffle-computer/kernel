@@ -483,10 +483,10 @@ export abstract class Host implements Lifecycle {
   private whyNoInstance = ENOMEM
   /** An instance for `program` in process `p` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, p: Task, pages = 0): Image | undefined {
+    program.runs++
     for (let tries = 0; ; tries++) {
       try {
         if (program.shared) return this.sharedInstance(program, p, pages)
-        program.runs++
         const image = this.slots.take(program) ?? this.made(program)
         if (this.budget.fit(image, pages)) return image
         this.slots.give(image)
