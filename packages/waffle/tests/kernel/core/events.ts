@@ -19,6 +19,7 @@ import { eventsOf } from "./eventful.ts"
 import { EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { inTime, toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -436,6 +437,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no signals", program.signalfd(1, 1n), -Errno.INVAL)
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
+  },
+  "a signal for one thread is only for that thread"(f) {
+    const [h, first] = programOf()
+    const { kernel } = h.world
+    const second = new EventProgram(h)
+    second.by = secondThread(h)
+    const { slot } = second.by
+    for (const each of [slot, h.task.slot])
+      kernel.changeMask(each, MaskChange.Block, 1 << Signal.INT)
+    const fd = first.signalfd(-1, setOf(Signal.INT), Flag.NONBLOCK)!
+    const looksAt = (what: string, program: EventProgram, want: string): void => {
+      f.equal(what, program.poll(toRead(fd), inTime(Clock.MONOTONIC, 0)), 0)
+      f.equal(`${what}, the answer`, program.heard, want)
+    }
+    kernel.setProc(slot, P.Pending, 1 << Signal.INT)
+    looksAt("a poll of the other thread", first, "2 time")
+    f.equal("a read of the other thread", first.takeSignals(fd), Errno.AGAIN)
+    looksAt("a poll of its thread", second, "1 in")
+    const taken = `${Signal.INT} ${FROM_THREAD} ${h.task.pid} 0`
+    f.equal("a read of its thread", second.takeSignals(fd), taken)
+    looksAt("a poll after that", second, "2 time")
+    f.isWhole(h)
+    isInRust(f, h, "signalfd", "fd_read", "poll_oneoff")
   },
   "what became of a child"(f) {
     const [h, program] = programOf()

@@ -1,5 +1,6 @@
 /** `eventfd`, `timerfd` and `signalfd`: numbers that programs read and wait for like files. */
 import { ofWall, sharedNow, toShared } from "../../../../store/clock.ts"
+import { FROM_THREAD } from "../../combined/calls.ts"
 import { codeOf, valueOf } from "../../combined/kernel/child-status.ts"
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
@@ -284,6 +285,11 @@ export class SignalFiles implements FileType {
         const view = new DataView(into.buffer, into.byteOffset + at, SIGNAL_RECORD)
         for (let word = 0; word < SIGNAL_RECORD; word += 4) view.setUint32(word, 0, true)
         view.setUint32(SignalRecord.Signo, signal, true)
+        if (kernel.isFromThread) {
+          view.setInt32(SignalRecord.Code, FROM_THREAD, true)
+          view.setInt32(SignalRecord.Pid, words[row + P.Pid]!, true)
+          continue
+        }
         if (signal !== CHILD) continue
         const status = words[row + P.ChildStatus]!
         view.setInt32(SignalRecord.Code, codeOf(status), true)
