@@ -59,19 +59,21 @@ export function watchDisk(
 }
 
 /** A database of its own with a random text in it. After a clear there is none, or a new one with another text. */
-const SIGN = "volume-sign"
+export const SITE_SIGN = "site-sign"
 interface Sign {
   readonly database: IDBDatabase
   readonly text: unknown
 }
 type Databases = Pick<IDBFactory, "open">
 async function findOrMakeSign(databases: Databases): Promise<Sign> {
-  const opening = databases.open(SIGN)
+  const opening = databases.open(SITE_SIGN)
   opening.onupgradeneeded = () =>
-    void opening.result.createObjectStore(SIGN).put(crypto.randomUUID(), SIGN)
+    void opening.result.createObjectStore(SITE_SIGN).put(crypto.randomUUID(), SITE_SIGN)
   const database = await answerOf(opening)
   try {
-    const text = await answerOf(database.transaction(SIGN).objectStore(SIGN).get(SIGN))
+    const text = await answerOf(
+      database.transaction(SITE_SIGN).objectStore(SITE_SIGN).get(SITE_SIGN),
+    )
     return { database, text }
   } catch (error) {
     database.close()

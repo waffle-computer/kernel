@@ -4,6 +4,7 @@ import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import type { PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { SITE_SIGN } from "../../../../../store/disk/disk-watch.ts"
 import { sleep } from "../case.ts"
 import { heldLocks } from "./in-page.ts"
 
@@ -59,7 +60,7 @@ export const reserved = (): number =>
 /** No connection is left when somebody can delete it at once. */
 export const isDatabaseFree = (): Promise<boolean> =>
   new Promise((resolve) => {
-    const deleting = indexedDB.deleteDatabase("volume-sign")
+    const deleting = indexedDB.deleteDatabase(SITE_SIGN)
     deleting.onsuccess = () => resolve(true)
     deleting.onblocked = deleting.onerror = () => resolve(false)
   })
