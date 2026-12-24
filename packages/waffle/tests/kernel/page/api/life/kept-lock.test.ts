@@ -13,6 +13,7 @@ const PROGRAM = "/bin/sleep"
 /** Longer than the longest pause between two tries. */
 const LAST_TRY_MS = 100
 const LOOK_MS = 200
+const TOO_LONG_MS = 5000
 const NO_STREAMS = { stdin: "closed", stdout: "closed", stderr: "closed" } as const
 const KEPT = "somebody keeps the lock"
 const ENDED = "Error: Runtime was disposed while running a command"
@@ -161,4 +162,19 @@ test("a start that waits for the lock ends with its runtime, and asks no more fo
   expect(await starting).toBe("Error: Runtime is disposed")
   await Bun.sleep(LAST_TRY_MS)
   expect(await lock.isAskedFor()).toBe(false)
+})
+/** What `work` came to, or that nobody knows it after a while. */
+const settled = (work: Promise<unknown>): Promise<unknown> =>
+  Promise.race([work.then(() => "done", String), Bun.sleep(TOO_LONG_MS).then(() => "waits")])
+test("nor does a booted system that can't be stopped, and nobody waits for its end", async () => {
+  const made = await runtimeWithLock()
+  const { runtime, started, lock } = made
+  const system = await runtime.boot(PROGRAM)
+  while (started.length === 0) await Bun.sleep(1)
+  lock.keep()
+  const reading = settled(system.console.output.getReader().closed)
+  await endsInVain(made)
+  const ends = [settled(system.result), settled(system.forceStop()), reading]
+  expect(await Promise.all(ends)).not.toContain("waits")
+  expect(await settled(system.result)).toContain("the lock stays taken")
 })

@@ -4,7 +4,7 @@ import { AsRoot } from "../../own/as-root.ts"
 import { makeConsole } from "../../own/console.ts"
 import type { PageProcess } from "../../own/process.ts"
 import type { Size } from "../../own/terminals.ts"
-import { stopByForce, whenOver } from "../../over.ts"
+import { type End, stopByForce, whenOver } from "../../over.ts"
 import type { BootedSystem, BootOutcome } from "../../types/boot.ts"
 import type { CommandOptions } from "../../types/commands.ts"
 import type { Page } from "../page.ts"
@@ -83,9 +83,18 @@ class Booted {
   }
   /** Its terminals still have all that the programs have printed when it answers. */
   private async live(): Promise<BootOutcome> {
-    const { outcome } = await whenOver(this.kernel, { signal: this.givenUp.signal })
+    const { outcome } = await this.whenOver()
     await this.terminals.drain()
     return outcome
+  }
+  private async whenOver(): Promise<End> {
+    try {
+      return await whenOver(this.kernel, { signal: this.givenUp.signal })
+    } catch (error) {
+      // Their readers hear that it is over too. Nobody waits for that: the kernel may never answer.
+      void this.terminals.drain().catch(() => {})
+      throw error
+    }
   }
   handleWith(console: BootedSystem["console"]): BootedSystem {
     return Object.freeze<BootedSystem>({

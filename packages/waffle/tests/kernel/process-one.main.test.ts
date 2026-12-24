@@ -30,6 +30,8 @@ const INIT: Guest = {
 }
 const BUILD_MS = 120_000
 const CASE_MS = 60_000
+/** These systems end by themselves. */
+const NEVER = new AbortController().signal
 const HANG_MS = 30_000
 /** What `init` exits with. */
 const EXITS_WITH = 42
@@ -77,7 +79,7 @@ async function begin(...scene: readonly string[]) {
 }
 async function played(...scene: readonly string[]) {
   const { host, said, ended } = await begin(...scene)
-  const end = await inTime(whenOver(host.kernel), HANG_MS)
+  const end = await inTime(whenOver(host.kernel, { signal: NEVER }), HANG_MS)
   if (!end) throw new Error(`it hangs after "${said.text}": ${host.describe()}`)
   await ended
   return { said: said.text, ...end }
@@ -197,7 +199,7 @@ describe.skipIf(!isBuilt)("process number 1 of the kernel", () => {
       const { host, said, ended } = await begin("stays")
       while (!said.text) await Bun.sleep(1)
       await stopByForce(host.kernel)
-      expect(await whenOver(host.kernel)).toEqual({
+      expect(await whenOver(host.kernel, { signal: NEVER })).toEqual({
         outcome: { kind: BootOutcomeKind.STOPPED },
         left: 0,
       })
