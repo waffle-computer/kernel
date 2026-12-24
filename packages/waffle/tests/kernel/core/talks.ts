@@ -12,6 +12,9 @@ import {
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
+import { FileType, newStat, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
+import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import {
   Domain,
   NetErrno,
@@ -32,6 +35,7 @@ import {
   FLAGS,
   inet,
   inet6,
+  putAddress,
   RESULT,
   type SocketName,
   unix,
@@ -128,6 +132,62 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("it did not wait", waits > 0)
     f.isWhole(h)
     isInRust(f, h, "accept4", "setsockopt")
+  },
+  "the name of a socket can be a file"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { files, kernel } = h.world
+    new Volumes(files).mount("/open/d")
+    kernel.setProc(h.task.slot, P.Umask, 0o027)
+    for (const path of ["/open/name", "/open/d/name"]) {
+      const listener = talker.listener(unix(`${path}\0and more`))
+      const file = newStat()
+      f.equal(`stat ${path}`, files.stat(ROOT_INO, path, true, file), 0)
+      f.equal(`type of ${path}`, file.type, FileType.SOCKET)
+      f.equal(`mode of ${path}`, h.look(path).mode & 0o777, 0o750)
+      const sockets = socketsOf(kernel)
+      const socket = sockets.socketOf(kernel.file(h.task.slot, listener))
+      f.equal(`number of ${path}`, sockets.get(socket, Socket.Inode), files.identityOf(file.row))
+      f.equal(`connect to ${path}`, talker.connect(talker.socket(Domain.UNIX), unix(path)), 0)
+      f.equal(`accept from ${path}`, talker.accept(listener), 0)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
+  },
+  "a path that can't be the name of a socket, or isn't one"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    h.world.files.putNow("/open/file", new Uint8Array(1), 0o666)
+    const listener = talker.listener(unix("/open/name"))
+    const fresh = talker.socket(Domain.UNIX)
+    const bind = (path: string): number | undefined =>
+      talker.net("bind", fresh, ...putAddress(talker.program.place.memory!, unix(path)))
+    for (const [path, named, reached] of [
+      ["/open/file", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
+      ["/open", NetErrno.ADDRINUSE, NetErrno.CONNREFUSED],
+      ["/none/name", Errno.NOENT, Errno.NOENT],
+      ["/open/name/below", Errno.NOTDIR, Errno.NOTDIR],
+      // A link to nothing: a socket doesn't make its file through one.
+      ["/open/new", NetErrno.ADDRINUSE, Errno.NOENT],
+    ] as const) {
+      f.equal(`bind to ${path}`, bind(path), named)
+      f.equal(`connect to ${path}`, talker.connect(talker.socket(Domain.UNIX), unix(path)), reached)
+    }
+    f.equal("bind to a name that is taken", bind("/open/name"), NetErrno.ADDRINUSE)
+    f.equal("bind", bind("/open/fresh"), 0)
+    f.equal("bind once more", bind("/open/another"), Errno.INVAL)
+    f.equal("the file that it would have", h.stat("/open/another"), -Errno.NOENT)
+
+    talker.program.close(listener)
+    f.equal("another one in its row", talker.listener(unix("\0another")), listener)
+    const client = talker.socket(Domain.UNIX)
+    f.equal(
+      "connect to who has gone",
+      talker.connect(client, unix("/open/name")),
+      NetErrno.CONNREFUSED,
+    )
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
   },
   "an accepted socket has the options and the time limits of its listener"(f) {
     const h = new Hand(false)

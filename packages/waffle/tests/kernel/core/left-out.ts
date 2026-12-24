@@ -18,13 +18,14 @@ import {
   Socket,
   SOCKET_BASE,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { F, type Kernel, NONE } from "../core.ts"
+import { F, type Kernel, NONE, P } from "../core.ts"
 import { socketsOf } from "./sockets.ts"
 
 const WORD_BYTES = 4
 
 /** A call for a socket, before it is made. */
 interface Call {
+  readonly uid: number
   readonly sockets: Sockets
   readonly socket: number
   readonly args: readonly number[]
@@ -63,6 +64,11 @@ function isHeldByConnection(call: Call): boolean {
       : port !== 0 && sockets.get(other, Socket.Port) === port
   })
 }
+/** TypeScript doesn't ask whether they may write to the file of a socket. The first user may do everything. */
+function isPathForOthers({ uid, args, memory }: Call): boolean {
+  const [domain, first] = new Uint8Array(memory.buffer, args[1])
+  return uid !== 0 && domain === (Domain.UNIX as number) && first !== 0 && args[2]! > 1
+}
 /** A second one lets those in who wait. TypeScript wakes nobody. */
 function mayWakeSomebody({ sockets, socket }: Call): boolean {
   return sockets.get(socket, Socket.Queued) >= sockets.get(socket, Socket.Backlog)
@@ -98,7 +104,8 @@ const DIFFERS: Readonly<Record<string, Differs>> = {
     if (stateOf(call) === SocketState.LISTENING) return mayWakeSomebody(call)
     return domainOf(call) === Domain.UNIX && call.sockets.nameOf(call.socket).length === 0
   },
-  connect: (call) => isOfOtherFamily(call, 1) || stateOf(call) === SocketState.LISTENING,
+  connect: (call) =>
+    isOfOtherFamily(call, 1) || isPathForOthers(call) || stateOf(call) === SocketState.LISTENING,
   shutdown: (call) => domainOf(call) === Domain.UNIX && stateOf(call) === SocketState.NEW,
   getpeername: (call) => domainOf(call) === Domain.UNIX && hasOtherName(call),
   getsockopt(call) {
@@ -130,7 +137,8 @@ export function argumentsFor(
   const file = differs ? kernel.file(slot, args[0]!) : NONE
   if (file === NONE || kernel.fileWord(file, F.Kind) !== (Kind.SOCKET as number)) return args
   const sockets = socketsOf(kernel)
-  const call: Call = { sockets, socket: sockets.socketOf(file), args, memory }
+  const uid = kernel.proc(kernel.homeOf(slot), P.Uid)
+  const call: Call = { uid, sockets, socket: sockets.socketOf(file), args, memory }
   if (differs!(call)) return undefined
   // A queue for N connections takes N in TypeScript, and one more on Linux.
   if (name === "listen" && !kernel.core) return [args[0]!, args[1]! + 1]

@@ -1,7 +1,8 @@
 //! The names and ports of sockets. An address crosses in the form that programs give it: the domain, then the port with its high
 //! byte first and the host, or a name. It lies on the stage, at its start.
+use super::paths::bind_to_path;
 use super::{Length, with_socket};
-use crate::calls::Caller;
+use crate::calls::{Caller, begin};
 use abi::layout::{Domain, Errno, SocketState, SocketType, feature, socket_wire};
 use abi::{Answer, Numbered, Refusal, Small};
 use core::num::NonZeroU32;
@@ -296,11 +297,12 @@ pub fn staged(worker: WorkerId, from: u32, bytes: u32) -> &'static Bytes {
 /// The address on the stage becomes the one of the socket.
 #[unsafe(no_mangle)]
 pub extern "C" fn bind(caller: u32, fd: i32, bytes: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    if is_path(me.worker, bytes) {
+        return bind_to_path(&mut outside, me, fd, bytes).into();
+    }
     with_socket(caller, fd, |me, _, socket| {
         let address = parse(me.worker(), bytes).unpack()?;
-        if is_path(me.worker(), address, bytes) {
-            return Err(Refusal::NotHere);
-        }
         bind_to(me, socket.row(), address, bytes).map_err(Refusal::from)
     })
     .into()
@@ -356,10 +358,13 @@ pub fn kind_of(row: &Socket) -> SocketType {
         SocketType::Stream
     }
 }
-/// Whether it names a file. Any other name begins with a zero.
+/// Whether the address on the stage names a file. Any other name begins with a zero.
 #[inline(always)]
-pub fn is_path(worker: WorkerId, address: Address, bytes: u32) -> bool {
-    address.is_unix() && bytes > NAME && worker.area().staged(NAME).byte(0) != 0
+pub fn is_path(worker: WorkerId, bytes: u32) -> bool {
+    let wire = worker.area().staged(0);
+    (NAME + 1..=socket_wire::LONGEST_ADDRESS as u32).contains(&bytes)
+        && wire.byte(0) == Domain::Unix as u8
+        && wire.byte(NAME) != 0
 }
 
 // Telling

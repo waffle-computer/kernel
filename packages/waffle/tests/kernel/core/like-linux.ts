@@ -29,6 +29,10 @@ const [PORT, OTHER_PORT] = [5000, 5001] as const
 const HERE = inet(PORT)
 const ONE = 0x4f
 const PATH = "/open/name"
+/** The users of the test's world: the owner of the files, and somebody else. */
+const [OWNER, STRANGER] = [1, 3] as const
+const pathOf = (...bytes: readonly number[]): Uint8Array =>
+  Uint8Array.of(Domain.UNIX, ...new TextEncoder().encode("/open/"), ...bytes)
 const [READ, READ_WRITE] = [0x2n, 0x42n] as const
 /** The end of `::ffff:127.0.0.1`. */
 const MAPPED = [0xff, 0xff, 127, 0, 0, 1] as const
@@ -60,6 +64,47 @@ function connected(talker: Talker): {
 }
 
 const cases: Cases = {
+  "a path keeps bytes that are no text"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const paths = [pathOf(0xff), pathOf(0xfe)]
+    const listeners = paths.map((path) => talker.listener(path))
+    const clients = paths.map((path) => {
+      const client = talker.socket(Domain.UNIX)
+      f.equal("connect", talker.connect(client, path), 0)
+      return client
+    })
+    listeners.forEach((listener, i) => {
+      f.equal("accept", talker.accept(listener), 0)
+      f.equal("send", talker.send(talker.told, ONE + i), 0)
+      talker.receives(clients[i]!, ONE + i, 100)
+    })
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
+  },
+  "a connect needs the right to write to the file of the socket"(f) {
+    const h = new Hand(false).as(OWNER)
+    const talker = new Talker(f, h)
+    talker.listener(unix(PATH), 4)
+    for (const [mode, user, errno] of [
+      [0o755, OWNER, 0],
+      [0o755, STRANGER, Errno.ACCES],
+      [0o722, STRANGER, 0],
+      [0o555, OWNER, Errno.ACCES],
+    ] as const) {
+      h.chmod(PATH, mode)
+      h.as(user)
+      const client = talker.socket(Domain.UNIX)
+      f.equal(
+        `connect of ${user} with ${mode.toString(8)}`,
+        talker.connect(client, unix(PATH)),
+        errno,
+      )
+      h.as(OWNER)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "connect")
+  },
   "a connection keeps the port that its side has"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)

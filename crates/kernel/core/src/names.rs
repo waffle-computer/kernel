@@ -186,7 +186,7 @@ impl Aside {
 /// The directory for a new name and the name, which nobody has there yet. The path is laid out already. Only the name of a new
 /// directory may have a slash behind it.
 #[inline(always)]
-fn new_name(
+pub fn new_name(
     quiet: Quiet,
     question: Question,
     of_directory: bool,
@@ -203,7 +203,7 @@ fn new_name(
 }
 /// `NotHere` when somebody wants to hear of what this changes.
 #[inline(always)]
-fn unwatched() -> Result<(), Refusal> {
+pub fn unwatched() -> Result<(), Refusal> {
     if is_watched() {
         Err(Refusal::NotHere)
     } else {

@@ -4,6 +4,7 @@ mod connections;
 mod datagrams;
 mod names;
 mod options;
+mod paths;
 mod ready;
 mod streams;
 

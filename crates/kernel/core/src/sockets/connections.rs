@@ -1,6 +1,7 @@
 //! Connections: `listen`, `connect` and `accept`. On one computer a connection is there at once, and the other side learns of it
 //! when it accepts. One to another computer goes to whoever holds the gateway of the process, and that says when it is there.
 use super::names::{self, HOST, find, free_port, have_port, is_path, kind_of, parse};
+use super::paths::at_path;
 use super::{Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket};
 use crate::calls::{Caller, begin};
 use crate::held::Step;
@@ -65,6 +66,7 @@ pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     lock::with(&mut outside, me.worker, |locked| {
         let (file, socket) = socket_of(me, fd, step)?;
         let try_ = Try {
+            caller,
             me,
             file,
             step,
@@ -77,6 +79,7 @@ pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
 /// One try of a `connect`.
 #[derive(Clone, Copy)]
 struct Try {
+    caller: u32,
     me: Caller,
     file: FileId,
     step: Step,
@@ -95,12 +98,14 @@ impl Try {
             }
             address => address?,
         };
-        if is_path(me.worker(), address, self.bytes) {
-            return Err(Refusal::NotHere.into());
-        }
         if !address.is_for(row) {
             return Err(Errno::EAFNOSUPPORT.into());
         }
+        let named = if is_path(me.worker(), self.bytes) {
+            Some(at_path(me.quiet(), self.caller, self.bytes).unpack()?)
+        } else {
+            None
+        };
         if row.kind().is(SocketType::Dgram) {
             if !address.is_local() || !row.marks().get().has(address.heard_by()) {
                 return Err(Errno::ENETUNREACH.into());
@@ -120,10 +125,12 @@ impl Try {
             }
             _ => return Err(Errno::EINVAL.into()),
         }
-        let listener = if address.is_local() {
-            find(me.worker(), address, self.bytes, SocketType::Stream)
-        } else {
-            Some(gateway_of(self.me).ok_or(Errno::ENETUNREACH)?)
+        let listener = match named {
+            Some(_) => named,
+            None if address.is_local() => {
+                find(me.worker(), address, self.bytes, SocketType::Stream)
+            }
+            None => Some(gateway_of(self.me).ok_or(Errno::ENETUNREACH)?),
         };
         let listener =
             listener.filter(|listener| listener.row().state().is(SocketState::Listening));

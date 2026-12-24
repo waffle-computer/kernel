@@ -275,7 +275,7 @@ const alone: readonly Case[] = [
       "bind below a file: ENOTDIR, in no folder: ENOENT, in a closed one: EACCES",
       "bind twice: EINVAL",
     ),
-    fails: { new: "a program may connect to a socket that it may not write to" },
+    fails: { typescript: "a program may connect to a socket that it may not write to" },
   },
   {
     name: "a listener goes with its name, and the old name is free",
@@ -313,7 +313,7 @@ const alone: readonly Case[] = [
     name: "a path may have any bytes",
     script: "names path-bytes",
     out: lines("a path with a byte that is no text: 1, and another: 2"),
-    fails: { new: "bytes that are no UTF-8 all become the same one, so two names are one" },
+    fails: { typescript: "bytes that are no UTF-8 all become the same one, so two names are one" },
   },
   {
     name: "a name that fills its place needs no zero at the end",
