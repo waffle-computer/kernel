@@ -1,4 +1,5 @@
 /** What can happen to the second file with copies for `fork`: it is missing, cut off, late or from another build. */
+import { TWO_WAYS } from "../packed.ts"
 import { type Answer, Copies, Files, type ForkPage, give, Program } from "./fork-page.ts"
 
 export interface ForkCase {
@@ -199,6 +200,40 @@ function spread(program: Program, what: string, isLate: boolean): ForkCase["work
     })
   }
 }
+
+/** A program from the program build, which had the names of the functions in one of its forks. */
+export const TWO_WAYS_CASES: readonly ForkCase[] = [
+  {
+    name: `${TWO_WAYS}: only its other fork asks for the second file`,
+    async work(forks) {
+      await forks.begin({}, { guests: [TWO_WAYS] })
+      const often = await forks.sh(`${TWO_WAYS} often; ${TWO_WAYS} often`)
+      const { usual, rest } = forks.asked
+      const seldom = await forks.sh(`${TWO_WAYS} seldom; ${TWO_WAYS} seldom`)
+      return wrongs({
+        "the fork that the build knows": [often.out === "often 4 5\n".repeat(2), often],
+        "its files": [usual === 1 && rest === 0, { usual, rest }],
+        "the other one": [seldom.out === "seldom 46 200\n".repeat(2), seldom],
+        "all files": [forks.asked.usual === 1 && forks.asked.rest === 1, forks.asked],
+        tables: await sound(forks),
+      })
+    },
+  },
+  {
+    name: `${TWO_WAYS}: a missing file is named, and fork fails`,
+    async work(forks) {
+      await forks.begin({}, { guests: [TWO_WAYS] })
+      forks.answers.rest = nothing
+      const { out } = await forks.sh(`${TWO_WAYS} seldom; ${TWO_WAYS} often`)
+      const said = await forks.page.call<string>("diagnostics")
+      return wrongs({
+        output: [out === "seldom -1 200\noften 4 5\n", out],
+        "what the kernel says": [/two-ways\.fork-rest\.wasm.* 404/.test(said), said],
+        tables: await sound(forks),
+      })
+    },
+  },
+]
 
 /** All that can happen to one of the shells. When `isLate`, the kernel doesn't look at the stack before a fork. */
 export function forkCases(

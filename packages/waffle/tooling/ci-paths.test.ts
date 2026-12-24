@@ -1477,6 +1477,7 @@ test("program-smoke runs for SDK and runtime inputs", () => {
     "tools/program-release.test.ts",
     "tools/program-optimize.test.ts",
     "tools/program-wafflify.test.ts",
+    "packages/waffle/tests/kernel/guests/forks/two-ways.c",
     "tools/wasi-artifact-fixture.ts",
     "tools/fixtures/stock-locks.c",
     "tools/tsconfig.kernel-tools.json",
@@ -1741,11 +1742,8 @@ test("wafflify checks both targets and compares the shared module with the nativ
 
 test("the kernel's tests have the programs that they start", () => {
   const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
-  const rust = coreSteps.findIndex((step) => step.uses === "dtolnay/rust-toolchain@stable")
   const programs = coreSteps.findIndex((step) => step.run === get)
-  // One of them is a tool that is built with cargo.
-  expect(rust).toBeGreaterThan(-1)
-  expect(programs).toBeGreaterThan(rust)
+  expect(programs).toBeGreaterThan(-1)
   expect(coreSteps.findIndex((step) => step.name === packageTestsStepName)).toBeGreaterThan(
     programs,
   )

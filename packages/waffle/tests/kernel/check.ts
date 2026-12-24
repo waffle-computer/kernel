@@ -1,5 +1,6 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
 import { readFile } from "node:fs/promises"
+import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
@@ -44,7 +45,10 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
-type Options = Partial<HostOptions & Pick<Admission, "away">>
+type Options = Partial<HostOptions & Pick<Admission, "away">> & {
+  /** A host that also looks at what it does. */
+  readonly Host?: typeof SuspendHost
+}
 
 export async function boot(
   trace?: (line: string) => void,
@@ -77,12 +81,12 @@ const chosen = (name: string): number | undefined =>
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
   SharedStore.format(memory, at, false)
 }
-/** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, and its copies for `fork` are beside it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string,
   trace?: (line: string) => void,
-  { away, ...more }: Options = {},
+  { away, Host = SuspendHost, ...more }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(
@@ -99,8 +103,12 @@ export async function bootWith(
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  const copiesOf = (module: WebAssembly.Module, file: number): Promise<Buffer> => {
+    const { id } = packedOf(module)
+    return readFile(join(dirname(fileOf(id)), forkFile(id, file)))
+  }
   addFeatures()
-  const host = new SuspendHost(new Kernel(memory, at, 0), files, image, {
+  const host = new Host(new Kernel(memory, at, 0), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
@@ -110,7 +118,7 @@ export async function bootWith(
       WebAssembly.compile(
         forkInside(module) ??
           (isPacked(source)
-            ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`)
+            ? await copiesOf(module, file)
             : companionOf(source, (from) => synthesize(from).bytes)),
       ),
     diagnostic: (text) => process.stderr.write(text),

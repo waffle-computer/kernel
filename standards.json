@@ -252,6 +252,8 @@
           "kernel/worker/{worker,admission-worker}.ts",
           "kernel/lane/worker.ts",
           "kernel/page/disk-worker.ts",
+          // The program tools load it by path, as a part of the runtime.
+          "kernel/worker/pack.ts",
           // Parts of the kernel that nothing starts yet: calls from JavaScript in a program's Worker, and
           // several tabs on one workspace. Each goes when its caller comes.
           "kernel/lane/{adapters,runner}.ts",
@@ -260,6 +262,8 @@
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
+          // Started by hand, when a recipe needs a new list of functions.
+          "tests/kernel/fork-functions.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
           "tests/kernel/hosts/new-page.ts",
           "tests/programs/*/{,*.}cases.ts",
