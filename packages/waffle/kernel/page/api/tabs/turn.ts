@@ -26,7 +26,6 @@ class Lease implements LeaderLease {
     return this.over.signal
   }
   readonly publish = (state: JsonValue): void => {
-    if (this.signal.aborted) return
     // The app may change its own one later. What can't be sent to another tab throws here.
     this.published = { count: this.nextCount(), state: structuredClone(state) }
     this.onPublished()

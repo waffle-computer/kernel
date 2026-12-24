@@ -14,7 +14,12 @@ import {
 } from "../../../../../core/control/page-owner.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
-import { channelName, REVISION } from "../../../../../kernel/page/api/tabs/messages.ts"
+import {
+  channelName,
+  type Message,
+  REVISION,
+  Say,
+} from "../../../../../kernel/page/api/tabs/messages.ts"
 import { Presence } from "../../../../../kernel/page/api/tabs/presence.ts"
 import type { Surroundings } from "../../../../../kernel/page/api/tabs/surroundings.ts"
 import type {
@@ -51,7 +56,8 @@ export interface TabOptions {
   /** It gives its volume up when it is hidden, as on a phone. */
   readonly parks?: boolean
   readonly revision?: number
-  /** Its browser stops hidden tabs, and says nothing to the ones that wait. */
+  /** For so long it waits for an answer, and in line behind somebody silent. */
+  readonly answerMs?: number
   readonly silenceMs?: number
 }
 export class PlayedSite {
@@ -143,7 +149,7 @@ export class PlayedTab implements ChannelPeer {
       },
       id: name,
       revision: options.revision ?? REVISION,
-      answerMs: ANSWER_MS,
+      answerMs: options.answerMs ?? ANSWER_MS,
       silenceMs: options.silenceMs ?? SILENCE_MS,
     }
   }
@@ -187,6 +193,11 @@ export class PlayedTab implements ChannelPeer {
   /** Each state in one word, or two with what it waits for. */
   get story(): string[] {
     return this.states.map(({ role, wait }) => (wait ? `${role} ${wait}` : role))
+  }
+  /** How often it has said that it is there. */
+  get answers(): number {
+    const said = this.site.channels.traffic.filter(({ page }) => page === this.name)
+    return said.filter(({ message }) => (message as Message).kind === Say.Here).length
   }
   /** What it still has of the browser. */
   get left(): Record<string, number> {

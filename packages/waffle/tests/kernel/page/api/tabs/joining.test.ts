@@ -1,6 +1,6 @@
 /** Which of several tabs runs a workspace, and what the others know of it. */
 import { afterEach, expect, test } from "bun:test"
-import { PlayedSite, quiet, until } from "./played-site.ts"
+import { LOCK, PlayedSite, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -13,7 +13,7 @@ afterEach(async () => {
 })
 
 test("a tab that is alone starts at once and leads", async () => {
-  const a = site().open("a")
+  const a = site().open("a", { answerMs: 1e6 })
   expect(a.presence.state).toEqual({ role: "joining" })
   await a.leads()
   expect(a.presence.state).toEqual({ role: "leader", leaderId: "a" })
@@ -90,15 +90,68 @@ test("a hidden tab does not stand in line, because its browser may stop it with 
   await a.leads()
   const b = all.open("b")
   await b.follows(a)
-  await until(() => all.locks.queued("volume:shared").includes("b"), "b stands in line")
+  await until(() => all.locks.queued(LOCK).includes("b"), "b stands in line")
   b.hide()
-  expect(all.locks.queued("volume:shared")).toEqual([])
+  expect(all.locks.queued(LOCK)).toEqual([])
   a.close()
   const c = all.open("c")
   await c.leads()
   b.show()
   await b.follows(c)
   expect(b.starts).toBe(0)
+})
+test("a tab that is hidden from the start follows without standing in line, and does so once it is seen", async () => {
+  const all = site()
+  const a = all.open("a")
+  await a.leads()
+  const b = all.open("b", { isHidden: true })
+  await b.follows(a)
+  await quiet()
+  expect(all.locks.queued(LOCK)).toEqual([])
+  b.show()
+  await until(() => all.locks.queued(LOCK).includes("b"), "b stands in line")
+})
+test("of two answers that reach a tab together the later one counts", async () => {
+  const all = site()
+  const a = all.open("a")
+  const { promise, resolve } = Promise.withResolvers<void>()
+  a.after = () => promise
+  await a.leads()
+  const b = all.open("b", { isHidden: true })
+  all.channels.hold(b)
+  await until(() => a.answers === 2, "the answer of one that still starts")
+  resolve()
+  await until(() => a.answers === 3, "the word that it is ready")
+  all.channels.release(b)
+  await b.follows(a)
+  await quiet()
+  expect(b.story).toEqual(["follower"])
+})
+test("a leader that is seen again says that it is there, for those who asked while it could not hear", async () => {
+  const a = site().open("a")
+  await a.leads()
+  a.hide()
+  const before = a.answers
+  a.show()
+  expect(a.answers).toBe(before + 1)
+})
+test("a tab has a view of the leader that it follows, and of no other", async () => {
+  const all = site()
+  const a = all.open("a")
+  await a.leads()
+  const [b, c] = [all.open("b"), all.open("c", { isHidden: true })]
+  await Promise.all([b.follows(a), c.follows(a)])
+  a.presence.lease!.publish("from a")
+  await until(() => c.presence.view!.state === "from a", "what a publishes")
+  const old = c.presence.view!
+  a.close()
+  await b.leads()
+  expect(b.presence.view).toBeUndefined()
+  await c.follows(b)
+  expect(c.presence.view).not.toBe(old)
+  b.presence.lease!.publish("from b")
+  await until(() => c.presence.view!.state === "from b", "what b publishes")
+  expect(old.state).toBe("from a")
 })
 test("a tab that waits behind a silent one says so, and leads when that one is closed", async () => {
   const all = site()
@@ -132,7 +185,7 @@ test("a tab that is hidden while its runtime waits in line leaves the line until
   await b.waits("suspended-leader")
   b.hide()
   expect(b.role).toBe("joining")
-  await until(() => all.locks.queued("volume:shared").length === 0, "nobody in line")
+  await until(() => all.locks.queued(LOCK).length === 0, "nobody in line")
   a.close()
   await quiet()
   expect([b.role, b.starts]).toEqual(["joining", 1])
