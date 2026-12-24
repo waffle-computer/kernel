@@ -665,7 +665,11 @@ async function assertInterruptedKnipCleansStage(signal: InterruptSignalName): Pr
       settled,
       `child did not exit within ${KNIP_SIGNAL_EXIT_CAP_MS}ms after ${signal}: ${stderr.read().trim() || "<empty>"}`,
     ).toBe(WaitOutcome.exited)
-    expect(child.signalCode).toBe(signal)
+    await Promise.race([stderr.done, Bun.sleep(STDERR_FLUSH_CAP_MS)])
+    expect(
+      child.signalCode,
+      `child ended with exit code ${child.exitCode} after ${signal}: ${stderr.read().trim() || "<empty>"}`,
+    ).toBe(signal)
     if (knipPid !== undefined) expect(pidAlive(knipPid)).toBe(false)
     const remaining = readdirSync(scratchRoot).filter((name) =>
       name.startsWith("waffle-knip-prod-"),

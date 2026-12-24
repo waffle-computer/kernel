@@ -452,9 +452,12 @@ export abstract class Host implements Lifecycle {
     const memory = this.shared.memoryFor(program, p.home)
     const size = Math.max(pages, program.first.pages)
     // The program may say how large its memory is at least, and the engine compares.
-    grow(memory.memory, size)
+    const had = Math.min(grow(memory.memory, size), size)
     const image = this.threadImage(program, memory)
-    image.exports.__waffle_clear(0, memory.size.value * PAGE)
+    const before = memory.size.value
+    image.exports.__waffle_clear(0, before * PAGE)
+    // The program before may have written behind its own end. The rest of that is cleared when this one grows to there.
+    image.exports.__waffle_clear(before * PAGE, had * PAGE)
     memory.size.value = size
     if (pages === 0) fillMemory(image)
     return image
