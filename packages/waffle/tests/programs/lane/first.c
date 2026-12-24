@@ -1,6 +1,6 @@
 /*
- * Opens a name that is not in memory, so that `open` has to wait for it. That needs a page which was loaded anew, see
- * `tests/kernel/lane/first-open.ts`. On Linux and in the other suites it is a FIFO like any other.
+ * Opens names that are not in memory, so that `open` has to wait for them. That needs a page which was loaded anew, see
+ * `tests/kernel/lane/first-open.ts`. On Linux and in the other suites the FIFO is like any other.
  */
 #include "other-half.h"
 #include <sys/stat.h>
@@ -29,6 +29,23 @@ static int read_end(const char *path) {
   ended(other);
   return 0;
 }
+/* Enough that at least one of them comes during a wait, and not between two. */
+#define SIGNALS 10
+/* The page is asked for this name each time, and doesn't have it. */
+static void with_signals(const char *what, const char *path, int flags) {
+  handled = 0;
+  handle(SIGUSR1, count, flags);
+  pid_t sender = keep_signalling(SIGUSR1);
+  int error = ENOENT;
+  while (error == ENOENT && handled < SIGNALS) error = open(path, O_RDONLY) < 0 ? errno : 0;
+  quiet(sender);
+  printf("%s: %s\n", what, name_of(error));
+}
+static int interrupted(const char *path) {
+  with_signals("without SA_RESTART", path, 0);
+  with_signals("with SA_RESTART", path, SA_RESTART);
+  return 0;
+}
 int main(int count, char **arguments) {
   self = arguments[0];
   setvbuf(stdout, NULL, _IOLBF, 0);
@@ -36,5 +53,7 @@ int main(int count, char **arguments) {
   const char *role = arguments[1], *word = arguments[2];
   if (!strcmp(role, "make")) return mkfifo(word, 0600) != 0;
   if (!strcmp(role, "write")) return write_end(word);
-  return read_end(word);
+  if (!strcmp(role, "read")) return read_end(word);
+  if (!strcmp(role, "interrupted")) return interrupted(word);
+  return send_signal(role, word);
 }

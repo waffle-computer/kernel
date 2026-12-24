@@ -86,9 +86,11 @@ async function programsPart(): Promise<Part> {
   }
 }
 
+/** `late ring` forks, which no program behind a lane can. `first.c` has a case for what it shows. */
+const FORKS = "late ring"
 async function lateCases(): Promise<string[]> {
   const { CASES } = await import("../../../../../lab/late/cases.ts")
-  return CASES.map(([name]) => name)
+  return CASES.filter(([, , script]) => !script.includes(FORKS)).map(([name]) => name)
 }
 const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",

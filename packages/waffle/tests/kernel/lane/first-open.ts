@@ -1,10 +1,12 @@
 /** A program behind a lane opens what is not in memory: a name that is only on disk, and files that the page brings late. */
-import { OPENED } from "../../programs/lane/cases.ts"
+import { INTERRUPTED, OPENED } from "../../programs/lane/cases.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { Site } from "../runner/sites.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
 const FOLDER = "/work/deep"
+/** The page is asked for every name in this folder. */
+const MISSING = "/later/missing"
 /** Those that open files in the cases of the suite `late`. */
 const OPENERS = ["late", "cat", "sha256sum", "wc", "cp"]
 const LIMIT_MS = 20_000
@@ -21,12 +23,15 @@ export async function openFirst(
 ): Promise<void> {
   let page!: KernelPage
   const first = `${path}/first`
+  const printed = async (words: string, right: string): Promise<string | undefined> => {
+    const { out, err } = await page.sh(`${first} ${words}`)
+    return out === right ? undefined : `it prints ${JSON.stringify(out)} ${err}`
+  }
   const fifo: Work = async () => {
     // In one page a name stays in memory.
     await page.sh(`mkdir -p ${FOLDER}; ${first} make ${FOLDER}/fifo; sync`)
     await page.again()
-    const { out, err } = await page.sh(`${first} read ${FOLDER}/fifo`)
-    return out === OPENED ? undefined : `it prints ${JSON.stringify(out)} ${err}`
+    return printed(`read ${FOLDER}/fifo`, OPENED)
   }
   const late = (name: string): Work => {
     return async () => {
@@ -35,9 +40,13 @@ export async function openFirst(
     }
   }
   const chosen = run.choose(
-    [{ name: "first: a FIFO whose name is only on disk", work: fifo }].concat(
-      lateCases.map((name) => ({ name: `first: late: ${name}`, work: late(name) })),
-    ),
+    [
+      { name: "first: a FIFO whose name is only on disk", work: fifo },
+      {
+        name: "first: a signal while the page is asked",
+        work: () => printed(`interrupted ${MISSING}`, INTERRUPTED),
+      },
+    ].concat(lateCases.map((name) => ({ name: `first: late: ${name}`, work: late(name) }))),
   )
   if (chosen.length === 0) return
   page = await KernelPage.open(run, { site: Site.Late })

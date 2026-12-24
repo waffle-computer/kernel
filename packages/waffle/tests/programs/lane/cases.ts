@@ -9,6 +9,8 @@ export const OPENED = lines(
   "through",
   "the other half: exit 0",
 )
+/** What it prints about a name that the page has to be asked for. */
+export const INTERRUPTED = lines("without SA_RESTART: EINTR", "with SA_RESTART: ENOENT")
 const cases: readonly Case[] = [
   {
     name: "a FIFO that is opened for the first time",
