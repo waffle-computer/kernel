@@ -39,6 +39,7 @@ import {
   P,
   PROC_BASE,
   ProcState,
+  QUEUE_BASE,
   Signal,
   Task,
   THREAD_OVER,
@@ -1188,8 +1189,8 @@ const ends: Readonly<Record<string, End>> = {
 export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
 /**
- * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away.
- * Of a wait that has moved away, nobody asks the row.
+ * Neither how often somebody was woken counts, nor what is noted about the lost Worker, nor how often its number was given away,
+ * nor when a process was last handed over. Of a wait that has moved away, nobody asks the row.
  */
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
@@ -1200,6 +1201,7 @@ function comparable(live: Tables): Tables {
       words[WORKER_BASE + worker * W.WORDS + field] = 0
   for (let number = 0; number < MAX_WORKERS; number++)
     copy.store[Head.RETIRED + number]! &= IS_RETIRED
+  words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of [
     G.OverWake,
     G.Demand,
