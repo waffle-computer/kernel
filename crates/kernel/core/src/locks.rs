@@ -474,20 +474,38 @@ pub fn reference_dropped(me: Locked, file: FileId) {
         give_up_kept(me, file);
     }
 }
+/// The process `ending` is over, but this file of it stays open, because its Worker may still move the position. The locks don't
+/// wait for that: those of the process go, and those of the file when only such processes have it.
+#[inline(always)]
+pub fn stays_open(me: Locked, ending: Slot, file: FileId) {
+    if !global::locks().is(0) {
+        unlock_kept(me, ending, file);
+    }
+}
+#[inline(never)]
+fn unlock_kept(me: Locked, ending: Slot, file: FileId) {
+    give_up_ranges(me, ending.row().pid().get(), file);
+    if file.row().refs().get() <= kept_by_ended(me.quiet(), file, Some(ending)) {
+        closed(me, file);
+    }
+}
+/// Nobody has this open file any more, or nobody who runs. Its own locks go.
+#[inline(never)]
+pub fn closed(me: Locked, file: FileId) {
+    if let Some(place) = place_of(file.row()) {
+        give_up(me, place, file.into(), Loss::OfFile);
+    }
+}
 #[inline(never)]
 fn give_up_kept(me: Locked, file: FileId) {
-    let Some(place) = place_of(file.row()) else {
-        return;
-    };
     // Processes that are over may still have it, whose Worker isn't gone yet. Its locks don't wait for that.
-    if file.row().refs().get() - 1 > kept_by_ended(me.quiet(), file) {
-        return;
+    if file.row().refs().get() - 1 <= kept_by_ended(me.quiet(), file, None) {
+        closed(me, file);
     }
-    give_up(me, place, file.into(), Loss::OfFile);
 }
-/// How often those have an open file that nobody runs any more, but whose Worker may still write.
+/// How often those have an open file that nobody runs any more, but whose Worker may still write. `ending` is about to be one.
 #[inline(always)]
-fn kept_by_ended(_: Quiet, file: FileId) -> u32 {
+fn kept_by_ended(_: Quiet, file: FileId, ending: Option<Slot>) -> u32 {
     let mut count = 0;
     for slot in Slot::first(Slot::count()) {
         let row = slot.row();
@@ -496,7 +514,7 @@ fn kept_by_ended(_: Quiet, file: FileId) -> u32 {
         }
         let kept = [row.uses(), row.uses_too(), row.closing()];
         count += kept.iter().filter(|word| word.is(Some(file))).count() as u32;
-        if row.state().is(ProcessState::Running) {
+        if ending != Some(slot) && row.state().is(ProcessState::Running) {
             continue;
         }
         let fds = 0..row.fd_high().get();

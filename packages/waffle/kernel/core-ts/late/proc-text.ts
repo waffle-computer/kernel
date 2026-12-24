@@ -26,7 +26,6 @@ const ticks = (ms: number): number => Math.floor((ms / 1000) * TICKS_PER_SECOND)
 /** What the tables have, in units of 0.01 ms, as ticks. */
 const ticksOf = (units: number): number => Math.floor(units / UNITS_PER_TICK)
 const secondsOf = (count: number): string => (count / TICKS_PER_SECOND).toFixed(2)
-const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
 
 /**
  * Of several threads each shows whether it runs. A Worker in which programs can't suspend doesn't keep that, so of
@@ -64,7 +63,7 @@ function stat(proc: Proc, row: number, isWhole: boolean): string {
   const [device, foreground] = terminal < 0 ? [0, NO_TERMINAL] : [TERMINAL_DEVICE + terminal, kernel.terminalWord(terminal, T.Foreground)]
   const who = `${parentOf(proc, slot)} ${group} ${kernel.proc(slot, P.Session)} ${device} ${foreground} ${zeros(5)}`
   // Nothing here tells the time in the kernel from that in the program.
-  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.proc(slot, P.CpuChildren))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - proc.booted))}`
+  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.proc(slot, P.CpuChildren))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - kernel.began))}`
   const memory = `${pages * WASM_PAGE} ${pages} ${NO_LIMIT}`
   return `${kernel.proc(row, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
 }
@@ -76,7 +75,7 @@ function ranOnEach({ kernel }: Proc): number[] {
 }
 const sumOf = (numbers: readonly number[]): number => numbers.reduce((sum, number) => sum + number, 0)
 function machineStat(proc: Proc): string {
-  const up = ticks(upTime(proc))
+  const up = ticks(proc.upMs)
   const ran = ranOnEach(proc)
   const line = (name: string, busy: number, idle: number): string => `${name} ${busy} 0 0 ${idle}${REST_OF_CPU}\n`
   const cpus = ran.map((ms, processor) => line(`cpu${processor}`, ticks(ms), Math.max(0, up - ticks(ms)))).join("")
@@ -85,7 +84,7 @@ function machineStat(proc: Proc): string {
 /** Of all processors together, in ticks. */
 function idleOf(proc: Proc): number {
   const ran = ranOnEach(proc)
-  return proc.kernel.idleTime(Math.max(0, ticks(upTime(proc) * ran.length - sumOf(ran))))
+  return proc.kernel.idleTime(Math.max(0, ticks(proc.upMs * ran.length - sumOf(ran))))
 }
 const lastPid = (proc: Proc): number => Math.max(...proc.slots().map((slot) => proc.kernel.proc(slot, P.Pid)))
 
@@ -121,7 +120,7 @@ export function text(proc: Proc, entry: Entries, row: number): string {
     case Entry.MACHINE_STAT:
       return machineStat(proc)
     case Entry.UPTIME:
-      return `${secondsOf(ticks(upTime(proc)))} ${secondsOf(idleOf(proc))}\n`
+      return `${secondsOf(ticks(proc.upMs))} ${secondsOf(idleOf(proc))}\n`
     case Entry.OSRELEASE:
       return `${RELEASE}\n`
     case Entry.PID_MAX:

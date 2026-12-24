@@ -1,10 +1,11 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -345847166;
+pub const VERSION: i32 = 1705430144;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
     pub const FILE_HINT: u32 = 72;
+    pub const BEGAN: u32 = 80;
     pub const BLOCKS: u32 = 100;
     pub const PIPE_HINT: u32 = 104;
     pub const DEMAND: u32 = 128;
@@ -435,8 +436,11 @@ pub mod head {
     pub const LOSS_SINCE: u32 = 1328;
     pub const MARKED: u32 = 1336;
     pub const TURNS: u32 = 1340;
-    pub const MOUNTS: u32 = 1344;
-    pub const LOADS: u32 = 1856;
+    pub const DISK_BLOCKS: u32 = 1344;
+    pub const DISK_FREE: u32 = 1348;
+    pub const DISK_AVAILABLE: u32 = 1352;
+    pub const MOUNTS: u32 = 1408;
+    pub const LOADS: u32 = 1920;
 }
 pub mod inode {
     pub const MODE: u32 = 0;
@@ -1074,7 +1078,10 @@ pub mod open {
 }
 pub mod fd_flag {
     pub const APPEND: i32 = 1;
+    pub const DSYNC: i32 = 2;
     pub const NONBLOCK: i32 = 4;
+    pub const RSYNC: i32 = 8;
+    pub const SYNC: i32 = 16;
 }
 pub mod dup_flag {
     pub const CLOEXEC: i32 = 1;
@@ -1140,6 +1147,7 @@ pub mod signal_mode {
     pub const NO_CHILD_WAIT: i32 = 512;
 }
 pub mod wire {
+    pub const CHANGEABLE_FLAGS: i32 = 5;
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
     pub const FT_FILE: i32 = 4;
@@ -1153,6 +1161,7 @@ pub mod wire {
     pub const RIGHT_READ: i32 = 2;
     pub const RIGHT_READDIR: i32 = 16384;
     pub const RIGHT_WRITE: i32 = 64;
+    pub const SAVING_FLAGS: i32 = 26;
     pub const SUCCESS: i32 = 0;
     pub const TIMER_ABSTIME: i32 = 1;
     pub const WANT_END: i32 = 4;
@@ -1161,6 +1170,7 @@ pub mod wire {
     pub const MASK_BYTES: i32 = 8;
     pub const NO_DISPATCH: i32 = 256;
     pub const LIBC_CANCEL: i32 = 34;
+    pub const FROM_THREAD: i32 = -6;
 }
 pub mod answer {
     pub const DONE: i32 = 0;
@@ -1195,6 +1205,9 @@ pub mod wait_how {
     pub const RETURNS: i32 = 1;
     pub const KEEPS: i32 = 2;
     pub const EVENTS_SHIFT: i32 = 8;
+}
+pub mod taken_over {
+    pub const NOT_THEIRS: i32 = -2147483648;
 }
 pub mod area {
     pub const STAGE: u32 = 64;

@@ -1,21 +1,24 @@
 /** What a case is, and the calls that many of them make. */
 import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import {
+  DupFlag,
   END,
   FIRST_VOLUME,
-  PageField,
-  PageState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import {
-  DupFlag,
   FOLLOW,
   Head,
   Job,
   type MaskChange,
   NONE,
+  PageField,
+  PageState,
   STAT_BYTES,
   type Task,
+  Volumes,
+  F,
+  type LockKind,
+  LockMode,
+  Locks,
+  NO_END,
 } from "../core.ts"
 import { AT_CWD } from "../world.ts"
 import type { Answer, Program } from "./program.ts"
@@ -23,13 +26,15 @@ import type { Answer, Program } from "./program.ts"
 export interface Case {
   /** What was there before the call. */
   readonly prepare?: (p: Program) => unknown
-  /** What it answers is compared too. */
+  /** What it answers is compared too, also when that takes a while. */
   readonly call: (p: Program) => unknown
   /**
    * The Worker of the caller ends for good, with all its programs, and another one clears up. For the end of a process, which
    * is not one change. The caller is then a child of the first process, and everybody else lives in another Worker.
    */
   readonly isLost?: boolean
+  /** After a stop, whoever clears up buries this Worker too. For what the page does with a Worker, which it does again then. */
+  readonly buries?: number
   /**
    * Rust leaves this call to TypeScript, so the case only shows that nothing is left behind by that. Whoever ports the call
    * takes this away. The comparison fails when it is missing, and when it is no longer true.
@@ -129,4 +134,12 @@ export function freezePages({ world: { files } }: Program): void {
   }
   w[Head.DIRTY_PAGES] = END
   w[Head.DIRTY_PAGE_COUNT] = 0
+}
+/** Locks all of an open file, for the process or for whoever has that file. */
+export function lockAll(p: Program, slot: number, fd: number, kind: LockKind): void {
+  const { files, kernel } = p.world
+  const file = kernel.file(slot, fd)
+  const inode = files.inoOf(kernel.fileWord(file, F.Target))
+  const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+  if (new Locks(kernel).change(slot, file, all, false) !== 0) throw new Error("no lock")
 }

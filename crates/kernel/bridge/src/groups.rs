@@ -41,7 +41,8 @@ mod slow {
 /// A call that takes and gives only numbers.
 #[inline(always)]
 fn plain(call: Call, here: impl FnMut() -> Answer, slow: impl FnOnce() -> i32) -> Done {
-    match turns(0).and_then(|()| once_free(here)) {
+    turns(0);
+    match once_free(here) {
         Some(answer) => finish(call, 0, or_negative(answer)),
         None => elsewhere(call, 0, 0, slow),
     }

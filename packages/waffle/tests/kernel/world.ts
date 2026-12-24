@@ -3,6 +3,7 @@ import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import {
+  beganIn,
   check,
   DentryField as D,
   END,
@@ -23,6 +24,7 @@ import {
   Device,
   Files,
   Kernel,
+  Locks,
   COMMAND_BASE,
   COMMAND_WORDS,
   F,
@@ -51,7 +53,6 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
-import { Locks } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
 const { Fifo, FIFO_BASE, INOTIFY_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } =
@@ -60,6 +61,8 @@ export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */
 export const WORKER = 1
 export const OTHER = 2
+/** A Worker that the page gives up. */
+export const GONE = 3
 export interface User {
   readonly uid: number
   readonly gid: number
@@ -102,6 +105,13 @@ export interface World {
 export const clock = { now: 1_700_000_000_000 }
 export function stopClock(): void {
   Date.now = () => clock.now
+}
+
+/** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
+export function tablesFor(at: KernelLayout): SharedArrayBuffer {
+  const memory = answering.tables(at)
+  beganIn(memory)[0] = clock.now
+  return memory
 }
 
 /** Who answers the five calls, and which memory it needs for the tables. The core in Rust puts itself here, see `core/version.ts`. */
@@ -206,7 +216,7 @@ export function newWorker(
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
   const at = kernelLayout({ pages, processes })
-  const memory = answering.tables(at)
+  const memory = tablesFor(at)
   SharedStore.format(memory, at, durable)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)
@@ -416,6 +426,19 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
   return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
+}
+
+/**
+ * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
+ * TypeScript only while there is a second thread. `core/repaired.ts` has the cases for it.
+ */
+export function joinWaiting({ kernel: words, at }: Tables): void {
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = PROC_BASE + slot * P.WORDS
+    if (words[row + P.Home] !== slot) continue
+    words[row + P.Shared]! |= words[row + P.Pending]!
+    words[row + P.Pending] = 0
+  }
 }
 
 /**

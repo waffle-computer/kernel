@@ -1,6 +1,6 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag, F, FD_PREOPEN, LockKind, LockMode, Locks, NO_END, P, PROC_BASE } from "../core.ts"
+import { DupFlag, F, FD_PREOPEN, LockKind, P, PROC_BASE } from "../core.ts"
 import {
   as,
   type Cases,
@@ -14,6 +14,7 @@ import {
   READ_WRITE,
   thread,
   unlink,
+  lockAll,
 } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -101,6 +102,10 @@ const FLAGS: Cases = {
     prepare: (p) => pipe(p),
     call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), p.read(0, 10)].join(),
   },
+  "a file that saves each write still does with other flags": {
+    prepare: (p) => open(p, "/home/u/file", { rights: READ_WRITE, fdflags: FdFlag.SYNC }),
+    call: (p) => [setFlags(p, 0, FdFlag.NONBLOCK), flagsOf(p, 0)].join(),
+  },
   "flags that there are not": { prepare: (p) => pipe(p), call: (p) => setFlags(p, 0, 0xfa) },
   "set flags of one that is not open": { call: (p) => setFlags(p, NOBODY_HAS, FdFlag.APPEND) },
 }
@@ -153,13 +158,19 @@ const copy = (p: Program, fd: number, from: number, flags = 0): Answer =>
 function somebodyLocks(p: Program): void {
   const child = childOf(p)
   as(p, child, () => open(p, "/open/b"))
-  const { files, kernel } = p.world
-  const file = kernel.file(child.slot, 0)
-  const inode = files.inoOf(kernel.fileWord(file, F.Target))
-  const all = { kind: LockKind.FLOCK, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
-  if (new Locks(kernel).change(child.slot, file, all, false) !== 0) throw new Error("no lock")
+  lockAll(p, child.slot, 0, LockKind.FLOCK)
 }
 const ENDS: Cases = {
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (p) => {
+      awaited(p)
+      open(p, "/etc")
+      for (const fd of [1, 2]) p.kernel.useFile(p.task.slot, fd)
+      for (const fd of [1, 2]) close(p, fd)
+    },
+    call: (p) => p.kernel.releaseFiles(p.task.slot),
+  },
   "close the end of a pipe that somebody waits for": {
     isInPieces: true,
     prepare: awaited,

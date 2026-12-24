@@ -21,6 +21,8 @@ import type { Command } from "./added.ts"
 
 const GUEST_PAGES = 2
 const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
+/** Where the signals are that a call asks for, and a time that is over at once. */
+const [SIGNALS, NO_TIME] = [320, 328] as const
 /** Where the texts of a call are. */
 const TEXTS = [65536, 65536 + 8192] as const
 const WASI = "wasi_snapshot_preview1"
@@ -52,6 +54,7 @@ const WANTED = [
   [PROC, "setpgid"],
   [PROC, "setsid"],
   [PROC, "signal"],
+  [PROC, "sigtimedwait"],
   [PROC, "thread_kill"],
   [PROC, "thread_exit"],
   // A program that can have threads keeps the files of its calls.
@@ -212,6 +215,15 @@ export const setpgid = (h: Hand, pid: number, group: number): number =>
 export const setsid = (h: Hand): number => made(h, PROC, "setsid")
 export const signal = (h: Hand, number: number, mode: SignalMode): number =>
   made(h, PROC, "signal", number, mode)
+/** Takes one of these signals if it waits already. */
+export function takeSignal(h: Hand, ...signals: readonly number[]): number {
+  const { view } = placeOf(h.world).guest
+  const set = signals.reduce((bits, one) => bits | (1n << BigInt(one - 1)), 0n)
+  view.setBigUint64(SIGNALS, set, true)
+  view.setBigInt64(NO_TIME, 0n, true)
+  view.setBigInt64(NO_TIME + 8, 0n, true)
+  return made(h, PROC, "sigtimedwait", SIGNALS, OUT, 0, NO_TIME)
+}
 export const threadKill = (h: Hand, thread: number, number: number): number =>
   made(h, PROC, "thread_kill", thread, number)
 export const closeAtExec = (h: Hand, fd: number): number => made(h, PROC, "fd_cloexec", fd, 1)

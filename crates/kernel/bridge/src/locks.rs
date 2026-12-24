@@ -62,7 +62,7 @@ impl Asked {
     /// Whether a lock is in the way, which only `Get` asks.
     #[inline(always)]
     fn ask(mut self) -> Here<u32> {
-        turns(0)?;
+        turns(0);
         Tries::new(Handled::Restarts).until_over(|how| {
             let reply = kernel::lock(
                 caller(),

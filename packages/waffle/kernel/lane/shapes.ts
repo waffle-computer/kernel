@@ -51,6 +51,7 @@ const FS: Readonly<Record<string, string>> = {
   chdir: "s",
   cwd_route: "",
   fd_filestat_ext: "i b",
+  fd_statfs: "i b",
   getcwd: "b *4",
   nprocessors: "*4",
   path_access: "i s i i",
