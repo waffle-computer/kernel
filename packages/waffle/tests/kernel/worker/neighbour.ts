@@ -2,6 +2,8 @@
  * A system with one program that has done nothing wrong: it holds text in its memory, reads from a pipe, has a file open and
  * waits. Whatever another program does beside it, this one must end as if it had been alone.
  */
+// Without it the calls for sockets, events, terminals and named pipes would not be there, unless another test had loaded it.
+import "../../../kernel/core-install.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
