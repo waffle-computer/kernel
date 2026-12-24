@@ -66,6 +66,7 @@ export class Pending {
   private readonly downloads = new Map<string, Download>()
   /** Downloads, and those that were stopped but still hold their file. */
   running = 0
+  private isStopped = false
 
   constructor(
     private readonly kernel: Kernel,
@@ -76,6 +77,8 @@ export class Pending {
 
   /** A process waits for something. All that want the same share one download. */
   ask(question: Question): void {
+    // A Worker that is being ended may still ask, but nobody waits there for the answer.
+    if (this.isStopped) return
     const key = `${question.what}:${question.source ? hexOf(question.source) : question.name}`
     const waiter = { question, pid: this.kernel.proc(question.slot, P.Pid) }
     const known = this.downloads.get(key)
@@ -229,6 +232,7 @@ export class Pending {
     return lives && files.questions.isOpen(question)
   }
   stop(): void {
+    this.isStopped = true
     for (const { stop } of this.downloads.values()) stop.abort()
     this.downloads.clear()
   }
