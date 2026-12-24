@@ -1643,6 +1643,7 @@ jobs:
           bun packages/waffle/tests/kernel/core/readers.ts
           bun packages/waffle/tests/kernel/core/hard-tests.ts noted
           bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
+          bun packages/waffle/tests/kernel/core/meeting.ts
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
       - name: Try both versions of the core, also stopped at each step
         working-directory: packages/waffle
