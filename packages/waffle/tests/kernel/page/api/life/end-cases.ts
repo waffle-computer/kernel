@@ -14,6 +14,7 @@ import {
   isVolumeFree,
   leftBy,
   MARK,
+  printed,
   SETTLE_MS,
   TICKS,
   until,
@@ -25,8 +26,6 @@ const OLD = "/work/old"
 const IMPATIENT_MS = 300
 const withOldFile = (name: string): Promise<unknown> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
-const printed = (name: string, script: string): Promise<string> =>
-  withRuntime(inVolume(name), (runtime) => sh(runtime, script))
 /** Its page is hidden, and has given its volume away before anybody has read a file. */
 async function parked(name: string): Promise<Runtime> {
   const eyes = new Eyes()

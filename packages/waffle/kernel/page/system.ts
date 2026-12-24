@@ -198,6 +198,8 @@ export class System {
   /** Workers that the queue asked for and that are starting. */
   private starting = 0
   private readonly starts = new WorkerStarts()
+  /** The first Worker has ended by itself at some time. */
+  private isHomeLost = false
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
@@ -395,7 +397,10 @@ export class System {
       const error = new WorkerFailure(`Worker ${number}: ${reasonOf(source, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
-      if (this.remotes.get(number) === remote) this.fail(error, number)
+      if (this.remotes.get(number) !== remote) return
+      this.fail(error, number)
+      // It goes on. What the start can't answer with, nobody else would hear.
+      if (remote.works) this.tellFailure(error)
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
       if ("ready" in data) settle(true)
@@ -433,6 +438,7 @@ export class System {
         remote.works = this.remotes.get(number) === remote
         this.starts.succeeded()
         this.sayRoom()
+        if (remote.works) void this.watchOver(remote)
         return true
       }
       await excuse(pageLock, changes)
@@ -540,8 +546,28 @@ export class System {
     this.startMissing()
     return burial
   }
+  /**
+   * The browser can end a Worker without telling anybody, as when memory is short. Its Web Lock is free then, and only then as long as
+   * the page hasn't ended it. Its programs end with it, whoever waits in the queue goes on, and another Worker takes its place.
+   */
+  private async watchOver(remote: Remote): Promise<void> {
+    const { number, lockName } = remote
+    try {
+      await whenReleased(this.locks, lockName, this.ended.signal)
+      if (this.isEnding || this.remotes.get(number) !== remote) return
+      const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)
+      // The next one could end the same way, so it doesn't come at once.
+      this.starts.failed(error)
+      this.tellFailure(error)
+      if (number === LANES) return await this.replaceLanes()
+      this.isHomeLost ||= number === HOME
+      await this.kill(number)
+    } catch (error) {
+      if (!this.isEnding) this.tellFailure(error)
+    }
+  }
   private freeNumber(): number {
-    let number = 1
+    let number = HOME
     while (this.remotes.has(number) || this.burying.has(number)) number++
     return number
   }
@@ -564,8 +590,13 @@ export class System {
   private startMissing(): void {
     if (!this.starts.isPossible || this.isEnding) return
     const free = this.limit - this.count
-    const missing = Math.min(free, this.kernel.missingWorkers(this.starting))
+    const needed = Math.max(Number(this.lacksHome), this.kernel.missingWorkers(this.starting))
+    const missing = Math.min(free, needed)
     for (let i = 0; i < missing; i++) void this.startOne()
+  }
+  /** Calls go to the first Worker, also when no program waits for one. */
+  private get lacksHome(): boolean {
+    return this.isHomeLost && !this.remotes.has(HOME) && !this.burying.has(HOME)
   }
   private async startOne(): Promise<void> {
     const number = this.freeNumber()
@@ -678,10 +709,12 @@ export class System {
     number = HOME,
   ): Promise<T> {
     if (this.stopped) return Promise.reject(new Error(GIVEN_UP))
+    const remote = this.remotes.get(number)
+    if (!remote) return Promise.reject(new Error(`there is no Worker ${number} now`))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.waiting.set(id, { number, resolve, reject, onText })
-      this.send(this.remotes.get(number)!, { id, op, args })
+      this.send(remote, { id, op, args })
     })
   }
 

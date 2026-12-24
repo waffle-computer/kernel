@@ -27,6 +27,7 @@ const GO_AHEAD = { goAhead: true }
 class ToldWorker extends PlayedWorker {
   readonly told: unknown[] = []
   override postMessage(message?: unknown): void {
+    super.postMessage(message)
     this.told.push(message)
   }
   says(data: unknown): void {

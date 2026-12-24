@@ -1,6 +1,10 @@
 /** What a page has of its browser, for a system that runs without one. */
 import { spyOn } from "bun:test"
+import type { WorkerSetup } from "../../../kernel/worker/join.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
+
+/** Those of the page that was played last. Its Workers have the same ones. */
+let locksOfPage: Locks | undefined
 
 /** Whoever asks waits for all who have asked before. */
 export class PlayedLocks implements Locks {
@@ -8,7 +12,9 @@ export class PlayedLocks implements Locks {
   /** The names of those that somebody has now. */
   readonly held = new Set<string>()
   /** A browser may need a moment before it gives a lock. */
-  constructor(private readonly slowMs = 0) {}
+  constructor(private readonly slowMs = 0) {
+    locksOfPage = this
+  }
   async request<T>(
     name: string,
     _: LockOptions,
@@ -29,14 +35,23 @@ export class PlayedLocks implements Locks {
   }
 }
 
-/** Says nothing, unless a test speaks for it. */
+/** Says nothing, unless a test speaks for it. It has its Web Lock from when it hears its name until it ends. */
 export class PlayedWorker extends EventTarget {
   isEnded = false
+  private readonly life = Promise.withResolvers<void>()
   onmessage: ((event: Pick<MessageEvent, "data">) => void) | null = null
   onerror: ((event: Pick<ErrorEvent, "message">) => void) | null = null
-  postMessage(): void {}
+  postMessage(message?: unknown): void {
+    const { setup } = (message ?? {}) as { setup?: Pick<WorkerSetup, "lockName"> }
+    if (setup) void locksOfPage?.request(setup.lockName, {}, () => this.life.promise)
+  }
   terminate(): void {
     this.isEnded = true
+    this.vanish()
+  }
+  /** The browser ends it, and tells nobody. */
+  vanish(): void {
+    this.life.resolve()
   }
 }
 
