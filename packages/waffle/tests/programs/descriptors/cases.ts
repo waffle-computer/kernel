@@ -344,9 +344,7 @@ const first: readonly Case[] = [
       "O_CREAT makes nothing: ENOENT, ENOENT",
       "O_DIRECTORY for a file: ENOTDIR",
     ),
-    fails: {
-      new: "a spawn follows the link, and makes and empties files, as if `O_PATH` were not there",
-    },
+    fails: { new: "a link that was opened path-only can not be read" },
   },
   {
     name: "through a path-only descriptor nobody reads, writes or changes the file",
