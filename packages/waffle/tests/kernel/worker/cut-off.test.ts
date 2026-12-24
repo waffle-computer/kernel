@@ -27,10 +27,9 @@ test("a program that traps with the lock has given it back before anything else 
   whenStepped(() => {
     if (kernel.mutex.held()) trap()
   })
-  const { out } = await sh(host, "cat /etc/passwd | wc -c; echo went on")
-  whenStepped(undefined)
-  expect(out).toEndWith("went on\n")
+  await sh(host, "echo cut off")
   expect(traps).toBe(1)
   expect(holders).toEqual([0])
+  expect((await sh(host, "echo went on")).out).toBe("went on\n")
   expect(kernel.audit()).toEqual([])
 })

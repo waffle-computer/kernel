@@ -481,10 +481,12 @@ export class Kernel {
   /**
    * Undoes an update that threw, or finishes it if it was over but for what follows it. If the throw came after the unlock, somebody else may hold the lock
    * already, and there is nothing left to undo. This may run out of stack too: then the lock stays
-   * ours, and the next call finishes the job.
+   * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
-  private abandon(): void {
+  abandon(): void {
     if (this.mutex.held()) {
+      // It may have been cut short before it noted its work.
+      this.mutex.noteWork(this.mutex.owner)
       this.mend()
       this.mutex.drop()
     }

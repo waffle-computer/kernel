@@ -105,6 +105,8 @@ pub fn abandon(_: &mut Outside, worker: WorkerId) {
     let mine = owner_word(worker, life(worker));
     // Nobody works under it any more: that call is over, and `Outside` says that no other has begun.
     if is_owned_as(mine) && may_keep(worker, mine) {
+        // It may have been a call in TypeScript, which says that it is at work.
+        head().at_work().put(0);
         settle();
         unlock();
     }

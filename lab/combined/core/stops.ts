@@ -183,6 +183,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
       if (goesOn) {
         // As the host does when a program comes back with an error.
         ;(doomed.kernel.core as RustCore | undefined)?.abandon()
+        doomed.kernel.abandon()
         return true
       }
       live.kernel.set(left.kernel)

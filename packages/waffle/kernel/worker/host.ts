@@ -660,12 +660,17 @@ export abstract class Host implements Lifecycle {
   }
   /** The program of `p` is no longer in any call. `error` as in `outcome`. */
   protected conclude(p: Task, error: unknown): void {
-    if (error !== undefined && error !== LEAVE) this.core?.abandon()
+    if (error !== undefined && error !== LEAVE) this.abandonCall()
     if (p.over !== undefined || p.next || p.moved) return
     const told = this.toldStatus(p)
     if (told !== undefined) p.over = told
     else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
+  }
+  /** Whatever cut a program off, such as a full stack, may have done so in a call with the lock, and others wait for that. */
+  private abandonCall(): void {
+    this.core?.abandon()
+    this.kernel.abandon()
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
