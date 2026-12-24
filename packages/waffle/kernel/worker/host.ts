@@ -6,7 +6,7 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.t
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
+import { EACCES, EAGAIN, ELOOP, ENOENT, ENOEXEC, ENOMEM, ENOTDIR, SignalMode } from "../abi/wire.ts"
 import {
   FileType,
   newStat,
@@ -1373,19 +1373,21 @@ export abstract class Host implements Lifecycle {
   }
   /** Start the program of a spawned child while its parent's call is still running. */
   protected abstract started(child: Task): void
-  /** The file that a request means. When none can run, the one whose error `exec` is to report. */
+  /** The file that a request means. When none can run, the one whose error `exec` is to report. As on Linux, that is one that may not run, or else the last. */
   private locate(p: Task, request: SpawnRequest): string | typeof BLOCK {
     const paths = candidates(request)
-    let found = paths[0]!
-    if (paths.length === 1) return found
+    const last = paths.at(-1)!
+    if (paths.length === 1) return last
+    let denied: string | undefined
     for (const path of paths) {
       const errno = this.lookUp(p, path)
       if (errno === BLOCK) return BLOCK
-      if (errno < 0) continue
-      found = path
-      if (this.files.mayRun(this.stat.row)) break
+      if (errno === -ENOENT || errno === -ENOTDIR) continue
+      const isDenied = errno === -EACCES || (errno === 0 && !this.files.mayRun(this.stat.row))
+      if (!isDenied) return path
+      denied ??= path
     }
-    return found
+    return denied ?? last
   }
   /** `BLOCK` while the program in `path`, or the interpreter that it names, is brought and compiled. Zero also when `exec` will fail. */
   private loaded(p: Task, path: string, scripts = 0): number {

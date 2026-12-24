@@ -3,6 +3,31 @@ import { type Case, lines } from "../case.ts"
 
 const NO_PLACES = "the C library of the released programs refuses to ask for a group or a session"
 
+const OLD_EXECVP = "execvp of the released programs says ENOENT when the last entry of PATH is a file"
+
+const SEARCHES = lines(
+  "PATH=none:good tool: good/tool",
+  "PATH=file:good tool: good/tool",
+  "PATH=shut:good tool: good/tool",
+  "PATH=good:shut tool: good/tool",
+  "PATH=folder:good tool: good/tool",
+  "PATH=none tool: ENOENT",
+  "PATH=file tool: ENOTDIR",
+  "PATH=file:none tool: ENOENT",
+  "PATH=none:file tool: ENOTDIR",
+  "PATH=shut:none tool: EACCES",
+  "PATH=none:shut:file tool: EACCES",
+  "PATH=closed:none tool: EACCES",
+  "PATH=closed:good tool: good/tool",
+  "PATH=folder:none tool: EACCES",
+  "PATH=circle:good tool: ELOOP",
+  "PATH=none:circle tool: ELOOP",
+  "PATH= tool: ENOENT",
+  "PATH=none good/tool: good/tool",
+  "PATH=good file/tool: ENOTDIR",
+  "status 0",
+)
+
 const cases: readonly Case[] = [
   {
     name: "an open action follows all flags of open",
@@ -45,6 +70,17 @@ const cases: readonly Case[] = [
       "status 0",
     ),
     fails: { today: NO_PLACES, new: NO_PLACES },
+  },
+  {
+    name: "posix_spawnp says what the search along PATH came to",
+    script: "search spawnp; echo status $?",
+    out: SEARCHES,
+  },
+  {
+    name: "execvp says what the search along PATH came to",
+    script: "search execvp; echo status $?",
+    out: SEARCHES,
+    fails: { today: OLD_EXECVP, new: OLD_EXECVP },
   },
 ]
 export default cases
