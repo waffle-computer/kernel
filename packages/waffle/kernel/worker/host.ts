@@ -216,7 +216,8 @@ export abstract class Host implements Lifecycle {
   }
   private programIn(key: string): Program {
     const known = this.others.get(key)
-    if (known) return known.same ?? known
+    // A program of the image that nobody has compiled yet: the bytes of this file have to be compared again first.
+    if (known) return known.same?.module ? known.same : known
     const program = new Program(key, NONE)
     this.others.set(key, program)
     const [oldest] = this.others
