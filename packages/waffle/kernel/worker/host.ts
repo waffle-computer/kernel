@@ -915,16 +915,19 @@ export abstract class Host implements Lifecycle {
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request, scripts, name)
     let program = this.find()
+    let isEarly = false
     if (!program.module && !this.startsElsewhere(program)) {
       if (program.failure) return -this.failureOf(program)
       const whole = image ?? this.contents(p, request.executable, stat.size)
       if (typeof whole === "number") return whole
       program = this.known(program, whole)
-      const waits = program.module ? 0 : this.await(this.calls.caller ?? p, program, () => whole)
+      isEarly = this.leavesEarly(p, program, whole)
+      const isReady = program.module !== undefined || isEarly
+      const waits = isReady ? 0 : this.await(this.calls.caller ?? p, program, () => whole)
       if (waits !== 0) return waits
       if (program.failure) return -this.failureOf(program)
     }
-    if (this.kernel.hasThreads(p.slot) || this.mustLeave(p, program))
+    if (this.kernel.hasThreads(p.slot) || (!isEarly && this.mustLeave(p, program)))
       return this.startApart(p, program, request, name)
     this.counters.execs++
     p.argv = request.argv
@@ -941,6 +944,20 @@ export abstract class Host implements Lifecycle {
     if (p.image) this.returnMemory(p.image, p)
     if (program.id === NONE || !this.goesAway(p) || !this.send(p, program)) p.next = program
     return GONE
+  }
+  /**
+   * Whether `p` leaves the instance that its parent has lent it before its next program is compiled. The parent goes on in
+   * there at once then. It would need a second instance otherwise, and a memory for it. Only for programs of the system,
+   * which can be compiled. For any other file `exec` may still have to answer that it can't.
+   */
+  private leavesEarly(p: Task, program: Program, bytes: Uint8Array): boolean {
+    if (program.module || program.id === NONE || this.hasLane(program)) return false
+    if (this.kernel.hasThreads(p.slot) || !p.image || p.image.lenders.length === 0) return false
+    return this.compilesLater(bytes)
+  }
+  /** Whether a process can be there without an instance while its program is compiled, and whether that takes long. */
+  protected compilesLater(_bytes: Uint8Array): boolean {
+    return false
   }
   /** Its links are not followed. Whoever asks for the name does that. */
   private absolute(p: Task, path: string): string {
