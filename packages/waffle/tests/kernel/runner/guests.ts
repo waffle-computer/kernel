@@ -120,9 +120,10 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
     )
     const made = await Bun.file(raw).bytes()
     const profile = target === THREADS ? InterruptProfile.Supervised : InterruptProfile.Ordinary
-    const { bytes, receipt } = (guest.isUnprepared ?? isEngine(text))
-      ? { bytes: made, receipt: undefined }
-      : await prepare(made, profile)
+    const { bytes, receipt } =
+      (guest.isUnprepared ?? isEngine(text))
+        ? { bytes: made, receipt: undefined }
+        : await prepare(made, profile)
     await Bun.write(join(out, `${guest.name}.wasm`), bytes)
     return { guest, receipt }
   })
