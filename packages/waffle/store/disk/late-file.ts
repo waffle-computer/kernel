@@ -5,7 +5,6 @@
 import type { DiskFile } from "./disk-file.ts"
 import type { OpenFile } from "./disk-loop.ts"
 import { readRoot } from "./root.ts"
-import type { SpareRoom } from "./spare-room.ts"
 
 /** A volume was there already. */
 export class NotNew extends Error {}
@@ -58,9 +57,6 @@ export class LateFile implements OpenFile {
   }
   reopen(): Promise<boolean> {
     return this.real!.reopen()
-  }
-  get spare(): SpareRoom | undefined {
-    return this.real?.spare
   }
   async bytesLeft(): Promise<number | undefined> {
     return this.real!.bytesLeft?.()

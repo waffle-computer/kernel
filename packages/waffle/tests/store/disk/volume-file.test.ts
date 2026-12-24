@@ -225,37 +225,3 @@ test("a browser that does not say how much room there is leaves that open", asyn
   storage.estimated = { quota: 1000, usage: 1400 }
   expect(await file.bytesLeft()).toBe(0)
 })
-
-/** As in Firefox. */
-const openWithSpare = async (storage: FakeStorage): Promise<VolumeFile> =>
-  VolumeFile.open("main", await VolumeFile.root(storage), storage, true)
-const SPARE = "main-spare"
-const MIB = 2 ** 20
-
-test("a volume with spare room is found by its own name, and both files are closed together", async () => {
-  const storage = new FakeStorage()
-  const file = await openWithSpare(storage)
-  await file.spare!.take()
-  file.write(new Uint8Array([1, 2, 3]), { at: 0 })
-  expect(storage.files.get(SPARE)!.getSize()).toBe(MIB)
-  file.close()
-  expect(storage.opened).toBe(0)
-  expect(storage.files.get(SPARE)!.getSize()).toBe(0)
-  storage.files = new Map(Array.from(storage.files).toReversed())
-  expect((await openWithSpare(storage)).getSize()).toBe(3)
-  expect(storage.files.size).toBe(2)
-})
-
-test("a clear that waits for all files gets the spare room closed as well", async () => {
-  const storage = new FakeStorage()
-  const file = await openWithSpare(storage)
-  await file.spare!.take()
-  storage.isClearing = true
-  expect(await file.isCurrent()).toBe(false)
-  expect(storage.opened).toBe(0)
-})
-
-test("other browsers keep no spare room", async () => {
-  const storage = new FakeStorage()
-  expect((await open(storage)).spare).toBeUndefined()
-})

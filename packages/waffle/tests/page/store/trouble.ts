@@ -55,8 +55,6 @@ export interface Gate {
 /** What the Worker that looks after the files of a test can do. */
 export const Deed = {
   NAMES: "names",
-  /** How large the file beside the volume is that only keeps room, or null. */
-  SPARE: "spare",
   /** A sum of all bytes of a volume. */
   SUM: "sum",
   /** Both root records are there in part. */
