@@ -118,13 +118,13 @@ core::arch::global_asm!(
     "end_function",
     ".export_name take, take",
 );
-// `wait` answers three numbers, see `ends.rs`.
+// `wait` answers four numbers, see `ends.rs`.
 core::arch::global_asm!(
     ".functype wait_into (i32, i32, i32, i32) -> (i32)",
     ".globl wait",
     ".type wait, @function",
     "wait:",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i32)",
     "local.get 0",
     "local.get 1",
     "local.get 2",
@@ -136,10 +136,12 @@ core::arch::global_asm!(
     "i32.load 4",
     "local.get 0",
     "i32.load 8",
+    "local.get 0",
+    "i32.load 12",
     "end_function",
     ".export_name wait, wait",
 );
-// `take_signal` answers four, see `masks.rs`.
+// So does `take_signal`, see `masks.rs`.
 core::arch::global_asm!(
     ".functype take_signal_into (i32, i32, i32) -> (i32)",
     ".globl take_signal",

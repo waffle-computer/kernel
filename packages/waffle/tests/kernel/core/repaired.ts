@@ -4,7 +4,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
 import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { Errno, Job, MAX_THREADS, NONE, P, Task } from "../core.ts"
@@ -13,12 +13,14 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
 import { kill, setpgid, signal, threadExit, threadKill } from "./programs.ts"
-import { Program } from "./program.ts"
+import { OUT, Program } from "./program.ts"
 import { childOf, thread } from "./relatives.ts"
 import "./timers.ts"
 import { chooseCore } from "./version.ts"
 
 const FIRST_THREAD = 1
+/** Where `waitid` writes the time of the child, in nanoseconds. */
+const TIME_IN_INFO = 24
 /** Signals that the list for programs doesn't have. */
 const Rare = { TSTP: 20, XCPU: 24, SYS: 31 } as const
 /** Signals in a mask of the tables. */
@@ -152,6 +154,34 @@ const cases: Cases = {
     as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
     f.isTrue("another one starts", start() > 0)
     f.equal("one more than that", start(), -Errno.AGAIN)
+    f.isWhole(h)
+  },
+  "a wait tells how long a child and its own children have run"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    const child = childOf(h, h.task)
+    setpgid(h, child.pid, child.pid)
+    const second = thread(h, child, true)
+    kernel.setTime(child.slot, 300)
+    kernel.setTime(second, 20)
+    kernel.setProc(child.slot, P.CpuChildren, 1)
+    const tells = (what: string, event: WaitOption): void => {
+      const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
+      f.equal(`the wait for ${what}`, program.waitid(WaitId.PID, child.pid, options), 0)
+      f.equal(`the number of ${what}`, program.view.getInt32(OUT, true), child.pid)
+      f.equal(
+        `the time of ${what}`,
+        program.view.getBigUint64(OUT + TIME_IN_INFO, true),
+        3_210_000n,
+      )
+    }
+    kill(h, child.pid, Signal.STOP)
+    tells("one that stands still", WaitOption.STOPPED)
+    kill(h, child.pid, Signal.KILL)
+    for (const slot of [second, child.slot]) kernel.end(slot, kernel.exitOf(slot))
+    tells("one that is over", WaitOption.EXITED)
+    f.equal("what the parent gets", kernel.proc(h.task.slot, P.CpuChildren), 321)
     f.isWhole(h)
   },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {

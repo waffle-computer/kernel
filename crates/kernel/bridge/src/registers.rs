@@ -33,7 +33,7 @@ global_asm!(
     ".functype symlink (i32, i32, i32, i32, i32, v128, v128, v128, v128, v128, v128, v128, v128) -> (i32)",
     ".import_module symlink, kernel",
     ".import_name symlink, symlink",
-    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32, i32)",
     ".import_module wait, kernel",
     ".import_name wait, wait",
     ".functype take_signal (i32, i32, i32) -> (i32, i32, i32, i32)",
@@ -258,22 +258,23 @@ macro_rules! with_two_paths {
     )+};
 }
 with_two_paths! { rename link symlink }
-/// The number of a child, or 0, and its status. `how` as the kernel's `wait` has it.
+/// The number of a child, or 0, its status, and how long it has run in hundredths of a millisecond. `how` as the kernel's `wait` has
+/// it.
 #[inline(always)]
-pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32) {
-    let (answer, first, second): (i32, u32, i32);
+pub fn wait(kind: i32, id: i32, how: i32) -> (Reply, i32, u32) {
+    let (answer, pid, status, time): (i32, u32, i32, u32);
     // SAFETY: the call takes numbers and has the type that is declared above. This takes its results from the operand stack.
     unsafe {
         asm!(
             "local.get {caller}", "local.get {kind}", "local.get {id}", "local.get {how}",
             "call wait",
-            "local.set {second}", "local.set {first}", "local.set {answer}",
+            "local.set {time}", "local.set {status}", "local.set {pid}", "local.set {answer}",
             caller = in(local) caller(), kind = in(local) kind, id = in(local) id, how = in(local) how,
-            second = out(local) second, first = out(local) first, answer = out(local) answer,
+            time = out(local) time, status = out(local) status, pid = out(local) pid, answer = out(local) answer,
             options(nostack),
         )
     };
-    (Reply::with(Answer::from_number(answer), first), second)
+    (Reply::with(Answer::from_number(answer), pid), status, time)
 }
 /// A signal as `claim_signal` tells it, then the process that sent it, or 0, and what became of that child. `how` is in the bits
 /// of `layout::step`.

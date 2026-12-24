@@ -539,8 +539,9 @@ impl Which {
 struct Child {
     pid: Pid,
     status: Status,
+    time: u32,
 }
-/// The two words of a [`Reply`] with the child's number, and then its status. Both are 0 when there is none yet.
+/// The two words of a [`Reply`] with the child's number, then its status and its [`time_of`]. All are 0 when there is none yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
     let (me, mut outside) = begin(caller);
@@ -551,15 +552,16 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
         Pid(id),
         Wait::from_number(how),
     );
-    let (pid, status) = match result {
-        Ok(Some(Child { pid, status })) => (pid.0, status.number()),
-        Ok(None) | Err(_) => (0, 0),
+    let (pid, status, time) = match result {
+        Ok(Some(Child { pid, status, time })) => (pid.0, status.number(), time),
+        Ok(None) | Err(_) => (0, 0, 0),
     };
     let (answer, value) = Reply::from(result.map(|_| pid as u32)).words();
     let reply = me.area().reply();
     reply.at(0).put(answer.number());
     reply.at(1).put(value as i32);
     reply.at(2).put(status);
+    reply.at(3).put(time as i32);
     reply.into()
 }
 /// Nothing when no child has anything to tell and the caller does not wait.
@@ -603,9 +605,10 @@ fn wait_for(
             let child = Child {
                 pid: row.pid().get(),
                 status,
+                time: time_of(locked.quiet(), slot),
             };
             if !wait.keeps {
-                collect(locked, slot, me.process, is_over);
+                collect(locked, slot, me.process, is_over.then_some(child.time));
             }
             return Ok(Some(child));
         }
@@ -636,17 +639,19 @@ fn news_of(row: &Process, wait: Wait) -> Option<Status> {
         None
     }
 }
-/// The parent has been told.
+/// How long a process and the children that it has waited for have run, in hundredths of a millisecond.
 #[inline(always)]
-fn collect(me: Locked, child: Slot, parent: &Process, is_over: bool) {
-    let row = child.row();
-    if !is_over {
-        return me.set(row.news(), ChildNews::None);
-    }
-    let own = row.cpu_past().get().wrapping_add(row.cpu().get());
-    me.add(
-        parent.cpu_children(),
-        own.wrapping_add(row.cpu_children().get()) as i32,
-    );
+fn time_of(quiet: Quiet, home: Slot) -> u32 {
+    let row = home.row();
+    let past = row.cpu_past().get().wrapping_add(row.cpu_children().get());
+    threads_of(quiet, home).fold(past, |sum, slot| sum.wrapping_add(slot.row().cpu().get()))
+}
+/// The parent has been told. A child that is over leaves it the time that it has run.
+#[inline(always)]
+fn collect(me: Locked, child: Slot, parent: &Process, time: Option<u32>) {
+    let Some(time) = time else {
+        return me.set(child.row().news(), ChildNews::None);
+    };
+    me.add(parent.cpu_children(), time as i32);
     vacate(me, child);
 }
