@@ -1109,6 +1109,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const result = this.kernel.suspend(p.slot, set === undefined ? undefined : toBits(set))
     return this.gone(p) ? GONE : result
   }
+  wouldHoldBack(p: Task, mask?: bigint): boolean {
+    return !host.calling && this.kernel.wouldHoldBack(p.slot, mask === undefined ? undefined : toBits(mask))
+  }
   maskDuring(p: Task, set: bigint): void {
     this.kernel.suspend(p.slot, toBits(set))
   }
