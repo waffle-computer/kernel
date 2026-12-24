@@ -97,10 +97,16 @@ function pastGap(): MemoryFile {
   for (let i = 0; !hasTwoTrees(hurt); i++) save(next.store, NEW, 100 + i)
   return hurt
 }
-const STATES: Record<string, () => MemoryFile> = {
-  "with a tree and a log": () => withTree().file,
-  "between two trees": betweenTwoTrees,
-  "after a gap, between two trees": pastGap,
+interface State {
+  readonly make: () => MemoryFile
+  /** The root records that it cannot do without. */
+  readonly roots: readonly number[]
+}
+const STATES: Record<string, State> = {
+  "with a tree and a log": { make: () => withTree().file, roots: [] },
+  "between two trees": { make: betweenTwoTrees, roots: [] },
+  // Without the newest one nobody would hear of what was saved after the gap.
+  "after a gap, between two trees": { make: pastGap, roots: [1] },
 }
 /** What is missing. A rescue can find less behind that place when the block is there. */
 const lossOf = ({ disk: { loss } }: Mounted): unknown => loss && [loss.place, loss.seen, loss.since]
@@ -125,7 +131,7 @@ function opened(file: MemoryFile): Mounted | Error {
   }
 }
 
-for (const [state, make] of Object.entries(STATES))
+for (const [state, { make, roots }] of Object.entries(STATES))
   test(
     `a volume ${state} opens with everything, or says that it cannot be read, whichever block that is`,
     () => {
@@ -150,8 +156,7 @@ for (const [state, make] of Object.entries(STATES))
         expect(wrong.length).toBeLessThan(2)
         expect(wrong.every((value) => value === -Errno.IO)).toBe(true)
       }
-      // The root records are never needed both.
-      expect(closed.filter((block) => block < 2)).toEqual([])
+      expect(closed.filter((block) => block < 2)).toEqual(roots)
       expect(closed.length).toBeLessThan(blocksOf(file).length / 2)
     },
     HANG_MS,
