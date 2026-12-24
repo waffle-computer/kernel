@@ -93,7 +93,14 @@ export {
 export { type Preparing, type Reading, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
-export { failForGood, isDirty, isSaved, loseDisk } from "./core-ts/files/src/shared/disk-state.ts"
+export {
+  failForGood,
+  isDirty,
+  isSaved,
+  loseDisk,
+  type Room,
+  RoomKind,
+} from "./core-ts/files/src/shared/disk-state.ts"
 export {
   DiskHold,
   DiskState,
@@ -144,6 +151,10 @@ export {
   Time,
   newStat,
 } from "./core-ts/files/src/store.ts"
+export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
+export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
+export { type Limits, memoryOutside } from "./core/memory-outside.ts"
+export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"
 export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"

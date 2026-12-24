@@ -2,21 +2,31 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { ringAlarm } from "../../kernel/core-ts/combined/kernel/alarms.ts"
-export { type FiveCalls } from "../../kernel/core-ts/combined/core/five.ts"
 export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
 export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
+  DupFlag,
+  type FiveCalls,
+  FOLLOW,
+  STAT_BYTES,
+} from "../../kernel/core-ts/combined/core/five.ts"
+export {
+  BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  KEPT_BLOCKS,
   MAX_FILES,
   MODULE_BASE,
   MOST_PROCS,
+  QUEUE_BASE,
   ROOT_UID,
   TERMINAL_BASE,
+  W,
   WORD_BYTES,
   WORKER_BASE,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
+export { beganIn } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   DIRECT_PAGES,
@@ -28,12 +38,16 @@ export {
   InodeField,
   LAST_COOKIE,
   LAST_FILE,
+  LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ONE_TURN,
+  PAGE_WAITS,
   PageField,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
+  ownerWord,
   stayBit,
   stayWord,
 } from "../../kernel/core-ts/files/src/shared/layout.ts"
@@ -48,4 +62,5 @@ export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kerne
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
 export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
 export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
-export { Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export { Terminals, Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"
+export { Ioctl } from "../../kernel/core-ts/terminals/kernel/termios.ts"

@@ -208,11 +208,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** Does `work` as soon as nobody else has the lock. */
   private async whenFree(work: () => number): Promise<number> {
-    let result = this.once(work)
-    if (result !== undefined) return result
-    for (const begin = performance.now(); result === undefined; result = this.once(work)) await this.lock.nextLook(begin)
-    this.lock.endLooking()
-    return result
+    return this.once(work) ?? this.lock.again(() => this.once(work))
   }
   /** Undefined when somebody else has the lock. */
   private once(work: () => number): number | undefined {

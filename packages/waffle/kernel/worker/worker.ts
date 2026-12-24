@@ -16,6 +16,7 @@ import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
+import { takeForkTool } from "./fork-tool.ts"
 import type { Compiled } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "../late/system-image.ts"
@@ -24,7 +25,8 @@ export type { FromWorker, ToWorker }
 
 /** How this Worker compiles. A test may put something around it before the setup comes. */
 export const own: { compile: HostOptions["compile"] } = {
-  compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+  compile: (id, source, checked, signal) =>
+    compile(id, source, { ...admission, outside: host.core !== undefined }, checked, signal),
 }
 let host: SuspendHost
 let kernel: Kernel
@@ -129,6 +131,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     return
   }
   if ("id" in data) return serve(data.id, data.op, data.args)
+  if ("forkTool" in data) return takeForkTool(data)
   if ("shared" in data)
     return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
   if (host) host.learn(data.compiled)

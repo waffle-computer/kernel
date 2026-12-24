@@ -4,7 +4,7 @@
  * One thread sees to it: the one that has set it, and when that one leaves, another. It wakes when the alarm is due and
  * rings it, so no Worker needs a timer that outlives its program.
  */
-import { ofShared, sharedNow } from "./clock.ts"
+import { ofShared, sharedNow } from "../../../../store/clock.ts"
 import type { Kernel } from "./kernel.ts"
 import { NONE, P, PROC_BASE, ProcState, Signal } from "./layout.ts"
 

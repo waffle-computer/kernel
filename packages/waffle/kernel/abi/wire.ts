@@ -23,8 +23,15 @@ export enum Open {
 }
 export enum FdFlag {
   APPEND = 1,
+  DSYNC = 2,
   NONBLOCK = 4,
+  RSYNC = 8,
+  SYNC = 16,
 }
+/** What `fcntl` can change on an open file. */
+export const CHANGEABLE_FLAGS = FdFlag.APPEND | FdFlag.NONBLOCK
+/** With one of these a write returns when it is on the disk. As on Linux, `O_RSYNC` does the same as `O_SYNC`. */
+export const SAVING_FLAGS = FdFlag.DSYNC | FdFlag.RSYNC | FdFlag.SYNC
 export enum Access {
   READ = 1,
   WRITE = 2,
@@ -37,8 +44,8 @@ export enum Whence {
   END = 2,
 }
 /** The two rights bits that carry an access mode, in the low word of `rights_base`. */
-const RIGHT_READ = 0x2
-const RIGHT_WRITE = 0x40
+export const RIGHT_READ = 0x2
+export const RIGHT_WRITE = 0x40
 const RIGHT_READDIR = 0x4000
 /** `fd_seek` and `fd_tell`. */
 const RIGHTS_OF_POSITION = 0x24

@@ -390,6 +390,7 @@ export class SuspendHost extends Host {
     queueMicrotask(() => this.tellStill(p))
   }
   private woken(slot: number): void {
+    this.calls.atOnce.get(slot)?.()
     const p = this.waiting.get(slot)
     if (p) this.wake(p)
   }
@@ -439,6 +440,15 @@ export class SuspendHost extends Host {
     this.load(program, source)
     return this.waitFor(p, program)
   }
+  protected override compilesLater({ length }: Uint8Array): boolean {
+    return length > AT_ONCE_BYTES
+  }
+  /** What `p` has become runs here. Undefined while that is still compiled. */
+  private launchNext(p: Task, program: Program): Image | undefined {
+    if (program.module) return this.launch(p)
+    const bytes = this.image.bytesOf(program.id)
+    return this.compileFor(p, program, { handle: 0, bytes, at: bytes.length })
+  }
   protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
     this.resumed()
     void this.startLater(p, program, file)
@@ -449,7 +459,8 @@ export class SuspendHost extends Host {
       await this.pause(p)
       missing = this.bring(p, file)
     }
-    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
+    const isMissing = (): boolean => !(program.same ?? program).module && !program.failure
+    while (missing === 0 && isMissing() && !this.calls.gone(p)) {
       this.load(program, file.bytes)
       this.waitFor(p, program)
       await this.pause(p)
@@ -600,7 +611,7 @@ export class SuspendHost extends Host {
     const { p, lender } = this.vacate(image)
     if (lender) this.resumed()
     // What it became runs first, on a stack of its own, and its parent goes on when that waits or ends.
-    const next = p.next && this.launch(p)
+    const next = p.next && this.launchNext(p, p.next)
     if (next) this.enter(next)
     else this.suspended()
     if (!lender || !this.computing.has(p) || !this.mayBeThrough(p))
@@ -640,8 +651,7 @@ export class SuspendHost extends Host {
     for (let failures = 0; !program.isWhole && !this.calls.gone(p) && failures < COPY_TRIES;) {
       this.awaitCompanion(p, program)
       await this.wait(p)
-      if (!program.companionFailed) continue
-      program.companionFailed = false
+      if (this.takeForkFailure(program, p) === 0) continue
       this.kernel.blockUntil(p.slot)
       p.deadline = performance.now() + COPY_RETRY_MS * 2 ** failures++
       await this.wait(p)

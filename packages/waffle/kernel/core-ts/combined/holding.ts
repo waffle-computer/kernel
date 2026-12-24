@@ -1,4 +1,5 @@
 import type { BlockingImport, Placement, Seat, SystemCall } from "../abi/placement.ts"
+import { LEAVE } from "../../abi/trap.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Task } from "./task.ts"
 
@@ -15,13 +16,21 @@ export function holding(placement: Placement<Task>, seat: Seat<Task>, calls: Com
     blocking(seat, spec) {
       // The kernel calls the program with this one inside, also before there is a process. It uses no files.
       if (spec.fromHost) return placement.blocking(seat, spec)
-      // A socket answers something else for `restart` while a time limit runs, so it is asked every time.
-      const held: BlockingImport = { ...spec, call: over(spec.call), interrupted: over(spec.interrupted), get restart() { return spec.restart } }
+      // All else stays with `spec`. What it answers for `restart` can depend on the process, and there may be none yet, so nothing is read here.
+      const held: BlockingImport = Object.create(spec, { call: { value: over(spec.call) }, interrupted: { value: over(spec.interrupted) } })
       return placement.blocking(seat, held)
     },
     plain(seat, call, signature, waits) {
       const work = call as (...args: unknown[]) => unknown
-      const held = ((...args: unknown[]) => calls.letGo(seat.proc, work(...args))) as WebAssembly.ImportValue
+      const held = ((...args: unknown[]) => {
+        try {
+          return calls.letGo(seat.proc, work(...args))
+        } catch (error) {
+          // A program can catch it and go on. A blocking call forgets its notes then by itself.
+          if (error !== LEAVE) calls.letGo(seat.proc, 0)
+          throw error
+        }
+      }) as WebAssembly.ImportValue
       return placement.plain(seat, held, signature, waits)
     },
   }

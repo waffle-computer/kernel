@@ -5,13 +5,15 @@
 import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock,
 } from "../abi/calls.ts"
+import { ofShared } from "../../../store/clock.ts"
 import { writeStat } from "../abi/imports.ts"
 import { BYTES_PER_CALL, type Note, type Seat } from "../abi/placement.ts"
 import {
-  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, CHANGEABLE_FLAGS, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, SAVING_FLAGS, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { COMPUTED, LONGEST_PATH } from "../files/src/shared/layout.ts"
+import { type Room, RoomKind } from "../files/src/shared/disk-state.ts"
 import { TEXT_LIMIT, Who } from "../files/src/shared/lookup.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
 import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenDevice } from "./core/fast.ts"
@@ -22,7 +24,6 @@ import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
 import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
-import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
@@ -67,11 +68,30 @@ enum Ioctl {
 const TERMIOS_BYTES = TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT
 /** Bytes behind the pointer, where it is not a `termios`. */
 const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
-/** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
+/** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 enum LibcOpen {
+  FDFLAGS = 0x1f,
   OFLAGS_SHIFT = 12,
+  OFLAGS = 0xf,
+  NOFOLLOW = 0x01000000,
+  EXEC = 0x02000000,
   READ = 0x04000000,
+  PATH = 0x08000000,
   WRITE = 0x10000000,
+  CLOEXEC = 0x20000000,
+  NOCTTY = 0x40000000,
+}
+/** Both open only the name, as in libc's `openat`. */
+const PATH_ONLY = LibcOpen.PATH | LibcOpen.EXEC
+/** Preview 1's flags for `open`, with those that Waffle adds. */
+function openFlagsOf(oflags: number): number {
+  return ((oflags >> LibcOpen.OFLAGS_SHIFT) & LibcOpen.OFLAGS) | (oflags & PATH_ONLY ? Open.PATH : 0)
+    | (oflags & LibcOpen.CLOEXEC ? Open.CLOEXEC : 0) | (oflags & LibcOpen.NOCTTY ? Open.NOCTTY : 0)
+}
+/** Code for Linux names no access when it only reads, because `O_RDONLY` is 0 there. */
+function accessOfFlags(oflags: number): number {
+  const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
+  return access || Access.READ
 }
 
 /** Preview 1 has no number for a FIFO. */
@@ -118,7 +138,7 @@ export interface Lifecycle {
 /** `SI_TKILL`. */
 const FROM_THREAD = -6
 /** The number that libc gives the signal of `pthread_cancel`. */
-const LIBC_CANCEL = 34
+export const LIBC_CANCEL = 34
 const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
 /** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
@@ -147,8 +167,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
   readonly nodes: (NodeCalls | undefined)[] = []
   /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
   halfOpen = 0
-  /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
-  onOutput: ((pipe: number) => void) | undefined
+  /** Those who start programs from outside and take what these print within the write, by their process. See `Launch.atOnce`. */
+  readonly atOnce = new Map<number, () => void>()
 
   readonly fast: Fast
   constructor(
@@ -206,16 +226,18 @@ export class CombinedCalls implements Calls<Task>, Beside {
   noteOf(seat: Seat<Task>): Note {
     const clear = ({ proc }: Seat<Task>): void => {
       proc.ticket = 0
+      proc.saves = false
       proc.deadline = Infinity
     }
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, slot } = proc
+        const { ticket, saves, slot } = proc
         const wasWoken = this.kernel.endWaitAt(slot)
         clear(seat)
         return () => {
           proc.ticket = ticket
+          proc.saves = saves
           if (wasWoken) this.kernel.wakeAgain(slot)
         }
       },
@@ -315,6 +337,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
    */
   openProgram(slot: number, dir: number, path: string): number {
+    this.letGoOfLeftover(slot)
     return this.untilThere(() => this.openProgramOnce(slot, dir, path))
   }
   private openProgramOnce(slot: number, dir: number, path: string): number {
@@ -376,9 +399,19 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
   madeFile(p: Task, fd: number): number {
     if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
+    if (p.uses.length === 0) this.letGoOfLeftover(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
+  }
+  /** A call in Rust that an exception ended has left its file. */
+  private letGoOfLeftover(slot: number): void {
+    if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
+  }
+  /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
+  goOnWith(p: Task, fd: number): void {
+    const file = this.kernel.proc(p.slot, P.Uses) - 1
+    if (file >= 0) p.uses.push({ fd, file })
   }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
@@ -474,6 +507,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
+        p.saves = (kernel.fileWord(file, F.Flags) & SAVING_FLAGS) !== 0
         return files.waited(files.writeNext(object, from))
       }
       case FileKind.PipeWrite:
@@ -490,7 +524,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
-    this.onOutput?.(pipe)
     return n === -EPIPE ? this.brokenPipe(p) : n
   }
   /** Nobody can read what a program writes. */
@@ -587,7 +620,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private setFlagsLocked(file: number, flags: number): void {
     const { kernel, files } = this
     if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Target), (flags & FdFlag.APPEND) !== 0)
-    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
+    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~CHANGEABLE_FLAGS) | flags)
   }
   truncate(p: Task, fd: number, size: number): number {
     const file = this.row(p, fd, Access.WRITE)
@@ -714,6 +747,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
   }
+  /** The write of `p` takes no more bytes than `length`. `BLOCK` until they are on the disk, if it `saves`. */
+  saveWritten(p: Task, length: number): number {
+    if (!p.saves) return 0
+    const result = length > 0 ? this.sync(p) : 0
+    if (result !== BLOCK) p.saves = false
+    return result
+  }
 
   // Paths
 
@@ -723,6 +763,37 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const errno = this.files.waited(result)
     if (errno === 0) return this.fill(out)
     return result === OPEN_FILE ? this.statRow(this.proc.opened.file, out) : errno
+  }
+  /** The room of the volume that a name leads to. */
+  room(p: Task, dirfd: number, path: string, follow: boolean, out: Room): number {
+    const dir = this.base(p, dirfd, path)
+    const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
+    const errno = this.files.waited(result)
+    if (errno === 0) this.files.room(this.found.volume, out)
+    return result === OPEN_FILE ? this.roomOfRow(this.proc.opened.file, out) : errno
+  }
+  /** The same for an open file. */
+  roomOf(p: Task, fd: number, out: Room): number {
+    const file = this.fileOf(p, fd)
+    return file < 0 ? -EBADF : this.roomOfRow(file, out)
+  }
+  private roomOfRow(file: number, out: Room): number {
+    const { kernel, files } = this
+    const handle = kernel.handleOf(file)
+    if (handle === 0) {
+      out.kind = this.placeOf(kernel.fileWord(file, F.Kind))
+      out.blocks = out.free = out.available = 0
+      return 0
+    }
+    const errno = files.fstat(handle, this.found)
+    if (errno === 0) files.room(this.found.volume, out)
+    return errno
+  }
+  private placeOf(kind: FileKind): RoomKind {
+    if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) return RoomKind.PIPES
+    const type = this.added[kind]?.type ?? FT_CHAR
+    if (type === FT_CHAR) return RoomKind.TERMINALS
+    return type === FT_UNKNOWN ? RoomKind.OTHER : RoomKind.SOCKETS
   }
   /** For what the tables alone do not know, see `Fast.stat`. */
   statTo(p: Task, dirfd: number, path: string, follow: boolean, view: DataView, out: number): number {
@@ -892,10 +963,10 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
   }
   private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }): number {
-    const access = (oflags & LibcOpen.READ ? Access.READ : 0) | (oflags & LibcOpen.WRITE ? Access.WRITE : 0)
     // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
     this.close(p, fd)
-    const opened = this.open(p, AT_CWD, path, true, (oflags >> LibcOpen.OFLAGS_SHIFT) & 0xf, access, oflags & FdFlag.APPEND, mode)
+    const follow = (oflags & LibcOpen.NOFOLLOW) === 0
+    const opened = this.open(p, AT_CWD, path, follow, openFlagsOf(oflags), accessOfFlags(oflags), oflags & LibcOpen.FDFLAGS, mode & 0o7777)
     // The child does not wait for the other end of a FIFO, and nobody else may do it for this one.
     this.halfOpen = 0
     if (opened < 0 || opened === fd) return opened
@@ -1035,6 +1106,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
   suspendSignals(p: Task, set: bigint | undefined): number {
     const result = this.kernel.suspend(p.slot, set === undefined ? undefined : toBits(set))
     return this.gone(p) ? GONE : result
+  }
+  wouldHoldBack(p: Task, mask?: bigint): boolean {
+    return !host.calling && this.kernel.wouldHoldBack(p.slot, mask === undefined ? undefined : toBits(mask))
   }
   maskDuring(p: Task, set: bigint): void {
     this.kernel.suspend(p.slot, toBits(set))

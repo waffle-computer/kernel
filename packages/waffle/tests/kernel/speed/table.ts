@@ -31,7 +31,8 @@ export function tableOf(
 }
 /** So much of a commit's hash is enough. */
 const HASH = 10
-export const shortName = ({ name }: Side): string => name.slice(0, HASH)
+export const shortName = ({ name, isInRust }: Side): string =>
+  `${name.slice(0, HASH)}${isInRust ? " in Rust" : ""}`
 const cellsOf = (one: Compared): string[] => [
   one.row.name,
   timeOf(one.before),

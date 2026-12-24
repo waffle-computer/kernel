@@ -1,0 +1,339 @@
+//! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
+//! a number which is cut to them stays inside the memory.
+use crate::abi::layout::{
+    DiskState, FileType, LoadState, dentry, handle, head, inode, load, name_hash, overflow, page,
+    store,
+};
+use crate::abi::stored::Stored;
+use crate::abi::{Numbered, stored_as};
+use crate::at;
+use crate::bytes::Bytes;
+use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
+use crate::rows::{piece, row, row_at};
+use crate::tables::processes::{Gid, Uid};
+use crate::word::{Hint, Named, OrZero, Word};
+
+const WORD: u32 = 4;
+pub const PAGE_BYTES: u32 = store::PAGE_BYTES as u32;
+pub const PAGE_WORDS: u32 = PAGE_BYTES / WORD;
+
+row! {
+    /// A file, a directory or a link. Some words mean one thing for a directory and another for the rest.
+    Inode at inode, inode::WORDS, aligned 8 {
+        mode: Word<Mode> = MODE;
+        uid: Word<Uid> = UID;
+        gid: Word<Gid> = GID;
+        /// How many names it has.
+        links: Word<u32> = NLINK;
+        size: Word<f64> = SIZE;
+        /// Times in nanoseconds.
+        accessed: Word<i64> = ATIME;
+        modified: Word<i64> = MTIME;
+        changed: Word<i64> = CTIME;
+        /// Odd while the row changes. Readers take no lock.
+        seq: Word<i32> = SEQ;
+        /// How many handles there are on it.
+        opens: Word<u32> = OPENS;
+        volume: Word<i32> = VOLUME;
+        /// 0 when nothing of it has to be saved, or the next one that has, see `Head::dirty_inodes`. In a free row the next free one.
+        dirty: Word<i32> = DIRTY;
+        next_free: Word<OrZero<InodeId>> = DIRTY;
+        /// The number that programs see, and whether it is on disk.
+        file: Word<i32> = FILE;
+
+        // Of a directory
+
+        first: Word<OrZero<EntryId>> = FIRST;
+        last: Word<OrZero<EntryId>> = LAST;
+        parent: Word<OrZero<InodeId>> = PARENT;
+        count: Word<u32> = COUNT;
+        /// Its names are on disk.
+        is_absent: Word<bool> = ABSENT;
+        cookie: Word<i32> = COOKIE;
+
+        // Of everything else
+
+        /// When its bytes last changed.
+        contents: Word<i64> = CONTENTS;
+        aux: Word<i32> = AUX;
+        /// It has a name in memory.
+        is_named: Word<bool> = NAMED;
+        above: Word<i32> = ABOVE;
+        /// The first pages, then a page of more, and a page of such pages.
+        direct: [Word<Place>; DIRECT_ROOM] = DIRECT;
+        indirect: Word<Place> = INDIRECT;
+        double: Word<Place> = DOUBLE;
+        /// The text of a link, in pieces as a long name has them.
+        text: Word<OrZero<EntryId>> = DIRECT;
+    }
+}
+/// `INDIRECT` is behind the last one, and a number that is cut to a power of two may lead there.
+const DIRECT_ROOM: usize = store::DIRECT_PAGES as usize + 1;
+const _: () = assert!(inode::DIRECT + DIRECT_ROOM as u32 * WORD == inode::INDIRECT + WORD);
+impl InodeId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Inode {
+        // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
+        unsafe { row_at(at::inodes(), self.number() & at::inode_mask()) }
+    }
+}
+/// Where a page of a file is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Nowhere: it is all zeros.
+    Hole,
+    OnDisk,
+    In(PageId),
+}
+impl Stored for Place {
+    type Bits = i32;
+    type Read = Place;
+    type Written = Place;
+    #[inline(always)]
+    fn read(bits: i32) -> Place {
+        match PageId::from_word(bits) {
+            Some(page) => Place::In(page),
+            None if bits == 0 => Place::Hole,
+            None => Place::OnDisk,
+        }
+    }
+    #[inline(always)]
+    fn bits(place: Place) -> i32 {
+        match place {
+            Place::Hole => 0,
+            Place::OnDisk => store::COLD_MAP,
+            Place::In(page) => page.word(),
+        }
+    }
+}
+
+row! {
+    /// A name in a directory.
+    Entry at dentry, dentry::WORDS, aligned 4 {
+        parent: Word<OrZero<InodeId>> = PARENT;
+        child: Word<OrZero<InodeId>> = CHILD;
+        hash: Word<u32> = HASH;
+        /// How long the name is, with flags above that.
+        length: Word<u32> = LENGTH;
+        bucket_next: Word<OrZero<EntryId>> = BUCKET_NEXT;
+        /// The next one in its directory, or of the free rows.
+        next: Word<OrZero<EntryId>> = NEXT;
+        previous: Word<OrZero<EntryId>> = PREVIOUS;
+        cookie: Word<i32> = COOKIE;
+        dirty: Word<i32> = DIRTY;
+        /// The first piece of a name that is too long to be here.
+        pieces: Word<OrZero<EntryId>> = NAME;
+    }
+}
+row! {
+    /// The same row when it has a piece of a long name.
+    NamePiece at overflow, dentry::WORDS, aligned 4 {
+        next: Word<OrZero<EntryId>> = NEXT;
+    }
+}
+impl EntryId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Entry {
+        // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
+        unsafe { row_at(at::dentries(), self.number() & at::dentry_mask()) }
+    }
+    #[inline(always)]
+    pub fn piece(self) -> &'static NamePiece {
+        self.row().as_piece()
+    }
+}
+impl Entry {
+    #[inline(always)]
+    pub fn as_piece(&self) -> &NamePiece {
+        const { assert!(size_of::<Entry>() == size_of::<NamePiece>()) };
+        const { assert!(align_of::<Entry>() == align_of::<NamePiece>()) };
+        // SAFETY: both are nothing but cells of bytes, and the checks above say that they are as large and aligned the same.
+        unsafe { &*core::ptr::from_ref(self).cast() }
+    }
+    /// Longer names are in pieces.
+    pub const NAME_BYTES: u32 = dentry::WORDS - dentry::NAME;
+    #[inline(always)]
+    pub fn name(&self) -> &Bytes {
+        piece(self, dentry::NAME, Entry::NAME_BYTES)
+    }
+    #[inline(always)]
+    pub fn name_bytes(&self) -> u32 {
+        self.length().get() & store::NAME_LENGTH as u32
+    }
+}
+impl NamePiece {
+    pub const BYTES: u32 = dentry::WORDS - overflow::NAME;
+    #[inline(always)]
+    pub fn bytes(&self) -> &Bytes {
+        piece(self, overflow::NAME, NamePiece::BYTES)
+    }
+}
+/// The names with the same hash begin here.
+#[inline(always)]
+pub fn bucket(parent: InodeId, hash: u32) -> &'static Word<OrZero<EntryId>> {
+    let mixed =
+        (hash ^ parent.number().wrapping_mul(name_hash::WORD)).wrapping_mul(name_hash::BUCKET);
+    // SAFETY: there are as many buckets as the mask says, and one more.
+    unsafe { row_at(at::buckets(), (mixed ^ (mixed >> 15)) & at::bucket_mask()) }
+}
+
+row! {
+    /// What the store knows of an open file.
+    Handle at handle, handle::WORDS, aligned 8 {
+        inode: Word<OrZero<InodeId>> = INODE;
+        flags: Word<i32> = FLAGS;
+        owner: Word<OrZero<FileId>> = OWNER;
+        /// Whether it has a lock on the file.
+        flock: Word<i32> = FLOCK;
+        dir_at: Word<i32> = DIR_AT;
+        next: Word<OrZero<HandleId>> = NEXT;
+        position: Word<f64> = POSITION;
+    }
+}
+impl HandleId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Handle {
+        // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
+        unsafe { row_at(at::handles(), self.number() & at::handle_mask()) }
+    }
+}
+row! {
+    /// What is known of a page of bytes.
+    PageRow at page, page::WORDS, aligned 4 {
+        used: Word<i32> = USED;
+    }
+}
+impl PageId {
+    /// A torn number is cut to the last page.
+    #[inline(always)]
+    fn index(self) -> u32 {
+        self.number().min(at::page_count() - 1)
+    }
+    #[inline(always)]
+    pub fn row(self) -> &'static PageRow {
+        // SAFETY: there is a row for each page, and the number is below how many there are.
+        unsafe { row_at(at::page_table(), self.index()) }
+    }
+    #[inline(always)]
+    pub fn bytes(self) -> &'static Bytes {
+        // SAFETY: the number is below how many pages there are. The areas of the Workers follow behind all tables.
+        unsafe { Bytes::at(at::page_area() + self.index() * PAGE_BYTES, PAGE_BYTES) }
+    }
+    /// The same page when it says where others are.
+    #[inline(always)]
+    pub fn map(self) -> &'static [Word<Place>; PAGE_WORDS as usize] {
+        // SAFETY: as in `bytes`. A page is aligned, and any bits are a place.
+        unsafe { row_at(at::page_area(), self.index()) }
+    }
+}
+/// How many names the store has room for.
+#[inline(always)]
+pub fn entry_count() -> u32 {
+    at::dentry_count()
+}
+/// How many pages the store has.
+#[inline(always)]
+pub fn page_count() -> u32 {
+    at::page_count()
+}
+
+row! {
+    /// The words that there is one of for the whole store.
+    Head at head, head::LOADS, aligned 8 {
+        /// Who has the lock, see `lock`.
+        lock: Word<i32> = LOCK;
+        /// Who is changing something under the lock. Only TypeScript says so, and only in tests.
+        at_work: Word<i32> = AT_WORK;
+        /// How often somebody had the lock who had to wait for it. The lowest bit is for pages.
+        turns: Word<i32> = TURNS;
+        /// How often a number was given to another Worker, and whether the one that has it now was told to stop.
+        retired: [Word<i32>; store::MAX_WORKERS as usize] = RETIRED;
+        /// Odd while a name changes, and while one is taken away or somebody may search less.
+        names: Word<i32> = NAMES;
+        moved: Word<i32> = MOVED;
+        /// How many words are written down, see `undo`.
+        undo: Word<i32> = UNDO;
+        inode_free: Word<OrZero<InodeId>> = INODE_FREE;
+        inode_high: Word<u32> = INODE_HIGH;
+        entry_free: Word<OrZero<EntryId>> = DENTRY_FREE;
+        entry_high: Word<u32> = DENTRY_HIGH;
+        handle_free: Word<OrZero<HandleId>> = HANDLE_FREE;
+        handle_high: Word<u32> = HANDLE_HIGH;
+        /// The first row that has to be saved.
+        dirty_inodes: Word<i32> = DIRTY_INODES;
+        dirty_entries: Word<i32> = DIRTY_DENTRIES;
+        dirty_page_count: Word<u32> = DIRTY_PAGE_COUNT;
+        /// There is a disk.
+        is_durable: Word<bool> = DURABLE;
+        disk_state: Word<DiskState> = DISK_IDLE;
+        disk_wake: Word<i32> = DISK_WAKE;
+        is_disk_gone: Word<bool> = DISK_GONE;
+        is_full: Word<bool> = FULL;
+        changes: Word<i32> = CHANGES;
+        next_file: Word<i32> = NEXT_FILE;
+        next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
+        /// What somebody wants to hear of, as bits of `layout::told`.
+        watched: Word<i32> = WATCHED;
+        /// The time of the last change. Each one is later than all before it.
+        /// None is missing when one goes unused.
+        latest: Hint<i64> = LATEST;
+    }
+}
+#[inline(always)]
+pub fn head() -> &'static Head {
+    // SAFETY: a page tells where it has put the head, which is in every memory and as large as the row says.
+    unsafe { row_at(at::head(), 0) }
+}
+row! {
+    /// A question to the disk Worker, which writes the answer here.
+    Load at load, load::WORDS, aligned 4 {
+        state: Word<LoadState> = STATE;
+        inode: Word<OrZero<InodeId>> = INODE;
+        first: Word<u32> = FIRST;
+        count: Word<u32> = COUNT;
+        errno: Word<i32> = ERRNO;
+    }
+}
+impl Slot {
+    /// The one question that a process has at a time.
+    #[inline(always)]
+    pub fn load(self) -> &'static Load {
+        // SAFETY: the head has one for each process there, behind those of the Workers. The number of a slot is below `MOST_PROCS`.
+        unsafe {
+            row_at(
+                at::head() + head::LOADS,
+                store::FIRST_PROCESS_LOAD as u32 + self.index(),
+            )
+        }
+    }
+}
+
+/// The permissions of a file, with its type above them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Mode(u32);
+stored_as! { Mode: i32, |bits: i32| Mode(bits as u32), |mode: Mode| mode.0 as i32; }
+impl Mode {
+    const TYPE: u32 = 16;
+    #[inline(always)]
+    pub fn new(kind: FileType, permissions: u32) -> Mode {
+        Mode((kind as u32) << Mode::TYPE | permissions)
+    }
+    #[inline(always)]
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+    /// Nothing for a row that is free, or just being written.
+    #[inline(always)]
+    pub fn kind(self) -> Option<FileType> {
+        FileType::from_number((self.0 >> Mode::TYPE) as i32)
+    }
+    #[inline(always)]
+    pub fn is(self, kind: FileType) -> bool {
+        self.0 >> Mode::TYPE == kind as u32
+    }
+    #[inline(always)]
+    pub fn has(self, flag: i32) -> bool {
+        self.0 & flag as u32 != 0
+    }
+}

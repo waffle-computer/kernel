@@ -64,19 +64,24 @@ same(
 )
 testReleased("output is handed over at once when somebody takes times from it", async () => {
   const host = await bootReleased()
-  const written = (): boolean => host.files.stat(ROOT_INO, "/work/f", true, newStat()) === 0
-  const seen: [string, boolean][] = []
   const text = new TextDecoder()
-  const script = "echo before; echo x >f; echo after"
-  await sh(host, script, {
-    env: ENV,
-    atOnce: true,
-    stdout: (bytes) => void seen.push([text.decode(bytes), written()]),
+  // Both run at once, and each has its own reader.
+  const all = ["f", "g"].map(async (file) => {
+    const written = (): boolean => host.files.stat(ROOT_INO, `/work/${file}`, true, newStat()) === 0
+    const seen: [string, boolean][] = []
+    await sh(host, `echo before; echo x >${file}; echo after`, {
+      env: ENV,
+      atOnce: true,
+      stdout: (bytes) => void seen.push([text.decode(bytes), written()]),
+    })
+    return seen
   })
-  expect(seen).toEqual([
+  const right = [
     ["before\n", false],
     ["after\n", true],
-  ])
+  ]
+  expect<unknown>(await Promise.all(all)).toEqual([right, right])
+  expect(host.kernel.audit()).toEqual([])
 })
 testReleased(
   "only a fork asks for the module with a program's copies, and one that did not come is asked for again",
@@ -89,15 +94,20 @@ testReleased(
         return WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes))
       },
     })
-    const bash = async (script: string): Promise<string> =>
-      (await sh(host, script, { argv: ["/usr/bin/bash", "-c", script], env: ENV })).out
-    expect(await bash("for i in 1 2; do echo $i; done")).toBe("1\n2\n")
+    const bash = (script: string) =>
+      sh(host, script, { argv: ["/usr/bin/bash", "-c", script], env: ENV })
+    expect((await bash("for i in 1 2; do echo $i; done")).out).toBe("1\n2\n")
     expect(asked).toBe(0)
-    expect(await bash("echo $(echo a); echo b")).toContain("b\n")
-    expect(await bash("echo $(echo a) $(echo b)")).toBe("a b\n")
+    // Only after `EAGAIN` would bash wait and fork again by itself. With any other error it gives up the whole line.
+    const refused = await bash("echo $(echo a); echo b")
+    expect(refused.out).toBe("")
+    expect(refused.err).toContain("fork: I/O error")
+    expect(refused.status).not.toBe(0)
+    expect(asked).toBe(1)
+    expect((await bash("echo $(echo a) $(echo b)")).out).toBe("a b\n")
     expect(asked).toBeGreaterThan(1)
     const before = asked
-    expect(await bash("echo $(echo c)")).toBe("c\n")
+    expect((await bash("echo $(echo c)")).out).toBe("c\n")
     expect(asked).toBe(before)
     expect(host.kernel.audit()).toEqual([])
   },

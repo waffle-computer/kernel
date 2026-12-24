@@ -5,6 +5,7 @@ import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
+import { takePageClock } from "../worker/page-clock.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
@@ -62,7 +63,7 @@ function takeAway(owner: object, names: readonly string[]): void {
 async function run(
   caller: Caller,
   guest: Guest,
-  { name, module, adapter: url, argv, environ }: RunnerStart,
+  { name, module, outside, adapter: url, argv, environ }: RunnerStart,
 ): Promise<void> {
   try {
     const adapter = (await adapterOf(name, url))?.(guest, caller)
@@ -75,7 +76,8 @@ async function run(
       adapter?.imports,
     )
     closeRealm()
-    const instance = new WebAssembly.Instance(module, imports)
+    const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
+    const instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
     const { memory, _start, __waffle_signal_dispatch, __waffle_ask } =
       instance.exports as unknown as Exports
     guest.bind(memory)
@@ -121,6 +123,7 @@ function leave(end: () => never): void {
   }
 }
 onmessage = ({ data: { lane, port, spins } }: MessageEvent<RunnerInit>) => {
+  takePageClock((question) => postMessage(question))
   const guest = new Guest()
   const caller = new Caller(lane, guest, { spins })
   port.onmessage = ({ data }: MessageEvent<RunnerStart>) => void run(caller, guest, data)
