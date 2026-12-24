@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-In Safari, programs go on reading and saving when the volume's file has to grow while the page is busy, for up to a second and as long as there is room in the file. Before, they stood still until the page had time.
+In Safari, programs go on reading files while the volume's file has to grow and the page is busy. They also go on saving, for up to a second and as long as the file has room. Before, they stood still until the page had time.
