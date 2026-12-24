@@ -66,7 +66,9 @@ const cases: Readonly<Record<string, Planted>> = {
   },
   "the right use of a lock": { rust: locked("locked.add(ground::tables::global::stopped(), 1);") },
   "a lock within the lock": {
-    rust: locked("let _ = ground::lock::with(&mut outside, Owner::at(i), |_| Ok::<_, Refusal>(()));"),
+    rust: locked(
+      "let _ = ground::lock::with(&mut outside, Owner::at(i), |_| Ok::<_, Refusal>(()));",
+    ),
     refusal: /E0499|E0524/,
   },
   "a call into JavaScript under the lock": {

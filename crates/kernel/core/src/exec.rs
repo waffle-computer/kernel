@@ -33,14 +33,16 @@ fn can_begin(quiet: Quiet, process: &Process) -> bool {
     let mut closing = (0..process.fd_high().get())
         .filter_map(|fd| process.fds().at(fd).get())
         .filter(|descriptor| descriptor.closes_with_exec());
-    can_anybody_end() && closing.all(|descriptor| can_drop(quiet, Some(descriptor.file())))
+    can_anybody_end()
+        && can_drop(quiet, process.closing().get())
+        && closing.all(|descriptor| can_drop(quiet, Some(descriptor.file())))
 }
 /// Each step leaves whole tables and is over with its savepoint, so that the list of what to undo stays short.
 fn begin_program(me: Locked, process: &Process) {
     for fd in 0..process.fd_high().get() {
         let place = process.fds().at(fd);
         if place.get().is_some_and(Descriptor::closes_with_exec) {
-            put_descriptor(me, place, None);
+            put_descriptor(me, process, place, None);
             me.savepoint();
         }
     }

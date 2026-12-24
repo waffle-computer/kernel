@@ -35,7 +35,7 @@ const suite: Suite = {
   about: "The same calls on the TypeScript and the Rust core, also stopped at each step",
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
-  parts: shares(4),
+  parts: shares(8),
   limitMs: 5 * MINUTE_MS,
   when: When.Night,
   site: () => Site.Core,

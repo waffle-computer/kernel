@@ -17,6 +17,7 @@ import {
   PAGE_OWNER,
   rootFilesOf,
   SharedStore,
+  StoreErrno,
 } from "../../../core.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -87,6 +88,7 @@ export async function fileRuntime({
       image,
       filesInRust: rootFilesOf(kernel, core),
       watches: () => addedTo(kernel).watches,
+      bring: () => Promise.resolve(-StoreErrno.IO),
       prepare: () => Promise.resolve(),
       stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
     }),

@@ -3,7 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, Open } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
@@ -357,6 +357,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its count", reader.moved, undefined)
     f.equal("handlers that ran", handled(), 1)
     f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
+    const h = new Hand(false)
+    const [reader, writer] = [new Program(h), new Program(h)]
+    reader.pipe()
+    let found: number | undefined
+    const handled = handles(h, reader, RAN, () => {
+      const outside = reader.bytes.slice()
+      h.world.calls.setFlags(h.task, 0, FdFlag.NONBLOCK)
+      found = reader.read(0)
+      h.world.calls.setFlags(h.task, 0, 0)
+      reader.bytes.set(outside)
+    })
+    const waits = onFirstWait(reader, () => {
+      writes(f, writer, 1, OLD)
+      send(h)
+    })
+    reads(f, reader, 0, OLD)
+    f.equal("waits", waits(), 1)
+    f.equal("handlers that ran", handled(), 1)
+    f.equal("what is left for the handler", found, Errno.AGAIN)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },

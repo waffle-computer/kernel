@@ -94,7 +94,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0), several: AND_FREED },
   // It has no inode. Its number, cut down to the rows of the table, is that of `/home/u`.
   "close the last of a file in /proc": { prepare: (h) => { h.addProc(); h.open("/home/u"); h.open("/proc/uptime") }, call: (h) => h.world.five.close(1) },
-  "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1) },
+  "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1), several: true },
   "stat": { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
   "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },
   "block a signal": { call: (h) => h.mask(0, 2n) },

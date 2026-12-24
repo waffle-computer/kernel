@@ -2,12 +2,14 @@
 //! kernel, such as `/proc`, can be a module like this one.
 #![no_std]
 
-use abi::layout::{ProcessState, caller};
+use abi::layout::{Errno, FileType, ProcessState, caller};
 use abi::{Answer, Refusal, Reply};
-use ground::ids::{Owner, Slot};
+use ground::edit::{Edit, Names, edit};
+use ground::ids::{InodeId, Owner, Slot};
 use ground::lock::{self, Locked, Outside};
 use ground::say;
 use ground::tables::global;
+use ground::tables::store::Mode;
 use ground::text::Text;
 
 #[panic_handler]
@@ -45,6 +47,52 @@ pub extern "C" fn stop_half_way(worker: u32, value: i32) -> Answer {
         ground::trap()
     })
     .into()
+}
+/// How [`two_steps`] ends its second step. The test has the same numbers.
+mod ending {
+    pub const WHOLE: u32 = 0;
+    pub const REFUSED: u32 = 1;
+}
+/// Gives the uppermost directory the rights `first`, and in a second step of the same change `second`. That step is done, refused,
+/// or the Worker ends in it with the lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn two_steps(worker: u32, first: u32, second: u32, how: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    edit(&mut outside, worker, move |edit| {
+        change_root(edit, first);
+        edit.savepoint();
+        change_root(edit, second);
+        match how {
+            ending::WHOLE => Ok(()),
+            ending::REFUSED => Err(Refusal::Errno(Errno::EXDEV)),
+            _ => ground::trap(),
+        }
+    })
+    .into()
+}
+/// The mistake that [`Edit::savepoint`] is there for: a function for any change calls the savepoint that knows nothing of readers.
+#[unsafe(no_mangle)]
+pub extern "C" fn step_while_open(worker: u32, first: u32) -> Answer {
+    let (worker, mut outside) = begin(worker);
+    edit(&mut outside, worker, move |edit| {
+        change_root(edit, first);
+        end_step(*edit);
+        Err::<(), Refusal>(Errno::EXDEV.into())
+    })
+    .into()
+}
+#[inline(always)]
+fn end_step(locked: Locked) {
+    locked.savepoint();
+}
+#[inline(always)]
+fn change_root(edit: Edit, permissions: u32) {
+    edit.open_names(Names::Move, InodeId::ROOT, InodeId::ROOT);
+    edit.set(
+        InodeId::ROOT.row().mode(),
+        Mode::new(FileType::Dir, permissions),
+    );
+    edit.is_for_disk();
 }
 /// Every process as a line on the stage, all from one moment. Answers how many bytes.
 #[unsafe(no_mangle)]
