@@ -13,6 +13,10 @@ import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
 const LAST_WORKER = MAX_WORKERS
+/** A Worker whose program never waits gives no answer. */
+const ANSWER_MS = 1000
+const noAnswer = (): Promise<string> =>
+  new Promise((resolve) => void setTimeout(resolve, ANSWER_MS, "no answer"))
 let tab: Tab | undefined
 const began: Promise<string>[] = []
 const openedAt = Date.now()
@@ -85,7 +89,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
       state: tab!.state,
       ended,
       where: tab!.system?.whereabouts().split("\n"),
-      worker: await tab!.system?.call("describe", []),
+      unsaved: tab!.system && (await ops.unsaved!()),
+      worker: await Promise.race([tab!.system?.call("describe", []), noAnswer()]),
     })
   },
   async hidden(isHidden: boolean) {
