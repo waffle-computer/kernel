@@ -177,7 +177,8 @@ export {
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Master, type Terminals } from "./core-ts/terminals/kernel/tty.ts"
+export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
+export { Master, type Terminals, Y as TerminalRow } from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,

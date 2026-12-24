@@ -14,7 +14,6 @@ const later: Record<string, () => unknown> = {
   boot: () => runtime.boot("/sbin/init"),
   display: () => runtime.display(),
   media: () => runtime.media(),
-  openTerminal: () => runtime.openTerminal(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.list": () => mounts.list(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
@@ -29,7 +28,6 @@ test.each(Object.entries(later))("%s says that it is not built yet", async (name
   expect(String(error)).toBe(`Error: ${name} is not built yet`)
 })
 test("an option that would do nothing is refused at once", async () => {
-  expect(() => runtime.spawn("/bin/x", [], { terminal: true })).toThrow(NotBuiltYet)
   // A page has one runtime at a time.
   await runtime.dispose()
   const refused: readonly RuntimeOptions[] = [
