@@ -223,7 +223,8 @@ test("calls at the same time come one after another", async () => {
 
 test("a file system in memory takes no more than it may", async () => {
   const { runtime, filesystem } = await start()
-  const maxBytes = 8 * PAGE - 1
+  // A page that is begun counts as a whole one.
+  const maxBytes = 4 * PAGE - 1
   const at = "/small"
   await runtime.mounts.mount({ at, type: "tmpfs", maxBytes, createMountPoint: true })
   const bytes = new Uint8Array(4 * PAGE)
