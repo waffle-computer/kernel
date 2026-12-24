@@ -645,6 +645,7 @@ const single: Readonly<Record<string, Stop>> = {
       h.world.kernel.setProc(LAST.at, P.Blocked, 1 << Signal.INT)
     },
     call: (h) => threadKill(h, 2, Signal.INT),
+    wakes: true,
   },
   "the last call of a thread": {
     prepare: (h) => {
@@ -1002,6 +1003,7 @@ const FREES_LATER = [
   "unlink of a file whose bytes are not here",
   "rmdir",
   "rmdir where somebody works",
+  "move a file to the number of another",
 ]
 const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER))
 

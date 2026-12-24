@@ -40,6 +40,9 @@ const UNTOUCHED = 0xee
 const PROC = "runtime_proc"
 const SPACES = ["wasi_snapshot_preview1", "runtime_fs", PROC] as const
 const WAIT = "__waffle_wait32"
+const LAST_CALL = "thread_exit"
+/** With this import a program can have threads, and its calls keep the files that they use. */
+const THREADS = { module: "wasi", name: "thread-spawn" }
 const FOR_EVER = -1n
 const encoder = new TextEncoder()
 
@@ -125,6 +128,10 @@ export class Program {
     place.seat.proc = this.task
     place.beside?.enter(this.task.slot)
     return place
+  }
+  /** The last call of a thread. No lane has it. */
+  leave(): Answer {
+    return this.make(PROC, LAST_CALL, [])
   }
   /** Waits while the word at `address` is 0, for so many nanoseconds or for ever. Only programs with threads do that, so no lane has it. */
   waitAt(address: number, timeout = FOR_EVER): Answer {
@@ -214,7 +221,7 @@ export class Program {
       throw new MustWait()
     })
     const place = makePlace(
-      { wanted: [{ module, name }] },
+      { wanted: [{ module, name }].concat(this.isShared ? THREADS : []) },
       calls,
       placement,
       kernel.core as RustCore | undefined,

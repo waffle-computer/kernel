@@ -4,12 +4,16 @@ import { G, Job, MaskChange, P, Task, THREAD_OVER } from "../core.ts"
 import {
   as,
   type Cases,
+  childOf,
   close,
+  isOwn,
+  mask,
   neverWaits,
   open,
   OWNER,
   pipe,
   ROOT,
+  signals,
   STRANGER,
   thread,
   unlink,
@@ -21,21 +25,7 @@ const STATUS = 5 << 8
 const LAST_NUMBER = 32_767
 /** More than there can be. */
 const ALL = 0xffff
-/** What `sigprocmask` gets: the signals 1 to 64, a bit each. */
-const signals = (...some: readonly number[]): Uint8Array =>
-  new Uint8Array(
-    BigUint64Array.of(some.reduce((all, signal) => all | (1n << BigInt(signal - 1)), 0n)).buffer,
-  )
-const mask = (p: Program, how: MaskChange, ...some: readonly number[]): unknown =>
-  p.call("signal_mask", how, signals(...some))
-const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
-  p.call("signal", signal, mode)
 const end = (p: Program, status = STATUS): void => p.kernel.end(p.task.slot, status)
-const childOf = (p: Program): Exclude<ReturnType<Program["fork"]>, number> => {
-  const child = p.fork()
-  if (typeof child === "number") throw new Error(`no child: ${child}`)
-  return child
-}
 /** `task` was told to stop, and its first thread still runs. */
 function isStopping({ kernel }: Program, { slot, pid }: Program["task"]): void {
   kernel.setRunning(slot, true)
@@ -262,7 +252,6 @@ const KILLS: Cases = {
     call: send(Signal.TERM),
   },
   "end a program whose last thread has not begun, with a file of /proc": {
-    notInRust: true,
     prepare: (p) => almostOver(p, "/proc/uptime"),
     call: send(Signal.TERM),
   },
@@ -310,8 +299,9 @@ const KILLS: Cases = {
     },
     call: child((p) => kill(p, EVERYBODY, Signal.TERM)),
   },
-  "send a group a signal": { prepare: group, call: sendAll(Signal.TERM) },
-  "stop a group": { prepare: group, call: sendAll(Signal.STOP) },
+  // One after the other, because a group can have more members than one change has room for.
+  "send a group a signal": { isInPieces: true, prepare: group, call: sendAll(Signal.TERM) },
+  "stop a group": { isInPieces: true, prepare: group, call: sendAll(Signal.STOP) },
   "ask whether a group is there": { prepare: group, call: sendAll(0) },
   "send a group a signal that there is not": { prepare: group, call: sendAll(32) },
   "send the own group a signal": {
@@ -322,6 +312,7 @@ const KILLS: Cases = {
     call: (p) => p.call("kill_group", NOBODY, Signal.TERM),
   },
   "send a group a signal, and one may only some": {
+    isInPieces: true,
     prepare: (p) => {
       group(p)
       for (const task of p.children.slice(0, 2)) ownedBy(p, task, 1000)
@@ -364,9 +355,7 @@ const changed =
 /** The second thread of the caller makes its last call. */
 function retire(p: Program): unknown {
   const { task, kernel } = p
-  const result = p
-    .as(new Task(kernel.threadOf(task.slot, 2), task.pid, task.slot))
-    .call("thread_exit")
+  const result = p.as(new Task(kernel.threadOf(task.slot, 2), task.pid, task.slot)).leave()
   p.as(task)
   return result
 }
@@ -467,7 +456,7 @@ const THREADS: Cases = {
     },
     call: retire,
   },
-  "the last call of a thread, made by the first": { call: (p) => p.call("thread_exit") },
+  "the last call of a thread, made by the first": { call: (p) => p.leave() },
 }
 
 /** Where threads wait, and where nobody does. */
@@ -480,7 +469,12 @@ function sleepers(p: Program, count: number): void {
 }
 const FUTEXES: Cases = {
   "wait for a word": { needsThreads: true, call: (p) => p.waitAt(WORD) },
-  "wait for a word for no time": { needsThreads: true, call: (p) => p.waitAt(WORD, 0n) },
+  // It counts as a waiter before it looks at the word.
+  "wait for a word for no time": {
+    needsThreads: true,
+    isInPieces: true,
+    call: (p) => p.waitAt(WORD, 0n),
+  },
   "wait for a word where there is none": {
     needsThreads: true,
     notInRust: true,
@@ -778,7 +772,6 @@ const ENDS: Cases = {
     call: (p) => end(p),
   },
   "end of the thread that a stop waits for": {
-    notInRust: true,
     isLost: true,
     prepare: (p) => {
       thread(p)
