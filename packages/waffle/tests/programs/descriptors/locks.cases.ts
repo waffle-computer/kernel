@@ -472,7 +472,7 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
       "flock of a pipe: ok",
       "flock of its other end: EAGAIN",
     ),
-    fails: { new: "it says EINVAL for a pipe and a socket" },
+    fails: { typescript: "it says EINVAL for a pipe and a socket" },
   },
   {
     name: "two records of one process that touch are found as one",

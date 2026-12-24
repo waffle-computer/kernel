@@ -1,5 +1,6 @@
 /** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
 import { DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { Core, coreNamed } from "../core/builds.ts"
 import { ENV, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
 import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
@@ -20,13 +21,21 @@ async function programs(run: TestRun): Promise<void> {
   if (chosen.some(({ each }) => each.python)) await machine.addPython()
   for (const found of chosen) {
     const { name, each } = found
-    const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
+    const known = knownOf(run, found)
     await run.test(name, () => check(machine, found, longestFor(known)), { known })
   }
   const wrong = await machine.audit()
   if (wrong.length > 0)
     await run.test("the kernel's tables afterwards", async () => wrong.join("\n"))
   await machine.dispose()
+}
+
+/** Why this case fails here, when that is known. */
+function knownOf({ plan }: TestRun, { each: { fails } }: FoundCase): string | undefined {
+  if (plan.engine === Engine.Linux) return fails?.linux
+  const isInTypeScript = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
+  const isOnlyThere = plan.kernel === Kernel.New && isInTypeScript
+  return fails?.[plan.kernel] ?? (isOnlyThere ? fails?.typescript : undefined)
 }
 
 async function check(
