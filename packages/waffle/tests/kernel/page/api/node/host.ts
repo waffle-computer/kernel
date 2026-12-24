@@ -11,6 +11,7 @@ import { filesCases } from "../files/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
 import { hostCases, outside } from "./cases.ts"
+import { threadCases } from "./thread-cases.ts"
 
 /** What the suite writes into a file for this process. */
 export interface HostSetup {
@@ -41,6 +42,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   host: hostCases,
   rooted: rootedCases,
   streams: streamCases,
+  threads: threadCases,
 }
 const all: ReadonlyMap<string, PageCase> = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
