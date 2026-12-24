@@ -90,7 +90,7 @@ export {
   setPathTimes,
   truncatePath,
 } from "./core-ts/combined/more-calls.ts"
-export { type Preparing, type Reading, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { type Preparing, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
@@ -177,7 +177,8 @@ export {
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Master, type Terminals } from "./core-ts/terminals/kernel/tty.ts"
+export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
+export { Master, type Terminals, Y as TerminalRow } from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,
