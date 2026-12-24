@@ -64,11 +64,14 @@ function isHeldByConnection(call: Call): boolean {
       : port !== 0 && sockets.get(other, Socket.Port) === port
   })
 }
-/** TypeScript doesn't ask whether they may write to the file of a socket. The first user may do everything. */
-function isPathForOthers({ uid, args, memory }: Call): boolean {
+function isPath({ args, memory }: Call): boolean {
   const [domain, first] = new Uint8Array(memory.buffer, args[1])
-  return uid !== 0 && domain === (Domain.UNIX as number) && first !== 0 && args[2]! > 1
+  return domain === (Domain.UNIX as number) && first !== 0 && args[2]! > 1
 }
+/** TypeScript doesn't ask whether they may write to the file of a socket. The first user may do everything. */
+const isPathForOthers = (call: Call): boolean => call.uid !== 0 && isPath(call)
+/** TypeScript looks for the path first, and only then at the family of the socket. */
+const isPathForInternet = (call: Call): boolean => domainOf(call) !== Domain.UNIX && isPath(call)
 /** A second one lets those in who wait. TypeScript wakes nobody. */
 function mayWakeSomebody({ sockets, socket }: Call): boolean {
   return sockets.get(socket, Socket.Queued) >= sockets.get(socket, Socket.Backlog)
@@ -99,13 +102,19 @@ const isForLocal = ({ args, memory }: Call): boolean =>
 const sendsTo: Differs = (call) =>
   isOfOtherFamily(call, 4) || isForLocal(call) || isLongForIpv4(call)
 const DIFFERS: Readonly<Record<string, Differs>> = {
-  bind: (call) => isOfOtherFamily(call, 1) || (isStream(call) && isHeldByConnection(call)),
+  bind: (call) =>
+    isOfOtherFamily(call, 1) ||
+    isPathForInternet(call) ||
+    (isStream(call) && isHeldByConnection(call)),
   listen(call) {
     if (stateOf(call) === SocketState.LISTENING) return mayWakeSomebody(call)
     return domainOf(call) === Domain.UNIX && call.sockets.nameOf(call.socket).length === 0
   },
   connect: (call) =>
-    isOfOtherFamily(call, 1) || isPathForOthers(call) || stateOf(call) === SocketState.LISTENING,
+    isOfOtherFamily(call, 1) ||
+    isPathForInternet(call) ||
+    isPathForOthers(call) ||
+    stateOf(call) === SocketState.LISTENING,
   shutdown: (call) => domainOf(call) === Domain.UNIX && stateOf(call) === SocketState.NEW,
   getpeername: (call) => domainOf(call) === Domain.UNIX && hasOtherName(call),
   getsockopt(call) {

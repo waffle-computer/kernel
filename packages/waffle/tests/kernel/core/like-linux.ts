@@ -105,6 +105,17 @@ const cases: Cases = {
     f.isWhole(h)
     isInRust(f, h, "connect")
   },
+  "a path is the wrong kind of address for a socket of the internet, whatever is there"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const fd = talker.socket()
+    for (const path of [unix("/open"), unix("/none/name")]) {
+      f.equal("bind", bindErrno(talker, fd, path), NetErrno.AFNOSUPPORT)
+      f.equal("connect", talker.connect(fd, path), NetErrno.AFNOSUPPORT)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
+  },
   "a connection keeps the port that its side has"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
