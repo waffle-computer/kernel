@@ -130,25 +130,33 @@ test("a server that never reads gives no pull for what still waits", async () =>
   expect(wire.said).toEqual(["accepted"])
 })
 
-test("nothing stays after the relay was closed, also of what was still on its way", async () => {
+for (const lines of [1, LINES])
+  test(
+    `nothing stays of ${lines} after the relay was closed, also of what was still on its way`,
+    () => closed(lines),
+    30_000,
+  )
+async function closed(lines: number): Promise<void> {
   const { server, relay } = await begun()
   const before = held()
-  const wires = Array.from({ length: LINES }, () => upgrade(relay))
+  const wires = Array.from({ length: lines }, () => upgrade(relay))
   for (const [at, wire] of wires.entries()) {
     for (let sent = 0; sent < 8; sent++) wire.send(sent)
     // These are closed already, and only still send.
     if (at % 2) wire.onmessage!({ type: "end" })
   }
-  const request = new Wire()
-  const body = new ArrayBuffer(CHUNK * 8)
-  void relay.dispatch({ ...asked(relay), type: "http", method: "POST", body }, request)
+  // Alone, it has nobody else whose end could wake it.
+  if (lines > 1) {
+    const body = new ArrayBuffer(CHUNK * 8)
+    void relay.dispatch({ ...asked(relay), type: "http", method: "POST", body }, new Wire())
+  }
   await settle()
-  expect(held() - before).toBeGreaterThan(LINES * 4)
+  expect(held() - before).toBeGreaterThan(lines * 4)
   relay.close()
   // Nobody else does anything meanwhile that would wake the page.
   await until(() => held() - before <= STRAY, "nothing held")
-  for (let count = 0; count < BACKLOG; count++) {
+  for (let count = 0; count < Math.min(lines, BACKLOG); count++) {
     const peer = await server.accept()
     expect(await peer.rest()).toMatchObject({ end: RESET })
   }
-}, 30_000)
+}
