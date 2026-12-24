@@ -1,6 +1,7 @@
 /** A page that uses the package as an app does. The Workers beside it are those that the package ships. */
 import { playDisk } from "../../../../../lab/faults/hold-disk.ts"
 import { createRuntime, type Runtime, type RuntimeOptions, VfsError } from "../../../index.ts"
+import { runInLane } from "./package-lane.ts"
 
 /** What a command has printed, and how it ended. */
 export interface Printed {
@@ -51,6 +52,11 @@ const ops = {
       err: decoder.decode(stderr.bytes),
       status: exit?.status,
     }
+  },
+  /** Ends the runtime, because a page has one system at a time. */
+  async lane(script: string, isNamed: boolean): ReturnType<typeof runInLane> {
+    await runtime?.dispose()
+    return runInLane(script, isNamed)
   },
   write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
   read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),
