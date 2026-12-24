@@ -260,6 +260,8 @@ fn stop(me: Locked, home: Slot, signal: Signal) {
 }
 /// Tells the parent of a process that it has stopped, once none of its threads runs. As on Linux, whoever hears of it can rely on
 /// the program doing nothing any more. To be asked whenever a thread no longer runs.
+// Inlined into `stop`, the walk over the threads would no longer be inlined itself, and would need a stack in memory.
+#[inline(never)]
 pub fn stands_still(me: Locked, home: Slot) {
     let row = home.row();
     let Some(signal) = row.stopped().get() else {
