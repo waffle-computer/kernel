@@ -146,10 +146,13 @@ test("nobody waits for the browser's answer about the room, and it is heard alth
   })
   const ended = loop.catch((error: Error) => error.message)
   await until(() => file.asked === 1)
-  write(store, "/a", 1)
-  const ticket = store.askSync()
-  await until(() => w[Head.SYNC_DONE] === ticket)
-  expect(hasSlept).toBe(false)
+  // Twice, because the question is given up after some seconds.
+  for (const path of ["/a", "/b"]) {
+    write(store, path, 1)
+    const ticket = store.askSync()
+    await until(() => w[Head.SYNC_DONE] === ticket || hasSlept)
+    expect(hasSlept).toBe(false)
+  }
   file.answer.resolve(64 * MIB)
   expect(await ended).toBe(ASLEEP)
   expect(roomOf(store).blocks * PAGE).toBe(file.getSize() + 64 * MIB)
