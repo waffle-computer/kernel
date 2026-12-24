@@ -46,6 +46,7 @@ function start({ memory, at, bell, image, adapters, isSlow = false }: LaneStart)
       onWanted: (wanted, init) => post({ wanted, init }, [init.port]),
       onSpent: () => {},
       onRefused: (refused) => post({ refused }),
+      diagnostic: (text) => console.error(text),
     },
   )
   for (const adapter of adapters) host.hearOf(adapter)

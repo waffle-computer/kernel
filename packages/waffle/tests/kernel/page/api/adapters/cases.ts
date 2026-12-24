@@ -1,4 +1,5 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
+import { ROOT_INO } from "../../../core.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
@@ -15,6 +16,7 @@ const CANNOT_START = 126
 const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
 const SWAPS = 300
 const SETTLE_MS = 100
+const LOOK_MS = 5
 const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 const bytesAt = async (url: string): Promise<Uint8Array> =>
@@ -48,9 +50,7 @@ const startCases: readonly PageCase[] = [
         textOf((await place.runtime.run("/usr/bin/js", ["-e", script])).stdout.bytes)
       return [
         await run("os.write(`6 times 7 is ${6 * 7}\\n`)"),
-        await run(
-          "const { status, out } = os.run('cd /etc; /usr/bin/pwd'); os.write(`${out}${status}\\n`)",
-        ),
+        await run("const { status, out } = os.run('cd /etc; pwd'); os.write(`${out}${status}\\n`)"),
         await outOf(place, "js -e 'os.write(\"one two\\n\")' | cat"),
       ]
     },
@@ -61,8 +61,12 @@ const startCases: readonly PageCase[] = [
     async got(place) {
       await place.sh("mkdir /work/bin")
       mark(place, "/work/bin/tool")
+      await place.inFiles((files) => files.symlink("tool", ROOT_INO, "/work/bin/node"))
+      await place.inFiles((files) =>
+        files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
+      )
       const { out, err } = await place.sh(
-        `cd /work/bin; ln -s tool node; ln tool hard; all=
+        `cd /work/bin; all=
         for name in tool node hard; do ./$name > /dev/null; all="$all $?"; done
         cp tool copy; ./copy > /dev/null; echo $all $?`,
       )
@@ -74,24 +78,20 @@ const startCases: readonly PageCase[] = [
     right: `${MARK}\n`,
     async got(place) {
       mark(place)
-      return outOf(
-        place,
-        `echo '#!${TOOL}' > /tmp/script; chmod +x /tmp/script; /tmp/script > /dev/null; echo $?`,
-      )
+      await place.runtime.filesystem.writeFile("/tmp/script", `#!${TOOL}\n`, { mode: 0o755 })
+      return outOf(place, "/tmp/script > /dev/null; echo $?")
     },
   },
   {
     name: "the same bytes as a program of the system: only the registered file has the adapter",
-    right: ["registered\n", MARK, "system\n", 0],
-    async got(place) {
-      const { runtime } = place
-      runtime.registerAdapter("marking", moduleOf(MARKING))
-      const source = await bytesAt("/programs/echo.wasm")
-      runtime.registerProgram("/opt/echo", { adapter: "marking", source })
-      const own = await runtime.run("/opt/echo", ["registered"])
-      const system = await runtime.run("/usr/bin/echo", ["system"])
-      return [own, system].flatMap(({ stdout, exit }) => [textOf(stdout.bytes), exit!.code])
-    },
+    right: [REFUSED, "exited 0"],
+    got: (place) =>
+      withOptions(place, { onError: () => {} }, async (own) => {
+        own.runtime.registerAdapter("throwing", moduleOf("throw new Error('it is here')"))
+        const source = await bytesAt("/programs/echo.wasm")
+        own.runtime.registerProgram("/opt/echo", { adapter: "throwing", source })
+        return [await endOf(own, "/opt/echo"), await endOf(own, "/usr/bin/echo")]
+      }),
   },
   {
     name: "Workers that run already hear of a new program with an adapter",
@@ -167,10 +167,9 @@ const endCases: readonly PageCase[] = [
         prepared: receipt,
       })
       const input = new TransformStream<Uint8Array, Uint8Array>()
-      const script = "os.write('ready\\n'); os.write(os.read('/dev/stdin'))"
+      const script = "os.run('echo > /tmp/up'); os.write(os.read('/dev/stdin'))"
       const running = runtime.run("/usr/bin/js", ["-e", script], { stdin: input.readable })
-      await until(() => runtime.programs.path.includes("/usr/bin"))
-      await sleep(SETTLE_MS)
+      while ((await runtime.filesystem.readText("/tmp/up")) === undefined) await sleep(LOOK_MS)
       release()
       freeName()
       await sleep(SETTLE_MS)
@@ -178,11 +177,7 @@ const endCases: readonly PageCase[] = [
       await writer.write(new TextEncoder().encode("late words\n"))
       await writer.close()
       const { stdout, exit } = await running
-      return [
-        textOf(stdout.bytes).replace("ready\n", ""),
-        exit!.code,
-        await endOf(place, "/usr/bin/js"),
-      ]
+      return [textOf(stdout.bytes), exit!.code, await endOf(place, "/usr/bin/js")]
     },
   },
   {
@@ -191,7 +186,10 @@ const endCases: readonly PageCase[] = [
     async got(place) {
       await place.sh("mkdir /work/bin")
       const release = mark(place, "/work/bin/tool")
-      await place.sh("cd /work/bin; ./tool; ln tool hard")
+      await place.sh("/work/bin/tool")
+      await place.inFiles((files) =>
+        files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
+      )
       release()
       await sleep(SETTLE_MS)
       return [await outOf(place, "/work/bin/hard > /dev/null; echo $?")]

@@ -2,6 +2,7 @@
  * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
+import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
@@ -23,11 +24,13 @@ export interface PageCase {
 /** One runtime, and what it holds. */
 export class Place {
   private kernel: Kernel | undefined
+  private files: Machine["files"] | undefined
   readonly runtime: Runtime
   constructor(options: RuntimeOptions = {}) {
     this.runtime = createRuntime(options, async (...given) => {
       const machine = await startMachine(...given)
       this.kernel = machine.kernel
+      this.files = machine.files
       return machine
     })
   }
@@ -38,6 +41,15 @@ export class Place {
       ...options,
     })
     return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
+  }
+  /** What a program can do with files and the page's calls can't. There has to be a system already. */
+  async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
+    const files = this.files!
+    const errno = await files.patient(() => {
+      files.actFor(0, 0)
+      return work(files)
+    })
+    if (errno < 0) throw new Error(`errno ${-errno}`)
   }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {

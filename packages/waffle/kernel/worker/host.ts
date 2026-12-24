@@ -1033,7 +1033,6 @@ export abstract class Host implements Lifecycle {
     const head = file.read(SCRIPT_LINE, slot)
     if (typeof head === "number") return head
     if (!isWasm(head)) return start.interpret(head)
-    // Nobody here compiles it, so nobody has to know more of it.
     if (start.hasAdapter) return start.finds(new Program(file.key, NONE))
     const settled = this.settled(file.key)
     if (settled) return start.finds(settled)
@@ -1042,11 +1041,14 @@ export abstract class Host implements Lifecycle {
     return start.finds(this.known(this.programIn(file.key), bytes))
   }
   /** Looks at the open file again, until its contents are there or it is one of the image. */
-  private arrived(p: Task, start: Starting, { handle, row }: ProgramFile): number {
+  private arrived(p: Task, start: Starting, file: ProgramFile): number {
     const { files, stat } = this
+    const { handle, row } = file
     files.fstat(handle, stat)
     const known = this.inImage(stat)
-    if (known !== NONE) return start.finds(this.programOf(known))
+    // Nobody here compiles one with an adapter. The Worker that does gets its file, and so it has no number, whatever it is.
+    if (known !== NONE)
+      return start.finds(start.hasAdapter ? new Program(file.key, NONE) : this.programOf(known))
     if (stat.aux !== 0) return this.whole(p, row)
     start.opens(new ProgramFile(files, handle, stat, this.image.adapted))
     return 0
@@ -1120,8 +1122,7 @@ export abstract class Host implements Lifecycle {
     // One Worker can start those that bring JavaScript along. The others start in any that has their module.
     const only = hasAdapter ? kernel.bell!.worker : NONE
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from the file that this one has open.
-    const isRead = hasAdapter || program.id === NONE
-    const errno = isRead ? calls.keepProgram(p.slot, file!.handle) : 0
+    const errno = program.id === NONE ? calls.keepProgram(p.slot, file!.handle) : 0
     if (errno < 0) return errno
     // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
     const job = this.request(p, p.slot, program, START, pack(argv, environ))
