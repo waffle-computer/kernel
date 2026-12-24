@@ -9,7 +9,20 @@ export { SIGNATURES, fiveCalls } from "./core-ts/combined/core/five.ts"
 export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
 export { holding } from "./core-ts/combined/holding.ts"
-export { codeOf, valueOf } from "./core-ts/combined/kernel/child-status.ts"
+export {
+  Start,
+  appCount,
+  endApp,
+  hasBegun,
+  isBeginning,
+  startFor,
+} from "./core-ts/combined/kernel/apps.ts"
+export {
+  codeOf,
+  notStarted,
+  startErrnoOf,
+  valueOf,
+} from "./core-ts/combined/kernel/child-status.ts"
 export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,

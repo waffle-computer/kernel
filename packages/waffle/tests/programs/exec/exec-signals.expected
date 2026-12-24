@@ -1,0 +1,11 @@
+SIGTERM: ended by signal 15
+SIGINT: ended by signal 2
+SIGKILL: ended by signal 9
+SIGTERM, with a handler in the old program: ended by signal 15
+SIGTERM, blocked: the next program finds what it should
+SIGTERM, ignored: the next program finds what it should
+SIGKILL, and all is blocked: ended by signal 9
+a signal that waits for the thread: the next program finds what it should
+the first thread changes its mask: the next program finds what it should
+the first thread waits with another mask: the next program finds what it should
+the first thread exits: the next program finds what it should
