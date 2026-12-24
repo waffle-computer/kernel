@@ -18,6 +18,8 @@ import { makeRuntime } from "../fake-worker.ts"
 /** Nobody else in these tests has this number. */
 const HOLDER = 7
 const PROGRAM = "/bin/sleep"
+/** Doesn't notice its end. The other one would then wait for the lock on the thread of the test, and so for ever. */
+const DEAF = "/bin/deaf"
 /** Longer than the longest pause between two tries. */
 const LAST_TRY_MS = 100
 const LOOK_MS = 200
@@ -55,7 +57,10 @@ class KeptLock {
 /** `atOnce` keeps it before the page has made its first call. */
 async function startWithLock(options: RuntimeOptions, atOnce = false) {
   const { promise, resolve } = Promise.withResolvers<KeptLock>()
-  const programs = { [PROGRAM]: ({ sleep }: { sleep(): Promise<never> }) => sleep() }
+  const programs = {
+    [PROGRAM]: ({ sleep }: { sleep(): Promise<never> }) => sleep(),
+    [DEAF]: () => new Promise<never>(() => {}),
+  }
   const made = makeRuntime(programs, options, async (memory, at) => {
     const words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     const lock = new KeptLock(new Kernel(memory, at, HOLDER), words)
@@ -206,7 +211,7 @@ test(
   "a booted system says so when its lock is kept after its end, before its runtime ends",
   async () => {
     const { runtime, started, lock, worker } = await runtimeWithLock()
-    const system = await runtime.boot(PROGRAM)
+    const system = await runtime.boot(DEAF)
     while (started.length === 0) await Bun.sleep(1)
     const terminal = system.openTerminal()
     await terminal.ready
@@ -226,7 +231,7 @@ test(
   "a terminal that waits for the lock before it is there is closed at once",
   async () => {
     const { runtime, started, lock } = await runtimeWithLock()
-    const system = await runtime.boot(PROGRAM)
+    const system = await runtime.boot(DEAF)
     while (started.length === 0) await Bun.sleep(1)
     lock.keep()
     const terminal = system.openTerminal()
@@ -241,7 +246,7 @@ test(
 const MOMENTS: Readonly<Record<string, (made: ReturnType<typeof makeRuntime>) => boolean>> = {
   "its console has a name": ({ files }) => namesIn(files, "/dev").includes("console"),
   "its console is there": ({ worker }) => worker.words[TERMINAL_BASE + TerminalRow.Master] !== 0,
-  "its program is there": ({ worker }) => worker.words[G.First] !== 0,
+  "its program has begun": ({ started }) => started.length > 0,
 }
 for (const [moment, isTime] of Object.entries(MOMENTS))
   test(
@@ -249,7 +254,7 @@ for (const [moment, isTime] of Object.entries(MOMENTS))
     async () => {
       const made = await runtimeWithLock(IMPATIENT)
       const { runtime, lock } = made
-      const booting = settled(runtime.boot(PROGRAM))
+      const booting = settled(runtime.boot(DEAF))
       await lock.keepOnce(() => isTime(made))
       expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
       expect(await booting).not.toBe("waits")
