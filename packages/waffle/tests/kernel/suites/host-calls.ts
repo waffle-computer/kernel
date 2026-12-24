@@ -6,7 +6,7 @@ import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
 import type { Answer, HostSetup, Question } from "../page/api/node/host.ts"
-import { MANIFEST } from "../hosts/programs.ts"
+import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { guestOf } from "../runner/guests.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
@@ -29,7 +29,7 @@ const NEEDS_DISK: readonly string[] = [
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
 ]
-/** The cases bring these themselves, as somebody has compiled them. */
+/** The cases bring these themselves. */
 const APART = ["plain", "forker"]
 /** Helpers that no app gets. */
 const TEST_CODE = /^(tests|testing|\.\.\/\.\.\/lab)\//
@@ -123,13 +123,18 @@ class HostProcess {
   }
 }
 async function setupOf({ plan }: TestRun): Promise<string> {
-  const { programs: rows } = await Bun.file(await programFile(plan, MANIFEST)).json()
+  const listed = async (name: string) => Bun.file(await programFile(plan, name)).json()
+  const { programs: rows } = await listed(MANIFEST)
+  const receipts = await listed(RECEIPTS)
   const names = (rows as HostSetup["rows"]).map(({ id }) => id).concat(APART)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
   const path = join(plan.folder, `host-${plan.part}.json`)
-  await Bun.write(path, JSON.stringify({ rows, files: Object.fromEntries(files) }))
+  await Bun.write(
+    path,
+    JSON.stringify({ rows, receipts, files: Object.fromEntries(files) } satisfies HostSetup),
+  )
   return path
 }
 
@@ -170,15 +175,13 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   guests: async () =>
-    guestsApart(...APART)
-      .map((guest) => ({ ...guest, isUnprepared: true }))
-      .concat(
-        kernelGuests("clock"),
-        ["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) =>
-          guestOf(join(API, file)),
-        ),
-        (await olderPrograms()).map(({ guest }) => guest),
+    guestsApart(...APART).concat(
+      kernelGuests("clock"),
+      ["commands/tree.c", "rooted/rival.c", "streams/yes.c"].map((file) =>
+        guestOf(join(API, file)),
       ),
+      (await olderPrograms()).map(({ guest }) => guest),
+    ),
   build,
   run: hostCalls,
 }

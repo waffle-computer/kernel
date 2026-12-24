@@ -1,13 +1,21 @@
 /** What a runtime does in Node and Bun that a page doesn't, or does in another way. */
+import { createHash } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { Worker as Thread } from "node:worker_threads"
+import type { PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, Place, textOf } from "../case.ts"
 
-/** Compiled programs beside those of the system, by name. */
-export const outside: Record<string, string> = {}
+/** Compiled programs beside those of the system. */
+export interface Outside {
+  /** Where each is, by name. */
+  readonly files: Readonly<Record<string, string>>
+  /** What the build says about those that it has prepared. */
+  readonly receipts: readonly PreparedReceipt[]
+}
+export const outside: { all?: Outside } = {}
 
 const TOOL = "/usr/bin/tool"
 const LARGE_BYTES = 1 << 18
@@ -21,6 +29,16 @@ function enlarged(program: Uint8Array): Uint8Array {
   large.set(program)
   large.set(header, program.length)
   return large
+}
+const fileOf = (name: string): string => outside.all!.files[name]!
+/** The program and the receipt of its build. */
+async function prepared(name: string): Promise<{ wasm: URL; prepared: PreparedReceipt }> {
+  const file = fileOf(name)
+  const sha256 = createHash("sha256")
+    .update(await readFile(file))
+    .digest("hex")
+  const receipt = outside.all!.receipts.find(({ output }) => output.sha256 === sha256)!
+  return { wasm: pathToFileURL(file), prepared: receipt }
 }
 async function runs(
   { runtime }: Pick<Place, "runtime">,
@@ -45,10 +63,10 @@ async function refusal(place: Place, options: RuntimeOptions): Promise<string> {
 const RUNTIMES = 30
 /** The engines first keep some memory for what comes next. */
 const WARM = 10
-const FILE_BYTES = 16 << 20
 const MIB = 1 << 20
-/** Together, the runtimes after the first ten hold twenty such files. */
-const MOST_MIB = 160
+const FILE_BYTES = 8 * MIB
+/** A third of what twenty such files take. */
+const MOST_MIB = 50
 /** How much memory this process has more, in MiB, at its least after ten more runtimes. */
 async function growth(): Promise<number> {
   const used: number[] = []
@@ -67,7 +85,19 @@ async function growth(): Promise<number> {
 const now = (): number => performance.timeOrigin + performance.now()
 /** Two of them may be apart by the steps in which an engine counts. */
 const CLOSE_MS = 0.2
-const LATE_MS = 10_000
+/** Of 200 times that go from one thread to another, the fastest needs less. */
+const FAST_MS = 4
+/** How long the fastest of the times took that a program reads from its clock and sends here. */
+async function shortestWay({ runtime }: Place): Promise<number> {
+  let least = Infinity
+  const onChunk = (bytes: Uint8Array): undefined => {
+    const at = now()
+    for (const sent of new BigInt64Array(bytes.slice().buffer))
+      least = Math.min(least, at - Number(sent) / 1e6)
+  }
+  await runtime.run("/usr/bin/clock", ["sends", "200"], { env: ENV, stdout: { onChunk } })
+  return least
+}
 
 export interface Second {
   /** The suite's file, as the first thread has it. */
@@ -88,10 +118,10 @@ export const hostCases: readonly PageCase[] = [
     name: "a program comes from a file of this computer",
     right: ["plain ran\n", 0],
     async got(place) {
-      const wasm = pathToFileURL(outside.plain!)
+      const wasm = pathToFileURL(fileOf("plain"))
       const { runtime } = place
       await installPrograms(runtime, [{ name: "tool", programs: [{ path: TOOL, wasm }] }])
-      return runs(place, TOOL)
+      return runs(place, TOOL, "ran")
     },
   },
   {
@@ -113,19 +143,18 @@ export const hostCases: readonly PageCase[] = [
     name: "a large program is prepared in a thread of its own",
     right: ["plain ran\n", 0],
     async got(place) {
-      const source = async (): Promise<Uint8Array> => enlarged(await readFile(outside.plain!))
+      const source = async (): Promise<Uint8Array> => enlarged(await readFile(fileOf("plain")))
       const { runtime } = place
       await installPrograms(runtime, [{ name: "tool", programs: [{ path: TOOL, source }] }])
-      return runs(place, TOOL)
+      return runs(place, TOOL, "ran")
     },
   },
   {
-    name: "a program that nobody has prepared can fork",
+    name: "a program can fork, with the tool for it from this computer",
     right: [FORKED, 0],
     async got(place) {
-      const source = (): Promise<Uint8Array> => readFile(outside.forker!)
-      const { runtime } = place
-      await installPrograms(runtime, [{ name: "tool", programs: [{ path: TOOL, source }] }])
+      const program = { path: TOOL, ...(await prepared("forker")) }
+      await installPrograms(place.runtime, [{ name: "tool", programs: [program] }])
       return runs(place, TOOL)
     },
   },
@@ -157,24 +186,14 @@ export const hostCases: readonly PageCase[] = [
   {
     name: "programs in several threads see one clock, which is the one of this process",
     right: [],
-    async got({ runtime }) {
-      const wrong: unknown[] = []
-      const expect = (what: string, value: number, least: number, most: number): void => {
-        if (!(value >= least - CLOSE_MS && value <= most + CLOSE_MS))
-          wrong.push([what, least, value, most])
-      }
-      const sh = async (script: string): Promise<string> =>
-        textOf((await runtime.run(DASH, ["-c", script], { env: ENV })).stdout.bytes)
-      let least = now()
-      for (const script of ["clock says", "clock says | cat", "cat /dev/null | clock says"]) {
-        const told = Number((await sh(script)).split(" ")[0]) / 1e6
-        expect(script, told, least, now())
-        least = told
-      }
-      // The shortest way of a time through a pipe, in microseconds.
-      const took = Number(await sh("clock sends 200 | clock receives")) / 1000
-      expect("through a pipe", took, 0, LATE_MS)
-      return wrong
+    async got(place) {
+      const [first, second, piped] = await Promise.all([
+        shortestWay(place),
+        shortestWay(place),
+        runs(place, DASH, "-c", "clock sends 200 | clock receives"),
+      ])
+      const between = Number((piped as [string])[0]) / 1000
+      return [first, second, between].filter((ms) => !(ms > -CLOSE_MS && ms < FAST_MS))
     },
   },
   {

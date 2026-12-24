@@ -6,19 +6,17 @@ import { readFile } from "node:fs/promises"
 import { isMainThread, parentPort, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-image.ts"
-import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { ENV, type PageCase, Place, textOf } from "../case.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
-import { hostCases, outside, type Second, second } from "./cases.ts"
+import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
 import { threadCases } from "./thread-cases.ts"
 
 /** What the suite writes into a file for this process. */
-export interface HostSetup {
+export interface HostSetup extends Outside {
   readonly rows: readonly ProgramRow[]
-  /** Where each program is, also those that aren't installed. */
-  readonly files: Readonly<Record<string, string>>
 }
 export interface Question {
   readonly id: number
@@ -36,7 +34,7 @@ const setup = JSON.parse(await readFile(setupFile, "utf8")) as HostSetup
 const bytesOf = async (id: string): Promise<Uint8Array> =>
   new Uint8Array(await readFile(setup.files[id]!))
 Place.start = startWithPrograms(() => loadImage(setup.rows, bytesOf))
-Object.assign(outside, setup.files)
+outside.all = setup
 // The cases ask as a page does whether somebody has left a rejection alone. Node asks its process.
 if (!("addEventListener" in globalThis))
   Object.assign(globalThis, {
@@ -60,8 +58,6 @@ const all: ReadonlyMap<string, PageCase> = new Map(
   ),
 )
 const WORK = "/work"
-const LOOKS = 100
-const LOOK_MS = 10
 let place: Place | undefined
 
 // Node opens these when a thread starts, or when somebody first asks for them. They are nothing of a runtime.
@@ -69,7 +65,8 @@ void [process.stdout, process.stderr]
 /** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
 const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
 async function leftSince(before: string): Promise<string | undefined> {
-  for (let look = 0; look < LOOKS && resources() !== before; look++) await sleep(LOOK_MS)
+  // What was closed is gone in the next turn. A thread that still ends would need longer.
+  await new Promise((resolve) => setImmediate(resolve))
   return resources() === before ? undefined : `left after dispose(): ${resources()}, not ${before}`
 }
 

@@ -30,7 +30,8 @@ export class HostWorker extends EventTarget implements Worker {
     super()
     const { port1: control, port2 } = new MessageChannel()
     const workerData: ThreadSetup = { entry: String(entry), control: port2 }
-    this.thread = new Thread(START, { workerData, transferList: [port2] })
+    // The flags of the process are not for these modules. With `--input-type` a thread would not even start.
+    this.thread = new Thread(START, { workerData, transferList: [port2], execArgv: [] })
     const locks = new Proxy(ask, (answer) => control.postMessage(answer))
     control.on("message", (message: FromThread) =>
       "uncaught" in message ? this.fail(message.uncaught) : locks.hear(message),

@@ -1,7 +1,7 @@
 # Run Waffle on Node or Bun
 
 On Node 26 and in Bun, `createRuntime()` works without a page and without any option. Files are in
-memory, and the runtime's Workers are threads of the process.
+memory, for now about 16 MiB in all, and the runtime's Workers are threads of the process.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
