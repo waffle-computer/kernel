@@ -36,7 +36,7 @@ pages here still describe the release. Install it from npm to use what they show
 | Whole files by path: every `filesystem` call except those on the right                                                                       | Every `mounts` call                                                                         |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks and replaced files                                              | `replaceContent`, `createPending`, `fillPending` and `watch` of a rooted folder             |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS` |
-| Files in memory or OPFS, and `joinWorkspace()` for tabs that share a workspace, with the terminals of the leading tab in the others          |                                                                                             |
+| Files in memory or OPFS, and `joinWorkspace()` for tabs that share a workspace, with `lease.serve()` for their terminals                     | A terminal to share: `shareTerminal()` takes those of `boot()`                              |
 |                                                                                                                                              | `runtime.network()`, windows, graphics and sound                                            |
 | Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Program adapters and launchers, `argv0`, and the option `memoryGroups`                      |
 
