@@ -32,6 +32,8 @@ export const LIMITS = 16
 const LIMIT_WORDS = 4
 /** Beside a limit of descriptors, so that it can be 0. */
 export const LIMIT_IS_SET = 1 << 16
+/** How many descriptors a process may have, by its word `FileLimit` or `FileLimitHard`. */
+export const descriptorsIn = (limit: number): number => limit === 0 ? MAX_FDS : Math.min(MAX_FDS, limit & ~LIMIT_IS_SET)
 export const MAX_FILES = 4096
 export const MAX_TERMINALS = 32
 /** Programs of the system image. All others are read from their files. */

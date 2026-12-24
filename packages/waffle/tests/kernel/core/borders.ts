@@ -4,7 +4,7 @@
  */
 import { Worker } from "node:worker_threads"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import { FdFlag, Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Resource, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
@@ -64,11 +64,12 @@ import {
   joinApp,
   list,
   pipe,
+  setLimits,
   stat,
   truncate,
 } from "./programs.ts"
 import { chooseCore } from "./version.ts"
-import { Watching } from "./watching.ts"
+import { epollsOf, Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -594,6 +595,19 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`stat by the name of ${fd}`, stat(h, `/proc/self/fd/${fd}`), 0)
       f.equal(`what the name of ${fd} leads to`, identityOf(h), opened)
     }
+    f.isWhole(h)
+  },
+  // An `epoll` is still made in TypeScript, and the limit may have been set in Rust.
+  "a limit of descriptors holds for every call that opens something"(f) {
+    const h = new Hand(false)
+    const { slot } = h.task
+    const epolls = epollsOf(h.world.kernel)
+    f.equal("the limit", setLimits(h, Resource.DESCRIPTORS, [2n, 4n]), 0)
+    f.equal("the first one", epolls.create(slot, false), 0)
+    f.equal("the last one", epolls.create(slot, false), 1)
+    f.equal("one too many", epolls.create(slot, false), -Errno.MFILE)
+    f.equal("a higher limit", setLimits(h, Resource.DESCRIPTORS, [3n, 4n]), 0)
+    f.equal("one more", epolls.create(slot, false), 2)
     f.isWhole(h)
   },
   "the thread that sees to the alarm leaves"(f) {

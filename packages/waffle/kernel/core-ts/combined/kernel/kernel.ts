@@ -18,6 +18,7 @@ import {
   BLOCK_BASE,
   BLOCK_BYTES,
   ChildNews,
+  descriptorsIn,
   Doing,
   Errno,
   exited,
@@ -2538,7 +2539,7 @@ export class Kernel {
   }
 
   private fdLimit(slot: number): number {
-    return Math.min(MAX_FDS, this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]! || MAX_FDS)
+    return descriptorsIn(this.words[PROC_BASE + slot * P.WORDS + P.FileLimit]!)
   }
 
   private freeFd(slot: number, from: number): number {

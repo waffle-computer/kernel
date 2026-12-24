@@ -23,7 +23,7 @@ import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { OPEN_FILE } from "../../late/open-file.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { descriptorsIn, Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
 import { Device, FileSystem } from "../devices.ts"
 import type { Files } from "../files.ts"
 import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
@@ -344,7 +344,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[G.FileHint] = (file + 1) % MAX_FILES
   }
   function freeFd(row: number): number {
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     for (let fd = 0; fd < limit; fd++) if (w[row + P.Fds + fd] === 0) return fd
     return -1
   }
@@ -368,7 +368,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const row = PROCS + home * P.WORDS
     const fds = row + P.Fds
     const file = fd >= 0 && fd < MAX_FDS ? w[fds + fd]! & FD_FILE : 0
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     if (file === 0 || target < 0 || target >= limit) return dupThere(home, fd, target, flags)
     const exact = (flags & DupFlag.EXACT) !== 0
     let to = target

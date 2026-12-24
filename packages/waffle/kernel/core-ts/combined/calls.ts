@@ -23,7 +23,7 @@ import { ringAlarm } from "./kernel/alarms.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
+import { descriptorsIn, Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "./program.ts"
@@ -974,7 +974,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   getLimit(p: Task, which: number): readonly [number, number] {
     const { kernel } = this
-    if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
+    if (which === RLIMIT_NOFILE) return [descriptorsIn(kernel.proc(p.home, P.FileLimit)), descriptorsIn(kernel.proc(p.home, P.FileLimitHard))]
     if (which === RLIMIT_NPROC) return [this.kernel.at.processes, this.kernel.at.processes]
     return p.limits.get(which) ?? UNLIMITED
   }
