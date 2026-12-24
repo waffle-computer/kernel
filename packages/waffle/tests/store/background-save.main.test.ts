@@ -109,6 +109,10 @@ test("programs that only read, or whose calls are refused, cause no write", asyn
   })
 })
 
+/**
+ * Not right yet: after a delete the disk is asked no sooner than this, so it can take 30 s. A change that frees blocks should
+ * make the next try come soon, and then this needs a case of its own.
+ */
 test("a disk that was full is asked again by itself, less and less often", async () => {
   await liveDay(new LoopFile(), function* (day) {
     const { store, file, now } = day
