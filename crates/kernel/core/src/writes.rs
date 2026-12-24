@@ -319,6 +319,9 @@ fn resize_open(
 ) -> Result<u32, Stop> {
     let ms = host::now(outside);
     let resized = edit(outside, me.worker, |edit| {
+        if step.is_later() {
+            return cut_on(edit, opened(me, fd, step)?, size_of_file(size)?, ms);
+        }
         // A step that goes on has its file already.
         if me.thread.uses().is(None) {
             me.file(fd)?;
@@ -335,6 +338,18 @@ fn resize_open(
         Err(halt) => Err(stop_of(halt, outside, me, fd, step)),
     }
 }
+/// The next step of a call that was allowed to cut the file. Others may have changed it since. All of this call comes before that, so
+/// it only takes more away, and it is over when there is nothing to take.
+#[inline(always)]
+fn cut_on(edit: Edit, file: FileId, size: f64, ms: f64) -> Result<bool, Halt> {
+    let handle = file.row().handle().get().ok_or(Refusal::NotHere)?;
+    let inode = handle.row().inode().get().ok_or(Refusal::NotHere)?;
+    let row = inode.row();
+    if !row.aux().is(0) || row.size().get() <= size {
+        return Ok(false);
+    }
+    resize(edit, inode, size, ms)
+}
 /// Whether a program may change the size of what it has open.
 #[inline(always)]
 fn can_resize(row: &File) -> Result<(), Refusal> {
@@ -346,7 +361,8 @@ fn can_resize(row: &File) -> Result<(), Refusal> {
         Behind::Store | Behind::Elsewhere => Err(Refusal::NotHere),
     }
 }
-/// `truncate`, when one change is enough for it.
+/// `truncate`. The answer is 1 when it takes several steps. Then it has changed nothing yet, because the path could lead to another
+/// file by the next one, and the file has to be opened for the time of the call.
 #[unsafe(no_mangle)]
 pub extern "C" fn truncate_at(
     caller: u32,
@@ -378,12 +394,10 @@ pub extern "C" fn truncate_at(
                 return Err(Errno::EACCES.into());
             }
             let size = size_of_file(size)?;
-            // By the next step the path could lead to another file. TypeScript keeps this one for all steps.
             if is_long(row.size().get() - size) {
-                return Err(Refusal::NotHere);
+                return Ok(true);
             }
-            let resized = resize(edit, inode, size, ms);
-            resized.map(|_| ()).map_err(|halt| match halt {
+            resize(edit, inode, size, ms).map_err(|halt| match halt {
                 Halt::Refused(refusal) => refusal,
                 Halt::Cold(page) => Need::Page(inode, page).note(me.area()),
                 // Nobody changes a file while this has the lock.

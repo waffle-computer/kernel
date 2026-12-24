@@ -2,9 +2,9 @@
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free};
+use crate::{Here, errno_of, once_free, positions};
 use abi::layout::{Errno, FileType, access, open, stat_has, wire};
-use abi::makes_directory;
+use abi::{TO_CUT, makes_directory, open_how};
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -147,16 +147,17 @@ impl Wanted {
     /// Whether to follow links, the access and the flags of the descriptor, as the kernel's `open` has them.
     #[inline(always)]
     fn how(&self) -> i32 {
-        const FOLLOW_SHIFT: i32 = 2;
-        const FD_FLAGS_SHIFT: i32 = 8;
         let reads = self.rights & wire::RIGHT_READ as u64 != 0;
         let writes =
             self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
         let read = if reads { access::READ } else { 0 };
         let write = if writes { access::WRITE } else { 0 };
-        read | write
-            | (self.follow & wire::FOLLOW) << FOLLOW_SHIFT
-            | self.fd_flags << FD_FLAGS_SHIFT
+        let follow = if self.follow & wire::FOLLOW != 0 {
+            open_how::FOLLOW
+        } else {
+            0
+        };
+        read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
     #[inline(always)]
     fn open(&self) -> Here<()> {
@@ -171,7 +172,13 @@ impl Wanted {
             path.send();
             registers::open(self.directory, self.flags, how, self.mode, path)
         })?;
-        Some(opened.map(|fd| out.put_word::<0>(fd)))
+        Some(opened.map(|opened| {
+            let fd = opened & !TO_CUT;
+            if opened != fd {
+                positions::empty(fd as i32);
+            }
+            out.put_word::<0>(fd);
+        }))
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.path_open")]

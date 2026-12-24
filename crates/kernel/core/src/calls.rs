@@ -5,7 +5,7 @@ use crate::path::{SLASH, Who, charge_links};
 use crate::pipes::End;
 use crate::stat::{Head64, Question, stat};
 use abi::layout::{Errno, FileKind, Job, VERSION, area, caller};
-use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small};
+use abi::{Answer, ON_STAGE, REGISTERS, Refusal, Small, open_how};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
@@ -316,7 +316,7 @@ pub extern "C" fn stat_into(
     stat(&mut outside, me, given).into()
 }
 
-/// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
+/// `how` is as [`open_how`] says.
 #[unsafe(no_mangle)]
 pub extern "C" fn open(
     caller: u32,
@@ -330,17 +330,20 @@ pub extern "C" fn open(
     c: v128,
     d: v128,
 ) -> Answer {
-    const ACCESS: i32 = 3;
-    const FOLLOW: i32 = 4;
-    const FD_FLAGS_SHIFT: i32 = 8;
     let (me, mut outside) = begin(caller);
     let wanted = Wanted {
         flags,
-        access: how & ACCESS,
-        fd_flags: how >> FD_FLAGS_SHIFT,
+        access: how & open_how::ACCESS,
+        fd_flags: how >> open_how::FD_FLAGS_SHIFT,
         mode: mode as u32,
+        is_for_call: how & open_how::FOR_CALL != 0,
     };
-    let given = Given::new(directory, how & FOLLOW != 0, bytes, Head64(a, b, c, d));
+    let given = Given::new(
+        directory,
+        how & open_how::FOLLOW != 0,
+        bytes,
+        Head64(a, b, c, d),
+    );
     files::open(&mut outside, me, given, wanted).into()
 }
 

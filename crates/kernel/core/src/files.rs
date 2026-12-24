@@ -3,6 +3,7 @@
 use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::{can_close, put_descriptor};
+use crate::held::hold;
 use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::path::*;
 use crate::stat::Question;
@@ -11,7 +12,7 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
     store,
 };
-use abi::{Refusal, makes_directory};
+use abi::{Refusal, TO_CUT, makes_directory};
 use ground::Cut;
 use ground::change;
 use ground::edit::{Edit, edit};
@@ -36,6 +37,8 @@ pub struct Wanted {
     /// Of the bits in `layout::fd_flag`.
     pub fd_flags: i32,
     pub mode: u32,
+    /// The thread keeps the file for a call of several steps, and the program gets no descriptor.
+    pub is_for_call: bool,
 }
 impl Wanted {
     /// `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
@@ -94,14 +97,14 @@ impl Wanted {
 
 // Opening
 
-/// The new descriptor.
+/// The new descriptor, or 0 when there shall be none. [`TO_CUT`] is beside it when `O_TRUNC` takes more steps than this one.
 #[inline(always)]
 pub fn open(
     outside: &mut Outside,
     me: Caller,
     given: Given,
     wanted: Wanted,
-) -> Result<Fd, Refusal> {
+) -> Result<u32, Refusal> {
     let wanted = wanted.sane()?;
     let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
@@ -124,7 +127,8 @@ pub fn is_watched() -> bool {
 /// What an `open` takes.
 #[derive(Clone, Copy)]
 struct Opening {
-    fd: Fd,
+    /// None when the thread keeps the file.
+    fd: Option<Fd>,
     file: Fresh<FileId>,
     handle: Free<HandleId>,
     target: Target,
@@ -147,7 +151,11 @@ impl Opening {
             return Err(Refusal::NotHere);
         }
         // A full table is told before a wrong path.
-        let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
+        let fd = if wanted.is_for_call {
+            None
+        } else {
+            Some(free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?)
+        };
         let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
         let handle = Free::find(quiet).ok_or(Errno::ENFILE)?;
         let target = if wanted.has(flag::CREAT) {
@@ -158,6 +166,11 @@ impl Opening {
         // Whoever makes a file has it open as asked, whatever its mode says.
         if let Target::There(inode) = target {
             may_open(question.who, inode.row(), wanted)?;
+            let has_steps = wanted.has(flag::TRUNC) && is_long(inode.row().size().get());
+            // An exception has ended an earlier call of the thread, and its file is still kept.
+            if (has_steps || wanted.is_for_call) && !me.thread.uses().is(None) {
+                return Err(Refusal::NotHere);
+            }
         }
         Ok(Opening {
             fd,
@@ -167,18 +180,19 @@ impl Opening {
         })
     }
     #[inline(always)]
-    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> Fd {
+    fn make(self, edit: Edit, me: Caller, question: Question, wanted: Wanted, ms: f64) -> u32 {
         let Opening {
             fd,
             file,
             handle,
             target,
         } = self;
+        let mut left = 0;
         let inode = match target {
             Target::There(inode) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
-                    empty(edit, inode, ms);
+                    left = empty(edit, inode, ms);
                 }
                 inode
             }
@@ -210,8 +224,13 @@ impl Opening {
         let opened = notes.note(behind.inode());
         let opens = notes.note(row.opens());
         let file_kind = notes.note(to.row().kind());
-        let descriptor = notes.note(me.place(fd));
-        let high = notes.note(me.process.fd_high());
+        let placed = fd.map(|fd| {
+            (
+                fd,
+                notes.note(me.place(fd)),
+                notes.note(me.process.fd_high()),
+            )
+        });
         let marked = notes.mark();
         taking.take(marked);
         let new = handle.fresh();
@@ -230,6 +249,11 @@ impl Opening {
         marked.fill(file.field(File::aux), aux);
         marked.fill(file.field(File::mark), 0);
         marked.put(file_kind, kind_of(kind));
+        marked.fill(global::file_hint(), to.next());
+        let Some((fd, descriptor, high)) = placed else {
+            edit.set(me.thread.uses(), Some(to));
+            return 0;
+        };
         marked.put(
             descriptor,
             Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
@@ -237,8 +261,11 @@ impl Opening {
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
-        marked.fill(global::file_hint(), to.next());
-        fd
+        if left == 0 {
+            return fd.index();
+        }
+        hold(*edit, me, to);
+        fd.index() | TO_CUT
     }
 }
 /// Whether the file at `row` can be opened as asked. `NotHere` when TypeScript has to do it.
@@ -264,11 +291,8 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     let is_plain = match kind {
         Some(FileType::Dir) => true,
         Some(FileType::Char) => is_plain_device(row.aux().get()),
-        // One whose bytes are in the system image, or still with the page, says so here. Of a long one it takes several changes to
-        // free the pages.
-        Some(FileType::File) => {
-            row.aux().is(0) && !(wanted.has(flag::TRUNC) && is_long(row.size().get()))
-        }
+        // One whose bytes are in the system image, or still with the page, says so here.
+        Some(FileType::File) => row.aux().is(0),
         Some(FileType::Link | FileType::Fifo | FileType::Unknown) | None => false,
     };
     if is_plain {

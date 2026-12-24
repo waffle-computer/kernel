@@ -763,6 +763,14 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => truncate(h, "/open/a", 1),
     several: true,
   },
+  "open that empties a file in several steps, in a thread": {
+    prepare: (h) => {
+      fillFarApart(h, "/open/a")
+      thread(h, true)
+    },
+    call: (h) => h.open("/open/a", { flags: Open.TRUNC, write: true }),
+    several: true,
+  },
   list: { prepare: (h) => void h.open("/open"), call: (h) => list(h, 0, 4) },
   // First it asks the disk Worker, and then its thread goes onto the list.
   "fsync that has to wait": {
