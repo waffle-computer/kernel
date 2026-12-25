@@ -1,5 +1,5 @@
 /** A program in a file that a Worker compiles before anybody starts it. */
-import { expect } from "bun:test"
+import { afterEach, expect, mock, spyOn } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -8,7 +8,7 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { nsAt } from "../../../store/time.ts"
 import { bootWith } from "../check.ts"
-import { Access, FileSystem, InodeField, keyOf, NONE } from "../core.ts"
+import { Access, FileSystem, InodeField, keyOf, NONE, ProgramFiles } from "../core.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
@@ -19,6 +19,7 @@ const PATH = "/tmp/tool"
 const SYNTAX_ERROR = 2
 const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 })
 
+afterEach(() => mock.restore())
 /** A Worker that notes what it compiles beside its shell, and what it tells the others. Its first compiles end with `failures`. */
 async function worker(failures: readonly Error[] = []) {
   const compiled: number[] = []
@@ -103,12 +104,9 @@ testReleased("nor does it read one that the page vouches for", async () => {
   await first.host.compileAhead(PATH)
   const [{ compiled }] = first.told as [CompiledFile]
   other.host.learnFile({ key: await keyIn(other.host), compiled })
-  const { files } = other.host
-  const readAt = files.readAt.bind(files)
-  let reads = 0
-  files.readAt = (...given) => (reads++, readAt(...given))
+  const reads = spyOn(ProgramFiles.prototype, "read")
   expect(await other.run(`echo alpha | ${PATH} a`)).toEqual({ out: "alpha\n", status: 0 })
-  expect([other.compiled, reads]).toEqual([[], 0])
+  expect([other.compiled, reads.mock.calls]).toEqual([[], []])
 })
 testReleased("one that the page vouches for keeps its number", async () => {
   const { host, compiled, told, run } = await worker()
@@ -165,14 +163,13 @@ testReleased("what somebody writes to while it is read is not taken for a progra
   const { host, compiled, told, run } = await worker()
   await put(host, STRANGER)
   const scene = await sceneOf(host)
-  const { files } = host
-  const readAt = files.readAt.bind(files)
   const written: number[] = []
-  files.readAt = (handle, into, at) => {
-    const n = readAt(handle, into, at)
+  const { read } = ProgramFiles.prototype
+  spyOn(ProgramFiles.prototype, "read").mockImplementation(function (this: ProgramFiles, ...given) {
+    const count = read.apply(this, given)
     if (written.length === 0) written.push(writeOver(scene, PATH, STRANGER.subarray(0, 1)))
-    return n
-  }
+    return count
+  })
   await host.compileAhead(PATH)
   expect(written).toEqual([1])
   expect([compiled, told]).toEqual([[], []])
