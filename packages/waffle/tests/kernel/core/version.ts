@@ -94,6 +94,7 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   broken_pipe: never,
   progress: never,
   go_on_from: never,
+  alarm_is_set: never,
 }
 
 /** A test may look at every pause, see `store-check.ts`. */

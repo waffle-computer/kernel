@@ -173,8 +173,9 @@ export interface KernelExports {
   set_suspended(caller: number, isSuspended: number, saved: number): number
   claim_signal(caller: number): number
   signal_group(caller: number, group: number, signal: number): number
-  alarm_into(caller: number, changes: number, left: number, every: number): number
+  exchange_alarm(caller: number, changes: number, left: number, every: number): number
   ring_alarm(caller: number): number
+  run_time(caller: number, isWhole: number): number
   start_for(caller: number, now: number, ...how: StartWords): number
   end_app(caller: number, app: number, signal: number): number
   app_count(caller: number, app: number): number
@@ -759,11 +760,20 @@ export abstract class HostCalls {
   /** Puts the alarm of the process into `old`, and sets it anew if there is a `next`. */
   exchangeAlarm(slot: number, old: AlarmSetting, next?: Readonly<AlarmSetting>): true {
     const [left, every] = [next?.left ?? 0, next?.every ?? 0]
-    const at = this.ask("alarm_into", this.caller(slot), Number(next !== undefined), left, every)
-    const told = new Float64Array(this.words.buffer, at, 2)
+    this.ask("exchange_alarm", this.caller(slot), Number(next !== undefined), left, every)
+    const told = this.toldTimes(2)
     old.left = told[0]!
     old.every = told[1]!
     return true
+  }
+  /** Times that a call has put onto the stage. */
+  private toldTimes(count: number): Float64Array {
+    return new Float64Array(this.stage.buffer, this.stage.byteOffset, count)
+  }
+  /** Milliseconds that a thread has run, or with `all` its whole process. */
+  runTime(slot: number, all: boolean): number {
+    this.ask("run_time", this.caller(slot), Number(all))
+    return this.toldTimes(1)[0]!
   }
   /** `undefined` when TypeScript has to do it. */
   ringAlarm(slot: number): true | undefined {

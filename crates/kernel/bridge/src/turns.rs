@@ -306,6 +306,15 @@ pub enum Call {
     WorkingDirectory = 101,
     Terminal = 102,
     OpenTerminal = 103,
+    Room = 104,
+    RoomOpen = 105,
+    Alarm = 106,
+    SetAlarm = 107,
+    System = 108,
+    Reboot = 109,
+    Advise = 110,
+    OfHost = 111,
+    NameOfHost = 112,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

@@ -350,6 +350,8 @@ export class PageCore {
       // Only a process with threads keeps a file.
       let_go: never,
       go_on_from() {},
+      // `alarm` is for programs.
+      alarm_is_set: never,
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,

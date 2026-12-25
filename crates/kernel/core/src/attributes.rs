@@ -145,7 +145,7 @@ fn opened_inode(file: &File) -> Result<(HandleId, InodeId), Refusal> {
     Ok((handle, changeable(node_behind(file)?)?))
 }
 #[inline(always)]
-fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
+pub fn node_on(handle: &Word<OrZero<HandleId>>) -> Result<Node, Refusal> {
     let handle = handle.get().ok_or(Refusal::NotHere)?.row();
     handle.node().get().ok_or(Refusal::NotHere)
 }

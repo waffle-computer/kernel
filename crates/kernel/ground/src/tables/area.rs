@@ -34,7 +34,6 @@ row! {
         /// Behind the words of a reply: how long a child has run, in hundredths of a millisecond.
         child_time: Own<u64> = CHILD_TIME;
         pair: [Own<u64>; 2] = OUT;
-        times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.
         fence: Own<i32> = FENCE;
         /// Where the rest begins that the first step of a long `read` leaves to the others, and how many bytes that has. It is
