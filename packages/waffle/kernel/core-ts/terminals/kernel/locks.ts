@@ -1,6 +1,6 @@
 /** Advisory locks on files, as on Linux: `flock` for an open file, and ranges of bytes for a process or an open file. */
 import type { DescriptorLocks, Kernel } from "../../combined/kernel/kernel.ts"
-import { F, FileKind, G, isStored, LIST_WORDS, MOST_PROCS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { F, FileKind, G, isStored, LIST_WORDS, MOST_PROCS, NONE, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { claim } from "./events.ts"
 import { Lock as L, LOCK_BASE, LOCK_LISTS, LOCK_WAIT_BASE, LockWait as Q, MAX_LOCKS } from "./rows.ts"
 
@@ -99,6 +99,8 @@ export class Locks implements DescriptorLocks {
   }
   /** Rust also locks what isn't in the store, such as a pipe, and gives it this number below 0: `LockPlace` in `ground/src/tables/locks.rs`. */
   private placeOf(file: number, inode: number): number {
+    // The page closes a file of the store that no process has open.
+    if (file === NONE) return inode
     const kind: FileKind = this.kernel.fileWord(file, F.Kind)
     if (isStored(kind)) return inode
     return ~(((kind === FileKind.PipeWrite ? FileKind.PipeRead : kind) << KIND_SHIFT) | this.kernel.fileWord(file, F.Target))
