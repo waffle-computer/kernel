@@ -116,7 +116,7 @@ async function begin(
         signal: life.signal,
         startLimit,
       })
-      return furnished(machine, life)
+      return furnished(machine, life, onError)
     })
     life.tellStage(Stage.Ready)
     return started

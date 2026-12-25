@@ -1,6 +1,6 @@
 /** The page's calls while somebody else takes the kernel's lock all the time. */
 import { afterAll, expect, test } from "bun:test"
-import type { KernelLayout } from "../../core.ts"
+import { type KernelLayout, MountField, mountRow, MountState, volumesOf } from "../../core.ts"
 import { type Behaviour, makeRuntime } from "./fake-worker.ts"
 import { type Rivalry, Turn } from "./lock-rival.ts"
 
@@ -66,5 +66,20 @@ test("a runtime ends while a command starts, and its hooks still use files", asy
       const refused = runtime.run("/bin/sleep").then(() => "it ended", String)
       await runtime.dispose()
       expect(await refused).toBe("Error: Runtime was disposed while running a command")
+    })
+}, 60_000)
+test("file systems come and go, and leave nothing", async () => {
+  for (let round = 0; round < ROUNDS; round++)
+    await contended(async ({ runtime, files }) => {
+      const { filesystem, mounts } = runtime
+      await filesystem.ready()
+      const before = [mounts.list().length, files.handles().length]
+      const { id } = await mounts.mount({ at: "/a/b", type: "tmpfs", createMountPoint: true })
+      for (let file = 0; file < 10; file++) await filesystem.writeFile(`/a/b/c/${file}`, "x")
+      await mounts.unmount(id)
+      expect([mounts.list().length, files.handles().length]).toEqual(before)
+      expect(await filesystem.listFiles("/a")).toEqual([])
+      const rows = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.STATE])
+      expect(rows).toEqual(rows.map(() => MountState.MOUNTED))
     })
 }, 60_000)
