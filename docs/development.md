@@ -91,23 +91,79 @@ A campaign also fails when a declared check never ran or a declared rare state w
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
 version. Never let a program reach the host.
 
+### Simulate threads from a seed
+
+The page and its Workers share memory, and some code only goes wrong when one of them comes between two
+steps of another. `tools/waffle-sim/threads/` looks for that. Each actor is a real thread on real shared
+memory, but they go on one at a time. Before it reads or writes that memory, an actor asks a scheduler, which
+may let another one go on, hold this one up, or end it. Sleeps, wakes, timers, messages and the clock come
+from the scheduler too, so a seed gives the same run again. The end of this section says which accesses the
+scheduler does not notice.
+
+The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
+
+- `lock-turns` has long writes that step aside for others, Workers and a page that wait for the lock, and
+  Workers that end or are told to stop meanwhile.
+- `lock-lives` gives the same few process numbers to one Worker after the other. Some of them end in the
+  middle of a change, and the page undoes what they leave half done.
+
+Neither suite checks when a call of the page gives up that has a time limit, and in neither does a change
+throw halfway.
+
+Some mistakes need several threads at one certain step each, and hardly any seed brings that about. For
+those, `orders.ts` beside each suite writes the orders down. In `lock/turns/` somebody ends or stands still in
+the middle of a long write, at one step after the other. In `lock/lives/` a Worker wins the lock once more
+after it was told to stop, while another one waits. That list is short, and `test:sim` goes through it to the
+end. The others take minutes. `test:sim` uses two of them to find a planted fault, and `sim:long` goes
+through all of them to the end.
+
+The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
+
+A suite's program exports a `Subject`, see `tests/sim/threads.ts`: what each actor does, what to write down
+when an atomic operation changes a word, and the checks that read these notes after the run. Its suite draws
+the plans, and lists the few lines that differ from the code that ships, such as how often a Worker looks at
+the lock before it sleeps. When most steps of a run would be plain reads of words that the suite tests nothing
+about, `isQuiet` names those words. A plain read or write of one of them is no step, so nobody comes in there.
+Two rules keep the checks honest:
+
+- Compare what a program says with what the scheduler has seen. Code under test that says it has the lock
+  proves nothing. The same goes for its marks: a mark that is gone does not show that nobody waits.
+- Plant a fault beside each exception in a check. If the exception were wider, that fault would pass, or only
+  another check would find it.
+
+The scheduler lets one access happen after the other, in the order of the program. It says nothing about
+engines and processors that move plain reads and writes, and nothing about bugs in an engine.
+
+The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
+`a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
+are refused when the program is built. Functions such as `fill`, `slice` and `Object.values`, which go
+through a whole array, are refused when they run. Other ways to reach shared memory go past the scheduler
+unnoticed. These are known, and there may be more:
+
+- `a["5"]` and `const { "5": x } = a`
+- `{ ...a }` and `const { ...rest } = a`
+- `Object.getOwnPropertyDescriptor(a, 5)` and `Object.defineProperty(a, 5, { value: 1 })`
+- `f.apply(null, a)`, and a method of some other array that is called on `a`
+- `a.toLocaleString()`, `new Blob([a])`, `new Response(a)` and `new TextEncoder().encodeInto(text, a)`
+
 ### Run the simulator for hours
 
-`bun run sim:long` is for a new version of the volume or of its lock. It runs many more seeds of
-every disk suite, every pair of torn root records, and every fixed case again with one more crash or
-failure at each of its first 100 steps. That is about five hours of work for one process. It stops at the first
-failure and prints the seed or the case, and the command that repeats it.
+`bun run sim:long` is for a new version of the volume, of its lock or of the kernel's lock. It runs many
+more seeds than `test:sim`, the lists of orders of the kernel's lock, pairs of torn root records, and the
+fixed cases of the disk again with one more crash or failure at each of the first 100 steps. `--list` prints
+the parts. That is about six hours of work for one process. It stops at the first failure and prints the seed
+or the case, and the command that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
-run gets the same. `--seed` chooses another number, `--list` prints the parts, `--only` runs some of
-them, and `--seconds 60` shows each for a minute.
+run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`
+shows each for a minute.
 
 ### Plant a fault
 
 Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
 change touches such a line, the suite says that it cannot find the text. Write the new line into the
-list in the same commit. `test:sim` plants all of them but one. `left-out-commits-come-back` shows in
-about one seed of a hundred, so only `sim:long` plants it.
+list in the same commit. `test:sim` plants all of them but two of the disk that show in too few seeds.
+`sim:long` plants those, see `disk/long.ts`.
 
 ## Run the browser suites
 

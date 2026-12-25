@@ -1,8 +1,14 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
+import { startCases } from "../../../page/page-life/cases.ts"
+import "../../../page/page-life/known-cases.ts"
+import { runtimeAvailability } from "../../../../kernel/page/api/start.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "./case.ts"
+import { siteDisk } from "./site-disk.ts"
 import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
+import { copiesCases } from "./catalog/copies-cases.ts"
+import { partsCases } from "./catalog/parts-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { imagesCases } from "./images/cases.ts"
@@ -25,11 +31,12 @@ import "./tabs/in-page.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
-  catalog: catalogCases,
+  catalog: catalogCases.concat(partsCases, copiesCases),
   commands: commandCases,
   files: filesCases,
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
+  "start and end": startCases,
   life: lifeCases.concat(endCases, lostCases, nameCases),
   mounts: mountCases,
   network: networkCases,
@@ -67,14 +74,16 @@ async function locks(): Promise<(string | undefined)[]> {
 
 const pageCases = {
   names: (): string[] => Array.from(all.keys()),
-  /** Answers what is wrong, or nothing. */
+  /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
+    const before = await siteDisk.names()
     const own = (place = new Place())
     const answer = await got(own).then((answer) => JSON.stringify(answer), String)
     const left = await endOf(own)
+    const kept = await siteDisk.removeOthers(before)
     const wanted = JSON.stringify(right)
-    return answer === wanted ? left : `got ${answer}, not ${wanted}`
+    return answer === wanted ? (left ?? kept) : `got ${answer}, not ${wanted}`
   },
   /** What a program prints, and its status. */
   async start(path: string): Promise<string> {
@@ -86,6 +95,8 @@ const pageCases = {
       await runtime.dispose()
     }
   },
+  /** No runtime has the page, so the next case can have one. */
+  isFree: (): boolean => runtimeAvailability().state === "free",
   describe: (): string => JSON.stringify(place?.counts()),
 }
 export type PageCases = typeof pageCases

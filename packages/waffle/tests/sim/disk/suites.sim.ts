@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { type Mutant, prepareSubject, type Suite } from "../engine.ts"
 import type { SearchMutant } from "./search/suite.ts"
-import { HANG_MS } from "./seed-tests.ts"
+import { HANG_MS } from "../seed-tests.ts"
 import { beyondSuites, diskSuites } from "./suites.ts"
 
 const suites = diskSuites.concat(beyondSuites)

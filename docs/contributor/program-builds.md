@@ -156,12 +156,46 @@ the list there is one file with all copies. Copies of up to 128 KiB are inside `
 that the list lacks costs a second request, never a wrong child. Names that no function has are in `packed.unknownForks`
 of the last operation in `app-program.json`.
 
-Serve the files beside the program, as `/programs/<id>.fork.wasm` and `/programs/<id>.fork-rest.wasm`. `id` is the name in
-that URL. The program and its files carry one hash of all of them together. A new list also changes the program, so publish
-the files of one build together. A page asks for `<id>.fork.wasm?build=<hash>`. A server may ignore the query, and a
-service worker that keeps the files for offline use has to. If a file is missing or comes from another build, the page asks
-once more, past the browser's cache. If that answer is wrong too, `fork` fails, the console says why, and the next `fork`
-asks again.
+A page finds the files through the receipt. `prepared` in `app-prepared.ts` has their addresses in `copies`, written as
+`new URL("./app.fork.wasm", import.meta.url).href`, so a bundler publishes the files with the program. `app-program.json`
+has no addresses. If you make your own catalog from it, add `copies` to each receipt: absolute addresses, the usual file
+first. The programs of `/programs/manifest.json` name their files in their rows, relative to the manifest:
+
+```json
+{
+  "id": "bash",
+  "path": "/usr/bin/bash",
+  "aliases": [],
+  "copies": ["bash.fork.wasm", "bash.fork-rest.wasm"]
+}
+```
+
+The program has the SHA-256 of each of its files, and a page runs no file with any other content. A new list also changes
+the program, so publish the files of one build together. The page adds the hash to the address:
+`app.fork.wasm?sha256=<hash>`. A server may ignore the query, and a service worker that keeps the files for offline use has
+to. If a file is missing or has another content, the page asks once more, past the browser's cache.
+
+Two packages can have the same program, each with files of its own. The page then takes them from the package that it
+loaded first.
+
+If that answer is wrong too, the page makes all copies of the program itself, and
+[`onError`](../runtime-startup.md#files-that-fail-to-load-later) gets a `RuntimeFileError` that names the file. The page also
+makes them, without an error, when the receipt or the row has no `copies`. It then downloads `wafflify.wasm`, and the
+program's first `fork` takes longer: for Bash 0.15 to 0.2 seconds more on a desktop computer. `fork` fails only when that
+does not work either.
+
+### Build programs for one version of the runtime
+
+A packed program says which format it has and which revision of Wafflify made it. A runtime runs only its own format and
+revision, and refuses others with "was prepared for another version of this runtime". Loading a program of a package fails
+with that message. For a program of `/programs/` or one that only `preparedReceipts` names, `onError` gets it, and the
+program does not start (`ENOEXEC`). Build the program again with the tools of the runtime that you use.
+
+The end of a file shows both numbers, `version` and `tool`:
+
+```sh
+tail -c 600 dist/app.wasm | strings
+```
 
 In Node and Bun a program can't find these files yet, and its `fork` fails with `EIO`. For a program that runs there, give
 `packing` the option `insideBytes`, the size in bytes up to which all copies are inside `app.wasm`.

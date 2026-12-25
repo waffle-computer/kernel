@@ -34,6 +34,8 @@ export function machineOf(
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    placeCopies: () => {},
+    packedProblem: () => undefined,
     stop,
   }
 }
