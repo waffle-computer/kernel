@@ -242,9 +242,10 @@ A run that finds nothing says less there than the words "the core passes" would:
   `ioctl` calls that put a group in front, change the settings and throw input or output away. They also take
   blocks and give them back, and the page clears away one program or gives up the system. The rest of the
   kernel has no suite on this core.
-- A terminal and the processes that use it are made in TypeScript before anybody runs. No program has the
-  other side of one, and none makes a session or a group.
-- An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
+- What is there when a run begins, such as processes, pipes, files, an epoll or a terminal, is made by calls of
+  the same core. Nobody else has a turn then, no planted fault counts, and the rules only look at what
+  follows. TypeScript writes the empty tables before that, and reads them for the rules after the run.
+- No program has the other side of a terminal, and none makes a session or a group while others run.
 - At a pipe only the read beside an epoll never waits, and at a terminal only a `write`. A program has one
   thread, except that in some runs of `mask-in-rust` there is a second one, which holds all signals back.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
