@@ -176,6 +176,39 @@ test("a handler ends a call that seldom waits, and one that may be made again go
   expect(await Promise.all(results)).toEqual([CUT, 112])
 })
 
+test("a call that was woken gets its result, and the handler of a signal that came meanwhile runs after it", async () => {
+  const proc: Proc = { name: "a" }
+  const { signal, seat, calls } = oneSignal(proc)
+  signal.isDue = false
+  const placement = jspiPlacement<Proc>(calls, waiting, 256)
+  const spec = once(100, { restart: Restart.NOHAND })
+  const result = run(placement.blocking(seat, spec))(1, 2)
+  signal.isDue = true
+  proc.wake!()
+  expect(await result).toBe(112)
+  expect(signal.handled).toBe(1)
+})
+
+for (const isSeldom of [false, true])
+  test(`others get a turn when a call that ${isSeldom ? "seldom " : ""}waits can't run its handler yet`, async () => {
+    const { seat, calls } = oneSignal({ name: "a" })
+    let [asked, isOver] = [0, false]
+    seat.dispatch = async () => {
+      if (++asked > 9) throw new Error("the others get no turn")
+      return 0
+    }
+    const wait = async (): Promise<void> => void (isOver = true)
+    // Its turn is over.
+    const tick = (): number => (isOver ? 0 : BLOCK)
+    const placement = jspiPlacement<Proc>({ ...calls, tick }, wait, 256)
+    const call = (): number => (isOver ? 5 : BLOCK)
+    const waits = { restart: Restart.NOINTR, interrupted: never }
+    const made = isSeldom
+      ? placement.plain(seat, call as never, "ii", waits)
+      : placement.blocking(seat, { arity: 2, call, ...waits })
+    expect(await run(made)(0, 0)).toBe(5)
+  })
+
 for (const isSpent of [false, true])
   test(`a quiet call leaves the signal for later, ${isSpent ? "after a turn of others" : "at once"}`, async () => {
     const { signal, seat, calls } = oneSignal({ name: "a" }, isSpent)
@@ -239,7 +272,8 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
   )
   test("ends the wait in which it comes", async () => {
     const { did, seat, placements } = untaken(undefined, 1)
-    const spec = once(0, { restart: Restart.SYS, interrupted: () => CUT })
+    // It was woken for nothing else, so it would wait again.
+    const spec = twice({ restart: Restart.SYS, interrupted: () => CUT })
     expect(await begins[kind](placements[kind].blocking(seat, spec))(0, 0)).toBe(CUT)
     expect(did.waits).toBe(1)
   })
@@ -318,4 +352,46 @@ describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s"
     expect(await check(0, 0)).toBe(0)
     expect(did).toEqual({ waits: 1, handled: 1 })
   })
+})
+
+describe.each(["placement", "parked"] as const)("a call that stops its program, %s", (kind) => {
+  test.each(["waits", "seldom waits"])(
+    "ends for a handler when the program goes on, and isn't made again first, when it %s",
+    async (how) => {
+      const did = { calls: 0, handled: 0 }
+      let [isStopped, isDue] = [false, false]
+      const calls = {
+        ...quiet,
+        isStopped: () => isStopped,
+        deliverable: () => isDue && !isStopped,
+      } as Calls<Proc>
+      const seat = newSeat<Proc>({ name: "a" })
+      seat.dispatch = () => {
+        isDue = false
+        did.handled++
+        return RAN
+      }
+      /** SIGCONT, for which there is a handler. */
+      const goOn = (): void => {
+        isStopped = false
+        isDue = true
+      }
+      /** As a read of the terminal does in the background. There would be something to read once it goes on. */
+      const call = (): number => {
+        isStopped = did.calls === 0
+        return did.calls++ === 0 ? BLOCK : 5
+      }
+      const placement = {
+        placement: jspiPlacement<Proc>(calls, async () => goOn()),
+        parked: parkPlacement<Proc>(calls, goOn),
+      }[kind]
+      const waits = { restart: Restart.SYS, interrupted: () => CUT }
+      const result =
+        how === "waits"
+          ? begins[kind](placement.blocking(seat, { arity: 2, call, ...waits }))(0, 0)
+          : run(placement.plain(seat, call as never, "ii", waits))(0, 0)
+      expect(await result).toBe(CUT)
+      expect(did).toEqual({ calls: 1, handled: 1 })
+    },
+  )
 })
