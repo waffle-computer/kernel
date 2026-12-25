@@ -23,10 +23,17 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
-import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import {
+  doubtFile,
+  fileState,
+  letGo,
+  letGoOnceSaved,
+  takeBack,
+} from "../../../store/disk/disk-hold.ts"
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { SiteSign } from "../../../store/disk/site-sign.ts"
+import { isAllKept } from "../../../store/disk/unsaved.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -1651,6 +1658,60 @@ test("a doubt that comes while the sign is asked, with the file given up, is ano
     expect(fileState(w)).toBe(FileState.CLEARED)
   })
   expect(how).toContain("cleared")
+})
+
+/** The browser needs this long for an answer, which is longer than the disk Worker waits when it is in a hurry. */
+const ANSWER_MS = 20
+test.each([
+  { isRefused: true, isKept: true },
+  { isRefused: true, isKept: false },
+  { isRefused: false, isKept: true },
+  { isRefused: false, isKept: false },
+])(
+  "a page that ends keeps its file until it is known what a doubt during the last save meant. Refused: $isRefused, still the site's: $isKept",
+  async ({ isRefused, isKept }) => {
+    const file = new EndingFile(new MemoryFile())
+    const program: Program = function* ({ store, w }) {
+      put(store, "/a", 1)
+      const answered: (FileState | undefined)[] = []
+      spyOn(file, "isCurrent").mockImplementation(async () => {
+        await Bun.sleep(ANSWER_MS)
+        answered.push(fileState(w))
+        return isKept
+      })
+      const write = file.write.bind(file)
+      spyOn(file, "write").mockImplementationOnce((from, options) => {
+        doubtFile(w)
+        if (isRefused) throw new DOMException("no room for now", "QuotaExceededError")
+        return write(from, options)
+      })
+      letGoOnceSaved(w)
+      while (fileState(w) === FileState.OPEN) yield
+      expect(answered).toEqual([FileState.OPEN])
+      expect(fileState(w)).toBe(isKept ? FileState.CLOSED : FileState.CLEARED)
+      if (isKept) expect(isAllKept({ w, at: layoutOf(SIZES) })).toBe(true)
+      if (isKept) expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    }
+    expect(await run(file, program)).toContain(isKept ? FINISHED : "cleared")
+  },
+)
+test("a page that ends doesn't wait for a silent browser any longer than it has time", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* ({ store, w }) {
+    put(store, "/a", 1)
+    spyOn(file, "isCurrent").mockImplementation(() => new Promise(() => {}))
+    doubtFile(w)
+    letGoOnceSaved(w)
+    let before: FileState | undefined
+    setTimeout(() => {
+      before = fileState(w)
+      letGo(w)
+    }, 4 * ANSWER_MS)
+    while (fileState(w) === FileState.OPEN) yield
+    expect(before).toBe(FileState.OPEN)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(how).toBe(FINISHED)
 })
 
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {

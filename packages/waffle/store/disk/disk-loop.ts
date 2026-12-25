@@ -17,9 +17,9 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { hearLetGo, isClosed, isHeard, isLetGo, setFileState } from "./disk-hold.ts"
+import { hearLetGo, isClosed, isHeard, isLetGo, isOnceSaved, setFileState } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
-import { isAllKept } from "./unsaved.ts"
+import { hasUnsaved, isAllKept } from "./unsaved.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -176,7 +176,7 @@ class DiskLoop {
     return isLetGo(this.job.w)
   }
   private async workOrLetGo(wake: number): Promise<void> {
-    if (this.isGivenUp) await this.letGo()
+    if (this.isGivenUp) await this.letGo(wake)
     else await this.work(wake)
   }
 
@@ -340,11 +340,15 @@ class DiskLoop {
     this.calm.reset()
   }
 
-  /** Wait for the browser, but not once the file is to be given up. False if it has not answered by then. */
+  /** Nobody waits for the browser now, because the file has to go. Only a page that ends and has time waits for what a doubt meant. */
+  private get isInHurry(): boolean {
+    return this.isGivenUp && !(this.hasTime && isInDoubt(this.job.w))
+  }
+  /** Wait for the browser, but not `isInHurry`. False if it has not answered by then. */
   private async unlessGivenUp(asking: Promise<void>): Promise<boolean> {
     const givenUp = Promise.withResolvers<boolean>()
     const looks = setInterval(() => {
-      if (this.isGivenUp) givenUp.resolve(false)
+      if (this.isInHurry) givenUp.resolve(false)
     }, LOOK_MS)
     try {
       return await Promise.race([asking.then(() => true), givenUp.promise])
@@ -353,16 +357,30 @@ class DiskLoop {
     }
   }
 
+  /** The page ends and has time, and the store is well. */
+  private get hasTime(): boolean {
+    const { w } = this.job
+    return isOnceSaved(w) && Atomics.load(w, Head.FAILED) === Flag.DOWN
+  }
   /**
    * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
    * the disk did not take the last save: another tab may be the one in which somebody makes room.
    */
-  private async letGo(): Promise<void> {
+  private async letGo(wake: number): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
     hearLetGo(w)
     await this.commit(true)
     if (file.isLost) return
-    // A page that ends or is left lets go once more. What it has changed during this save goes into another one, with the next turn.
+    if (this.hasTime && (isInDoubt(w) || hasUnsaved(this.job))) {
+      // No save counts before it is known what a doubt meant, and the next turn finds that out. What was only changed during this
+      // save goes into another one at once.
+      if (!disk.isRefused || isInDoubt(w)) return
+      // The disk may soon take what it has refused.
+      this.tellUnsaved()
+      await this.wokenOrLate(wake)
+      return
+    }
+    // A page that is left lets go once more for that.
     if (!isHeard(w)) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)

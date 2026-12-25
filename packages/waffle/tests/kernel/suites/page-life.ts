@@ -1,6 +1,7 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage, Step } from "../page/api/life/in-page.ts"
 import type { Over } from "../page/api/life/over.ts"
+import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -33,6 +34,7 @@ const RESTART = "STORAGE_RESTART_REQUIRED"
 type Answer = () => Response | Promise<Response | undefined>
 interface InPage {
   readonly life: LifeOfPage
+  readonly clearedEnd: ClearedEnd
   kept?: string
 }
 
@@ -122,6 +124,8 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+const clearedEnd = (path: string): ReturnType<ClearedEnd> =>
+  (globalThis as unknown as InPage).clearedEnd(path)
 
 const forget = (database: string): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -473,6 +477,15 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** The page that ends has to give its file back at once. Else Chromium before 161 deletes what others have saved since the clear. */
+async function clearWhileEnding({ tab }: Bench): Promise<string | undefined> {
+  const seen = await tab.evaluate(clearedEnd, `/${CLEAR}`)
+  const { refused, wasEnding, stillEnding, said, started, ended, again, found } = seen
+  return unlike(
+    [refused, wasEnding, stillEnding, said, started, ended, again, found],
+    ["ENOSPC", true, false, "OWNER_LOST", undefined, undefined, undefined, "new\n"],
+  )
+}
 
 const RELOAD = "Load the page again"
 /** The script never comes while `answer` is what the server says. Only a page that is older than the server has to be loaded again. */
@@ -638,6 +651,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       name: `what the page has just written is found by its next call, over a slow line: ${kind}`,
       work: fileCallsAreSlow(kind),
     })),
+    {
+      name: "a clear while the end of a runtime asks a full disk again",
+      work: clearWhileEnding,
+    },
   )
 
 async function pageLife(run: TestRun): Promise<void> {

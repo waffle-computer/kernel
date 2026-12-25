@@ -71,7 +71,7 @@ const browserOfPage = ({ sources }: TabOptions): TabBrowser<System> => ({
   openRecords: (onLost) => Records.open(onLost),
   hasRecords: Records.areThere,
   root: () => navigator.storage.getDirectory(),
-  startDisk: () => createModuleWorker(sourcesOf(sources).disk),
+  startDisk: () => createModuleWorker(sources?.disk ?? sourcesOf("/").disk),
   whenGone: (life) => whenReleased(navigator.locks, lifeLock(life)),
   boot: (options) => System.boot(options),
   notes: sessionStorage,
