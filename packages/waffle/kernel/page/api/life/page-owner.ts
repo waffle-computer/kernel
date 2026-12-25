@@ -15,8 +15,10 @@ export const runtimeAvailability = (): RuntimeAvailability => page[KEY]?.() ?? F
  * Whether this page can share memory with its Workers. Browsers allow that only on a page that is isolated from other origins. Node
  * and Bun always do, and have no word for it.
  */
-export const sharesMemory = (): boolean =>
-  "SharedArrayBuffer" in globalThis && globalThis.crossOriginIsolated !== false
+export function sharesMemory(): boolean {
+  const { crossOriginIsolated }: { readonly crossOriginIsolated?: boolean } = globalThis
+  return crossOriginIsolated !== false && "SharedArrayBuffer" in globalThis
+}
 
 /** Takes the page for one runtime. Answers how to give it back, which counts once. */
 export function takePage(): () => void {
