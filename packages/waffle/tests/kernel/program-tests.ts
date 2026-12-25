@@ -3,6 +3,7 @@
  * `places.ts`. In CI nobody would notice that, so there it is a mistake.
  */
 import { test } from "bun:test"
+import { Core, coreNamed } from "./core/builds.ts"
 import { RELEASE } from "./places.ts"
 
 if (process.env.CI && RELEASE === "")
@@ -11,3 +12,7 @@ if (process.env.CI && RELEASE === "")
   )
 
 export const testReleased = test.skipIf(RELEASE === "")
+const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
+/** For what only one version of the core does. */
+export const testInRust = isInRust ? testReleased : test.skip
+export const testInTypeScript = isInRust ? test.skip : testReleased

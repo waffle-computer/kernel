@@ -22,7 +22,6 @@ import {
   type Kernel,
   Doing,
   exited,
-  type Limits,
   hasBegun,
   isBeginning,
   NONE,
@@ -33,6 +32,7 @@ import {
   sleep,
 } from "../core.ts"
 import { ofShared } from "../../store/clock.ts"
+import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
 import { Host } from "../worker/host.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -79,8 +79,8 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export interface RunnerStart {
   readonly name: string
   readonly module: WebAssembly.Module
-  /** The memory that it wants from outside. */
-  readonly outside: Limits | undefined
+  /** The memory that its instance gets. */
+  readonly outside: OutsideMemory | undefined
   /** Where its adapter is. */
   readonly adapter: string | undefined
   readonly argv: StringBlock

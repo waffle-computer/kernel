@@ -289,6 +289,43 @@ test.each([
     await system.diskLost
   },
 )
+test.each([
+  ["still starts", undefined],
+  ["keeps the files", { ready: 0, lostSince: undefined }],
+])(
+  "the browser ends a Worker for files in memory that %s and has the lock, while the system ends: the page takes the lock back",
+  async (_, answer) => {
+    const told: unknown[] = []
+    const system = await needingDisk({ onError: (error) => told.push(error) })
+    const disk = await started(disks, 1)
+    const { end } = lives(disk)
+    while (disk.told.length < 2) await Bun.sleep(1)
+    if (answer) disk.says(answer)
+    await Bun.sleep(1)
+    const { w } = system.files
+    Atomics.store(w, Head.LOCK, STORE_OWNER)
+    const stopping = system.stop()
+    end()
+    expect(await stopping).toBe(true)
+    await system.diskLost
+    expect([system.isCutShort, Atomics.load(w, Head.LOCK), told]).toEqual([false, 0, []])
+  },
+)
+test("nobody hears of a Worker for files in memory that can't start once the system ends", async () => {
+  const told: unknown[] = []
+  const system = await needingDisk({ onError: (error) => told.push(error) })
+  const disk = await started(disks, 1)
+  const { w } = system.files
+  Atomics.store(w, Head.LOCK, STUCK)
+  const stopping = system.stop()
+  disk.onerror!({ message: "its script did not load" })
+  // The end still waits for the lock.
+  await Bun.sleep(QUIET_MS)
+  Atomics.store(w, Head.LOCK, 0)
+  await stopping
+  await system.diskLost
+  expect([told, disks.length]).toEqual([[], 1])
+})
 test("a Worker that is being ended has the lock when its system ends: the page gets it once that Worker is gone", async () => {
   const booting = boot()
   const worker = await started(workers, 1)

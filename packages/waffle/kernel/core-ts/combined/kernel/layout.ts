@@ -240,6 +240,10 @@ export enum P {
   /** When it rings, on the clock that all Workers share, and how long after that it rings again, or 0. Both are doubles. */
   AlarmAt = 70,
   AlarmEvery = 72,
+  /** When its `read` on a terminal gives up, two words: a moment on the clock of `kernel/clock.ts`, or 0. */
+  TtyUntil = 74,
+  /** How far its `read` or `write` on a terminal has come, or 0 for none, see `TtyCall` in `terminals/kernel/tty.ts`. */
+  TtyCall = 76,
   /** An open file, as a row number plus one, that no descriptor of this process has any more and that is still to be closed, see `put_descriptor` in `ends.rs`. */
   Closing = 77,
   /** The signal that a thread has taken for its process until the handler begins, or 0. When it leaves before, the next program gets it. */
@@ -534,6 +538,7 @@ export enum Errno {
 export enum Signal {
   HUP = 1,
   INT = 2,
+  QUIT = 3,
   ILL = 4,
   TRAP = 5,
   BUS = 7,

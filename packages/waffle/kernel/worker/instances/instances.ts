@@ -120,7 +120,8 @@ export class Instances {
   }
   private made(program: Program): Image {
     const { first } = program
-    const memory = this.slots.takeMemory(program)
+    // Nobody has measured yet whether this is faster with the core in TypeScript too.
+    const memory = this.kernel.core && this.slots.takeMemory(program)
     const make = (): Image => {
       const image = this.make(program, memory)
       if (first.bytes.length < first.length)

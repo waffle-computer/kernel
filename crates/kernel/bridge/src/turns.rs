@@ -201,10 +201,6 @@ pub fn mask_turns() {
 
 /// The calls, by the numbers that a test counts them with.
 #[derive(Clone, Copy)]
-#[cfg_attr(
-    feature = "lane",
-    expect(dead_code, reason = "without the calls of `futexes`")
-)]
 pub enum Call {
     Open = 0,
     OpenPrivately = 1,
@@ -275,8 +271,28 @@ pub enum Call {
     Flock = 66,
     Lock = 67,
     MakeFifo = 68,
-    GoTo = 69,
-    GoToOpen = 70,
+    Poll = 69,
+    SocketPair = 70,
+    Socket = 71,
+    Bind = 72,
+    Listen = 73,
+    Connect = 74,
+    Accept = 75,
+    OwnName = 76,
+    PeerName = 77,
+    GetOption = 78,
+    SetOption = 79,
+    Shutdown = 80,
+    Send = 81,
+    SendTo = 82,
+    SendMessage = 83,
+    Receive = 84,
+    ReceiveFrom = 85,
+    ReceiveMessage = 86,
+    GoTo = 87,
+    GoToOpen = 88,
+    Terminal = 89,
+    OpenTerminal = 90,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.
