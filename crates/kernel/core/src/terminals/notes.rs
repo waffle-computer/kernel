@@ -3,6 +3,7 @@ use super::line::{has_input, is_through};
 use super::screen::{is_stopped, room, shown_end, visible};
 use super::sessions::{Size, hang_up, resize};
 use crate::calls::begin;
+use crate::names::next_to_free;
 use crate::waits::wake_waiters;
 use abi::layout::Master;
 use abi::{Answer, Refusal};
@@ -10,14 +11,26 @@ use ground::ids::TerminalId;
 use ground::lock::{self, Locked};
 use ground::tables::terminals::noted;
 
+/// What `act` sends may end a program that has the last use of a deleted file. Whoever looks after the terminal, as with any note,
+/// frees that too. The call itself doesn't say so.
+#[inline(always)]
+pub fn noting_ends(locked: Locked, terminal: TerminalId, act: impl FnOnce()) {
+    let before = next_to_free(locked);
+    act();
+    if next_to_free(locked) != before {
+        terminal.note(locked);
+    }
+}
 /// Input was read or thrown away, or output was, or somebody has typed. More typed bytes may fit now.
 #[inline(never)]
 pub fn go_on(locked: Locked, terminal: TerminalId) {
     let row = terminal.row();
     let arrived = row.line().arrived().get();
-    if !is_through(locked, terminal) {
-        terminal.note(locked);
-    }
+    noting_ends(locked, terminal, || {
+        if !is_through(locked, terminal) {
+            terminal.note(locked);
+        }
+    });
     if !row.line().arrived().is(arrived) || has_input(row) {
         wake_waiters(locked, row.read_wait());
     }

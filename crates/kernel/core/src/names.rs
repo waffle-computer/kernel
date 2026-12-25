@@ -631,6 +631,11 @@ pub fn closed_last(me: Locked, inode: InodeId) {
         hand_back(me, inode);
     }
 }
+/// The next one that is freed. Another one than before says that a change has left something for [`reap`].
+#[inline(always)]
+pub fn next_to_free(_: Locked) -> Option<InodeId> {
+    head().dying().get()
+}
 /// Whether a file waits to be freed. Whoever asks without the lock may hear of one that somebody else frees right now.
 #[inline(always)]
 pub fn is_any_dying() -> bool {

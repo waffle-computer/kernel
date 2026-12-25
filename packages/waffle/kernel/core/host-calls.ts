@@ -516,7 +516,9 @@ export abstract class HostCalls {
 
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
   close(slot: number, fd: number): number | undefined {
-    return this.freeing("close", this.caller(slot), fd)
+    const answer = this.freeing("close", this.caller(slot), fd)
+    // Above 0 it says that it has left a file to be freed.
+    return answer === undefined ? undefined : Math.min(answer, 0)
   }
   /** The descriptor or a negative errno, `BLOCK`, or `undefined` when TypeScript has to do it. */
   open(
@@ -695,7 +697,10 @@ export abstract class HostCalls {
   }
   /** Gives the process to the Worker `to`, or as `JobFor` says. Answers whether it goes. */
   sendJob(slot: number, to: number, job: JobRequest): boolean {
-    return this.ask("send_job", this.caller(slot), to, sharedNow(), ...wordsOf(job)) !== 0
+    const goes = this.ask("send_job", this.caller(slot), to, sharedNow(), ...wordsOf(job)) !== 0
+    // The program before may have been a file that has been deleted since. Here and below.
+    this.reap()
+    return goes
   }
   /** The row of a process that this Worker shall go on with, or -1. */
   nextJob(mayQueue: boolean): number {
@@ -716,7 +721,9 @@ export abstract class HostCalls {
   }
   /** The process goes on with another program when all of its threads have left this one, in the Worker `only` or with -1 in any. */
   replace(slot: number, only: number, job: JobRequest, runs: Runs): true {
-    return this.do("replace", this.caller(slot), only, ...wordsOf(job), ...this.stageName(runs))
+    this.do("replace", this.caller(slot), only, ...wordsOf(job), ...this.stageName(runs))
+    this.reap()
+    return true
   }
   runs(slot: number, runs: Runs): true {
     return this.do("runs", this.caller(slot), ...this.stageName(runs))
