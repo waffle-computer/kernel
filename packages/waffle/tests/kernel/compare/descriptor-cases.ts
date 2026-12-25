@@ -21,6 +21,8 @@ import {
 import type { Answer, Program } from "./program.ts"
 
 const NOBODY_HAS = 9
+/** Nothing has this name before. `/open/new` is a link. */
+const MINE = "/open/mine"
 const FAR = 0xffff_fff8
 /** What `fd_cloexec` does. */
 const [STAYS, CLOSES, ASK] = [0, 1, 2] as const
@@ -127,8 +129,8 @@ const RENUMBER: Cases = {
     isInPieces: true,
     prepare: (p) => {
       open(p, "/etc")
-      open(p, "/open/new", CREATE)
-      unlink(p, "/open/new")
+      open(p, MINE, CREATE)
+      unlink(p, MINE)
     },
     call: (p) => p.call("fd_renumber", 0, 1),
   },
@@ -185,13 +187,13 @@ const ENDS: Cases = {
     prepare: (p) => {
       const { files } = p.world
       p.call("path_create_directory", CWD, "/open/place")
-      open(p, "/open/new", CREATE)
+      open(p, MINE, CREATE)
       close(p, 0)
-      p.call("path_link", CWD, 0, "/open/new", CWD, "/open/place/other")
+      p.call("path_link", CWD, 0, MINE, CWD, "/open/place/other")
       allSaved(p)
       if (files.w[Head.DURABLE] !== Durable.NO) forgetName(p.world, "/open/place")
-      open(p, "/open/new")
-      unlink(p, "/open/new")
+      open(p, MINE)
+      unlink(p, MINE)
       allSaved(p)
     },
     call: (p) => close(p, 0),
