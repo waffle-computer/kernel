@@ -303,10 +303,10 @@ export class SharedDisk {
   private mustFlush(): boolean {
     if (!this.isProven || this.mustStartOver || this.isRefusing || this.space.isShortOfSegments)
       return true
-    return (
-      this.gatheredBlocks > GATHERED_BLOCKS ||
-      this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
-    )
+    return this.gatheredBlocks > GATHERED_BLOCKS || this.hasManyRecords
+  }
+  private get hasManyRecords(): boolean {
+    return this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
   }
   private gatheredBlocks = 0
 
@@ -470,6 +470,10 @@ export class SharedDisk {
   /** False when there is nothing to do. */
   private sweepSome(): boolean {
     if (!this.sweep.isBusy || this.mustStartOver) return false
+    if (this.hasManyRecords) {
+      this.save()
+      return true
+    }
     this.guarded(() => this.sweepNames(SWEEP_NAMES))
     return true
   }

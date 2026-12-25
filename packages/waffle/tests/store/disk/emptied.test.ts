@@ -277,6 +277,7 @@ test("wherever a power cut ends the page, the next start finds an empty folder, 
   }
   const system = open(file)
   put(system.store, "/home/new")
+  put(system.store, "/tmp/new")
   const { store, disk } = system
   while (disk.step()) disk.commit()
   expect(store.sync()).toBe(0)

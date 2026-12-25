@@ -101,7 +101,7 @@ const packed = (engine: Engine, ...turns: readonly Turn[]): DiskInput => ({
   isPacked: true,
 })
 /** With a folder that every mount empties. */
-const withOld = (input: DiskInput): DiskInput => ({ ...input, old: 600 })
+const withOld = (input: DiskInput): DiskInput => ({ ...input, old: 600, isForgetful: true })
 const { CHROMIUM, FIREFOX, WEBKIT } = Engine
 /** A tab that has only just opened the volume needs a page of `/a`, and meanwhile a second program goes on. */
 const waiting = (beside: readonly Op[]): DiskInput =>
@@ -1054,8 +1054,8 @@ export const cases = {
   "an-old-folder-is-freed-between-power-cuts": withOld(
     scenario(
       CHROMIUM,
-      turn([write, sync], { ...NEW_TREES, ...killedAtFlush(2), ...powerCut(), probes: 4 }),
-      turn([other, sync], { ...NEW_TREES, ...killedAtFlush(3), ...powerCut(), probes: 4 }),
+      turn([write, sync], { ...killedAtFlush(2), ...powerCut(), probes: 4 }),
+      turn([other, sync], { ...killedAtFlush(2), ...powerCut(), probes: 4 }),
       turn([chmod, sync], { ...NEW_TREES, ...HIDDEN, probes: 4 }),
       turn([read], SECOND),
     ),

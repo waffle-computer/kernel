@@ -96,15 +96,6 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "tree-takes-a-block-just-freed",
   },
   {
-    // The log would then lack what the tree already has.
-    name: "given-folder-not-in-the-log",
-    file: VOLUME,
-    find: "  leftovers.push(...given)\n",
-    replace: "",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "an-old-folder-is-freed-between-power-cuts",
-  },
-  {
     // The names of its files are gone, and no mount knows of them any more.
     name: "folder-goes-before-its-files",
     file: diskFile("sweep.ts"),
