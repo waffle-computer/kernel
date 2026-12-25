@@ -16,11 +16,14 @@ class Bytes {
 
   read(into: Uint8Array, at: number): number {
     const length = Math.max(0, Math.min(into.length, this.size - at))
+    const end = at + length
     into.fill(0, 0, length)
-    for (const [i, part] of this.parts) {
-      const from = Math.max(at, i * PART)
-      const to = Math.min(at + length, (i + 1) * PART)
-      if (from < to) into.set(part.subarray(from - i * PART, to - i * PART), from - at)
+    for (let next = at; next < end;) {
+      const i = Math.floor(next / PART)
+      const to = Math.min(end, (i + 1) * PART)
+      const part = this.parts.get(i)
+      if (part) into.set(part.subarray(next - i * PART, to - i * PART), next - at)
+      next = to
     }
     return length
   }

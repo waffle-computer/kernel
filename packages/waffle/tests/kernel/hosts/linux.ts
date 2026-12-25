@@ -104,8 +104,12 @@ export class LinuxMachine implements Machine {
     clearTimeout(timer)
     return { out, err, status: isLate ? HUNG : status }
   }
-  async open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal> {
-    const talk = new Talk()
+  async open(
+    argv: readonly string[],
+    env?: Readonly<Record<string, string>>,
+    limitMs?: number,
+  ): Promise<Terminal> {
+    const talk = new Talk(limitMs)
     const child = Bun.spawn(this.command(argv), {
       env: this.env(env),
       terminal: { cols: COLUMNS, rows: ROWS, data: (_, bytes) => talk.onOutput(bytes) },

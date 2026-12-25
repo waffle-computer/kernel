@@ -13,8 +13,9 @@ import { ownershipOf } from "./life/ownership.ts"
 import { takePage } from "./life/page-owner.ts"
 import { type PageView, pageView } from "./life/parking.ts"
 import { live } from "./life/run.ts"
-import { foldersOf, MOUNT_OPTIONS, mountsOf } from "./mounts.ts"
-import { networkOf } from "./network.ts"
+import { foldersOf, mountsOf } from "./mounts.ts"
+import { networkFor, networkOf } from "./network.ts"
+import type { OpenGateway } from "./network/way-out.ts"
 import { startOnHost } from "./node.ts"
 import { refuse } from "./not-built.ts"
 import { errorsOf, observeOf } from "./observe.ts"
@@ -76,18 +77,22 @@ function runtimeOf(
 ): Runtime {
   refuse(options.workers ?? {}, WORKER_OPTIONS)
   refuse(options, CATALOG_OPTIONS)
-  refuse(options, MOUNT_OPTIONS)
-  refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
   const { page, api } = live(options, readLife(options), around)
+  const startNetwork = networkFor(page)
+  const openGateway: OpenGateway = async (egress) => {
+    // A command may come so far only when the network has ended already.
+    page.ending.mustGoOn()
+    return (await startNetwork()).openGateway(egress)
+  }
   return joined(
     api,
-    programsOf(page, openStreams),
+    programsOf(page, openStreams, openGateway),
     catalogOf(page),
     terminalsOf(page),
     bootOf(page),
     mountsOf(page),
-    networkOf(page),
+    networkOf(page, startNetwork),
     observeOf(page),
     windowsOf(page),
     soundOf(page),

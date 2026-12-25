@@ -15,6 +15,9 @@ export interface FoundCase {
   readonly needsThreads: boolean
 }
 
+/** `NAME.WHAT.library.c` is a library of the program `NAME`. */
+const LIBRARY = ".library.c"
+
 const areas = (): string[] =>
   readdirSync(PROGRAM_CASES, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
@@ -25,14 +28,20 @@ const filesOf = (area: string, ending: string): string[] =>
     .toSorted()
     .map((name) => join(PROGRAM_CASES, area, name))
 
+const programFiles = (area: string): string[] =>
+  filesOf(area, ".c").filter((source) => !source.endsWith(LIBRARY))
+
 /** The C programs in the areas of these cases. Each is a command there, with the name of its file. */
 export function cPrograms(cases: readonly FoundCase[]): Guest[] {
-  return Array.from(new Set(cases.map(({ area }) => area))).flatMap((area) =>
-    filesOf(area, ".c").map((source) => {
+  return Array.from(new Set(cases.map(({ area }) => area))).flatMap((area) => {
+    const libraries = filesOf(area, LIBRARY)
+    return programFiles(area).map((source) => {
       const name = basename(source, ".c")
-      return { name: `${area}.${name}`, path: `${programsOf(area)}/${name}`, source }
-    }),
-  )
+      const own = libraries.filter((library) => basename(library).startsWith(`${name}.`))
+      const program = { name: `${area}.${name}`, path: `${programsOf(area)}/${name}`, source }
+      return own.length > 0 ? { ...program, libraries: own } : program
+    })
+  })
 }
 /** Only the folders that can have a wanted case are read, so a broken file elsewhere does no harm. */
 const mayHave = (area: string, word: string): boolean =>
@@ -74,7 +83,7 @@ export const startsOneOf = (programs: readonly string[]): RegExp =>
   new RegExp(String.raw`${BEGIN}${STARTERS}(?:[\w./-]*/)?(?:${programs.join("|")})(?![\w./-])`)
 /** Finds the programs with threads that a script starts, or nothing in a folder that has none. */
 function threadedPrograms(area: string): RegExp | undefined {
-  const names = filesOf(area, ".c")
+  const names = programFiles(area)
     .filter((source) => isThreaded(readFileSync(source, "utf8")))
     .map((source) => basename(source, ".c"))
   return names.length > 0 ? startsOneOf(names) : undefined
