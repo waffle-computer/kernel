@@ -170,11 +170,19 @@ test("a packed program whose memory is not as the build writes it is refused", a
   const { bytes: right } = prepare(small(MOST))
   expect((await compile(NUMBER, marked(right), admission)).outside!.initial).toBe(PAGES)
   const call = { module: "a", name: "b", params: [], results: [] }
+  // What comes behind it reads like the limits of a memory of that size: the number of its type, and the length of the next name.
+  const memoryCall = { ...call, module: "env", name: "memory" }
+  const likeLimits = [memoryCall, { ...call, module: "m".repeat(PAGES) }]
+  const other = right.with(Buffer.from(right).indexOf("memory"), "M".charCodeAt(0))
   const wrong: Readonly<Record<string, Bytes>> = {
     "it says that it is smaller": marked(right, PAGES - 1),
     "it says that it is larger": marked(right, PAGES + 1),
     "it has a memory itself": marked(small(MOST)),
     "and imports something else": marked(build({ imports: [call], functions: [{ code: [] }] })),
+    "and imports a function of that name": marked(
+      build({ imports: likeLimits, functions: [{ code: [] }] }),
+    ),
+    "its memory has another name": marked(other),
     "it is shared": marked(shared()),
   }
   for (const [what, bytes] of Object.entries(wrong)) {

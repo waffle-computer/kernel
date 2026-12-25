@@ -5,10 +5,11 @@
 import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { MEMORY } from "../../../kernel/worker/memory-budget.ts"
-import { I32 } from "../../../kernel/worker/wasm-code.ts"
-import { bootReleased } from "../check.ts"
+import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
+import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
+import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
-import { build, call, constant } from "./module.ts"
+import { build, call, constant, DROP } from "./module.ts"
 
 const boot = (more: Parameters<typeof bootReleased>[0] = {}) =>
   bootReleased({ checked: true, ...more })
@@ -51,6 +52,69 @@ testInRust("a program that comes back takes nobody's memory, and keeps its own",
   expect(await memories(host, "cat /dev/null")).toEqual({ made: 1, passedOn: 0 })
   expect(await memories(host, "seq 1; cat /dev/null")).toEqual({ made: 0, passedOn: 0 })
 })
+
+/** The most pages that each third program may have. */
+const MOSTS = [undefined, 40, 60]
+const PROGRAMS = 12
+const LOAD = [0x28, 2, 0]
+const [AT, NEXT, SIZE] = [
+  [Op.LOCAL_GET, 0],
+  [Op.LOCAL_SET, 0],
+  [Op.MEMORY_SIZE, 0].concat(constant(16), Op.I32_SHL),
+]
+/** Traps unless all from the address in the local to the end of the memory is zero. */
+const EMPTY = [Op.LOOP, VOID].concat(
+  AT,
+  LOAD,
+  [Op.IF, VOID, Op.UNREACHABLE, Op.END],
+  AT,
+  constant(4),
+  Op.I32_ADD,
+  NEXT,
+  AT,
+  SIZE,
+  Op.I32_LT_U,
+  [Op.BR_IF, 0, Op.END],
+)
+const FILL = constant(0).concat(constant(0x55), SIZE, Op.MISC, Misc.MEMORY_FILL, 0)
+/** Grows, looks for what somebody else has left, and leaves a full memory. Every other one has data, where the next one has none. */
+function untidy(number: number): Uint8Array<ArrayBuffer> {
+  const data = number % 2 === 0 ? [] : [{ at: 0, bytes: new Uint8Array(1024).fill(9) }]
+  const start = constant(data.length * 1024).concat(NEXT)
+  const grow = constant(1 + (number % 4)).concat(Op.MEMORY_GROW, 0, DROP)
+  return build({
+    functions: [{ locals: [I32], export: "_start", code: start.concat(grow, EMPTY, FILL) }],
+    pages: 3 + ((number * 7) % 9),
+    most: MOSTS[number % MOSTS.length],
+    data,
+  })
+}
+for (const checked of [true, false])
+  testInRust(
+    `a memory is as empty as a new one, and has the right maximum, ${checked ? "compared with a new one" : "as in a page"}`,
+    async () => {
+      const files = new Map(Array.from({ length: PROGRAMS }, (_, i) => [`untidy${i}`, untidy(i)]))
+      const ids = Array.from(files.keys())
+      const rows = ids.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
+      const host = await bootWith(
+        (await releasedPrograms(RELEASE)).concat(rows),
+        (id) => files.get(id) ?? `${RELEASE}/${id}.wasm`,
+        undefined,
+        { checked, ...keeping(0) },
+      )
+      // While one is compiled, the Worker has the time to clean up. So all are compiled before the first one runs.
+      for (const id of ids) await host.preload(id)
+      // The shell and the first one with each maximum have memories of their own.
+      expect(await memories(host, ids.join(" && "))).toEqual({
+        made: 1 + MOSTS.length,
+        passedOn: PROGRAMS - MOSTS.length,
+      })
+      expect(host.kernel.memoryHeld()).toBe(host.slots.held)
+      host.slots.makeRoom()
+      expect(host.kernel.memoryHeld()).toBe(0)
+      expect(host.kernel.audit()).toEqual([])
+    },
+  )
 testReleased("a script with few programs makes each of them once", async () => {
   const host = await boot()
   const loop = "for i in 1 2 3; do clear; echo a | cat; seq 1; echo b | wc -c; done"
