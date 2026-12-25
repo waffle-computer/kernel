@@ -203,8 +203,6 @@ export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Ot
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
-  /** The name of a program without a number: which file it is in, and which contents of it. */
-  readonly key?: string
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
   readonly again: boolean
