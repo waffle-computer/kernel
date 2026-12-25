@@ -88,6 +88,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   "a call that waits for a lock puts that aside for a handler",
   // What Linux does, and the TypeScript core never did.
+  "a write with O_SYNC to a file in memory does not wait",
   "a FIFO that a handler finds isn't open",
   "other threads don't see a FIFO that is being opened",
   "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
@@ -338,6 +339,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     return (most, first = 0) => {
       budget.value = most
       said = []
+      // What another call has written here is no argument of this one.
+      new Uint8Array(memory.buffer).fill(0)
       // A text becomes a number of whatever type the argument has. Some calls have none.
       const given = Array.from({ length: call.length }, (_, place) =>
         place === 0 ? `${first}` : "0",
@@ -811,7 +814,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_write")
   },
-  "a write with O_SYNC of nothing, or to a file in memory, does not wait"(f) {
+  "a write with O_SYNC of nothing does not wait"(f) {
     const h = new Hand(true)
     // A write that waits has no answer here.
     const program = new Program(h)
@@ -821,6 +824,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 0])
     f.equal("nothing", program.write(fd), 0)
     f.equal("nothing, the count", program.moved, 0)
+    f.isWhole(h)
+  },
+  "a write with O_SYNC to a file in memory does not wait"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
     f.isTrue("a volume in memory", new Volumes(h.world.files).mount("/open/d") > FIRST_VOLUME)
     const inMemory = opensSaving(h, FdFlag.SYNC, "/open/d/file")
     program.list([BUFFER, LITTLE])

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { Kernel, nextTurn } from "../../../core.ts"
+import { EventsInRust, Kernel, nextTurn } from "../../../core.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 
 const PIPE_BYTES = 65_536
@@ -57,6 +57,16 @@ function scripted(chunks: readonly unknown[], isEnding: boolean) {
     cancel: () => void seen.cancels++,
   })
   return { stream: stream as ReadableStream<Uint8Array>, seen }
+}
+/** Counts how often the page asks whether anybody still reads, with whichever core. */
+function looksForReaders() {
+  const looks = [spyOn(Kernel.prototype, "poll"), spyOn(EventsInRust.prototype, "hasEnded")]
+  return {
+    count: () => looks.reduce((sum, { mock }) => sum + mock.calls.length, 0),
+    stop: () => {
+      for (const look of looks) look.mockRestore()
+    },
+  }
 }
 /** How much `count` grows between two turns of the test, at most. */
 async function mostInATurn(count: () => number): Promise<number> {
@@ -302,16 +312,16 @@ test("a source may do with its chunk what it likes once nobody reads any more", 
 test("a source that always has a chunk ready is never watched", async () => {
   const chunks = Array.from({ length: 64 }, () => new Uint8Array(PIPE_BYTES))
   const { stream } = scripted(chunks, true)
-  const looks = spyOn(Kernel.prototype, "poll")
+  const looks = looksForReaders()
   try {
     const { fds, carried, streams, end } = await play({ stdin: stream })
     while (await process.take(fds[0], PIPE_BYTES));
-    expect(looks).not.toHaveBeenCalled()
+    expect(looks.count()).toBe(0)
     await end()
     await carried
     await streams.close()
   } finally {
-    looks.mockRestore()
+    looks.stop()
   }
 })
 test("a slow source is watched only until its chunk is there", async () => {
@@ -324,18 +334,18 @@ test("a slow source is watched only until its chunk is there", async () => {
       controller.enqueue(encoder.encode("x"))
     },
   })
-  const looks = spyOn(Kernel.prototype, "poll")
+  const looks = looksForReaders()
   try {
     const { fds, carried, streams, end } = await play({ stdin })
     while (await process.take(fds[0], PIPE_BYTES));
     // If each chunk left one behind that goes on looking, these would be hundreds.
-    expect(looks.mock.calls.length).toBeGreaterThan(0)
-    expect(looks.mock.calls.length).toBeLessThan(5 * CHUNKS)
+    expect(looks.count()).toBeGreaterThan(0)
+    expect(looks.count()).toBeLessThan(5 * CHUNKS)
     await end()
     await carried
     await streams.close()
   } finally {
-    looks.mockRestore()
+    looks.stop()
   }
 })
 

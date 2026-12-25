@@ -19,6 +19,8 @@ export const Answer = {
   LIMITED: -0x1_0003,
   /** And this one ends with `EINTR` after every signal handler. */
   LIMITED_ONCE: -0x1_0004,
+  /** A name is missing that the page may bring, see `ask` in `asks.rs` of the core. The call has changed nothing. */
+  FROM_PAGE: -0x1_0005,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
@@ -48,8 +50,10 @@ export const Step = {
   PEEK: 64,
   /** The call waits until it has everything, also when it has moved some already. */
   ALL: 128,
+  /** The eight bytes that a program writes are in several pieces. An `eventfd` takes each piece alone. */
+  SPLIT: 256,
   /** Of a long read it hears where the bytes are, as `Shown` says, and copies them itself. They are read once `finish_read` says so. No program can say this. */
-  IN_PLACE: 256,
+  IN_PLACE: 512,
 } as const
 
 /** What a read with `IN_PLACE` puts onto the stage when it has more bytes than that holds, in words. */

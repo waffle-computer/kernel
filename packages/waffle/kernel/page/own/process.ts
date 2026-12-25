@@ -10,6 +10,7 @@ import {
   CombinedCalls,
   endApp,
   Errno,
+  EventsInRust,
   F,
   FD_PREOPEN,
   type Kernel,
@@ -89,6 +90,7 @@ const NO_PROGRAM: Lifecycle = {
 export class PageProcess {
   private readonly calls: CombinedCalls
   private readonly pipesInRust: PipesInRust | undefined
+  private readonly eventsInRust: EventsInRust | undefined
   private readonly words: Int32Array
   private readonly wakeAt: number
   private readonly leave: () => void
@@ -120,6 +122,7 @@ export class PageProcess {
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.pipesInRust = core && new PipesInRust(core, slot)
+    this.eventsInRust = core && new EventsInRust(core, slot)
     this.words = kernel.words
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.look())
@@ -305,7 +308,10 @@ export class PageProcess {
   }
   /** 0 when there are some. Without `now` it waits instead. */
   private readersGone(fd: number, now: boolean): number {
-    return this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
+    return (
+      this.eventsInRust?.hasEnded(fd, now) ??
+      this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
+    )
   }
   async close(fd: number): Promise<void> {
     await this.call(() => this.kernel.close(this.slot, fd))

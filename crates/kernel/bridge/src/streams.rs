@@ -20,6 +20,7 @@ mod kernel {
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
         pub safe fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub safe fn read_nothing(caller: u32, fd: i32, how: u32) -> Reply;
         pub safe fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn rest(caller: u32) -> LongAnswer;
         pub safe fn rest_at(caller: u32) -> f64;
@@ -44,6 +45,9 @@ mod slow {
         pub safe fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> i32;
     }
 }
+
+/// What an `eventfd` takes in one write.
+const COUNT_BYTES: u32 = size_of::<u64>() as u32;
 
 /// The longest read that is over after one step, whatever that brings.
 pub const READ_AT_ONCE: u32 = area::STAGE_BYTES;
@@ -157,7 +161,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     let (out_there, list, total) = match begin(pieces, count, out) {
         Some(Ok(begun)) => begun,
         Some(Err(failure)) => return finish(Call::Read, 0, failure.number()),
-        None => return elsewhere(Call::Read, 0, 0, make),
+        None => return read_nothing(fd, pieces, count, out),
     };
     let mut tries = tries_for(total > READ_AT_ONCE).behind(again::done_before().unwrap_or(0));
     let mut taken: Option<Taken> = None;
@@ -217,6 +221,31 @@ fn settle_taken(
         taken.end(fd, out.word::<0>(), 0);
         errno
     })
+}
+/// What is left of a read that has nothing to move, or that this module can't make. `read` for no bytes asks the file all the same,
+/// and it has one piece. `readv` for nothing asks nobody.
+#[inline(never)]
+fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let make = || slow::fd_read(fd, pieces, count, out);
+    let places = Span::of(out, size_of::<u32>() as u32).zip(Pieces::of(pieces, count));
+    let Some((out_there, (_, 0))) = places.filter(|_| count == 1) else {
+        return elsewhere(Call::Read, 0, 0, make);
+    };
+    let mut tries = tries_for(false);
+    let end = loop {
+        match tries.after(kernel::read_nothing(caller(), fd, tries.how())) {
+            Tried::Done(_) => break Some(Ok(())),
+            Tried::Again => {}
+            Tried::Failed(failure) => break Some(Err(failure)),
+            Tried::NotHere => break None,
+        }
+    };
+    let moved = Moved {
+        bytes: 0,
+        end,
+        has_to_save: false,
+    };
+    settle(Call::Read, fd, out_there, tries, moved, make)
 }
 /// What the first step of a long read or write of a file has taken for the whole call. The position of the file is behind it.
 #[derive(Clone, Copy)]
@@ -512,7 +541,7 @@ fn write_pieces(
     tries: &mut Tries,
     mut pieces: Pieces,
     total: u32,
-    step: impl Fn(u32, u32, u32) -> Reply,
+    make: impl Fn(u32, u32, u32) -> Reply,
 ) -> Moved {
     let (mut done, mut has_to_save) = (tries.paid(), false);
     pieces.skip(done);
@@ -529,7 +558,12 @@ fn write_pieces(
         } else {
             staged
         };
-        let gone = match tries.after(step(done, wanted, tries.how())) {
+        let split = if staged == COUNT_BYTES && !pieces.begin_with(staged) {
+            step::SPLIT
+        } else {
+            0
+        };
+        let gone = match tries.after(make(done, wanted, tries.how() | split)) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),

@@ -38,6 +38,8 @@ import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
+import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
+import { eventsOf } from "./eventful.ts"
 import { Rounds } from "./rounds.ts"
 // For `sigtimedwait` in TypeScript.
 import "./timers.ts"
@@ -82,6 +84,7 @@ const WANTED = [
   [PROC, "tty_ioctl"],
   // A program that can have threads lets go of its files when a call is over.
   ["wasi", "thread-spawn"],
+  ...EVENT_CALLS,
 ] as const
 const ALL_WANTED = [...WANTED, ...FOR_SOCKETS]
 type Name = (typeof WANTED)[number][1] | SocketName
@@ -176,6 +179,23 @@ export class Program {
   }
 }
 
+/** A new pipe that `program` reads `from`. `tell` writes a byte into it, by `waker`, and the numbers go to `out`. */
+function pipeWith(
+  waker: Program,
+  program: Program,
+  out: number,
+): { readonly from: number; readonly tell: () => void } {
+  program.once(program.call("pipe2", out, 0))
+  const [from, into] = [program.word(out), program.word(out + 4)]
+  const wakes = callerOf(waker.memory, {
+    calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
+  })
+  const tell = (): void => {
+    if (wakes(1) !== 0) throw new Error("nobody is woken")
+  }
+  return { from, tell }
+}
+
 const STAT_BYTES = 96
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
@@ -233,14 +253,8 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const file = opened("/open/file")
   const fileOfThreads = opened("/open/file", 0, READ, threaded)
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
-  program.once(program.call("pipe2", out, 0))
-  const [from, into] = [program.word(out), program.word(out + 4)]
-  const wakes = callerOf(waker.memory, {
-    calls: [waker.call("fd_write", into, waker.piece(1), 1, waker.room(4))],
-  })
-  wake = () => {
-    if (wakes(1) !== 0) throw new Error("nobody is woken")
-  }
+  const { from, tell } = pipeWith(waker, program, out)
+  wake = tell
 
   const mask = program.room(8)
   new DataView(program.memory.buffer).setBigUint64(mask, 1n << BigInt(Signal.URG - 1), true)
@@ -472,7 +486,21 @@ function threadAndEnd(kernel: Kernel, home: number): () => number {
     return 0
   }
 }
+
 const BLOCK = 0
+/** The same for the calls that wait for several files. Their pipe is another one, because each write to it tells an `epoll`. */
+function eventCostsOf(calls: CombinedCalls): Costs {
+  eventsOf({ kernel: calls.kernel, calls })
+  const task = newTaskIn(calls)
+  let wake = (): void => {}
+  const program = new Program(calls, task, () => wake())
+  const waker = new Program(calls, task, () => {})
+  const out = program.room(8)
+  const { from, tell } = pipeWith(waker, program, out)
+  wake = tell
+  const read = program.call("fd_read", from, program.piece(1), 1, out)
+  return { memory: program.memory, costs: eventCosts(program, { fd: from, read }) }
+}
 const LINE = `${"a".repeat(79)}\n`
 const [SIGINFO_BYTES, TERMIOS_BYTES] = [24, 60]
 /** As a wait of a program says it. */
@@ -522,7 +550,9 @@ const ROUNDS = 15
 export type Times = Readonly<Record<string, number>>
 /** Nanoseconds for each thing. */
 export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
-  const things = costsOf(await newKernel(core, bytesOf)).flatMap(({ memory, costs }) =>
+  const calls = await newKernel(core, bytesOf)
+  const all = costsOf(calls).concat(eventCostsOf(calls))
+  const things = all.flatMap(({ memory, costs }) =>
     Object.entries(costs).map(([name, turns]) => {
       const run = callerOf(memory, turns)
       return { name, most: turns.most ?? 1, rounds: new Rounds(name, Jspi.promising?.(run) ?? run) }

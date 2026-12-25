@@ -27,7 +27,7 @@ export class FilesState {
     this.change({ status: SharedFilesystemStatus.Disposed })
   }
 
-  private begin({ store: { saving }, notices }: Started): void {
+  private begin({ saving, notices }: Started): void {
     const status = SharedFilesystemStatus.Ready
     if (!saving.isDurable) return this.change({ status })
     const ready = { status, lockGrantedAt: performance.now() }

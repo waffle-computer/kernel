@@ -55,8 +55,8 @@ import {
   mkfifo,
   moved,
   open,
-  parking,
   Rights,
+  parking,
   read,
   readAt,
   readlink,
@@ -268,6 +268,7 @@ function seenAt(h: Hand, path: string): string {
   const { type, mode, nlink, size, uid, gid } = h.look(path)
   return [type, mode, nlink, size, uid, gid].join()
 }
+const make = (h: Hand, path: string): number => open(h, path, Open.CREAT)
 /** Opens a file and closes it, because the names around an open file stay in memory. The answer is an errno. */
 const opens =
   (path: string, flags = 0) =>
@@ -416,7 +417,6 @@ const TWO = ["/one", "/two"] as const
 interface Away {
   /** At which wait of the call another thread changes both ways to the directory, or 0. */
   readonly at: number
-  readonly isWatched: boolean
   readonly goes: () => void
 }
 
@@ -470,7 +470,7 @@ const cases: Cases = {
     for (const how of ["path", "descriptor"] as const) {
       const cold = new Cold(f)
       const { h } = cold
-      const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+      const fd = cold.try(() => make(h, "/open/long"))
       f.equal("write", fill(h, fd, 3 * PAGE_BYTES), 0)
       const cut = PAGE_BYTES + 100
       const call = (size: number): number =>
@@ -499,7 +499,6 @@ const cases: Cases = {
       "a long write on a full disk": [forRoom, (h: Hand) => fill(h, 1, LONG), LONG, 0],
       "a read": [forPage, reads, BEFORE, BEFORE],
     } as const
-    // Whoever watches files hears from TypeScript alone, which goes on with a call that Rust has begun.
     const ways = Object.entries(waits).flatMap(([what, wait]) => [
       { what, wait, isWatched: false },
       { what: `${what}, watched from then on`, wait, isWatched: true },
@@ -509,7 +508,7 @@ const cases: Cases = {
       const cold = new Cold(f)
       const { h } = cold
       for (const [fd, path] of [second, first].entries()) {
-        cold.gives("open", () => open(h, path, Open.CREAT), fd)
+        cold.gives("open", () => make(h, path), fd)
         f.equal("write", fill(h, fd, 2 * PAGE_BYTES), 0)
         f.equal("back to the start", seek(h, fd, 0), 0)
       }
@@ -593,10 +592,7 @@ const cases: Cases = {
       }
       const call = calls[what]!
       Object.assign(startsAt, { from: start, to: start })
-      if (away.isWatched) {
-        cold.near.forget()
-        cold.gives(what, call, 0, park)
-      } else cold.cold(what, call, 0, park)
+      cold.cold(what, call, 0, park)
       Object.assign(startsAt, { from: AT_CWD, to: AT_CWD })
       hearOf(h, 0)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
@@ -625,7 +621,7 @@ const cases: Cases = {
         // It has no number to start at, and a list has nothing else.
         if (what === (start === AT_CWD ? "list" : "chdir")) continue
         const path = `/open/${index}`
-        const lines = [makeCall(cold, path, what, start, { at, isWatched, goes })]
+        const lines = [makeCall(cold, path, what, start, { at, goes })]
         for (const name of TWO.flatMap((name) => PARTS.map((part) => name + part)))
           cold.try((h) => lines.push(`${name} ${seenAt(h, path + name)}`))
         seen.set(what, lines.join("\n"))
@@ -704,7 +700,7 @@ const cases: Cases = {
     const cold = new Cold(f, { pages: PAGES })
     const { h, words } = cold
     f.isTrue("a volume", new Volumes(h.world.files).mount("/open", { pages: PAGES }) > FIRST_VOLUME)
-    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try(() => make(h, "/open/long"))
     for (let i = 0; i < PAGES / WRITE - 2; i++) {
       words[Head.DISK_IDLE] = DiskState.IDLE
       const before = words[Head.DISK_WAKE]
@@ -718,7 +714,7 @@ const cases: Cases = {
   "the disk cannot read the names or the page"(f) {
     const cold = new Cold(f)
     const { h, file } = cold
-    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try(() => make(h, "/open/long"))
     f.equal("write", fill(h, fd, PAGE_BYTES + 100), 0)
     // The disk Worker has the names of so few files in its own memory.
     const refuses = (): void => cold.answer(-Errno.IO)
@@ -735,7 +731,7 @@ const cases: Cases = {
     const PAGES = 6
     const cold = new Cold(f)
     const { h, file } = cold
-    const fd = cold.try(() => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try(() => make(h, "/open/long"))
     f.equal("write", fill(h, fd, PAGES * PAGE_BYTES), 0)
     const readsAll = (): number => readAt(h, fd, 0, PAGES * PAGE_BYTES)
     cold.cold("the first pages", () => readAt(h, fd, 0, 2 * PAGE_BYTES), 0)
@@ -844,7 +840,7 @@ const cases: Cases = {
     cold.gives("its text", (h) => readlink(h, "/first"), 0)
     f.equal("its names", h.look("/first", { nofollow: true }).nlink, 2 * ROWS + 1)
     waits = 0
-    const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try((h) => make(h, "/open/long"))
     for (let i = 0; i < 64; i++) {
       makes(`write ${i}`, (h) => fill(h, fd, 5 * PAGE_BYTES), 0)
       f.equal(`its count ${i}`, moved(h), 5 * PAGE_BYTES)
@@ -876,7 +872,7 @@ const cases: Cases = {
   "a full disk is asked again only when something has changed"(f) {
     const cold = new Cold(f)
     const { h, words } = cold
-    const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
+    const fd = cold.try((h) => make(h, "/open/long"))
     const adds: Readonly<Record<string, (h: Hand) => number>> = {
       "a write": (h) => fill(h, fd, 100),
       "a long write": (h) => fill(h, fd, 5 * PAGE_BYTES),
@@ -1010,7 +1006,7 @@ const cases: Cases = {
   "the disk answers at any step of a call that waits for it, and nobody sleeps after that"(f) {
     for (const [what, [prepare, call]] of Object.entries(MISSING)) {
       const cold = new Cold(f)
-      cold.try((h) => open(h, "/open/long", Open.CREAT))
+      cold.try((h) => make(h, "/open/long"))
       const act = (): boolean => {
         if (!cold.isAsked && !cold.isToSave) return false
         cold.serve()
@@ -1031,7 +1027,7 @@ const cases: Cases = {
     for (const [what, [prepare, call]] of Object.entries(MISSING))
       for (let steps = 0, isThrough = false; !isThrough; steps++) {
         const cold = new Cold(f)
-        cold.try((h) => open(h, "/open/long", Open.CREAT))
+        cold.try((h) => make(h, "/open/long"))
         prepare(cold)
         const { answer, hasActed } = callWith(cold, steps, call, () => {
           cold.lose()

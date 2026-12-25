@@ -12,6 +12,7 @@ import {
   type FiveCalls,
   Head,
   type KernelLayout,
+  PAGE_OWNER,
   SIGNATURES,
   type Task,
 } from "../core.ts"
@@ -91,7 +92,6 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
-  counts_from: never,
   go_on_from: never,
 }
 
@@ -151,6 +151,8 @@ function besideWorld(
     : new RustCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
+  // The page's core keeps its own, and asks nobody.
+  if (kernel.worker !== PAGE_OWNER) core.askThrough(calls.files.questions)
   const others = fiveCalls(calls, seat, guest)
   // As in a program, where the quick way comes first and the other one is behind the same gate.
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }
