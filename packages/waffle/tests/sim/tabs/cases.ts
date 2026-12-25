@@ -212,7 +212,12 @@ export const besideKnown: Readonly<Record<string, TabsInput>> = {
     steps: [step(Act.PUBLISH, 0, REST_MS), step(Act.CLEAR, 0, REST_MS)],
   },
   "ends-a-start-with-the-browsers-error": repairedCases["a clear while a tab opens its volume"]!,
-  "tries-on-after-a-clear": repairedCases["a clear while a tab opens its volume, in WebKit"]!,
+  // The clear comes while the second tab waits and the first one opens its file.
+  "tries-on-after-a-clear": {
+    engine: Engine.WebKit,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 0, 35), step(Act.CLEAR, 0, 2 * REST_MS)],
+  },
   "begins-to-watch-without-a-look":
     repairedCases["a clear before the runtime of a tab has looked at the site's databases"]!,
   "asks-for-a-lock-before-the-folder":

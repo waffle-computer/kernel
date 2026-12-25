@@ -6,7 +6,8 @@ import { besideKnown, knownCases, repairedCases } from "./cases.ts"
 import { Known } from "./known.ts"
 import { tabsSuite } from "./suite.ts"
 
-const SEEDS = 200
+/** About one seed in a hundred has a tab that waits for a leader that the browser has stopped. */
+const SEEDS = 600
 /** What the history leaves open, such as how long each save takes, is drawn so many times. */
 const DRAWS = 40
 
