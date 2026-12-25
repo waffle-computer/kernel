@@ -551,6 +551,11 @@ class Names extends Scene {
   /** Makes a call in both, each on the same tables, and compares what they have changed. */
   private act(attempt: Attempt): void {
     const { h } = this
+    if (this.opensPipe(attempt)) {
+      this.inRust(attempt, "of a pipe")
+      repaired++
+      return
+    }
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const want = this.typescript.call(h.task, attempt)
@@ -563,6 +568,16 @@ class Names extends Scene {
     const changes = differences(after, now, true).filter((text) => !isOfHandles(attempt, text))
     if (changes.length > 0)
       wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
+  }
+  /** TypeScript gives the same open file again then. What Rust does is in `proc-itself.ts`. */
+  private opensPipe({ name, paths: [path = ""] = [], args }: Attempt): boolean {
+    if (name !== "path_open_mode" || args[1] !== FOLLOW) return false
+    const told = this.rust.call(this.h.task, {
+      name: "path_filestat_ext",
+      paths: [path],
+      args: [AT_CWD, FOLLOW, ...at(path), OUT_AT, STAT_BYTES],
+    })
+    return bytesOfStat(told).charCodeAt(0) === FileSystem.PIPES
   }
   private listSome(): void {
     const { dice, h } = this
