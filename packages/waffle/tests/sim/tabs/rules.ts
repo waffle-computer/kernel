@@ -166,11 +166,16 @@ export class Rules {
   }
   /**
    * Chromium ends every page of the site then that it keeps for the way back and that has a lock. That is played only as this rule. A page
-   * that has heard of a leader may ask, and so may one that ends.
+   * that has heard of a leader may ask, and so may one that ends its disk Worker.
    */
   asksForAll(tab: Tab): void {
-    const isJoining = tab.state.role === Role.Joining && !this.hasRival(tab)
-    const kept = this.site.tabs.filter((other) => other !== tab && other.isKept && other.isOpen)
+    const isNew = tab.page.workers.length === 0
+    const isJoining = isNew && tab.state.role === Role.Joining && !this.hasRival(tab)
+    // One from before a clear has other locks, and those are not looked at.
+    const kept = this.site.tabs.filter(
+      (other) =>
+        other !== tab && other.isKept && other.isOpen && other.page.locks === tab.page.locks,
+    )
     const isHarmless = !isJoining || kept.every(({ page }) => !page.isStopped)
     const cause = "a page that joins ends those that the browser keeps"
     this.check(Rule.LEAVES_KEPT, isHarmless, cause, tab)
