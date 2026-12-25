@@ -31,7 +31,7 @@ const isSame = (one: PreparedReceipt, other: PreparedReceipt): boolean =>
 
 /** Before the first command, and before the page can write a file. */
 export function vouchForAll(
-  machine: Pick<Machine, "image" | "placeCopies">,
+  machine: Pick<Machine, "image" | "placeCopies" | "remember">,
   receipts: readonly PreparedReceipt[],
 ): void {
   for (const receipt of receipts) {

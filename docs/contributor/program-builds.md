@@ -188,6 +188,10 @@ revision, and refuses others with "was prepared for another version of this runt
 with that message. For a program of `/programs/` or one that only `preparedReceipts` names, `onError` gets it, and the
 program does not start (`ENOEXEC`). Build the program again with the tools of the runtime that you use.
 
+Somebody can have a copy of an older build in a saved workspace. It runs as long as its format and revision are those of
+the runtime, also when the page has no receipt for it any more. Otherwise it does not start, and `onError` hears that it has
+to be installed again.
+
 The end of a file shows both numbers, `version` and `tool`:
 
 ```sh

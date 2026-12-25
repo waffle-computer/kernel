@@ -6,6 +6,7 @@ import { freeVolume, watchSite } from "../../../store/disk/disk-watch.ts"
 class LateDatabase {
   isOpen = false
   onsuccess: () => void = () => {}
+  onupgradeneeded: () => void = () => {}
   readonly result = {
     onclose: () => {},
     close: () => void (this.isOpen = false),
@@ -18,6 +19,7 @@ class LateDatabase {
     this.onsuccess()
   }
 }
+const nothing = (): void => {}
 const tables = (): Int32Array =>
   new Int32Array(
     new SharedArrayBuffer(layoutOf({ inodes: 16, dentries: 32, handles: 4, pages: 4 }).bytes),
@@ -26,7 +28,7 @@ const tables = (): Int32Array =>
 test("a page that ends before the browser has opened its database leaves none open", async () => {
   const database = new LateDatabase()
   const page = new AbortController()
-  const watching = watchSite(tables(), page.signal, database)
+  const watching = watchSite(tables(), page.signal, nothing, database)
   page.abort()
   database.comes()
   await watching
@@ -37,7 +39,7 @@ test("the database is open until the page ends, and its end in between is a doub
   const database = new LateDatabase()
   const page = new AbortController()
   const w = tables()
-  const watching = watchSite(w, page.signal, database)
+  const watching = watchSite(w, page.signal, nothing, database)
   database.comes()
   await watching
   expect([database.isOpen, w[Head.FILE_DOUBTS]]).toEqual([true, 0])
@@ -47,8 +49,22 @@ test("the database is open until the page ends, and its end in between is a doub
   expect(database.isOpen).toBe(false)
 })
 
+test("a new database is filled before anybody gets it, and one that was there is not", async () => {
+  for (const isNew of [true, false]) {
+    const database = new LateDatabase()
+    const filled: unknown[] = []
+    const fill = (site: IDBDatabase): void => void filled.push(site)
+    const watching = watchSite(tables(), new AbortController().signal, fill, database)
+    if (isNew) database.onupgradeneeded()
+    database.comes()
+    const site: unknown = await watching
+    expect(site).toBe(database.result)
+    expect(filled).toEqual(isNew ? [site] : [])
+  }
+})
+
 test("where a page has no databases there is no such sign, and whoever starts it hears that like any other failure", async () => {
-  const watching = watchSite(tables(), new AbortController().signal)
+  const watching = watchSite(tables(), new AbortController().signal, nothing)
   expect(await watching.catch((error: unknown) => String(error))).toContain("indexedDB")
 })
 

@@ -18,7 +18,7 @@ import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
   Machine,
-  "image" | "bring" | "placeCopies" | "packedProblem"
+  "image" | "bring" | "placeCopies" | "remember" | "packedProblem"
 > {
   readonly places: Places
   readonly store: PageStore

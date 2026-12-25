@@ -4,7 +4,7 @@ import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { FOREIGN, makeVouched } from "../../../../../kernel/late/vouched.ts"
 import { NONE } from "../../../core.ts"
-import { bytesOf } from "./world.ts"
+import { bytesOf, settle } from "./world.ts"
 
 const SYSTEM = bytesOf("system")
 async function imageData() {
@@ -37,4 +37,23 @@ test("no program gets a number that the kernel does not have", async () => {
     expect(image.vouched.add(new Int32Array(8).fill(number), size)).toBe(number)
   expect(image.vouched.add(new Int32Array(8).fill(FOREIGN), size)).toBe(NONE)
   expect(image.vouched.add(new Int32Array(8).fill(1), size)).toBe(1)
+})
+test("only a stranger waits while the page looks for programs of earlier pages", async () => {
+  const image = new SystemImage(await imageData())
+  const [known, earlier, stranger] = ["known", "early", "other"].map(bytesOf)
+  const { vouched } = image
+  await add(image, known!)
+  vouched.isLooking = true
+  expect(await vouched.numberOf(known!)).toBe(1)
+  const answers: number[] = []
+  const asked = [earlier!, stranger!].map(async (bytes) =>
+    answers.push(await vouched.numberOf(bytes)),
+  )
+  await settle()
+  expect(answers).toEqual([])
+  await add(image, earlier!)
+  vouched.isLooking = false
+  await Promise.all(asked)
+  expect(answers.toSorted((one, other) => one - other)).toEqual([NONE, 2])
+  expect(await vouched.numberOf(stranger!)).toBe(NONE)
 })

@@ -26,7 +26,7 @@ to a relative name before lookup, so the absolute path check applies too.
 Export a `ProgramPackage` created with `defineProgramPackage` from `@waffle-os/runtime/programs`. Write each `wasm` URL as `new URL("./name.wasm", import.meta.url)` so bundlers emit and rewrite the asset URL automatically:
 
 ```ts
-import { defineProgramPackage } from "@waffle-os/runtime/programs";
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
 export const myTools = defineProgramPackage({
   name: "my-tools",
@@ -34,7 +34,7 @@ export const myTools = defineProgramPackage({
     { path: "/usr/bin/ls", aliases: ["/bin/ls"], wasm: new URL("./ls.wasm", import.meta.url) },
     { path: "/usr/bin/env", aliases: ["/bin/env"], wasm: new URL("./env.wasm", import.meta.url) },
   ],
-});
+})
 ```
 
 `path` is the canonical absolute path. Each entry in `aliases` shares the same single download. With a `prepared` receipt they share one compiled module too; without one, each name is prepared and compiled when it first starts. For `wasm` or `source` bytes, Waffle checks the supplied `prepared` receipt or instruments unprepared bytes at load time.
@@ -46,7 +46,7 @@ const pkg = defineProgramPackage({
   name: "python",
   programs: [{ path: "/usr/bin/python", argv0: python.argv0, source: python.source }],
   dispose: python.dispose,
-});
+})
 ```
 
 ## Install into a runtime
@@ -54,16 +54,16 @@ const pkg = defineProgramPackage({
 The simplest way is passing packages directly to `createRuntime()` or `runtime.programs.onDemand()`:
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { ripgrep } from "@waffle-os/ripgrep";
-import { sed } from "@waffle-os/sed";
+import { createRuntime } from "@waffle-os/runtime"
+import { ripgrep } from "@waffle-os/ripgrep"
+import { sed } from "@waffle-os/sed"
 
 const runtime = createRuntime({
   programs: { onDemand: [ripgrep, sed] },
-});
+})
 
-await runtime.programs.ready;
-const env = { PATH: runtime.programs.path.join(":") };
+await runtime.programs.ready
+const env = { PATH: runtime.programs.path.join(":") }
 ```
 
 The program families on npm are older than the current runtime and don't run on it. Until newer ones are published, [define a package](#describe-a-package) from a [program release](../program-release.md), as the [quickstart](../getting-started.md) does.
@@ -73,10 +73,10 @@ Install program packages built for the runtime you pin: each family's `waffleHos
 You can also install packages manually with `installPrograms` from `@waffle-os/runtime/programs`. `options` and `options.launcher` are optional; when omitted, Waffle uses its built-in `preview1` worker (including interactive terminal propagation):
 
 ```ts
-import { installPrograms } from "@waffle-os/runtime/programs";
+import { installPrograms } from "@waffle-os/runtime/programs"
 
-const installation = await installPrograms(runtime, [myTools]);
-console.log(installation.executables);
+const installation = await installPrograms(runtime, [myTools])
+console.log(installation.executables)
 ```
 
 `runtime.programs.path` reflects every directory currently holding registered executables (including runtimes registered via `registerProgram`), in first-registration order.
@@ -84,6 +84,11 @@ console.log(installation.executables);
 For prepared executable files outside the catalog, supply trusted receipts
 with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
 `prepared` field vouches for those bytes, so a copy of its file runs as well. See [prepared programs](../host-abi.md#prepared-programs).
+
+In a saved workspace, such a copy also runs on later pages that have a newer build of the program, or don't have it at all. The page
+remembers which programs it has vouched for. That ends when your site moves to a runtime with another
+[format or revision](../contributor/program-builds.md#build-programs-for-one-version-of-the-runtime). The copy is then refused with `ENOEXEC`, and
+`onError` hears that the program has to be installed again.
 
 ## Failures and rollback
 

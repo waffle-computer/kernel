@@ -4,6 +4,7 @@ import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
+import { hexOf } from "../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
@@ -251,6 +252,8 @@ export interface Made {
   readonly image: SystemImage
   /** Where the page says that files of copies for `fork` are, by the number of the program. */
   readonly placed: ReadonlyMap<number, readonly string[]>
+  /** The hashes of the programs that later pages will know. */
+  readonly remembered: readonly string[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
@@ -285,6 +288,7 @@ export function makeRuntime(
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const placed = new Map<number, readonly string[]>()
+  const remembered: string[] = []
   const machine: Machine = {
     kernel,
     files,
@@ -292,6 +296,7 @@ export function makeRuntime(
     watches: () => addedTo(kernel).watches,
     bring,
     placeCopies: (program, addresses) => void placed.set(program, addresses),
+    remember: ({ source }) => void remembered.push(hexOf(source)),
     packedProblem,
     stop: () => {
       worker.stop()
@@ -305,6 +310,7 @@ export function makeRuntime(
     worker: own,
     image,
     placed,
+    remembered,
     started: worker.started,
     stopWorker: () => worker.stop(),
   }

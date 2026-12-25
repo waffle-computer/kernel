@@ -2,23 +2,14 @@
  * Which file is the volume. The record is in IndexedDB, which a clear of the site's data empties together with the files,
  * and which says so to every tab that has it open. It also says when WebKit's storage process was started again.
  */
+import { done, finished } from "../../store/disk/database.ts"
+
 export interface VolumeRecord {
   /** Random, so that a tab from before a clear can never open or make the file of one from after it. */
   readonly file: string
 }
 const DATABASE = "volumes"
 const STORE = "volumes"
-
-const done = <T>(request: IDBRequest<T>): Promise<T> =>
-  new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-const finished = (transaction: IDBTransaction): Promise<void> =>
-  new Promise((resolve, reject) => {
-    transaction.oncomplete = () => resolve()
-    transaction.onabort = () => reject(transaction.error)
-  })
 
 /** What a tab and its disk Worker need of the records. */
 export type RecordBook = Pick<Records, "find" | "findOrMake" | "forget" | "close">

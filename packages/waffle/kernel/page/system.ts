@@ -31,6 +31,7 @@ import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { ForkFiles } from "./fork-files.ts"
+import { addPrograms, bookIn, Remembered } from "./remembered.ts"
 import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
@@ -198,6 +199,8 @@ export class System {
   private readonly lockNames = new Set<string>()
   readonly runners: Runners | undefined
   readonly forkFiles: ForkFiles
+  /** Only a page with a volume has them, because only a volume has copies from earlier pages. */
+  remembered: Remembered | undefined
   /** What Workers have said that only the page's owner can put right. Each says it by itself. */
   private readonly problems = new Set<string>()
   private readonly waiting = new Map<number, Waiting>()
@@ -311,10 +314,7 @@ export class System {
       const isReleased = whenReleased(this.locks, lifeLock(this.pageLock.name))
       this.diskGone = this.own ? Promise.race([isReleased, this.own.whenLost]) : isReleased
       this.diskLost = this.diskGone.then(() => this.tellDiskLost())
-      if (!this.options.startDisk)
-        void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
-          console.error("no sign when the site is cleared:", error),
-        )
+      if (!this.options.startDisk) this.openSite()
       tellStage?.(Stage.StorageReady)
     }
     const installing = installImage(this.files, new SystemImage(this.image), this.ended.signal)
@@ -323,6 +323,16 @@ export class System {
     if (this.runners) await this.startNeeded(LANES)
     for (let number = 1; number < warm; number++) await this.startNeeded(number)
     this.sayRoom()
+  }
+
+  /** The page goes on without the site's database, whatever is wrong with that. */
+  private openSite(): void {
+    const { onError = console.error } = this.options
+    const site = watchSite(this.files.w, this.ended.signal, addPrograms)
+    site.catch((error: unknown) => console.error("no sign when the site is cleared:", error))
+    const image = new SystemImage(this.image)
+    this.remembered = new Remembered(bookIn(site), image, onError, this.ended.signal)
+    this.remembered.note(image.entries)
   }
 
   // Workers

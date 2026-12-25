@@ -7,9 +7,10 @@ import { withSection } from "../../../kernel/worker/pack.ts"
 import {
   filesBeside,
   FORK_SECTION,
-  OtherVersion,
+  PackedError,
   PACK_VERSION,
   packedIn,
+  strangerProblem,
   versionProblem,
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
@@ -128,12 +129,12 @@ testReleased(
         String,
         (error: unknown) => error,
       )
-      expect(refused).toBeInstanceOf(OtherVersion)
+      expect(refused).toBeInstanceOf(PackedError)
       expect((refused as Error).message).toMatch(
         /^The program dash was prepared for another version/,
       )
       expect((refused as Error).message).toContain("Build it again")
-      expect(() => compileNow(NUMBER, other, undefined)).toThrow(OtherVersion)
+      expect(() => compileNow(NUMBER, other, undefined)).toThrow(PackedError)
     }
   },
 )
@@ -145,10 +146,32 @@ testReleased(
     for (const source of [bytes, other]) {
       const refused = await compile(NONE, source, admission).then(String, (error: unknown) => error)
       expect(refused).toBeInstanceOf(WebAssembly.CompileError)
-      expect(refused).not.toBeInstanceOf(OtherVersion)
+      expect(refused).not.toBeInstanceOf(PackedError)
     }
   },
 )
+testReleased(
+  "a refused stranger that a build has packed says what a person can do, in words of its own",
+  async () => {
+    const { bytes } = await packed("dash", await released("dash"))
+    const error = new WebAssembly.CompileError("refused")
+    const old = markedAs(bytes, "version", PACK_VERSION + 1)
+    expect(strangerProblem(old, error)).toContain("another version")
+    expect(strangerProblem(bytes, error)).toContain("no receipt")
+    for (const text of [old, bytes].map((source) => strangerProblem(source, error)))
+      expect(text).not.toContain("dash")
+    // It may work the next time.
+    expect(strangerProblem(bytes, new RangeError("no memory"))).toBeUndefined()
+  },
+)
+test("a refused file that only ends like a packed one, or doesn't, has no such reason", () => {
+  const error = new WebAssembly.CompileError("refused")
+  const last = new TextEncoder().encode('{"waffle":"prepared"}')
+  const files = [last, joined([EMPTY, last]), withSection(EMPTY, "other", last), EMPTY]
+  for (const file of files) expect(strangerProblem(file, error)).toBeUndefined()
+  const nothing = withSection(EMPTY, "waffle.start", last)
+  expect(strangerProblem(nothing, error)).toContain("another version")
+})
 test("the copies inside a program are no file beside it", () => {
   const fork = { files: 1, stackPointer: 0, started: 0, setMode: 0 }
   const about = JSON.stringify({ fork })

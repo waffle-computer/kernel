@@ -11,7 +11,7 @@ import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { MAIN, type Prepared } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
-import { isPacked, OtherVersion, packedIn, packedOf, versionProblem } from "./packed.ts"
+import { isPacked, PackedError, packedIn, packedOf, versionProblem } from "./packed.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
@@ -69,7 +69,7 @@ export async function compile(
 function checkVersion(source: Uint8Array): void {
   const packed = packedIn(source)
   const problem = versionProblem(packed)
-  if (problem) throw new OtherVersion(`The program ${packed.id} ${problem}`)
+  if (problem) throw new PackedError(`The program ${packed.id} ${problem}`)
 }
 const shaped = (bytes: Uint8Array<ArrayBuffer>, outside = false) =>
   outside ? memoryOutside(bytes) : { bytes, memory: undefined }

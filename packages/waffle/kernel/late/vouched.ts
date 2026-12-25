@@ -6,13 +6,18 @@
  * still be on its way to a Worker that computes.
  */
 import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../core.ts"
+import { changeOrLook } from "../events/page-waits.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 
 /** Stands for every program that has no number of its own, where the tables want one: any Worker can start a thread of such a program. */
 export const FOREIGN = MAX_PROGRAMS - 1
 
 const COUNT = 0
-const ROWS = 1
+/** 1 while the page still asks the browser which programs earlier pages have vouched for. */
+const LOOKING = 1
+const ROWS = 2
+/** Some browsers lose a wake-up now and then. */
+const LOOK_MS = 50
 /** What a row has: the size of the program, and what stands for its bytes. */
 const SIZE = 0
 const SOURCE = 1
@@ -48,8 +53,25 @@ export class Vouched {
   get count(): number {
     return Atomics.load(this.words, COUNT)
   }
-  /** The number of the program that has exactly these bytes, or `NONE`. Hashing takes a while, and most bytes show by their number that they are none. */
+  /** Whether more may come in a moment. The page ends that soon, whatever happens. */
+  get isLooking(): boolean {
+    return Atomics.load(this.words, LOOKING) !== 0
+  }
+  set isLooking(is: boolean) {
+    Atomics.store(this.words, LOOKING, Number(is))
+    Atomics.notify(this.words, LOOKING)
+  }
+  /** The number of the program that has exactly these bytes, or `NONE`. Only a stranger waits for what the page still looks for. */
   async numberOf(bytes: Uint8Array): Promise<number> {
+    // Before the look, or what comes meanwhile would be missed.
+    const { isLooking } = this
+    const number = await this.lookFor(bytes)
+    if (number !== NONE || !isLooking) return number
+    while (this.isLooking) await changeOrLook(this.words, LOOKING, 1, LOOK_MS)
+    return this.lookFor(bytes)
+  }
+  /** Hashing takes a while, and most bytes show by their number that they are none. */
+  private async lookFor(bytes: Uint8Array): Promise<number> {
     const isPossible = this.rows.some((at) => this.words[at + SIZE] === bytes.length)
     return isPossible ? this.find(await sourceOf(bytes), bytes.length) : NONE
   }

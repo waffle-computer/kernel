@@ -50,6 +50,15 @@ somebody starts earlier. The Worker refuses that copy, and looks again once the 
 never goes by the path, because programs can write to the file. What the build has written into a program, such as its
 version and what its preparation has replaced, counts only for bytes that somebody vouches for.
 
+A later page can have another build of the program, and no receipt for the one that was copied. So a page
+with a saved workspace writes the hashes down in the site's IndexedDB (`kernel/page/remembered.ts`), and the
+next one puts them into its table. Only programs of the system image and of receipts get there, never what is
+in a file, and programs can't reach the browser's databases. A row counts only for the revision of
+Wafflify and the format that the page itself runs. There are at most 512, and the one that no page has
+vouched for longest goes first. A clear of the site's data takes them away together with the workspace.
+The page starts without waiting for the database. A Worker that finds an unknown program in the first
+moments waits for the answer, for one second at most.
+
 Any other program is checked first and gets its checks in the page. It can't fork or have threads.
 
 ## How a Worker ends

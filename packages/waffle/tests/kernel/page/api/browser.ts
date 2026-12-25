@@ -4,6 +4,7 @@ import { bootCases } from "./boot/cases.ts"
 import { bootEndCases } from "./boot/end-cases.ts"
 import { catalogCases } from "./catalog/cases.ts"
 import { copiesCases } from "./catalog/copies-cases.ts"
+import { rememberedCases } from "./catalog/remembered-cases.ts"
 import { commandCases } from "./commands/cases.ts"
 import { filesCases } from "./files/cases.ts"
 import { imagesCases } from "./images/cases.ts"
@@ -21,7 +22,7 @@ import "./tabs/in-page.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
-  catalog: catalogCases.concat(copiesCases),
+  catalog: catalogCases.concat(copiesCases, rememberedCases),
   commands: commandCases,
   files: filesCases,
   images: imagesCases,

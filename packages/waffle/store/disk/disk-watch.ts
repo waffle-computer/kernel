@@ -59,20 +59,24 @@ export function watchDisk(
   )
 }
 
-/** An empty database. Only its connection is of use. */
-const SIGN = "volume-sign"
+/** What pages of a site keep beside the volumes. */
+export const SITE = "waffle-site"
 /**
  * For the page: no browser wakes the holder of an open file when the site's data is cleared, but all of them end the
  * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
  * next commit, and Firefox does not finish the clear before that. Ends with the signal.
+ *
+ * `fill` makes what a new database has. Answers the database, which this keeps open.
  */
 export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
+  fill: (site: IDBDatabase) => void,
   databases: Pick<IDBFactory, "open"> = indexedDB,
-): Promise<void> {
+): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const opening = databases.open(SIGN)
+    const opening = databases.open(SITE)
+    opening.onupgradeneeded = () => fill(opening.result)
     opening.onerror = () => reject(opening.error ?? new Error("no database"))
     opening.onsuccess = () => {
       const database = opening.result
@@ -80,7 +84,7 @@ export async function watchSite(
       // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
       if (signal.aborted) database.close()
       else signal.addEventListener("abort", () => database.close())
-      resolve()
+      resolve(database)
     }
   })
 }

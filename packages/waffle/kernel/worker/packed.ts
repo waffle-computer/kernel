@@ -50,9 +50,9 @@ export const isPackedModule = (module: WebAssembly.Module): boolean =>
 export const packedOf = (module: WebAssembly.Module): Packed =>
   JSON.parse(textOf(WebAssembly.Module.customSections(module, SECTION)[0])) as Packed
 
-/** What a program was built for is not this kernel. It has to be built again, and until then it can't run. */
-export class OtherVersion extends WebAssembly.CompileError {
-  override readonly name = "OtherVersion"
+/** Why a packed program can't run here, for a person who can do something about it. */
+export class PackedError extends WebAssembly.CompileError {
+  override readonly name = "PackedError"
 }
 /** What a person has to know about a packed program that is older or newer than this kernel, or undefined when it fits. */
 export function versionProblem({ version, tool }: Packed): string | undefined {
@@ -61,6 +61,23 @@ export function versionProblem({ version, tool }: Packed): string | undefined {
     `was prepared for another version of this runtime (format ${version}, wafflify revision ${tool}; this ` +
     `runtime runs format ${PACK_VERSION}, wafflify revision ${WAFFLIFY_REVISION}). Build it again with this runtime's tools.`
   )
+}
+const OLD_STRANGER =
+  "A program in the workspace was prepared for another version of this runtime, so it can't run here. Install it again."
+const UNKNOWN_STRANGER =
+  "A prepared program in the workspace can't run, because this page has no receipt for it. " +
+  "Install it again, or give its receipt to the page in `preparedReceipts`."
+/**
+ * What a person has to know about a refused file that no page has vouched for, when it says that a build has packed it. Such a
+ * file can say what it likes. So nothing else depends on this, and no words of the file are in the text.
+ */
+export function strangerProblem(source: Uint8Array, error: unknown): string | undefined {
+  if (!(error instanceof WebAssembly.CompileError) || !isPacked(source)) return undefined
+  try {
+    return versionProblem(packedIn(source)) ? OLD_STRANGER : UNKNOWN_STRANGER
+  } catch {
+    return undefined
+  }
 }
 /** The same as `packedOf`, before it is compiled. */
 export function packedIn(source: Uint8Array): Packed {

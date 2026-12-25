@@ -27,10 +27,15 @@ class BreaksOnce extends SuspendHost {
 test(
   "a start that breaks off says why, and the Worker goes on",
   async () => {
-    const host = await bootWith([{ id: "seven", path: PATH, aliases: [] }], () => SEVEN, undefined, {
-      Host: BreaksOnce,
-      diagnostic: () => {},
-    })
+    const host = await bootWith(
+      [{ id: "seven", path: PATH, aliases: [] }],
+      () => SEVEN,
+      undefined,
+      {
+        Host: BreaksOnce,
+        diagnostic: () => {},
+      },
+    )
     const { start, ended, kernel } = pageOn(host)
     const pid = start(PATH)
     const [over, status] = await ended()

@@ -11,36 +11,36 @@ import { ENV, type PageCase, type Place, textOf } from "../case.ts"
 import { digestOf, PROGRAM, REFUSED, runIn, saved, withOptions } from "./cases.ts"
 
 const PATH = "/usr/bin/shell"
-const COPY = "/work/mine"
+export const COPY = "/work/mine"
 const USUAL = "shell.fork.wasm"
 const REST = "shell.fork-rest.wasm"
-const TOOL = "wafflify.wasm"
+export const TOOL = "wafflify.wasm"
 /** The first fork needs only the usual file, and the second one needs both. */
 const SCRIPT = "(echo below); x=$(echo got); echo $x"
-const PRINTED = "below\ngot\n"
+export const PRINTED = "below\ngot\n"
 const NOT_FOUND = 404
 const latin1 = new TextDecoder("latin1")
 
 /** From the module that a package's own code imports. */
-async function receiptOfBuild(): Promise<PreparedReceipt> {
+export async function receiptOfBuild(): Promise<PreparedReceipt> {
   const { href } = new URL("/shell-prepared.js", location.href)
   const { prepared } = (await import(href)) as { readonly prepared: PreparedReceipt }
   return prepared
 }
 const bytesOfShell = async (): Promise<Uint8Array<ArrayBuffer>> =>
   new Uint8Array(await (await fetch("/shell.wasm")).arrayBuffer())
-const packageOf = (prepared: PreparedReceipt): ProgramPackage => ({
+export const packageOf = (prepared: PreparedReceipt): ProgramPackage => ({
   name: "shell",
   programs: [{ path: PATH, wasm: new URL("/shell.wasm", location.href), prepared }],
 })
 /** What this shell prints. */
-async function print({ runtime }: Place, shell = PATH, script = SCRIPT): Promise<string> {
+export async function print({ runtime }: Place, shell = PATH, script = SCRIPT): Promise<string> {
   const { stdout, stderr } = await runtime.run(shell, ["-c", script], { env: ENV })
   return textOf(stdout.bytes) + textOf(stderr.bytes)
 }
 
 /** What the page asks for because a program forks, while `work` runs. `instead` may answer. */
-async function asking<T>(
+export async function asking<T>(
   work: () => Promise<T>,
   instead: (name: string) => Response | undefined = () => undefined,
 ): Promise<{ readonly got: T; readonly asked: readonly URL[] }> {
@@ -60,9 +60,9 @@ async function asking<T>(
     globalThis.fetch = fetch
   }
 }
-const nameOf = ({ pathname }: URL): string => pathname.slice(1)
+export const nameOf = ({ pathname }: URL): string => pathname.slice(1)
 /** The files, and what the owner of the page hears. */
-const heardIn =
+export const heardIn =
   (heard: string[]) =>
   (error: unknown): void =>
     void heard.push(
