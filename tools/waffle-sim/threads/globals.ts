@@ -1,6 +1,6 @@
 /** The names that a program for several threads finds. */
 import { type GlobalName, GLOBALS, GlobalSource } from "../allowlist.ts"
-import { functionConstructor, globalObject } from "../globals.ts"
+import { functionConstructor, globalObject, webAssembly } from "../globals.ts"
 import type { ProgramGlobals } from "../program.ts"
 import { below, C } from "./control.ts"
 import { realm } from "./realm.ts"
@@ -58,10 +58,12 @@ const simulated: ProgramGlobals = {
   ...unused,
   Atomics: atomics,
   Function: functionConstructor(),
+  WebAssembly: webAssembly(),
   performance: { now: () => realm.baton.clock, timeOrigin: EPOCH_MS },
   Date: dateWith(() => realm.baton.clock),
   Math: mathWith(fraction),
   queueMicrotask: soon,
+  reportError: (error: unknown) => realm.fail(error),
   setTimeout: (callback: () => void, ms?: number, ...args: unknown[]) =>
     realm.setTimeout(callback, ms, ...args),
   clearTimeout: (id: number) => void realm.timers.delete(id),

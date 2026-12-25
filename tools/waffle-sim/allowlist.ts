@@ -82,6 +82,7 @@ export const GLOBALS = {
   globalThis: SIMULATED,
   navigator: SIMULATED,
   performance: SIMULATED,
+  reportError: SIMULATED,
   setInterval: SIMULATED,
   setTimeout: SIMULATED,
   structuredClone: SIMULATED,

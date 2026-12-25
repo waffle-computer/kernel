@@ -1,7 +1,7 @@
 /**
  * Functions of the language that read a whole array, or one element by its name, and so go past the scheduler without a step.
- * With shared memory they are refused. Others are not seen, such as `a["5"]`, `{ ...a }`, `f.apply(null, a)` or a method that is
- * borrowed from another array. `docs/development.md` has all that are known.
+ * With shared memory these are refused. There are more ways past it that nobody notices, and `docs/development.md` lists those
+ * that are known.
  */
 import { realm } from "./realm.ts"
 import { isShared, refuse } from "./views.ts"

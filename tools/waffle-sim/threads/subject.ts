@@ -12,6 +12,8 @@ export enum Happened {
   MISSED = -2,
   /** The system took the processor away from `actor` for `a` microseconds, or it did something else, see `Context.busy`. */
   HELD = -3,
+  /** The code of `actor` was cut off by an error, see `Context.cutOff`. The actor goes on. */
+  CUT_OFF = -4,
 }
 /** Something that the scheduler, a program or a `Watch` has written down. */
 export interface Note {
@@ -46,6 +48,13 @@ export interface Context<Plan> {
   isGone(actor: number): boolean
   /** Another actor ends by itself after so many more accesses, and nobody is told but whoever waits for its end. */
   doom(actor: number, steps: number): void
+  /**
+   * This actor's code is cut off once, before the access after so many more, as by a full stack: the access throws, and the code can
+   * catch that. `Infinity` takes it back.
+   */
+  cutOff(steps: number): void
+  /** Whether that has thrown this. */
+  wasCutOff(error: unknown): boolean
   /** The code has looked at something and acts on it with its next access. A good moment to put this actor aside. */
   atRisk(): void
 }

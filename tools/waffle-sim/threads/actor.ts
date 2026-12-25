@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /** The thread of one actor. It stays from run to run, and starts the code under test anew for each. */
 import type { ProgramGlobals } from "../program.ts"
-import { Baton, Over, type Timing } from "./baton.ts"
+import { Baton, CutOff, Over, type Timing } from "./baton.ts"
 import { type Loaded, loadCode, outsiderOf } from "./code.ts"
 import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./control.ts"
 import { globalsFor } from "./globals.ts"
@@ -56,6 +56,8 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
       baton.step(C.ATOMIC_ODDS)
       baton.doom(actor, steps)
     },
+    cutOff: (steps) => baton.cutOff(steps),
+    wasCutOff: (error) => error instanceof CutOff,
     atRisk: () => void (baton.isAtRisk = true),
     isGone: (actor) => baton.statusOf(actor) === Status.DEAD,
     gone: (actor) =>

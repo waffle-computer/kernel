@@ -240,7 +240,14 @@ test("whatever would go past the scheduler is refused", () => {
 
 test("copies do what those of the browser do", () => {
   for (const seed of seeds)
-    expect(play(Scene.COPIES, seed).kinds).toEqual([9, 8, 8, 1, 2, 3, 4, 0, 1, 2])
+    expect(play(Scene.COPIES, seed).kinds).toEqual(
+      // All eight, two of them, and whether each copy at the ends is right.
+      [
+        [9, 8, 8, 1, 2, 3, 4, 0],
+        [1, 2],
+        [1, 1, 1, 1, 1],
+      ].flat(),
+    )
 })
 
 test("others may find a copy half done, and nobody ends in the middle of one", () => {
@@ -267,6 +274,16 @@ test.each(Object.values(Place))(
       })
   },
 )
+
+test("code is cut off once, before the access that was asked for, and goes on after that", () => {
+  const { end, notes } = play(Scene.CUT_OFF)
+  expect(end).toBe(End.FINISHED)
+  expect(notes).toEqual([
+    [1, 3],
+    [1, 3],
+    [2, 3 + TIMES],
+  ])
+})
 
 test("nobody ends in a smaller plan that lets nobody end", async () => {
   const runner = await ThreadRunner.open(gate)

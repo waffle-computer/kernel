@@ -70,6 +70,8 @@ export interface Timing {
 
 /** Ends an actor's code at the access that it was about to make. Nothing that it still runs reaches shared memory. */
 export class Over extends Error {}
+/** What an access throws where the actor's code is cut off. */
+export class CutOff extends Error {}
 
 export class Baton {
   readonly c: Int32Array
@@ -120,6 +122,17 @@ export class Baton {
     return this.c[ACTORS_AT + actor * A.WORDS + A.STATUS]!
   }
 
+  /** The access before which this actor's code is cut off. */
+  private cutAt = Infinity
+  /** After so many more. */
+  cutOff(steps: number): void {
+    this.cutAt = this.steps + steps
+  }
+  private cut(): never {
+    this.cutAt = Infinity
+    this.note(this.me, Happened.CUT_OFF)
+    throw new CutOff("cut off")
+  }
   /** Set by code that has looked at something and acts on it with its next access. */
   isAtRisk = false
   /** Before an access. Somebody else may go on first, and this actor may die here. `isTold` when the access tells others something. */
@@ -129,6 +142,7 @@ export class Baton {
     t[T.CLOCK]! += this.stepMs
     if (c[C.DYING]! > 0) this.endSleepers()
     if (step >= c[row + A.DIES_AT]!) this.die()
+    if (step > this.cutAt) this.cut()
     const pause = this.pauses.get(step) ?? this.aside(isTold)
     this.isAtRisk = false
     if (pause !== undefined) return this.stopFor(pause, step)

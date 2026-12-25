@@ -25,6 +25,7 @@ export const Scene = {
   CHANCE: "chance",
   QUIET: "quiet",
   SETUP: "setup",
+  CUT_OFF: "cut off",
 } as const
 /** Tasks of one kind come in the order in which they were asked for, or in that of their times. */
 export const Queue = { SAME_DELAY: 0, LATE: 1, CHANNEL: 2, WORD: 3 } as const
@@ -42,6 +43,7 @@ export const Place = {
   MESSAGE: "a message",
   CHANNEL: "a channel",
   MICROTASK: "a microtask",
+  REPORT: "a report",
 } as const
 export type Place = (typeof Place)[keyof typeof Place]
 export interface ScenePlan {
@@ -86,8 +88,23 @@ const errors: Readonly<Record<Place, (context: Context<ScenePlan>, fail: () => n
     port2.postMessage(1)
   },
   [Place.MICROTASK]: (_context, fail) => queueMicrotask(fail),
+  [Place.REPORT](_context, fail) {
+    try {
+      fail()
+    } catch (error) {
+      reportError(error)
+    }
+  },
 }
 
+/** Places that count from the end, and others that lie past it. */
+const atTheEnds: readonly ((words: Int32Array) => unknown)[] = [
+  (words) => words.fill(5, -3, -1),
+  (words) => words.copyWithin(-2, 1),
+  (words) => words.copyWithin(2, -3, 20),
+  (words) => words.fill(6, 6, 2),
+  (words) => words.fill(7, -20, 2),
+]
 const first: Readonly<Record<Scene, Play>> = {
   [Scene.TIME_LIMIT]({ note }, words) {
     note(Number(Atomics.wait(words, 0, 0, LONG_MS) === "timed-out"), performance.now())
@@ -151,6 +168,13 @@ const first: Readonly<Record<Scene, Play>> = {
     all.set(words.subarray(0, 8))
     for (const word of all) note(word)
     for (const word of words.slice(3, 5)) note(word)
+    const [shared, plain] = [words.subarray(0, 8), all]
+    for (const change of atTheEnds) {
+      change(shared)
+      change(plain)
+      const [seen, right] = [shared.slice(-20, 20), plain.slice(-20, 20)]
+      note(Number(seen.length === 8 && seen.every((word, i) => word === right[i])))
+    }
   },
   async [Scene.HALF_COPY]({ note, terminate, gone }, words) {
     const seen = words.slice(0, LONG)
@@ -218,6 +242,22 @@ const first: Readonly<Record<Scene, Play>> = {
   },
   [Scene.SETUP]({ note }, words) {
     note(Atomics.load(words, 0))
+  },
+  [Scene.CUT_OFF]({ note, cutOff, wasCutOff }, words) {
+    const add = (steps: number): void => {
+      cutOff(steps)
+      try {
+        for (let i = 0; i < TIMES; i++) Atomics.add(words, 0, 1)
+      } catch (error) {
+        note(Number(wasCutOff(error)), words[0]!)
+      }
+    }
+    add(3)
+    add(0)
+    cutOff(1)
+    cutOff(Infinity)
+    addPlainly(words)
+    note(2, words[0]!)
   },
 }
 const second: Partial<Record<Scene, Play>> = {

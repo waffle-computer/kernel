@@ -1,6 +1,7 @@
 /**
- * Typed arrays and `Atomics` as code under test finds them. Every access to shared memory asks the scheduler first. The
- * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step` for every `a[i]`.
+ * Typed arrays and `Atomics` as code under test finds them. They ask the scheduler before they touch shared memory. For `a[i]` the
+ * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step`. `docs/development.md` lists ways to reach that
+ * memory which go past all this.
  */
 import { copyMany, type Part } from "./bulk.ts"
 import { C, WaiterState } from "./control.ts"
@@ -135,6 +136,13 @@ export const isShared = (value: unknown): boolean =>
 
 const typedArray = Object.getPrototypeOf(Int32Array.prototype) as Int32Array
 const { set: setMany, subarray, fill, copyWithin } = typedArray
+/** Places below zero count from the end, and none lies past it. */
+const placeOf = (place: number, length: number): number =>
+  place < 0 ? Math.max(place + length, 0) : Math.min(place, length)
+const spanOf = (from: number, to: number, length: number): readonly [from: number, to: number] => {
+  const first = placeOf(from, length)
+  return [first, Math.max(placeOf(to, length), first)]
+}
 /** What `target.set(source, offset)` does when one of them or both are shared. */
 function copyInto(target: Whole, source: ArrayLike<number>, offset: number): void {
   const from = source as Partial<Mark>
@@ -167,20 +175,23 @@ function marked(Base: Constructor): Constructor {
     }
     override fill(value: number, from = 0, to = this.length): this {
       if (this.$id === undefined) return fill.call(this, value, from, to) as this
-      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, from), to - from, (a, b) => {
-        fill.call(this, value, from + a, from + b)
+      const [first, last] = spanOf(from, to, this.length)
+      copyMany(Op.WRITE_MANY, this.$id, addressOf(this, first), last - first, (a, b) => {
+        fill.call(this, value, first + a, first + b)
       })
       return this
     }
-    /** With no places that count from the end. */
     override slice(from = 0, to = this.length): Int32Array<ArrayBuffer> {
-      const copy = new Base(...([to - from] as never[])) as Int32Array<ArrayBuffer>
-      copyInto(copy as Whole, subarray.call(this, from, to), 0)
+      const [first, last] = spanOf(from, to, this.length)
+      const copy = new Base(...([last - first] as never[])) as Int32Array<ArrayBuffer>
+      copyInto(copy as Whole, subarray.call(this, first, last), 0)
       return copy
     }
     override copyWithin(at: number, from: number, to = this.length): this {
       if (this.$id === undefined) return copyWithin.call(this, at, from, to) as this
-      copyInto(this, this.slice(from, to), at)
+      const [first, last] = spanOf(from, to, this.length)
+      const target = placeOf(at, this.length)
+      copyInto(this, this.slice(first, Math.min(last, first + this.length - target)), target)
       return this
     }
   }
