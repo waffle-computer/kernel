@@ -39,6 +39,8 @@ export class Tab {
   isClosed = false
   /** The browser keeps its page for the way back. */
   isKept = false
+  /** The app's start was called and has not settled. */
+  isStarting = false
   /** Asked to leave the workspace. */
   hasLeft = false
   /** Its disk Worker was ended by the browser. */
@@ -60,6 +62,10 @@ export class Tab {
   leftStarting = false
   /** The site's data went while it opened the volume. See `Known.CLEARED_WHILE_OPENING`. */
   clearedOpening = false
+  /** When its runtime has opened its files, in ms. */
+  openedAt = 0
+  /** Its page had no database open when the clear began, and no save has asked for its file since. See `Known.CLEARED_UNHEARD`. */
+  clearedUnheard = false
 
   constructor(
     readonly page: Page<PageProgram>,
@@ -68,11 +74,13 @@ export class Tab {
   ) {
     this.isSeen = !isHidden
   }
-  /** The site's data is gone, and with it the files that its runtime has open. */
-  isCleared(): void {
+  /** The site's data is gone, and with it the files that its runtime has open. `hasHeard`: its page was told before. */
+  isCleared(hasHeard: boolean): void {
     this.clears++
-    if (this.words) this.runtimeClears++
-    this.clearedOpening ||= this.isStarting && !this.words
+    this.clearedOpening ||= this.holder !== undefined && !this.words
+    if (!this.words) return
+    this.runtimeClears++
+    this.clearedUnheard ||= !hasHeard
   }
   get name(): string {
     return this.page.actor.name
@@ -85,10 +93,6 @@ export class Tab {
   }
   get leads(): boolean {
     return this.state.role === Role.Leader
-  }
-  /** It has the volume, and its runtime is not ready yet. */
-  get isStarting(): boolean {
-    return this.leads && !this.isReady
   }
   /** Its page can do something now. */
   get isRunning(): boolean {

@@ -17,15 +17,30 @@ const phone = (...steps: readonly Step[]): TabsInput => ({
 
 /** How each of the known faults comes about. */
 export const knownCases: Readonly<Record<Known, TabsInput>> = {
-  // The first tab leads and the second one waits in line. Its last save is still under way when it is seen again.
-  [Known.TWO_LEAD]: phone(step(Act.WRITE, 0, 3), step(Act.HIDE, 0, 30), step(Act.SHOW, 0, REST_MS)),
-  // The first tab has just got the volume, and its runtime takes a moment to start.
+  // Somebody opens a second tab, and is back in the first one before that has done its last save. The second one is in line then.
+  [Known.TWO_LEAD]: {
+    engine: Engine.WebKit,
+    tabs: [PHONE],
+    steps: [
+      step(Act.PUBLISH, 0, REST_MS),
+      step(Act.WRITE, 0, 3),
+      step(Act.HIDE, 0),
+      step(Act.OPEN, 0, 300, 1),
+      step(Act.SHOW, 0, REST_MS),
+    ],
+  },
+  // The first tab's runtime takes a moment to start.
   [Known.KEPT_WHILE_STARTING]: {
     engine: Engine.Chromium,
     tabs: [DESKTOP, DESKTOP],
     steps: [step(Act.PUBLISH, 1, 30), step(Act.KEEP, 0, REST_MS)],
   },
   [Known.CLEARED_WHILE_OPENING]: {
+    engine: Engine.Chromium,
+    tabs: [DESKTOP, DESKTOP],
+    steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],
+  },
+  [Known.CLEARED_UNHEARD]: {
     engine: Engine.Chromium,
     tabs: [DESKTOP, DESKTOP],
     steps: [step(Act.PUBLISH, 1, 5), step(Act.CLEAR, 0, REST_MS)],

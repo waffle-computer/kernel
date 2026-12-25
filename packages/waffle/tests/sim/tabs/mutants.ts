@@ -78,9 +78,9 @@ export const mutants: readonly SuiteMutant[] = [
   },
   {
     name: "published-state-stays-with-the-leader",
-    file: TURN,
-    find: "    this.onPublished()\n",
-    replace: "",
+    file: pageFile("api/tabs/lease.ts"),
+    find: "state: structuredClone(state) }\n    this.onNews()\n",
+    replace: "state: structuredClone(state) }\n",
     caughtBy: Rule.SEES_PUBLISHED,
   },
   {

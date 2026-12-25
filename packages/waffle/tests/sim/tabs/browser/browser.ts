@@ -248,6 +248,10 @@ export class Browser {
     else if (!page.isStopped && !page.standing) this.world.thaw(page.actor)
   }
 
+  /** Whether the page would hear of a clear now. */
+  hearsClears({ actor }: Page): boolean {
+    return this.databases.isConnected(actor.name)
+  }
   /** The browser gives a sign first. `onGone`: the files are gone now. */
   clear(onGone: () => void): void {
     if (this.databases.isClearing) return

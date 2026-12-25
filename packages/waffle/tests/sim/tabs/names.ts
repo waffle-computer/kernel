@@ -41,8 +41,6 @@ export const TabsWitness = {
   WAITED_FOR_STOPPED: "tabs.waited-for-a-stopped-leader",
   /** A start was put off because the page was hidden. */
   PUT_OFF: "tabs.start-put-off",
-  /** A page that still ends its last runtime starts the next one. */
-  RETIREMENT: "tabs.waited-for-its-own-last-runtime",
   /** A leader with another version of the messages. */
   OTHER_VERSION: "tabs.followed-another-version",
   /** A page from before a clear and one from after it are open at the same time, with a runtime each. */

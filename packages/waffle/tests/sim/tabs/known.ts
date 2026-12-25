@@ -27,5 +27,11 @@ export const Known = {
    * error. Nothing tells the person to load the page again.
    */
   CLEARED_WHILE_OPENING: "known.a-clear-ends-a-start-with-the-browsers-error",
+  /**
+   * The browser begins to clear the site's data before a starting runtime has looked at its database, and the files are gone
+   * after it has opened its own one. So the page never hears of the clear. It goes on as the leader until a program changes a file,
+   * because only a save asks for it again. In Chromium another tab can lead beside it, with the site's new files.
+   */
+  CLEARED_UNHEARD: "known.a-page-does-not-hear-of-a-clear",
 } as const
 export type Known = (typeof Known)[keyof typeof Known]

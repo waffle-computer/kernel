@@ -78,6 +78,12 @@ export class SiteDatabases {
     request.onsuccess?.()
   }
 
+  /** Whether this page would hear of a clear now. */
+  isConnected(client: string): boolean {
+    return Array.from(this.connections).some(
+      ([connection, of]) => of === client && !connection.isOver,
+    )
+  }
   get isClearing(): boolean {
     return this.waiting !== undefined
   }

@@ -28,6 +28,7 @@ export const Known = {
   PAGES_TO_COME: "known.pages-to-come",
 } as const
 
-const NAMES: readonly string[] = Object.values(Known)
+/** In every suite the name of such a fault begins with this. */
+const KNOWN = "known."
 /** A run can meet one of these, or a rare state that only another suite asks for. */
-export const isKnown = (state: string): boolean => NAMES.includes(state)
+export const isKnown = (state: string): boolean => state.startsWith(KNOWN)

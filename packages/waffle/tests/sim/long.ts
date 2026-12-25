@@ -14,7 +14,7 @@ const USAGE = `Usage: bun run sim:long [options]
   --list            print the names of all parts
   --out DIR         where the traces of failures go`
 
-/** The time of a whole night's rest for four processes would be ten times as many. */
+/** A few minutes for one process. */
 const TABS_SEEDS = 20_000
 const parts: readonly Part[] = [seedsOf(tabsSuite, TABS_SEEDS)].concat(diskParts)
 /** A whole name is that part alone. */

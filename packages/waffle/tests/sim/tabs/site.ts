@@ -10,7 +10,7 @@ import {
 import { Browser, type Engine, type Page, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
-import type { PageSetup } from "./protocol.ts"
+import { Over, type PageSetup } from "./protocol.ts"
 import { LOOK_MS, Rules } from "./rules.ts"
 import { type PageProgram, Tab, type TabKind } from "./tab.ts"
 
@@ -27,6 +27,8 @@ const WORK_MS = [1, 1, 5, 120, 400] as const
 const INSTALL_MS = [0, 30, 700] as const
 /** So long the browser takes to stop a page that nobody looks at. */
 const STOP_MS = [100, 500, 3000] as const
+/** A save asks for its file only when the last answer is older than this. */
+const TRUSTED_MS = 1000
 /** Leaving can wait for a disk Worker that was ended, for its lock and for one more look. */
 const LEAVE_MS = 15_000
 /** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
@@ -64,6 +66,9 @@ export class Site {
       this.world.schedule("pause", ms * TICKS_PER_MS, resolve)
     })
   }
+  private get now(): number {
+    return this.world.now / TICKS_PER_MS
+  }
   private one(name: string, values: readonly number[]): number {
     return values[this.world.pick(name, values.length)]!
   }
@@ -97,9 +102,12 @@ export class Site {
     this.world.note({ tab: tab.name, role, wait, leaderId })
     tab.state = state
     if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
-    if (before === Role.Parked && role === Role.Leader) this.world.sometimes(Witness.CAME_BACK)
+    if (before === Role.Parked && role === Role.Leader) {
+      this.world.sometimes(Witness.CAME_BACK)
+      // Its programs go on where they were.
+      this.write(tab)
+    }
     if (before === Role.Parked && role === Role.Joining) this.world.sometimes(Witness.SUPERSEDED)
-    if (wait === "retirement") this.world.sometimes(Witness.RETIREMENT)
     if (role === Role.Ended) this.rules.ended(tab)
   }
   private setupOf(tab: Tab): PageSetup {
@@ -114,18 +122,22 @@ export class Site {
           this.rules.starts(tab)
           tab.isReady = tab.wasHidden = false
           tab.runtimeClears = 0
-          tab.clearedOpening = false
+          tab.clearedOpening = tab.clearedUnheard = false
+          tab.isStarting = true
           tab.words = undefined
         },
         ready: () => {
           tab.isReady = true
+          tab.isStarting = false
         },
         opens: (words) => {
           tab.words = words
+          tab.openedAt = this.now
         },
         over: (what, reason) => {
           this.rules.over(tab, what, reason)
           tab.published = undefined
+          if (what === Over.Start) tab.isStarting = false
           if (/hid before/.test(String(reason))) this.world.sometimes(Witness.PUT_OFF)
         },
       },
@@ -140,6 +152,8 @@ export class Site {
     this.run(worker.actor, "serve", (program) => program.serve(far as unknown as MessagePort, { workMs }))
     return Object.assign(near, {
       terminate: () => {
+        // Nobody hears any more what the Worker has said.
+        near.onmessage = null
         near.close()
         browser.endWorker(worker)
       },
@@ -258,9 +272,10 @@ export class Site {
     if (tab.isOpen) this.browser.setBusy(tab.page, false)
   }
   clear(): void {
+    const heard = new Set(this.open.filter(({ page }) => this.browser.hearsClears(page)))
     this.browser.clear(() => {
       this.world.note("the files are gone")
-      for (const tab of this.open) tab.isCleared()
+      for (const tab of this.open) tab.isCleared(heard.has(tab))
     })
   }
   publish(tab: Tab): void {
@@ -271,7 +286,10 @@ export class Site {
     })
   }
   write(tab: Tab): void {
-    void this.runPage(tab, "write", (program) => program.write())
+    void this.runPage(tab, "write", (program) => {
+      if (this.now - tab.openedAt > TRUSTED_MS) tab.clearedUnheard = false
+      program.write()
+    })
   }
 
   async leave(tab: Tab): Promise<void> {

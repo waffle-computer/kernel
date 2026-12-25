@@ -16,6 +16,8 @@ export const Act = {
   BLINK: "blink",
   /** Somebody goes from this tab to another one, or to a new one. */
   SWITCH: "switch",
+  /** Somebody changes something here, looks at another tab or a new one, and is back in a moment. */
+  GLANCE: "glance",
   /** Hidden, and some time later stopped. */
   SUSPEND: "suspend",
   /** The browser keeps the page for the way back. */
@@ -45,6 +47,7 @@ export interface TabsInput {
 }
 
 const MOST_TABS = 4
+const GLANCES_MS = [30, 300, 300] as const
 const STALLS_MS = [300, 1200, 7000] as const
 const NAMES = ["a", "b", "c", "d"] as const
 
@@ -60,6 +63,7 @@ const WEIGHTS: Readonly<Record<Act, number>> = {
   [Act.SHOW]: 8,
   [Act.BLINK]: 3,
   [Act.SWITCH]: 6,
+  [Act.GLANCE]: 4,
   [Act.SUSPEND]: 6,
   [Act.KEEP]: 3,
   [Act.STALL]: 2,
@@ -94,7 +98,7 @@ export const tabsInput: fc.Arbitrary<TabsInput> = fc.record({
 export function perform(site: Site, { tabs }: TabsInput, { act, tab: at, detail }: Step): void {
   const { open } = site
   if (act === Act.CLEAR) return site.clear()
-  if (act === Act.OPEN) return openTab(site, tabs, at, detail === 0)
+  if (act === Act.OPEN) return void openTab(site, tabs, at, detail === 0)
   const tab = open[at % Math.max(1, open.length)]
   if (tab) ACTS[act](site, tab, detail, tabs)
 }
@@ -103,10 +107,10 @@ export function openTab(
   tabs: TabsInput["tabs"],
   at: number,
   startsHidden: boolean,
-): void {
-  if (site.open.length >= MOST_TABS) return
+): Tab | undefined {
+  if (site.open.length >= MOST_TABS) return undefined
   const index = at % tabs.length
-  site.openTab({ ...tabs[index]!, name: NAMES[index]! }, startsHidden)
+  return site.openTab({ ...tabs[index]!, name: NAMES[index]! }, startsHidden)
 }
 
 type Do = (site: Site, tab: Tab, detail: number, tabs: TabsInput["tabs"]) => unknown
@@ -118,6 +122,7 @@ const ACTS: Readonly<Record<Exclude<Act, typeof Act.CLEAR | typeof Act.OPEN>, Do
   [Act.SHOW]: (site, tab) => site.show(tab),
   [Act.BLINK]: blink,
   [Act.SWITCH]: switchFrom,
+  [Act.GLANCE]: glance,
   [Act.SUSPEND]: (site, tab) => site.suspend(tab),
   [Act.KEEP]: (site, tab) => site.keep(tab),
   [Act.STALL]: (site, tab, detail) => site.stall(tab, STALLS_MS[detail % STALLS_MS.length]!),
@@ -134,9 +139,28 @@ function blink(site: Site, tab: Tab): void {
   void site.hide(tab)
   void site.show(tab)
 }
-function switchFrom(site: Site, tab: Tab, detail: number, tabs: TabsInput["tabs"]): void {
+/** Answers which tab somebody looks at now. */
+function switchFrom(
+  site: Site,
+  tab: Tab,
+  detail: number,
+  tabs: TabsInput["tabs"],
+): Tab | undefined {
   if (tab.isSeen) void site.hide(tab)
   const other = site.open[detail]
-  if (other && other !== tab) void site.show(other)
-  else openTab(site, tabs, detail, false)
+  if (!other || other === tab) return openTab(site, tabs, detail, false)
+  void site.show(other)
+  return other
+}
+async function glance(
+  site: Site,
+  tab: Tab,
+  detail: number,
+  tabs: TabsInput["tabs"],
+): Promise<void> {
+  site.write(tab)
+  const other = switchFrom(site, tab, detail, tabs)
+  await site.pause(GLANCES_MS[detail % GLANCES_MS.length]!)
+  if (other?.isSeen) void site.hide(other)
+  if (tab.isOpen) await site.show(tab)
 }

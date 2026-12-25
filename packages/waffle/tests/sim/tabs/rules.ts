@@ -17,8 +17,8 @@ const LAG_MS = 300
 const RETURN_MS = 1000
 /** After so long without a word, a tab that waits calls its leader silent. */
 const SILENCE_MS = 5000
-/** A disk Worker asks at least once a second whether the site still has its file. */
-const CLEARED_MS = 1500
+/** The page hears of a clear at once. One that has not hears of it from its disk Worker, once that has saved the next change. */
+const CLEARED_MS = 3000
 /**
  * The longest way to a leader: a Worker that was ended goes on for two seconds and its file is free a moment later, the next runtime
  * loses the volume again after one second, and has an end of two seconds of its own.
@@ -126,7 +126,10 @@ export class Rules {
     this.check(Rule.STOPS_WITHOUT, !isWrong, "a tab is stopped with the volume", tab)
   }
   private lookAtLeader(tab: Tab): void {
-    this.within(Rule.OLD_ENDS, tab, tab.leads && isOld(tab), CLEARED_MS, "a page leads after a clear")
+    const isUnheard = tab.leads && tab.clearedUnheard
+    if (isUnheard) this.reach(Known.CLEARED_UNHEARD)
+    const staysOld = tab.leads && isOld(tab) && !isUnheard
+    this.within(Rule.OLD_ENDS, tab, staysOld, CLEARED_MS, "a page leads after a clear")
     const hasNone = tab.leads && !isOld(tab) && !tab.holder
     if (!hasNone && !tab.leads) tab.hurriedBack = false
     const lasted = this.count(Rule.LEADS_WITH_VOLUME, tab, hasNone)
@@ -149,8 +152,7 @@ export class Rules {
       this.reach(Witness.WAITED_FOR_STOPPED)
     const hidden = "a tab that nobody looks at waits for the volume"
     this.within(Rule.HIDDEN_LEAVES_LINE, tab, !isSeen && isInLine, RETURN_MS + LAG_MS, hidden)
-    // Whoever has the volume can't answer, so nobody can do anything about it.
-    if (isSeen && this.isHeldByStopped(tab)) return
+    if (isSeen && this.isHeldForLong(tab)) return
     const isSettled = !isSeen || (tab.leads && tab.holder !== undefined) || this.leaderOf(tab) !== undefined
     this.within(Rule.SETTLES, tab, !isSettled, SETTLE_MS, `a seen tab stays ${state.role}`)
   }
@@ -161,9 +163,11 @@ export class Rules {
       ({ page }) => page.actor.name === name || page.workers.some(({ actor }) => actor.name === name),
     )
   }
-  private isHeldByStopped(tab: Tab): boolean {
+  /** Whoever has the volume can't answer, or doesn't know that its files are gone. Nobody else can do anything about it. */
+  private isHeldForLong(tab: Tab): boolean {
     const holder = this.holderFor(tab)
-    return holder !== undefined && holder !== tab && holder.isOpen && !holder.isRunning
+    if (!holder || holder === tab || !holder.isOpen) return false
+    return !holder.isRunning || holder.clearedUnheard
   }
   /** The tab that it follows, if that one has the volume. */
   private leaderOf(tab: Tab): Tab | undefined {
