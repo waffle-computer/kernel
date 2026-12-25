@@ -17,7 +17,7 @@ import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/soc
 import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { ofShared } from "../../../store/clock.ts"
-import { MaskChange, P, Signal } from "../core.ts"
+import { Errno, MaskChange, P, Signal } from "../core.ts"
 import {
   areOf,
   busyAt,
@@ -535,6 +535,16 @@ const cases: Cases = {
     await first.mustEnd("type", first.behind.write(master, counted(LITTLE)))
     f.equal("ask how much there is", first.ioctl(slave, Ioctl.FIONREAD, VALUE), 0)
     f.equal("that much", first.view.getUint32(VALUE, true), LITTLE)
+    isOver()
+  },
+  async "a file that is no terminal says so, and a socket how much has come"(f) {
+    const { first, one, other, disturb, isOver } = two(f)
+    await first.mustEnd("send", first.send(one, counted(LITTLE)))
+    disturb()
+    f.equal("ask how much there is", first.ioctl(other, Ioctl.FIONREAD, VALUE), 0)
+    f.equal("that much", first.view.getUint32(VALUE, true), LITTLE)
+    f.equal("ask for the settings", first.ioctl(other, Ioctl.TCGETS, VALUE), -Errno.NOTTY)
+    f.equal("ask with no place", first.ioctl(other, Ioctl.FIONREAD, -4), -Errno.FAULT)
     isOver()
   },
   async "a program in the background changes the terminal when its handler says so"(f) {

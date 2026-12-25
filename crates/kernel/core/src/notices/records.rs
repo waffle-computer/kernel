@@ -150,6 +150,20 @@ pub fn can_read(inotify: InotifyId) -> bool {
     let row = inotify.row();
     !row.first().is(None) || row.has_lost().get()
 }
+/// How many bytes all records have that wait.
+#[inline(always)]
+pub fn unread(inotify: InotifyId) -> u32 {
+    let row = inotify.row();
+    let mut sum = if row.has_lost().get() { HEAD } else { 0 };
+    let mut from = row.read_at().get();
+    let mut next = row.first().get();
+    while let Some(block) = next {
+        sum += end_of(row, block) - from;
+        from = notice_block::WORDS;
+        next = block_after(row, block);
+    }
+    sum
+}
 /// Whole records onto the stage, as many as have room in `bytes`. The call waits while there are none.
 #[inline(never)]
 pub fn read(

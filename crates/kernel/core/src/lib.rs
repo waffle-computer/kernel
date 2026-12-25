@@ -30,6 +30,7 @@ mod groups;
 mod handlers;
 mod held;
 mod inodes;
+mod ioctl;
 mod jobs;
 mod kill;
 mod leaf;

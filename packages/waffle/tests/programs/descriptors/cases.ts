@@ -157,7 +157,7 @@ const first: readonly Case[] = [
     name: "`FIONREAD` says how much of a file is behind the position",
     script: "flags unread",
     out: lines("at the start: ok, 6", "after a seek of the copy: ok, 4", "at the end: ok, 0"),
-    fails: { new: "it says ENOTTY for a file" },
+    fails: { typescript: "it says ENOTTY for a file" },
   },
   {
     name: "`O_SYNC` stays with the descriptor",

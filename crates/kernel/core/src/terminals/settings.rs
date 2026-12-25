@@ -7,11 +7,12 @@ use super::screen::visible;
 use super::sessions::{
     self, NOBODY, Size, WhenDeaf, in_foreground, may_set_foreground, own, resize, set_foreground,
 };
-use crate::calls::{Caller, begin, is_stored};
+use crate::calls::{Caller, begin};
 use crate::held::{Step, opened};
+use crate::ioctl;
 use crate::waits::wait_in;
 use abi::layout::{Errno, FileKind, FlowCall, Flush, Master, ioctl as request, termios};
-use abi::{Numbered, Refusal, Reply, Small, Stop};
+use abi::{Numbered, Reply, Small, Stop};
 use ground::bytes::Bytes;
 use ground::ids::{FileId, TerminalId};
 use ground::lock::{self, Locked};
@@ -34,7 +35,7 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
         let is_master = match file.row().kind().get() {
             Some(FileKind::Master) => true,
             Some(FileKind::Tty) => false,
-            kind => return Err(of_no_terminal(kind, asked)),
+            _ => return Ok(ioctl::ask(locked.quiet(), caller, file, asked).unpack()?),
         };
         can_signal(locked, file, asked == request::TIOCNOTTY)?;
         let terminal = file.row().terminal().get();
@@ -58,16 +59,6 @@ pub extern "C" fn set_terminal(caller: u32, fd: i32, asked: u32, arg: i32, how: 
         }
     })
     .into()
-}
-/// What `isatty` hears about files and pipes. How many bytes can be read, and what sockets are asked, is for TypeScript.
-#[inline(always)]
-fn of_no_terminal(kind: Option<FileKind>, asked: u32) -> Stop {
-    let is_plain =
-        is_stored(kind) || matches!(kind, Some(FileKind::PipeRead | FileKind::PipeWrite));
-    if is_plain && asked != request::FIONREAD {
-        return Errno::ENOTTY.into();
-    }
-    Refusal::NotHere.into()
 }
 #[derive(Clone, Copy)]
 struct Control<'held> {

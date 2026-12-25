@@ -11,7 +11,7 @@ mod records;
 mod telling;
 pub use last_names::keep_last_name;
 pub use opened::{is_told_of_end, tell_closing, tell_found, tell_opened};
-pub use records::{can_read, read};
+pub use records::{can_read, read, unread};
 pub use telling::{By, tell, tell_gone, tell_open};
 
 use crate::path::Who;

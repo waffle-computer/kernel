@@ -56,6 +56,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["wrong-calls", Core.CHECKED],
   ["wrong-calls", Core.RUST],
   ["wrong-calls", Core.TYPESCRIPT],
+  ["ioctls", Core.CHECKED],
+  ["ioctls", Core.RUST],
   ["second-names", Core.CHECKED],
   ["second-names", Core.RUST],
   ["second-names", Core.TYPESCRIPT],
