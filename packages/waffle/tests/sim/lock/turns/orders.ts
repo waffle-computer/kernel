@@ -4,7 +4,7 @@
  */
 import { Head } from "../../../kernel/core.ts"
 import { type Case, Op, Policy, type Switch, type ThreadRunner } from "../../engine.ts"
-import { Scripted, type Search, searchOf } from "../scripted.ts"
+import { type Reaches, Scripted, type Search, searchOf } from "../scripted.ts"
 import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
@@ -24,8 +24,7 @@ interface Asked {
   readonly fates: readonly Fate[]
   /** The page makes its calls at each step of the others. When `who` is somebody else, that one stands still too. */
   readonly isPage?: boolean
-  /** What at least one run must have come to. */
-  readonly reaches: readonly string[]
+  readonly reaches: Reaches
 }
 const planWith = (writers: number, waiters: number, more: Partial<TurnsPlan> = {}): TurnsPlan => ({
   isChecked: false,
@@ -80,7 +79,7 @@ const asked = {
   "page-gives-up-twice": { ...asks(SOON, { what: Call.POINTLESS }), reaches: GAVE_UP },
   "page-throws": {
     ...asks({ what: Call.THROWS }, { what: Call.FILE }, { what: Call.CHANGE }),
-    reaches: [],
+    reaches: [Moment.THREW_BESIDE],
   },
   "page-looks": { ...asks({ what: Call.LOOKS }, SOON), reaches: GAVE_UP },
 } as const satisfies Record<string, Asked>

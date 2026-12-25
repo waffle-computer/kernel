@@ -65,10 +65,11 @@ export interface Search {
   tryAll(options?: OrdersOptions): Promise<OrdersReport>
 }
 
-/** `reaches` is what at least one run must have come to. */
+/** What at least one run must have come to. A list that comes to nothing has tested nothing, so each names something. */
+export type Reaches = readonly [string, ...string[]]
 export const searchOf = <Plan>(
   suite: ThreadSuite<Plan>,
-  reaches: readonly string[],
+  reaches: Reaches,
   casesOf: (runner: ThreadRunner<Plan>) => Iterable<Case<Plan>>,
 ): Search => ({
   suite: suite.name,

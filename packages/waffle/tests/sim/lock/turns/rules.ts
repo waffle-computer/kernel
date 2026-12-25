@@ -7,7 +7,7 @@ import { For, Seen } from "../watch.ts"
 import { Asides } from "./asides.ts"
 import { PageAsks } from "./page-asks.ts"
 import { N, pageOf, type TurnsPlan } from "./plan.ts"
-import { Moment } from "./properties.ts"
+import { Moment, TurnProperty } from "./properties.ts"
 
 class Story {
   private readonly lock: LockRules
@@ -22,11 +22,11 @@ class Story {
 
   constructor(
     private readonly rules: Rules,
-    plan: TurnsPlan,
+    private readonly plan: TurnsPlan,
   ) {
     this.page = pageOf(plan)
     this.lock = new LockRules(rules, this.page)
-    this.asks = new PageAsks(rules, plan.calls, this.page)
+    this.asks = new PageAsks(rules, this.page, plan.calls)
     this.asides = new Asides(rules, this.lock, this.asks, {
       writers: plan.writers,
       page: this.page,
@@ -37,6 +37,7 @@ class Story {
     this.asks.add(note)
     this.asides.add(note)
     if (kind === N.RETIRED) return this.stop(note)
+    if (kind === Seen.MARK) this.tell(note)
     if (kind === N.OVER && b === 0 && this.asides.count > 0)
       this.rules.sometimes(Moment.GAVE_UP_MEANWHILE)
     this.lock.add(note)
@@ -47,6 +48,16 @@ class Story {
     if (kind === N.TOLD_ALL) this.lock.sleepers.forget(a)
     if (kind === Seen.WAKES && (a as For) === For.LOCK) this.woken |= b
     if (kind === Seen.LOCK) this.woken &= ~(1 << actor)
+  }
+  /** From then on others may take the lock from that one. */
+  private tell({ actor, a: number, step }: Note): void {
+    const { end } = this.plan
+    this.rules.always(
+      TurnProperty.STOPPED,
+      actor === this.page && end?.isTold === true && number === end.who + 1,
+      "a Worker was told to stop that nobody wanted to end",
+      `number ${number} in the lock at step ${step}, by actor ${actor}`,
+    )
   }
   private stop(note: Note): void {
     this.rules.always(

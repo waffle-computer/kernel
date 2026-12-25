@@ -68,7 +68,7 @@ export enum N {
   /** A writer steps aside, and goes on. */
   ASIDE = 7,
   ON = 8,
-  /** Call `a` of the page begins, and it is over: whether it had the lock. */
+  /** Call `a` of the page begins, and whether it may give up. Then it is over, and whether it had the lock. */
   CALLS = 9,
   OVER = 10,
   /** The page has found the lock taken and is about to say so, and it has done that. */

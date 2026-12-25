@@ -5,11 +5,12 @@ import { TurnProperty } from "./properties.ts"
 
 const { LOCK, TURNS } = Source
 const { ALONE, FREE, LIMITED, WOKEN } = LockProperty
-const { ANSWERED, ASKED, COUNTED, EARNED, KEPT, MARK, NEXT, SHORT } = TurnProperty
+const { ANSWERED, ASKED, COUNTED, EARNED, KEPT, MARK, NEXT, PAGE, SHORT, STOPPED } = TurnProperty
 const COUNT = "    Atomics.add(this.words, Head.TURNS, ONE_TURN)\n"
 const TELL = "    Atomics.notify(this.words, Head.TURNS)\n"
 const TAKE_BACK = "    Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)\n"
 const WAKE_NEXT = "    Atomics.notify(this.words, Head.LOCK, 1)\n"
+const WORKER_TAKES_BACK = `    if (this.mayPark) Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)\n`
 
 export const faults = [
   // The lock itself
@@ -71,6 +72,21 @@ export const faults = [
     LOCK,
     "    const marked = seen | LOCK_WAITERS\n",
     "    const marked = seen\n",
+  ),
+  // Beside what anybody may do: note in the lock that they wait.
+  fault(
+    "wait-of-others-taken-back",
+    ALONE,
+    LOCK,
+    "    const marked = seen | LOCK_WAITERS\n",
+    "    const marked = seen ^ LOCK_WAITERS\n",
+  ),
+  fault(
+    "another-one-told-to-stop",
+    STOPPED,
+    LOCK,
+    "    Atomics.or(this.words, Head.RETIRED + number, IS_RETIRED)\n",
+    "    Atomics.or(this.words, Head.RETIRED + number + 1, IS_RETIRED)\n",
   ),
   // Writers that step aside
   fault(
@@ -140,7 +156,53 @@ export const faults = [
     "ASIDE_FOR_PAGE_MS",
   ),
   fault("next-one-not-woken", NEXT, LOCK, TAKE_BACK + WAKE_NEXT, TAKE_BACK),
+  // Beside the exception for a sleeper that has to wait for somebody who was woken before.
+  fault(
+    "others-who-sleep-passed-over",
+    NEXT,
+    LOCK,
+    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) === seen",
+    "return Atomics.compareExchange(w, Head.LOCK, seen, this.mine) === seen",
+  ),
+  // The page waits, and somebody else sees to it that nobody waits for the page
+  fault("turn-of-a-worker-takes-the-mark-back", PAGE, LOCK, COUNT, COUNT + WORKER_TAKES_BACK),
+  fault(
+    "winner-takes-the-mark-back",
+    PAGE,
+    LOCK,
+    "    this.noteWork()\n    return false\n  }\n\n  /** Takes the lock if it is free this moment.",
+    `    this.noteWork()\n${WORKER_TAKES_BACK}    return false\n  }\n\n  /** Takes the lock if it is free this moment.`,
+  ),
+  fault(
+    "goes-on-after-the-turn-of-a-worker",
+    PAGE,
+    LOCK,
+    "~PAGE_WAITS) !== 0 && (turns & PAGE_WAITS) === 0\n",
+    "~PAGE_WAITS) !== 0\n",
+  ),
+  fault(
+    "one-millisecond-for-the-page",
+    PAGE,
+    LOCK,
+    "forPage ? ASIDE_FOR_PAGE_MS : ASIDE_MS",
+    "ASIDE_MS",
+  ),
+  // Beside the exception for a mark that the page has left while a writer waited for a Worker.
+  fault(
+    "new-mark-taken-back-at-once",
+    PAGE,
+    LOCK,
+    "      if (left <= 0) return false\n",
+    `      if (left <= 0) return false\n      if (limitMs === ASIDE_MS) Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)\n`,
+  ),
   // A page that asks
+  fault(
+    "page-takes-its-mark-back-and-waits-on",
+    COUNTED,
+    LOCK,
+    "      await this.nextLook(begin)\n      // This is a new turn.",
+    `      await this.nextLook(begin)\n  ${TAKE_BACK}      // This is a new turn.`,
+  ),
   fault(
     "page-asks-and-leaves-no-mark",
     ASKED,
@@ -178,11 +240,11 @@ export const faults = [
     "    this.endLooking()\n    // After an earlier",
   ),
   fault(
-    "one-millisecond-for-the-page",
-    KEPT,
+    "sleeper-leaves-the-mark-of-the-page",
+    MARK,
     LOCK,
-    "forPage ? ASIDE_FOR_PAGE_MS : ASIDE_MS",
-    "ASIDE_MS",
+    "    this.parks++\n",
+    "    this.parks++\n    Atomics.or(this.words, Head.TURNS, PAGE_WAITS)\n",
   ),
   fault(
     "mark-stays-when-the-page-is-done",

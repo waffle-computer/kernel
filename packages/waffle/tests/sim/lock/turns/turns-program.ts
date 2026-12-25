@@ -7,7 +7,7 @@ import { Files, PAGE_OWNER, SharedLock, WORD_BYTES } from "../../../kernel/core.
 import type { Context, Subject } from "../../threads.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { LockWatch, Seen } from "../watch.ts"
-import { Call, type End, N, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
+import { Call, type End, mayGiveUp, N, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { check } from "./rules.ts"
 
 /** The words that change together, in a memory of their own. */
@@ -101,11 +101,15 @@ class Page {
   }
   private async askAgain(calls: readonly PageCall[], rounds: number): Promise<void> {
     for (let round = 0; round < rounds; round++)
-      await Promise.all(calls.map((call, i) => this.ask(i, () => this.make(call))))
+      await Promise.all(calls.map((call, i) => this.ask(i, mayGiveUp(call), () => this.make(call))))
   }
-  private async ask(number: number, make: () => Promise<boolean>): Promise<boolean> {
+  private async ask(
+    number: number,
+    mayGiveUp: boolean,
+    make: () => Promise<boolean>,
+  ): Promise<boolean> {
     const { note } = this.context
-    note(N.CALLS, number)
+    note(N.CALLS, number, Number(mayGiveUp))
     const hadLock = await make()
     note(N.OVER, number, Number(hadLock))
     return hadLock
@@ -159,7 +163,7 @@ class Page {
       return true
     }
     const wasTold =
-      isTold && (await this.wait(() => lock.whenTaken(mark, LOCK_LIMIT_MS, () => isGone)))
+      isTold && (await this.wait(true, () => lock.whenTaken(mark, LOCK_LIMIT_MS, () => isGone)))
     terminate(who)
     while (wasTold && !isGone) {
       lock.releaseFor(who + 1)
@@ -186,12 +190,12 @@ class Page {
       return true
     }
     if (this.lock.takeOver(who + 1)) return void undo()
-    await this.wait(() => this.lock.whenTaken(undo))
+    await this.wait(false, () => this.lock.whenTaken(undo))
   }
   /** These count as calls of the page too, after those of the plan. */
-  private wait(ask: () => Promise<true | undefined>): Promise<boolean> {
+  private wait(mayGiveUp: boolean, ask: () => Promise<true | undefined>): Promise<boolean> {
     const number = this.context.plan.calls.length + this.waits++
-    return this.ask(number, async () => (await ask()) ?? false)
+    return this.ask(number, mayGiveUp, async () => (await ask()) ?? false)
   }
   private waits = 0
 }

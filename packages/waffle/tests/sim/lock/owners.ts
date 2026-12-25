@@ -1,5 +1,5 @@
 /** Who has the lock, by what was stored in its word. */
-import { IS_RETIRED, LOCK_NUMBER, LOCK_OWNER } from "../../kernel/core.ts"
+import { IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS } from "../../kernel/core.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
 import { FROM_STOPPED, LockProperty } from "./properties.ts"
 import { Seen } from "./watch.ts"
@@ -46,7 +46,6 @@ export class Owners {
       old === word ? this.whyNot(actor, old, now) : "the lock was changed without an atomic access"
     const detail = `actor ${actor} changed it from ${old} to ${now} at step ${step}, and ${holder} had it`
     rules.always(LockProperty.ALONE, wrong === undefined, wrong ?? "", detail)
-    // Somebody has only noted that they wait.
     if ((old & LOCK_OWNER) === (now & LOCK_OWNER)) return
     this.holder = now === 0 ? NOBODY : actor
     this.isStopped = this.told.has(now & LOCK_NUMBER)
@@ -64,8 +63,10 @@ export class Owners {
   }
   private whyNot(actor: number, old: number, now: number): string | undefined {
     const { holder, gone } = this
-    const isSame = (old & LOCK_OWNER) === (now & LOCK_OWNER)
-    if (isSame || holder === NOBODY || holder === actor) return undefined
+    // Anybody may note that they wait. Nobody takes that back but whoever gets or gives back the lock.
+    if ((old & LOCK_OWNER) === (now & LOCK_OWNER))
+      return (now & LOCK_WAITERS) === 0 ? "somebody took back that others wait" : undefined
+    if (holder === NOBODY || holder === actor) return undefined
     if (this.isStopped) this.rules.sometimes(FROM_STOPPED)
     if (this.isStopped || (actor === this.page && gone.has(holder))) return undefined
     return gone.has(holder)

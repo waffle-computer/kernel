@@ -1,7 +1,7 @@
 /** What holds for the lock whoever uses it, from what the simulator saw. */
 import { LOCK_WAITERS } from "../../kernel/core.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
-import { Owners } from "./owners.ts"
+import { NOBODY, Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"
 import { Sleepers } from "./sleepers.ts"
 import { For, MICROSECONDS, Seen } from "./watch.ts"
@@ -30,7 +30,7 @@ export class LockRules {
     if (kind === Happened.MISSED) this.missed(note)
     this.sleepers.add(note)
   }
-  /** Its program says that it was told to stop. It does not look at the lock again. */
+  /** Its program says that it was told to stop, and never goes on. It would not be done if that were not so. */
   leaves({ actor }: Note): void {
     this.sleepers.leaves(actor)
   }
@@ -54,7 +54,9 @@ export class LockRules {
   }
   private missed(note: Note): void {
     const missed = this.sleepers.missed(note)
-    const what = missed === For.LOCK ? "the lock was free" : "somebody had a turn"
+    const isFree = this.owners.holder === NOBODY
+    const ofLock = isFree ? "the lock was free" : "the lock is with one that is gone"
+    const what = missed === For.LOCK ? ofLock : "somebody had a turn"
     const detail = `actor ${note.actor} at step ${note.step}`
     this.rules.always(LockProperty.WOKEN, missed === undefined, `nobody said that ${what}`, detail)
   }
