@@ -68,8 +68,8 @@ export class Downloads {
     })
   whenAborted = (path: string): Promise<void> =>
     until(`the end of the download of ${path}`, () => this.fates(path).includes(Fate.ABORTED))
-  async bring(path: string): Promise<void> {
-    await this.runtime.filesystem.writeFile(path, this.bytes, { mode: 0o755 })
+  async bring(path: string, contents = this.bytes): Promise<void> {
+    await this.runtime.filesystem.writeFile(path, contents, { mode: 0o755 })
     for (const { gate } of this.of(path)) gate.resolve()
   }
   fail(path: string, errno: ErrnoCode): void {
@@ -77,31 +77,13 @@ export class Downloads {
   }
 }
 
-/** What a handler of `exec-waits` does. */
-export const Act = {
-  NOTHING: "nothing",
-  EXITS: "exits",
-  JUMPS: "jumps",
-  STARTS_CHILD: "starts-child",
-  RUNS_OTHER: "runs-other",
-} as const
-export type Act = (typeof Act)[keyof typeof Act]
-interface Handling {
-  readonly signals: readonly ProcessSignal[]
-  readonly restarts?: boolean
-  readonly act?: Act
-}
-export const NO_HANDLER: Handling = { signals: [] }
-
-/** A program that asks for `TOOL` in its place. */
-export class Waiter {
+/** A running program, and what it has printed. */
+export class Watched {
   said = ""
   isOver = false
   private readonly running: ReturnType<Runtime["spawn"]>
-  constructor(runtime: Runtime, { signals, restarts = false, act = Act.NOTHING }: Handling) {
-    const numbers = signals.length > 0 ? signals.join(",") : String(ProcessSignal.SIGWINCH)
-    const flags = restarts ? "restart" : "plain"
-    this.running = runtime.spawn(WAITS, [numbers, flags, act, TOOL, OTHER], {
+  constructor(runtime: Runtime, path: string, args: readonly string[]) {
+    this.running = runtime.spawn(path, args, {
       env: ENV,
       stdout: { onChunk: (bytes) => void (this.said += textOf(bytes)) },
     })
@@ -119,4 +101,28 @@ export class Waiter {
     await this.running.kill()
     return this.said
   }
+}
+/** What a handler of `exec-waits` does. */
+export const Act = {
+  NOTHING: "nothing",
+  EXITS: "exits",
+  JUMPS: "jumps",
+  STARTS_CHILD: "starts-child",
+  RUNS_OTHER: "runs-other",
+} as const
+export type Act = (typeof Act)[keyof typeof Act]
+export interface Handling {
+  readonly signals: readonly ProcessSignal[]
+  readonly restarts?: boolean
+  readonly act?: Act
+}
+export const NO_HANDLER: Handling = { signals: [] }
+
+/** A program that asks for `TOOL` in its place. */
+export function waiterIn(
+  runtime: Runtime,
+  { signals, restarts = false, act = Act.NOTHING }: Handling,
+): Watched {
+  const numbers = signals.length > 0 ? signals.join(",") : String(ProcessSignal.SIGWINCH)
+  return new Watched(runtime, WAITS, [numbers, restarts ? "restart" : "plain", act, TOOL, OTHER])
 }

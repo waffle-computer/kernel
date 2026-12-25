@@ -9,12 +9,14 @@ import {
   Act,
   Downloads,
   Fate,
+  type Handling,
   NO_HANDLER,
   OTHER,
   SETTLE_MS,
   TOOL,
   until,
-  Waiter,
+  type Watched,
+  waiterIn,
 } from "./late-tools.ts"
 
 const { SIGALRM, SIGCHLD, SIGCONT, SIGHUP, SIGINT, SIGKILL, SIGQUIT, SIGSTOP, SIGTERM, SIGUSR1 } =
@@ -33,15 +35,12 @@ const nameOf = (signal: ProcessSignal): string =>
 
 interface Scene {
   readonly downloads: Downloads
-  readonly waiter: Waiter
+  readonly waiter: Watched
 }
 /** The page has been asked for the program, and brings nothing yet. */
-async function waiting(
-  { runtime }: Place,
-  handling: ConstructorParameters<typeof Waiter>[1],
-): Promise<Scene> {
+async function waiting({ runtime }: Place, handling: Handling): Promise<Scene> {
   const downloads = await Downloads.of(runtime)
-  const waiter = new Waiter(runtime, handling)
+  const waiter = waiterIn(runtime, handling)
   await downloads.whenAsked(TOOL)
   return { downloads, waiter }
 }
@@ -264,7 +263,7 @@ export const lateExecCases: readonly PageCase[] = endingCases.concat(otherCases,
     right: [[Fate.GOES_ON], `${INTERRUPTED}EINTR\ngoes on\n`, DONE, 0],
     async got(place) {
       const { downloads, waiter } = await waiting(place, { signals: [SIGINT] })
-      const second = new Waiter(place.runtime, NO_HANDLER)
+      const second = waiterIn(place.runtime, NO_HANDLER)
       // It has asked by then, and shares the download.
       await sleep(SETTLE_MS)
       await waiter.send(SIGINT)

@@ -22,6 +22,9 @@ const GUESTS = BROUGHT.concat(
   ["commands/tree.c", "rooted/rival.c", "streams/yes.c", "terminals/glass.c"].map((file) =>
     guestOf(join(API, file)),
   ),
+  ["exec-waits.c", "open-waits.c"].map((file) =>
+    guestOf(join(API, "../../../page/page-life", file)),
+  ),
 )
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
