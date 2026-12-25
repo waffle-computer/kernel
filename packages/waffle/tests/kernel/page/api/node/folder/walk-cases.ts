@@ -44,6 +44,17 @@ const toCase = ({ name, right, calls, crossMounts, got }: WalkCase): PageCase =>
 })
 const all = (walked: Walked, ...paths: readonly string[]): readonly Answer[] =>
   paths.map((path) => walked.to(path))
+/** Whether nothing but its last name was missing, for each path. That becomes another error when a program wants to make a file there. */
+const gaps = (walked: Walked, ...paths: readonly string[]): readonly boolean[] =>
+  paths.map((path) => {
+    const walk = walked.walk()
+    try {
+      walk.to(path, false)
+      return walk.isLast()
+    } finally {
+      walk.close()
+    }
+  })
 /** Does something once, just before the `count`th call with this name. */
 function before(name: string, count: number, work: () => void): (called: string) => void {
   let left = count
@@ -493,6 +504,35 @@ const WALKS: readonly WalkCase[] = [
       walked.to("sub/deep/file", { maySearch: ({ ino }) => ino !== inodeOf(walked, "sub/deep") }),
       ...all(walked, `sub/${"x".repeat(256)}`, `sub/deep/${"x".repeat(256)}`, "x".repeat(256)),
     ],
+  },
+  {
+    name: "only the last name can be missing, and of another mount not even that is told",
+    right: [true, true, true, false, false, true].concat(Array<boolean>(7).fill(false)),
+    calls: pretends(),
+    got: (walked) =>
+      gaps(
+        walked,
+        "none",
+        "a/none",
+        "a/none//",
+        "none/x",
+        "none/.",
+        "sub/../none",
+        "sub/none",
+        "sub/none/x",
+        "sub/deep/none",
+        "sub/deep/none/",
+        "sub/deep/none/x",
+        "sub/deep/../none",
+        "sub/file/none",
+      ),
+  },
+  {
+    name: "with crossMounts the last name can be missing on another disk too",
+    right: [true, true, false],
+    crossMounts: true,
+    calls: pretends(),
+    got: (walked) => gaps(walked, "sub/none", "sub/deep/none", "sub/none/x"),
   },
   {
     name: "with crossMounts other disks are part of the folder",

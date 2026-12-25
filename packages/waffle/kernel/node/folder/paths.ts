@@ -24,7 +24,7 @@ export interface Inside<Result> {
   readonly follow: boolean
   readonly found: (found: Found) => Result
   /** What to answer when there is nothing. `isLast` says that only the last name of the path is missing. */
-  readonly missing?: (errno: number, isLast: boolean) => number
+  readonly missing?: (errno: number, isLast: () => boolean) => number
 }
 /** The path goes on in the kernel's files. */
 class Onward {
@@ -114,7 +114,7 @@ export class Paths {
     )
     try {
       const end = walk.to(rest, follow)
-      if (typeof end === "number") return missing(end, walk.isLast)
+      if (typeof end === "number") return missing(end, () => walk.isLast())
       if ("out" in end) return this.goOut(directory, end.out, walk.links)
       if (end.file !== mounted.folder.top) return found({ ...where, end, walk })
       const seen = computer.look(end.file)

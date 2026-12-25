@@ -38,7 +38,8 @@ const State = {
   TAKEN: 0x2000,
   USE_SHIFT: 14,
 } as const
-const Turn = { FREE: 0, TAKEN: 1, WAITED_FOR: 2 } as const
+/** Whose turn it is at the position: a flag, and above it the thread, by its turn plus one. */
+const Turn = { FREE: 0, WAITED_FOR: 1, THREAD_SHIFT: 1 } as const
 /** How the folder is mounted, behind the rows. */
 const Mount = { NUMBER: 0, FLAGS: 1, UID: 2, GID: 3, WORDS: 4 } as const
 const Flag = { READ_ONLY: 1, NOEXEC: 2, CROSS_MOUNTS: 4 } as const
@@ -138,11 +139,18 @@ export class Table {
    * whoever ends it does. Answers the row, or -1 when somebody else has been told before.
    */
   dropFor(ticket: number, turn: number): number {
-    const row = this.enter(ticket)
-    if (row === NONE) return NONE
+    const row = ticket & ROW_MASK
+    if (!this.change(ticket, (state) => (state + State.USER) & ~State.KEPT)) return NONE
     this.words[at(row, Row.THREAD)] = turn + 1
-    this.drop(ticket)
     return row
+  }
+  /**
+   * Counts out whoever has the row from `dropFor`. Others can still be in a call with it, for longer than this thread lives. So the row
+   * is not this thread's any more before that.
+   */
+  leaveDropped(row: number): number {
+    this.words[at(row, Row.THREAD)] = 0
+    return this.leave(row)
   }
   /** Changes the state of a row that programs still have, if it is the same use of the row. */
   private change(ticket: number, to: (state: number) => number): boolean {
@@ -164,11 +172,19 @@ export class Table {
     Atomics.store(this.words, at(row, Row.STATE), use << State.USE_SHIFT)
     return file
   }
-  /** The thread with this turn has ended. Frees what it had for itself, and answers the descriptors to close. */
-  leftBy(turn: number): readonly number[] {
+  /**
+   * The thread with this turn has ended while it was counted in these rows. Gives back what it had, and answers the descriptors to
+   * close.
+   */
+  leftBy(turn: number, counted: readonly number[]): readonly number[] {
     const { words } = this
-    const rows = this.taken().filter((row) => words[at(row, Row.THREAD)] === turn + 1)
-    const files = rows.map((row) => (this.isKept(row) ? this.free(row) : this.leave(row)))
+    const taken = this.taken()
+    for (const row of taken) this.giveTurnOf(row, turn)
+    const files = counted.map((row) => this.leave(row))
+    for (const row of taken) {
+      if (words[at(row, Row.THREAD)] !== turn + 1) continue
+      files.push(this.isKept(row) ? this.drop(this.ticketOf(row)) : this.leaveDropped(row))
+    }
     return files.filter((file) => file !== NONE)
   }
   private isKept(row: number): boolean {
@@ -227,22 +243,40 @@ export class Table {
    * Does something with the position, and nobody else does meanwhile: processes that share an open file read one after the other,
    * as on Linux. `work` answers the new position, or something negative to leave it.
    */
-  move(row: number, work: (position: number) => number): number {
-    const { words, numbers } = this
-    const turn = at(row, Row.TURN)
-    let was = Atomics.compareExchange(words, turn, Turn.FREE, Turn.TAKEN)
-    while (was !== Turn.FREE) {
-      was = Atomics.exchange(words, turn, Turn.WAITED_FOR)
-      if (was !== Turn.FREE) atomicsWait(words, turn, Turn.WAITED_FOR)
-    }
+  move(row: number, thread: number, work: (position: number) => number): number {
+    const { numbers } = this
+    this.takeTurn(row, thread)
     try {
       const position = work(numbers[at(row, Row.POSITION) >> 1]!)
       if (position >= 0) numbers[at(row, Row.POSITION) >> 1] = position
       return position
     } finally {
-      if (Atomics.exchange(words, turn, Turn.FREE) === Turn.WAITED_FOR)
-        Atomics.notify(words, turn, 1)
+      this.giveTurn(row)
     }
+  }
+  private takeTurn(row: number, thread: number): void {
+    const { words } = this
+    const turn = at(row, Row.TURN)
+    const own = (thread + 1) << Turn.THREAD_SHIFT
+    for (;;) {
+      const was = Atomics.compareExchange(words, turn, Turn.FREE, own)
+      if (was === Turn.FREE) return
+      const waited = was | Turn.WAITED_FOR
+      if (Atomics.compareExchange(words, turn, was, waited) === was)
+        atomicsWait(words, turn, waited)
+    }
+  }
+  /** All who wait are told. If it were one, he could be ended before he takes it, and the others would wait for ever. */
+  private giveTurn(row: number): void {
+    const { words } = this
+    const turn = at(row, Row.TURN)
+    const was = Atomics.exchange(words, turn, Turn.FREE)
+    if ((was & Turn.WAITED_FOR) !== 0) Atomics.notify(words, turn)
+  }
+  /** In place of a thread that has ended while it had it. */
+  private giveTurnOf(row: number, thread: number): void {
+    const was = Atomics.load(this.words, at(row, Row.TURN))
+    if (was >> Turn.THREAD_SHIFT === thread + 1) this.giveTurn(row)
   }
 
   // The mount

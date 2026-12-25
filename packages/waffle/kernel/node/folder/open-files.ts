@@ -66,9 +66,9 @@ export class OpenFiles {
    * errno. Undefined when programs have closed it.
    */
   move(ticket: number, work: (file: number, position: number) => number): number | undefined {
-    const { table } = this.shared
+    const { table, thread } = this.shared
     return this.using(ticket, (row) =>
-      table.move(row, (position) => work(table.fileOf(row), position)),
+      table.move(row, thread, (position) => work(table.fileOf(row), position)),
     )
   }
   /** Does something with only the descriptor of an open file. */
@@ -77,6 +77,7 @@ export class OpenFiles {
     return turn.during(() => {
       const row = table.enter(ticket)
       if (row === NONE) return undefined
+      turn.countedIn(row)
       try {
         return work(row)
       } finally {
@@ -96,7 +97,11 @@ export class OpenFiles {
     return this.shared.table.markOf(row)
   }
   private leave(row: number): void {
-    const file = this.shared.table.leave(row)
+    const { table, turn } = this.shared
+    turn.countedOut()
+    this.closeFile(table.leave(row))
+  }
+  private closeFile(file: number): void {
     if (file !== NONE) this.computer.close(file)
   }
   private lookAtMount(): Mounted {
@@ -139,6 +144,7 @@ export class OpenFiles {
     return turn.during(() => {
       const row = table.take(thread)
       if (row === NONE) return -ENFILE
+      turn.countedIn(row)
       const ticket = table.ticketOf(row)
       let result = -ENFILE
       try {
@@ -168,8 +174,9 @@ export class OpenFiles {
   closeNow(): void {
     const { closing } = this
     if (closing.length === 0) return
-    this.shared.turn.duringIfAllowed(() => {
-      while (closing.length > 0) this.leave(closing.pop()!)
+    const { table, turn } = this.shared
+    turn.duringIfAllowed(() => {
+      while (closing.length > 0) this.closeFile(table.leaveDropped(closing.pop()!))
     })
   }
 }

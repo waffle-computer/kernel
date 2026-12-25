@@ -5,7 +5,7 @@ import { sleep } from "../../core.ts"
 import type { Computer } from "./computer.ts"
 import type { Shared } from "./open-files.ts"
 import { Table, TURNS } from "./table.ts"
-import { beginTurns, isOut, tellToStop, Turn, whenSo } from "./turn.ts"
+import { beginTurns, isOut, rowsIn, tellToStop, Turn, whenSo } from "./turn.ts"
 
 /** What a thread gets. */
 export interface TableMessage {
@@ -23,6 +23,7 @@ export class ForThreads {
   constructor(
     readonly table: Table,
     private readonly computer: Computer,
+    private readonly limitMs = LIMIT_MS,
   ) {}
   /** What a thread that begins with this turn has to know. */
   begin(thread: number): TableMessage {
@@ -32,12 +33,13 @@ export class ForThreads {
   /** Before this thread is ended. Undefined when that can be done at once, and otherwise settled when it can. */
   stop(thread: number): Promise<void> | undefined {
     const words = this.table.turnAt(thread)
-    return tellToStop(words) ? undefined : whenSo(() => isOut(words), LIMIT_MS)
+    return tellToStop(words) ? undefined : whenSo(() => isOut(words), this.limitMs)
   }
-  /** The thread is gone. */
+  /** The thread is gone. It can have been in a call that took too long, and that call is over now too. */
   ended(thread: number): void {
-    for (const file of this.table.leftBy(thread)) this.computer.close(file)
-    beginTurns(this.table.turnAt(thread))
+    const words = this.table.turnAt(thread)
+    for (const file of this.table.leftBy(thread, rowsIn(words))) this.computer.close(file)
+    beginTurns(words)
   }
   /**
    * After the folder is unmounted: settled once all threads have closed what programs had open in it. A thread does that a little later
@@ -45,7 +47,7 @@ export class ForThreads {
    */
   whenClosed(): Promise<void> {
     // In this order. A row is free before its descriptor is closed, and its thread is in a call until then.
-    return whenSo(() => !this.table.hasFiles && !this.isAnybodyIn(), LIMIT_MS)
+    return whenSo(() => !this.table.hasFiles && !this.isAnybodyIn(), this.limitMs)
   }
   private isAnybodyIn(): boolean {
     for (let thread = PAGE_TURN + 1; thread < TURNS; thread++)

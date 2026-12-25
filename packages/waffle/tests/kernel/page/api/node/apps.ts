@@ -48,11 +48,15 @@ const MOUNTS = [
   'mount -t tmpfs tmpfs "$1/top/tmp"',
   'printf ram > "$1/top/ram/file"',
   'printf tmp > "$1/top/tmp/file"',
+  'mkdir "$1/top/tmp/deep"',
   'exec "$2" "$3" "$4" inMounts "$1"',
 ].join(" && ")
 /** Paths that lead into each of them, and out again. */
 const IN_MOUNTS =
   "open /host/sub/file . read 9 open /host/bound . read 9 open /host/ram/file . open /host/tmp/file . read 9 open /host/a/again/file . read 9 open /host/a/again/../file . read 9 open /host/sub/../a/file . read 9 open /host/sub d read 9 pread 9 0 dir names 9 same /host /host/sub same /host /host/tmp"
+/** Directories that a program tries to make there. Which error it gets must not tell what a hidden mount has in it. */
+const MADE_IN_MOUNTS =
+  "mkdir /host/a/x mkdir /host/a/none/x mkdir /host/tmp/x mkdir /host/tmp/deep/x mkdir /host/tmp/none/x symlink x /host/tmp/deep/x open /host/tmp/deep/x wc open /host/tmp/none/x wc"
 
 export const apps = {
   /** Its program never looks for signals, so only the host can stop the thread. */
@@ -110,7 +114,7 @@ export const apps = {
       const hostPath = join(folder!, "top")
       const what = { type: "host", at: "/host", hostPath, readOnly: true, crossMounts } as const
       await runtime.mounts.mount({ ...what, createMountPoint: true })
-      const { stdout } = await runtime.run(asks.path, IN_MOUNTS.split(" "))
+      const { stdout } = await runtime.run(asks.path, `${IN_MOUNTS} ${MADE_IN_MOUNTS}`.split(" "))
       console.log(
         `crossMounts: ${crossMounts}\n${new TextDecoder().decode(stdout.bytes).trimEnd()}`,
       )

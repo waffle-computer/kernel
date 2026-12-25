@@ -91,7 +91,7 @@ export class Folders implements HostFolders {
     // is a Worker of Node, that closes at its end each descriptor that it has opened and not closed, by its number.
     table.dropFor(table.ticketOf(TOP), PAGE_TURN)
     await shared.whenClosed()
-    const top = table.leave(TOP)
+    const top = table.leaveDropped(TOP)
     if (top >= 0) this.computer.close(top)
   }
   /** All threads have ended, and nobody uses anything any more. */

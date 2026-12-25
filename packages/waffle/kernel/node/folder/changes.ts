@@ -5,8 +5,8 @@ import type { Paths } from "./paths.ts"
 
 export function addChanges(calls: CombinedCalls, paths: Paths): void {
   const { files } = calls
-  const missing = (errno: number, isLast: boolean): number =>
-    errno === -ENOENT && isLast ? -EROFS : errno
+  const missing = (errno: number, isLast: () => boolean): number =>
+    errno === -ENOENT && isLast() ? -EROFS : errno
   const making = { follow: false, missing, found: () => -EEXIST } as const
   const changing = { ...making, found: () => -EROFS } as const
 

@@ -26,6 +26,7 @@ export class HostWorker extends EventTarget implements Worker {
   private readonly onError = new Handler<ErrorEvent>(this, "error")
   /** Nothing is heard of it any more, also not what it has said before. */
   private isOver = false
+  private hasExited = false
   private readonly folder: MessagePort
 
   constructor(
@@ -65,6 +66,7 @@ export class HostWorker extends EventTarget implements Worker {
         // The kernel sees the end of a Worker by its lock, as in a browser. Of a thread without one nobody else would tell.
         if (!hadLocks) this.fail(`the thread has ended with status ${code}`)
         this.isOver = true
+        this.hasExited = true
         resolve()
       }),
     )
@@ -76,6 +78,8 @@ export class HostWorker extends EventTarget implements Worker {
     this.thread.postMessage(message, transferOf(given) as Parameters<Thread["postMessage"]>[1])
   }
   terminate(): void {
+    // Another thread can have what this one had by now, and would be told to stop.
+    if (this.hasExited) return
     this.isOver = true
     const isOut = this.stop()
     if (isOut) void isOut.then(() => this.thread.terminate())

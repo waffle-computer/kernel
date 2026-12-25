@@ -51,7 +51,7 @@ export function addOpening(calls: CombinedCalls, paths: Paths, open: OpenFiles):
         found: (found) => opened(found, orderOf(oflags, access, fdflags, fdBits), p.home),
         missing: (errno, isLast) => {
           const isNew = has(oflags, Open.CREAT) && !has(oflags, Open.PATH)
-          return errno === -ENOENT && isLast && isNew ? -EROFS : errno
+          return errno === -ENOENT && isNew && isLast() ? -EROFS : errno
         },
       },
     )

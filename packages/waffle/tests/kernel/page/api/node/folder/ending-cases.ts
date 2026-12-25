@@ -1,5 +1,5 @@
 /** What stays of the files that a thread has opened when it ends. The threads are real, and the kernel's tables aren't needed for it. */
-import { openSync } from "node:fs"
+import { constants, openSync, writeSync } from "node:fs"
 import { extname } from "node:path"
 import { EACCES } from "../../../../../../kernel/abi/wire.ts"
 import { computer } from "../../../../../../kernel/node/folder/computer.ts"
@@ -23,7 +23,7 @@ const partOf = (name: string): string =>
   JSON.stringify(new URL(`./folder/${name}${extname(PROGRAM.pathname)}`, PROGRAM).href)
 /** `open` is the folder as the thread has it, and `from` opens the file. */
 const threadWith = (path: string, work: string): string => `
-  import { openSync } from "node:fs"
+  import { openSync, readSync } from "node:fs"
   import { workerData } from "node:worker_threads"
   import { OpenFiles } from ${partOf("open-files")}
   import { receiveFrom } from ${partOf("for-threads")}
@@ -50,6 +50,10 @@ function computeFor(ms: number): void {
 
 const newTable = (): Table => new Table(new SharedArrayBuffer(TABLE_BYTES))
 
+/** The page ends a thread that is still in a call after this. */
+const LIMIT_MS = 20
+/** When a thread hasn't come so far by then, it never does. */
+const LATE_MS = 3000
 class Scene {
   readonly threads: ForThreads
   private readonly worker: HostWorker
@@ -57,40 +61,96 @@ class Scene {
   constructor(
     code: string,
     readonly table = newTable(),
+    private readonly thread = THREAD,
   ) {
-    this.threads = new ForThreads(table, computer)
-    const stop = (): Promise<void> | undefined => this.threads.stop(THREAD)
+    this.threads = new ForThreads(table, computer, LIMIT_MS)
+    const stop = (): Promise<void> | undefined => this.threads.stop(thread)
     this.worker = new HostWorker(moduleOf(code), new LockTable().ask, stop)
     const said = Promise.withResolvers<unknown>()
     this.said = said.promise
     this.worker.onmessage = ({ data }) => said.resolve(data)
     this.worker.onerror = ({ message }) => said.reject(new Error(message))
-    this.worker.tellOfFolder(this.threads.begin(THREAD))
+    this.worker.tellOfFolder(this.threads.begin(thread))
+  }
+  /** What it has said first, or undefined when it doesn't for long. */
+  says(): Promise<unknown> {
+    return Promise.race([this.said, sleep(LATE_MS)])
   }
   /** What the thread has said first. It is over then, and what it had for itself is closed. */
   async over(afterMs = 0): Promise<unknown> {
     const said = await this.said
     await sleep(afterMs)
+    await this.end()
+    return said
+  }
+  async end(): Promise<void> {
     this.worker.terminate()
     await this.worker.exited
-    this.threads.ended(THREAD)
-    return said
+    this.threads.ended(this.thread)
   }
   /** The folder as another thread has it. */
   get others(): OpenFiles {
     return filesOf(this.table)
   }
 }
-/** The folder as a thread has it that nobody ends. */
-function filesOf(table: Table): OpenFiles {
+/** The folder as a thread has it that nobody ends, or as the one with this number. */
+function filesOf(table: Table, thread = 0): OpenFiles {
   const open = new OpenFiles(() => {
     throw new Error("it knows its table")
   })
-  open.share({ table, turn: new Turn(new Int32Array(TURN_WORDS)), thread: 0 })
+  const turn = new Turn(thread === 0 ? new Int32Array(TURN_WORDS) : table.turnAt(thread))
+  open.share({ table, turn, thread })
   return open
 }
 const withThread = (work: string, got: (scene: Scene, tree: Tree) => Promise<unknown>) => () =>
   inTree((tree) => got(new Scene(threadWith(tree.at("file"), work)), tree))
+
+/** Another thread drops the last descriptor of a file in the middle of a call with it, or closes it too, and then it ends. */
+function readWhileClosed(tree: Tree, how: string): readonly unknown[] {
+  const table = newTable()
+  const open = filesOf(table)
+  const closer = filesOf(table, THREAD)
+  const from = (): number => openSync(tree.at("file"), "r")
+  const ticket = open.open(from, false, (own) => own)
+  const bytes = new Uint8Array(INSIDE.length)
+  const isStillOpen = open.using(ticket, (row) => {
+    closer.closeLater(ticket)
+    if (how === "closed") closer.closeNow()
+    new ForThreads(table, computer).ended(THREAD)
+    computer.read(open.fileOf(row), bytes, 0)
+    return table.hasFiles && openIn(tree).length === 1
+  })
+  return [how, textOf(bytes), isStillOpen, openIn(tree)]
+}
+/** Code for a thread that says it when it is at the position of this file, and does something there. */
+const moveIn = (ticket: number, work = ""): string => `
+  open.move(${ticket}, (file, position) => {
+    open.using(${ticket}, (row) => open.mark(row, ${Step.IS_IN}))
+    ${work}
+    return position
+  })`
+async function endedInSlowCall(tree: Tree): Promise<readonly unknown[]> {
+  tree.fifo("slow")
+  const path = tree.at("slow")
+  const table = newTable()
+  const open = filesOf(table)
+  // Open for writing too, so that a reader waits for bytes and not for a writer.
+  const ticket = open.openOwn(() => openSync(path, constants.O_RDWR))
+  const read = `postMessage(0); ${moveIn(ticket, "readSync(file, new Uint8Array(1))")}`
+  const slow = new Scene(threadWith(path, read), table)
+  const isIn = await until(() => open.using(ticket, (row) => open.markOf(row)) === Step.IS_IN)
+  const waits = `${moveIn(ticket)}; postMessage("has moved")`
+  const next = new Scene(threadWith(path, waits), table, THREAD + 1)
+  const over = slow.over(SOON_MS)
+  await sleep(SOON_MS + 2 * LIMIT_MS)
+  // Only now its call ends, and the thread with it.
+  open.using(ticket, (row) => writeSync(open.fileOf(row), "x"))
+  await over
+  const said = await next.says()
+  await next.end()
+  open.close(ticket)
+  return [isIn, said, openIn(tree)]
+}
 
 export const endingCases: readonly PageCase[] = [
   {
@@ -141,6 +201,19 @@ export const endingCases: readonly PageCase[] = [
         return [scene.table.left().length, openIn(tree)]
       },
     ),
+  },
+  {
+    name: "ending: a file isn't closed while another thread reads it, when the one ends that has closed it",
+    right: [
+      ["dropped", INSIDE, true, []],
+      ["closed", INSIDE, true, []],
+    ],
+    got: () => inTree((tree) => ["dropped", "closed"].map((how) => readWhileClosed(tree, how))),
+  },
+  {
+    name: "ending: a thread that is ended in a slow call at the position leaves it to the next one",
+    right: [true, "has moved", []],
+    got: () => inTree(endedInSlowCall),
   },
   {
     name: "ending: threads that move on in one open file do so one after the other",
