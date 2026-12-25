@@ -9,6 +9,7 @@ import {
   type DriverFile as LoadedFile,
   DownloadTimeout,
 } from "../../interrupt/compile-driver.ts"
+import type { PreparedIdentity } from "../../core/wasi/prepared-receipt.ts"
 import { checkCompanionDriver } from "../../interrupt/wafflify.ts"
 import { outOfMemory } from "../../proc/start-failure.ts"
 import { EIO, ENOMEM } from "../abi/wire.ts"
@@ -68,14 +69,14 @@ export class ForkFiles {
     for (const file of this.copies.values()) file.leave(isGone)
   }
   /** Undefined when nobody has said where it is. */
-  private fileOf({ program, file, sha256 }: CopiesFile): SharedFile | undefined {
+  private fileOf({ program, file, content }: CopiesFile): SharedFile | undefined {
     const addresses = this.addresses.get(program)
     if (!addresses) return undefined
     const key = `${program}/${file}`
     const known = this.copies.get(key)
     if (known) return known
     const made = new SharedFile(this.options, (signal, bypassCache) =>
-      loadCopies(addresses[file], sha256, signal, bypassCache),
+      loadCopies(addresses[file], content, signal, bypassCache),
     )
     this.copies.set(key, made)
     return made
@@ -88,16 +89,16 @@ export class ForkFiles {
  */
 async function loadCopies(
   address: string | undefined,
-  sha256: string,
+  content: PreparedIdentity,
   signal: AbortSignal,
   bypassCache: boolean,
 ): Promise<LoadedFile> {
   if (address === undefined)
     throw new Error("a program has more files of copies for fork than its receipt names")
   const url = new URL(address)
-  if (/^https?:$/.test(url.protocol)) url.searchParams.set("sha256", sha256)
+  if (/^https?:$/.test(url.protocol)) url.searchParams.set("sha256", content.sha256)
   const load = (pastCache: boolean): Promise<LoadedFile> =>
-    compileFile(url, { signal, bypassCache: pastCache, sha256 })
+    compileFile(url, { signal, bypassCache: pastCache, content })
   if (bypassCache) return load(true)
   return load(false).catch((error: unknown) => {
     if (signal.aborted || outOfMemory(error)) throw error

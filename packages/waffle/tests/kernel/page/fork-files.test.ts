@@ -9,6 +9,7 @@ import type {
   ForkFileReply,
 } from "../../../kernel/worker/fork-files.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
+import { type Endless, endlessModule, endlessPage } from "../endless.ts"
 import { sha256Of } from "../packed.ts"
 import { SCRATCH } from "../places.ts"
 
@@ -26,8 +27,10 @@ const another = (): Response =>
 let server: ReturnType<typeof Bun.serve> | undefined
 afterEach(() => server?.stop(true))
 
+type Give = () => Response | Promise<Response>
 /** A page whose server gives these answers in turn. */
-function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
+const scene = (...answers: readonly Give[]) => patientScene(LIMIT_MS, ...answers)
+function patientScene(limitMs: number, ...answers: readonly Give[]) {
   const requests: string[] = []
   server = Bun.serve({
     port: 0,
@@ -39,7 +42,7 @@ function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
   const files = new ForkFiles({
     tool: () => url,
     onError: (error) => told.push(error),
-    limitMs: LIMIT_MS,
+    limitMs,
   })
   /** One that can only ask, and that hears of its last request. `takes` may refuse an answer on its way. */
   let last = 0
@@ -147,7 +150,12 @@ const fileOf = (build: string): Uint8Array<ArrayBuffer> =>
 const copiesOf = (build: string) => (): Response =>
   new Response(fileOf(build), { headers: { "Content-Type": "application/wasm" } })
 const NEW = sha256Of(fileOf("new"))
-const wanted = (file = 0): CopiesFile => ({ program: PROGRAM, file, sha256: NEW })
+const NEW_BYTES = fileOf("new").length
+const wanted = (file = 0): CopiesFile => ({
+  program: PROGRAM,
+  file,
+  content: { bytes: NEW_BYTES, sha256: NEW },
+})
 
 test("copies come from the address of the program, with their hash in it, once for all", async () => {
   const { files, requests, ask, told, at } = scene(copiesOf("new"), copiesOf("new"))
@@ -188,6 +196,54 @@ test("copies that never come are told once, and the next one asks again", async 
   expect(requests).toHaveLength(3)
   expect(told).toHaveLength(1)
 })
+
+/** Longer than any test. A server that never ends its answer must not make anybody wait for that. */
+const NEVER_MS = 600_000
+test("a file that goes on after its end is read no further, and the page closes its connections", async () => {
+  const all = [endlessModule(fileOf("new")), endlessModule(fileOf("new"))]
+  const { files, ask, told, at } = patientScene(
+    NEVER_MS,
+    ...all.map(
+      ({ answer }) =>
+        () =>
+          answer,
+    ),
+  )
+  files.place(PROGRAM, [at("/tool.fork.wasm")])
+  expect(await ask(wanted()).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([
+    {
+      reason: RuntimeFileFailure.INVALID,
+      status: 200,
+      cause: { message: expect.stringContaining(`more than the ${NEW_BYTES} bytes`) },
+    },
+  ])
+  await Promise.all(all.map(({ closed }) => closed))
+})
+for (const [what, status, reason] of [
+  ["a page in place of the file", 200, RuntimeFileFailure.INVALID],
+  ["a refusal", 404, RuntimeFileFailure.REFUSED],
+] as const)
+  test(`${what} that never ends is no longer read once the load has failed`, async () => {
+    const all: readonly Endless[] = [1, 2, 3].map(() => endlessPage(status))
+    const { files, ask, told, at } = patientScene(
+      NEVER_MS,
+      ...all.map(
+        ({ answer }) =>
+          () =>
+            answer,
+      ),
+    )
+    files.place(PROGRAM, [at("/tool.fork.wasm")])
+    // Two for the copies, and one for the tool.
+    expect(await ask(wanted()).answer).toEqual({ errno: EIO })
+    expect(await ask().answer).toEqual({ errno: EIO })
+    expect(told).toMatchObject([
+      { reason, status },
+      { reason, status },
+    ])
+    await Promise.all(all.map(({ closed }) => closed))
+  })
 test("without an address nothing is loaded, and only a missing one of several is a mistake", async () => {
   const { files, requests, ask, told, at } = scene()
   expect(await ask(wanted()).answer).toEqual({ errno: EIO })

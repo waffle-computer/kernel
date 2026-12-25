@@ -66,7 +66,9 @@ export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): Pac
   const copies = made.map((module) => withNames(prepareCompanion(module)))
   const whole = isInside ? withSection(bytes, FORK_SECTION, copies[0]!) : withUndo(program, pieces)
   const { stackPointer, started, setMode } = parts
-  const fork = { stackPointer, started, setMode, copies: isInside ? [] : copies.map(hash) }
+  const files = isInside ? [] : copies
+  const known = files.map((file) => ({ bytes: file.length, sha256: hash(file) }))
+  const fork = { stackPointer, started, setMode, copies: known }
   return { bytes: withAbout(whole, { ...about, fork }), copies, isInside }
 }
 /** A function that can be on the stack when the program forks. */
