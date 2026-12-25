@@ -14,9 +14,9 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
 import { FILE_ACCESS, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { endLeft } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Disposition, Errno, P, ProcState, type Task, THREAD_OVER } from "../core.ts"
+import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -136,15 +136,13 @@ async function answerOf(call: Promise<number>): Promise<number | string> {
     throw error
   }
 }
-/** An exception has ended the program's call, and the program goes on. */
-const cutOff = ({ place: { seat } }: Program): void => endLeft(seat)
-/** Makes a call that would sleep. An exception ends it there. */
+/** Makes a call that would sleep. A handler jumps out of it there. */
 function endsInWait(f: Findings, what: string, program: Program, call: () => unknown): void {
   program.onPark = () => {
     throw new Asleep("it waits")
   }
   f.equal(`${what} has to wait`, call(), undefined)
-  cutOff(program)
+  jumpOut(program.place.seat)
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -447,7 +445,7 @@ const cases: Readonly<Record<string, Case>> = {
         throw new Asleep("it waits")
       }
       f.equal("poll", other.poll(toWrite(slave)), undefined)
-      cutOff(other)
+      jumpOut(other.place.seat)
       f.equal("more room", other.readText(master, 20_000).length, 20_000)
     })
     f.equal("write", one.writeText(slave, text), 0)
@@ -504,7 +502,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("write", one.writeText(slave, "x".repeat(OUT_RING + 100)), 0)
     f.equal("then the new settings come", change(), 0)
     f.equal("the input is gone", two.readText(slave), "waits")
-    cutOff(two)
+    jumpOut(two.place.seat)
     f.equal("what the first one leaves", left(h, h.task), NOTHING_LEFT)
     f.equal("what the other one leaves", left(h, other), NOTHING_LEFT)
     f.isWhole(h)

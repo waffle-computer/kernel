@@ -29,7 +29,6 @@ export type Waits = Readonly<
 
 const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
-  /** What a call keeps for its next step: an open file, and on a terminal its turn to print. */
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
@@ -46,7 +45,6 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       return () => void (isAsked = was)
     },
     forget: () => void (isAsked = false),
-    leave: letGo,
   })
   const ask = ((seen: number, until: number, isForChild: number): number => {
     isAsked = !isAsked
