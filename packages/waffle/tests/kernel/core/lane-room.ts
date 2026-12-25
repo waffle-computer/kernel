@@ -24,7 +24,7 @@ import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.t
 import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
-import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
@@ -52,35 +52,55 @@ const PAGES = 5
 /** What is in the memory around the room. */
 const AROUND = 0xa5
 /** Where a call finds what is right about it, far from both ends. */
-const [LIST, FIRST, SECOND, OUT, NUMBERS, OLD, INFO, BUFFER] = [
-  1024, 2048, 3072, 8192, 10240, 10304, 10368, 16384,
+const [LIST, FIRST, SECOND, THIRD, OUT, NUMBERS, NEXT, INFO, BUFFER] = [
+  1024, 2048, 3072, 4096, 8192, 10240, 10304, 10368, 16384,
 ]
+/** Calls with other addresses leave something at the ends of the room. */
+const END_BYTES = 1024
 /** How the bytes of a path go to the kernel: 64 in registers each time. */
 const REGISTERS = 64
 const PIECE_BYTES = 8
 const PIECE_LENGTH = 4
 const [BYTES, MODE] = [100, 0o666]
+const RIGHT = [BUFFER, BYTES] as const
+/** The first piece of a long call, whose first step ends in the second piece. */
+const LONG_PIECE = AREA.STAGE_BYTES - 50
+/** A part of that step that ends in the second piece too. */
+const SHORT = LONG_PIECE + 10
+const LONG_FILE = "/open/long"
+const LONG_BYTES = 3 * AREA.STAGE_BYTES
 const RIGHTS = BigInt(RIGHT_READ | RIGHT_WRITE)
 const WASI = "wasi_snapshot_preview1"
 const [FS, PROC] = ["runtime_fs", "runtime_proc"]
 const SENT = 1n << BigInt(Signal.HUP - 1)
+const PAIRS: readonly Kind[] = [Kind.Input, Kind.Output, Kind.Partial]
 /** Those that have a list of pieces. */
 const MOVES = ["fd_read", "fd_write", "fd_pread", "fd_pwrite"].map((name) => `${WASI}.${name}`)
 
 const around = (place: number): number[] => [place - 1, place, place + 1]
+/** So that something of so many bytes ends just before `end`, at it, and at each of its own bytes behind it. */
+const upTo = (end: number, bytes: number): number[] =>
+  Array.from({ length: bytes + 3 }, (_, i) => end - bytes - 1 + i)
 const allOf = (values: readonly number[]): readonly number[] =>
   Array.from(new Set(values)).filter((value) => value >= 0 && value < EVERYTHING)
 /** Addresses for something of so many bytes. In 32 bits, those near `EVERYTHING` are the ones just before the room. */
 const addressesFor = (bytes: number): readonly number[] =>
   allOf(
-    [0, 1, EVERYTHING - REGISTERS].concat(
-      around(WINDOW_BYTES - bytes),
-      around(WINDOW_BYTES),
+    [0, 1].concat(
+      upTo(WINDOW_BYTES, bytes),
       around(HALF),
       around(EVERYTHING - START),
-      around(EVERYTHING - bytes),
+      upTo(EVERYTHING, bytes),
     ),
   )
+/** The same for something that may have any length. */
+const FEW: readonly number[] = allOf(
+  [0, 1].concat(
+    [WINDOW_BYTES - REGISTERS, WINDOW_BYTES, HALF, EVERYTHING - START].flatMap(around),
+    EVERYTHING - REGISTERS,
+    EVERYTHING - 1,
+  ),
+)
 /** How many values of `unit` bytes there may be from `at` on. */
 function countsAt(at: number, unit: number): readonly number[] {
   const lengths = [0, 1, HALF, EVERYTHING - 1].concat(
@@ -99,17 +119,19 @@ function countsAt(at: number, unit: number): readonly number[] {
 /** How a call is made when nothing is wrong with it. */
 interface Right {
   readonly args: Args
+  /** The same with another answer. */
+  readonly other?: Args
   /** What has to be so for it to come to its end. */
   readonly before?: () => void
 }
 /** What the addresses of a module came to. */
 interface Seen {
-  /** By the call that made them. */
+  /** By the address that a call was given, see `addresses`. */
   readonly strays: ReadonlyMap<string, string>
   /** The loads and stores that no call has reached. */
   readonly unreached: readonly string[]
-  /** Those of the calls with addresses. */
-  readonly calls: readonly string[]
+  /** Each address that a program can give to a call, as the call and what it is there. */
+  readonly addresses: readonly string[]
   /** What went wrong otherwise. */
   readonly errors: readonly string[]
 }
@@ -134,9 +156,12 @@ class Room {
   private readonly strays = new Map<string, string>()
   private readonly errors: string[] = []
   private now = ""
+  /** How long the first of the two pieces is. */
+  private first = BYTES
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
-  private readonly file = this.h.open("/open/a", { write: true })
+  private readonly file = this.openLong()
+  private readonly free = this.h.open("/open/a", { write: true })
   private readonly directory = this.h.open("/open", { flags: Open.DIRECTORY })
   private readonly child = childOf(this.h, this.h.task)
   private readonly rights: Readonly<Record<string, Right>>
@@ -150,7 +175,7 @@ class Room {
     const { exports } = new WebAssembly.Instance(module, {
       program: { memory: this.memory },
       room: { start: START },
-      kernel: this.core.kernel,
+      kernel: { ...this.core.kernel, write: this.write() },
       stage: this.stage(),
       host: this.host(),
       slow: Object.fromEntries(
@@ -165,6 +190,22 @@ class Room {
     this.current = exports.current as WebAssembly.Global<"i32">
     this.rights = this.allRights()
     this.prepare()
+  }
+
+  /** One whose reads take several steps. */
+  private openLong(): number {
+    this.h.world.files.putNow(LONG_FILE, new Uint8Array(LONG_BYTES), MODE)
+    return this.h.open(LONG_FILE, { write: true })
+  }
+  /**
+   * The kernel's, but a call that may have several steps gets only a part of each one out, as into a pipe that is nearly full. For
+   * a long write to a file the kernel in Rust sends the module on to TypeScript, and then the rest of it would see no address.
+   */
+  private write(): WebAssembly.ImportValue {
+    const write = this.core.kernel.write as unknown as (...args: Args) => bigint
+    const some = (caller: number, fd: number, at: number, bytes: number, how: number): bigint =>
+      how & Step.MORE ? BigInt(Math.min(bytes, SHORT)) : write(caller, fd, at, bytes, how)
+    return some as unknown as WebAssembly.ImportValue
   }
 
   private stray(what: string): void {
@@ -242,6 +283,17 @@ class Room {
     const fresh = this.path(FIRST, "/open/a")
     const other = [SECOND, 7] as const
     const rewind = (): void => void this.exports[`${WASI}.fd_seek`]!(file, 0n, Whence.SET, OUT)
+    // Some lists are very long, and without this the bytes would fill the disk.
+    const cut = (): void =>
+      void this.exports[`${FS}.path_truncate`]!(
+        AT_CWD,
+        ...this.path(THIRD, LONG_FILE),
+        BigInt(LONG_BYTES),
+      )
+    const beforeWrite = (): void => {
+      cut()
+      rewind()
+    }
     const send = (signal: Signal) => (): void =>
       void this.exports[`${PROC}.kill`]!(this.h.task.pid, signal)
     const link = (): void => void this.path(FIRST, "/l1")
@@ -250,9 +302,9 @@ class Room {
       fd_fdstat_get: { args: [file, OUT] },
       fd_filestat_get: { args: [file, OUT] },
       fd_read: { args: [file, LIST, 2, OUT], before: rewind },
-      fd_write: { args: [file, LIST, 2, OUT], before: rewind },
+      fd_write: { args: [file, LIST, 2, OUT], before: beforeWrite },
       fd_pread: { args: [file, LIST, 2, 0n, OUT] },
-      fd_pwrite: { args: [file, LIST, 2, 0n, OUT] },
+      fd_pwrite: { args: [file, LIST, 2, 0n, OUT], before: cut },
       fd_readdir: { args: [directory, BUFFER, 512, 0n, OUT] },
       fd_seek: { args: [file, 0n, Whence.SET, OUT] },
       fd_tell: { args: [file, OUT] },
@@ -269,7 +321,10 @@ class Room {
     }
     const fs: Readonly<Record<string, Right>> = {
       fd_filestat_ext: { args: [file, OUT, STAT_BYTES] },
-      fd_lock: { args: [file, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT] },
+      fd_lock: {
+        args: [file, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
+        other: [this.free, Command.GET, LockMode.WRITE, Whence.SET, 0n, 0n, OUT],
+      },
       path_access: { args: [AT_CWD, ...known, 0, FOLLOW] },
       path_create_directory_mode: { args: [AT_CWD, ...fresh, MODE] },
       path_filestat_ext: { args: [...from, ...known, OUT, STAT_BYTES] },
@@ -279,17 +334,17 @@ class Room {
       path_truncate: { args: [AT_CWD, ...known, 4096n] },
       umask: { args: [0, OUT] },
     }
-    const { EXITED, NOHANG, NOWAIT } = WaitOption
+    const { EXITED, NOHANG, NOWAIT, WUSAGE } = WaitOption
     const proc: Readonly<Record<string, Right>> = {
       claim_signal: { args: [OUT], before: send(Signal.INT) },
       clock_nanosleep: { args: [Clock.MONOTONIC, 0, NUMBERS, OUT] },
       pipe2: { args: [OUT, 0] },
-      prlimit: { args: [0, Resource.DESCRIPTORS, OLD, OUT] },
+      prlimit: { args: [0, Resource.PROCESSES, NEXT, OUT] },
       signal_mask: { args: [MaskChange.Block, NUMBERS + 8, OUT] },
       signal_pending: { args: [OUT] },
       sigsuspend: { args: [NUMBERS + 8, 8] },
       sigtimedwait: { args: [INFO, OUT, BUFFER, NUMBERS], before: send(Signal.HUP) },
-      waitid: { args: [WaitId.ALL, 0, EXITED | NOHANG | NOWAIT, OUT] },
+      waitid: { args: [WaitId.ALL, 0, EXITED | NOHANG | NOWAIT | WUSAGE, OUT] },
     }
     const named = (space: string, calls: typeof wasi): [string, Right][] =>
       Object.entries(calls).map(([name, right]) => [`${space}.${name}`, right])
@@ -313,12 +368,15 @@ class Room {
     // A second child, because locks go with their process.
     h.world.kernel.end(childOf(h, h.task).slot, 0)
   }
-  /** The numbers that a call finds at an address: a second and no signal, two limits, and the signal that is asked for. */
+  /**
+   * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, and
+   * the signal that is asked for.
+   */
   private numbers(): void {
     const { view } = this
     view.setBigUint64(NUMBERS, 1n, true)
     view.setBigUint64(NUMBERS + 8, 0n, true)
-    for (const at of [OLD, OLD + 8]) view.setBigUint64(at, BigInt(EVERYTHING), true)
+    for (const at of [NEXT, NEXT + 8]) view.setBigUint64(at, 0n, true)
     view.setBigUint64(INFO, SENT, true)
   }
   private piece(index: number, at: number, bytes: number): void {
@@ -328,44 +386,57 @@ class Room {
 
   // Every kind of address
 
-  private make(call: string, args: Args): void {
+  /** An earlier call may have changed anything in the room, so all that this one needs is put there first. */
+  private make(
+    call: string,
+    args: Args,
+    second: readonly [at: number, bytes: number] = RIGHT,
+  ): number | undefined {
     const { before } = this.rights[call]!
-    this.now = call
+    for (const at of [START, START + WINDOW_BYTES - END_BYTES])
+      this.bytes.fill(0, at, at + END_BYTES)
+    this.piece(0, BUFFER, this.first)
+    this.piece(1, ...second)
     this.enter(this.h.task.slot)
     this.path(FIRST, "/open/a")
     this.path(SECOND, "/open/b")
     this.numbers()
+    this.exports[`${PROC}.signal_mask`]!(MaskChange.Set, INFO, 0)
     before?.()
+    let answer: number | undefined
     try {
-      this.exports[call]!(...args)
+      answer = this.exports[call]!(...args)
     } catch (error) {
       // Without the limit an address may lie outside of all memory. The pause before it has told that.
-      if (!this.strays.has(call)) this.errors.push(`${call}(${args}): ${String(error)}`)
+      if (!this.strays.has(this.now)) this.errors.push(`${call}(${args}): ${String(error)}`)
     }
     this.forget()
+    return answer
   }
-  /** Closes what an `open` or `pipe2` has left. */
+  /** Closes what an `open` or `pipe2` has left, and takes the signal that nobody has taken: it would keep the mask as it is. */
   private forget(): void {
     const { five } = this.h.world
-    for (const fd of [1, 2]) five.close(Math.max(this.file, this.directory) + fd)
+    for (const fd of [1, 2]) five.close(Math.max(this.file, this.free, this.directory) + fd)
+    this.exports[`${PROC}.claim_signal`]!(OUT)
   }
   private *changed(args: Args, { kind, at: i, bytes }: Part): Generator<Args> {
-    const change = (at: number, count?: number): Args =>
-      count === undefined ? args.with(i, at) : args.with(i, at).with(i + 1, count)
-    if (kind === Kind.Fixed) for (const at of addressesFor(bytes)) yield change(at)
-    if (kind !== Kind.Input && kind !== Kind.Output && kind !== Kind.Partial) return
-    for (const at of addressesFor(REGISTERS))
-      for (const count of countsAt(at, bytes)) yield change(at, count)
+    if (kind === Kind.Fixed) for (const at of addressesFor(bytes)) yield args.with(i, at)
+    if (!PAIRS.includes(kind)) return
+    const right = Number(args[i + 1])
+    for (const at of addressesFor(Math.max(right * bytes, REGISTERS))) yield args.with(i, at)
+    for (const at of FEW)
+      for (const count of countsAt(at, bytes)) yield args.with(i, at).with(i + 1, count)
   }
   /** One piece of the list leads elsewhere, from the start on or from the moment when the list was looked at. */
-  private pieces(call: string, args: Args): void {
-    const changes = addressesFor(BYTES).flatMap((at) =>
-      countsAt(at, 1).map((bytes) => [at, bytes] as const),
-    )
+  private pieces(call: string, { args }: Right): readonly string[] {
+    const [known, later] = [`${call}: a piece`, `${call}: a piece that changes`]
+    const changes = addressesFor(BYTES)
+      .map((at) => [at, BYTES] as const)
+      .concat(FEW.flatMap((at) => countsAt(at, 1).map((bytes) => [at, bytes] as const)))
     for (const [at, bytes] of changes) {
-      this.piece(1, at, bytes)
-      this.make(call, args)
-      this.piece(1, BUFFER, BYTES)
+      this.now = known
+      this.make(call, args, [at, bytes])
+      this.now = later
       let loads = 0
       // Two pieces with two numbers each.
       this.beforeList = () => {
@@ -374,23 +445,43 @@ class Room {
       this.make(call, args)
       this.beforeList = () => {}
     }
-    this.piece(1, BUFFER, BYTES)
+    return [known, later]
+  }
+  /** The call as it is right, and with each of its addresses changed. Answers what these are. */
+  private *all(call: string, right: Right): Generator<string> {
+    this.now = call
+    // The first one may remove what it names, and those after it find nothing.
+    this.make(call, right.args)
+    if (right.other) this.make(call, right.other)
+    const answer = this.make(call, right.args)
+    if (answer === Answer.NOT_HERE) this.errors.push(`${call} is not made in Rust`)
+    for (const part of SHAPES.get(call)!.parts) {
+      if (part.kind === Kind.I32 || part.kind === Kind.I64) continue
+      this.now = `${call}: argument ${part.at}`
+      for (const args of this.changed(right.args, part)) this.make(call, args)
+      // Otherwise the next address would be tried on a call that fails before it gets there.
+      const now = this.make(call, right.args)
+      if (now !== answer) this.errors.push(`${this.now}: afterwards ${now} instead of ${answer}`)
+      yield this.now
+    }
   }
   sweep(): Seen {
     const calls = Object.keys(this.exports).filter((name) =>
       SHAPES.get(name)?.parts.some(({ kind }) => kind !== Kind.I32 && kind !== Kind.I64),
     )
+    const addresses = new Set<string>()
     for (const call of calls) {
       const right = this.rights[call]
       if (!right) {
         this.errors.push(`nobody has said how ${call} is made`)
         continue
       }
-      for (const index of [0, 1]) this.piece(index, BUFFER, BYTES)
-      this.make(call, right.args)
-      for (const part of SHAPES.get(call)!.parts)
-        for (const args of this.changed(right.args, part)) this.make(call, args)
-      if (MOVES.includes(call)) this.pieces(call, right.args)
+      for (const first of MOVES.includes(call) ? [BYTES, LONG_PIECE] : [BYTES]) {
+        this.first = first
+        for (const address of this.all(call, right)) addresses.add(address)
+        if (!MOVES.includes(call)) continue
+        for (const address of this.pieces(call, right)) addresses.add(address)
+      }
     }
     const { bytes, sites, strays, errors, reached } = this
     const isAround = (_: number, at: number): boolean => at < START || at >= START + WINDOW_BYTES
@@ -399,7 +490,7 @@ class Room {
     const unreached = sites
       .filter((_, site) => !reached.has(site))
       .map(({ function: name, op, offset }) => `${name} ${op} at ${offset}`)
-    return { strays, unreached, calls, errors }
+    return { strays, unreached, addresses: Array.from(addresses), errors }
   }
 }
 
@@ -418,24 +509,30 @@ async function seenWith(limit: string): Promise<Seen> {
   const compiled = await WebAssembly.compile(readFileSync(module))
   return new Room(compiled, JSON.parse(readFileSync(sites, "utf8")) as Site[]).sweep()
 }
-/** Every call that has an address has to be caught with this instead of the limit. */
+/** Every address of a call has to be caught with this instead of the limit, but these. */
 const isCaught =
-  (limit: string) =>
+  (limit: string, but: readonly string[] = []) =>
   async (f: Findings): Promise<void> => {
-    const { strays, calls } = await seenWith(limit)
-    f.equal("calls that nobody has caught", calls.filter((name) => !strays.has(name)).join(), "")
+    const { strays, addresses } = await seenWith(limit)
+    const missed = addresses.filter((address) => !strays.has(address))
+    f.equal("addresses that nobody has caught", missed.join("; "), but.join("; "))
   }
 const cases: Cases = {
   "no address leads out of the room": async (f) => {
-    const { strays, unreached, calls, errors } = await seenWith(LIMIT)
-    f.isTrue(`only ${calls.length} calls with addresses`, calls.length > MOVES.length)
+    const { strays, unreached, addresses, errors } = await seenWith(LIMIT)
+    f.isTrue(`only ${addresses.length} addresses`, addresses.length > MOVES.length)
     for (const [call, stray] of strays) f.wrong.push(`${call}: ${stray}`)
     f.equal("loads and stores that no call has reached", unreached.join("; "), "")
     f.equal("errors", errors.slice(0, 10).join("; "), "")
   },
   "without the limit": isCaught("at as u64 + bytes as u64 <= u64::MAX"),
   "with a limit whose sum wraps": isCaught("at.wrapping_add(bytes) <= WINDOW_BYTES"),
-  "with a limit of one byte more": isCaught("at as u64 + bytes as u64 <= WINDOW_BYTES as u64 + 1"),
+  // The last bytes of these times mean nothing, and nobody reads them.
+  "with a limit of one byte more": isCaught("at as u64 + bytes as u64 <= WINDOW_BYTES as u64 + 1", [
+    `${PROC}.clock_nanosleep: argument 2`,
+    `${PROC}.clock_nanosleep: argument 3`,
+    `${PROC}.sigtimedwait: argument 3`,
+  ]),
 }
 await chooseCore(process.env.LAB_CORE, coreFile)
 await runCases(cases, () => false)

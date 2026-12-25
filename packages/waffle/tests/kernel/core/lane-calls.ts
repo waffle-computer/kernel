@@ -22,6 +22,7 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, LANES_FILE, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
@@ -40,7 +41,7 @@ import {
   type Task,
 } from "../core.ts"
 import { AT_CWD, WORKER } from "../world.ts"
-import { FIFO, Flock, makeFifo } from "./added.ts"
+import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, ColdFile, type Findings, hearOf, runCases } from "./findings.ts"
@@ -609,6 +610,33 @@ const cases: Cases = {
     f.equal("unlock", lock(first, Flock.UNLOCK), 0)
     f.equal("the second one", await lanes.through(locking), 0)
     disturb()
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.isWhole(lanes.h)
+  },
+  // It would look as if two programs waited for each other, and the other one would be refused.
+  async "a program waits for no lock while its handler runs"(f) {
+    const { lanes, first, second } = two()
+    for (const program of [first, second]) {
+      await program.open("/open/a", RIGHT_READ | RIGHT_WRITE)
+      await program.open("/open/b", RIGHT_READ | RIGHT_WRITE)
+    }
+    const [a, b] = [first.out - 1, first.out]
+    const lock = (program: Behind, fd: number, command: Command, mode = LockMode.WRITE) =>
+      program.call(FS, "fd_lock", fd, command, mode, Whence.SET, 0n, 0n, OUT)
+    f.equal("the first one has a", lock(first, a, Command.SET), 0)
+    f.equal("the second one has b", lock(second, b, Command.SET), 0)
+    let other: number | Promise<number> = ENOSYS
+    first.handle(Signal.HUP, () => {
+      other = lock(second, a, Command.SET_WAIT)
+    })
+    const locking = lock(first, b, Command.SET_WAIT)
+    f.isTrue("the first one waits for b", typeof locking !== "number")
+    await lanes.settle()
+    second.kill(first.pid, Signal.HUP)
+    f.equal("the handler ends that", await lanes.through(locking), EINTR)
+    f.isTrue(`the second one waits for a, and got ${String(other)}`, typeof other !== "number")
+    f.equal("unlock a", lock(first, a, Command.SET, LockMode.NONE), 0)
+    f.equal("the second one", await lanes.through(other), 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
     f.isWhole(lanes.h)
   },

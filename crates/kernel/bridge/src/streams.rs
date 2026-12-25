@@ -136,6 +136,10 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     if moved.end.is_some() {
         taken.end(fd, moved.bytes, tries.how());
     }
+    // What it has taken it has moved, so there it is over in any case.
+    if cfg!(feature = "lane") {
+        return settle(Call::Read, fd, out_there, tries, moved, make);
+    }
     settle(Call::Read, fd, out_there, tries, moved, || {
         let errno = slow::fd_pread(fd, pieces, count, taken.at as i64, out);
         taken.end(fd, out_there.word::<0>(), 0);
