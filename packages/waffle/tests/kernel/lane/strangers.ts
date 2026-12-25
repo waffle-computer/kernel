@@ -10,8 +10,6 @@ const HASHED_BYTES = 4 * 1024 * 1024
 const LIMIT_MS = 20_000
 /** Something else can wake a Worker that has fallen asleep, after ten seconds. So many such starts take longer than a case may. */
 const STARTS = 3
-/** Until the new files are saved, which wakes that Worker too. */
-const SETTLE = "sync; sleep 1"
 
 /** Makes the program at `path`, which ends with this status. */
 type Prepare = (page: KernelPage, path: string, status: number) => Promise<unknown>
@@ -39,7 +37,7 @@ export async function startStrangers(run: TestRun): Promise<void> {
       const names = statuses.map((status) => `stranger-${status}`)
       for (const [n, name] of names.entries()) await prepare(page, `/work/${name}`, statuses[n]!)
       const starts = names.map((name) => `${STARTER} spawn ./${name} ${name}.once in`)
-      const { out, err } = await page.sh(["echo > in", SETTLE].concat(starts).join("; "))
+      const { out, err } = await page.sh(["echo > in"].concat(starts).join("; "))
       const right = statuses.map((status) => `ended ${status}\n`).join("")
       return out === right ? undefined : `it prints ${JSON.stringify(out)} ${err}`
     },
