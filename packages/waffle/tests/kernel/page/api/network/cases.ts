@@ -13,18 +13,12 @@ const ADDRESSES = "/usr/bin/addresses"
 const CREW = "/usr/bin/crew"
 const IMAGES = "/usr/bin/images"
 const HOSTS = "/etc/hosts"
-const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
-const IN_ORDER = [
-  "::1",
-  "127.0.0.1",
-  "0.0.0.0",
-  "::",
-  "::ffff:0.0.0.0",
-  "fe80::5",
-  "2001:db8::1",
-  "192.0.2.5",
-]
+const HERE = ["::1", "127.0.0.1"]
+const AWAY = ["fe80::5", "2001:db8::1", "192.0.2.5"]
+const IN_ORDER = HERE.concat("::ffff:0.0.0.0", "0.0.0.0", "::", AWAY)
+/** With the core in TypeScript a socket of IPv6 has the address `::1` also when it talks to one of IPv4. */
+const OLDER_ORDER = HERE.concat("0.0.0.0", "::", "::ffff:0.0.0.0", AWAY)
 const FAR = "203.0.113.7"
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
@@ -259,8 +253,9 @@ export const networkCases: readonly PageCase[] = [
   },
   {
     name: "a name has the same addresses in the same order for a program and for the page",
-    right: [LOCALHOST, LOCALHOST, IN_ORDER, IN_ORDER],
-    async got({ runtime }) {
+    right: { local: [HERE, HERE], wrong: [] },
+    async got(place) {
+      const { runtime } = place
       const { filesystem } = runtime
       const network = await runtime.network()
       const both = async (name: string): Promise<string[][]> => {
@@ -271,10 +266,13 @@ export const networkCases: readonly PageCase[] = [
       // With the file that every system has.
       const own = await filesystem.readText(HOSTS)
       const local = await both("localhost")
-      const lines = IN_ORDER.toReversed().map((address) => `${address} all.test\n`)
+      const wanted = String(place.isInRust ? IN_ORDER : OLDER_ORDER)
+      // `0.0.0.0` and its form for IPv6 are alike for Linux, so they stay in the order of the file.
+      const lines = OLDER_ORDER.toReversed().map((address) => `${address} all.test\n`)
       await filesystem.writeFile(HOSTS, lines.join(""))
       try {
-        return local.concat(await both("all.test"))
+        const all = await both("all.test")
+        return { local, wrong: all.filter((order) => String(order) !== wanted) }
       } finally {
         await filesystem.writeFile(HOSTS, own ?? "")
       }

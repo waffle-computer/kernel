@@ -5,7 +5,7 @@ use super::paths::at_path;
 use super::{
     AT_ONCE, Ways, connect_to, create, fail, give, socket_of, tell_listeners, wait, with_socket,
 };
-use crate::calls::{Caller, begin};
+use crate::calls::{AT_CWD, Caller, begin};
 use crate::held::Step;
 use crate::pipes::{End, close_end, new_pipe_within};
 use crate::waits::wake_waiters;
@@ -68,21 +68,28 @@ pub fn begin_listening(me: Locked, row: &Socket) -> i32 {
     number
 }
 
-/// The address is on the stage and has `bytes` bytes.
+/// The address is on the stage and has `bytes` bytes. If it is a relative path, that starts at `start`.
 #[unsafe(no_mangle)]
-pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    connect_by(caller, fd, bytes, Step(how), None)
+pub extern "C" fn connect(caller: u32, fd: i32, bytes: u32, how: u32, start: i32) -> Reply {
+    connect_by(caller, fd, bytes, Step(how), start, None)
 }
 /// The same for the page, to the listener with this number and to no other, also when another one has its port by now. When it
 /// answers `NOT_YET`, the page makes it again once it was woken.
 #[unsafe(no_mangle)]
 pub extern "C" fn dial(caller: u32, fd: i32, bytes: u32, server: i32) -> Answer {
-    connect_by(caller, fd, bytes, AT_ONCE, Some(server))
+    connect_by(caller, fd, bytes, AT_ONCE, AT_CWD, Some(server))
         .words()
         .0
 }
 #[inline(never)]
-fn connect_by(caller: u32, fd: i32, bytes: u32, step: Step, server: Option<i32>) -> Reply {
+fn connect_by(
+    caller: u32,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+    start: i32,
+    server: Option<i32>,
+) -> Reply {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let (file, socket) = socket_of(me, fd, step)?;
@@ -92,6 +99,7 @@ fn connect_by(caller: u32, fd: i32, bytes: u32, step: Step, server: Option<i32>)
             file,
             step,
             bytes,
+            start,
             server,
         };
         try_.connect(locked, socket).map(|()| 0)
@@ -106,6 +114,8 @@ struct Try {
     file: FileId,
     step: Step,
     bytes: u32,
+    /// Where a relative path starts.
+    start: i32,
     /// The number of the only listener that will do, if there is one.
     server: Option<i32>,
 }
@@ -126,7 +136,7 @@ impl Try {
             return Err(Errno::EAFNOSUPPORT.into());
         }
         let named = if is_path(me.worker(), self.bytes) {
-            Some(at_path(me.quiet(), self.caller, self.bytes).unpack()?)
+            Some(at_path(me.quiet(), self.caller, self.start, self.bytes).unpack()?)
         } else {
             None
         };
