@@ -18,6 +18,7 @@ import {
   loadWafflifyPreparation,
   stripWasmNames,
 } from "../../../../../tools/program-build-tools.ts"
+import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
 import { APART, type ForkList, packed, TWO_WAYS, TWO_WAYS_THREADS } from "../packed.ts"
 import { buildForKernels } from "./guests.ts"
@@ -26,11 +27,13 @@ import { FORK_LISTS, PACKAGE, releasedPrograms } from "./places.ts"
 type Bytes = Uint8Array<ArrayBuffer>
 /** What is on the stack of `TWO_WAYS` in both of its forks, beside one function that only this one has. */
 const ALWAYS = ["_start", "__main_void", "main", "fork"]
-const ENDINGS = [".fork.wasm", ".fork-rest.wasm"]
 
 /** Writes a program and its files of copies to `OUT/ID/WHAT/`. */
 async function write(id: string, what: string, program: Bytes, copies: readonly Bytes[]) {
-  const files = copies.map((bytes, file) => ({ ending: ENDINGS[file]!, bytes }))
+  const files = copies.map((bytes, file) => ({
+    ending: programCopySuffixes[file] as string,
+    bytes,
+  }))
   const all = [{ ending: ".wasm", bytes: program }].concat(files)
   await Promise.all(
     all.map(({ ending, bytes }) => Bun.write(join(out, id, what, id + ending), bytes)),

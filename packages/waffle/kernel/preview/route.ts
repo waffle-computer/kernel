@@ -9,13 +9,14 @@ import {
 import type { ConnectionSink } from "../../preview/connection.ts"
 import type { RuntimeNetworkListenerRoute } from "../page/types/network.ts"
 import type { Outside, Server } from "../sockets/outside.ts"
-import { Line } from "./line.ts"
+import { Closing, Line } from "./line.ts"
 
 /**
  * Leads to this listener and to no other. Once it has closed, `request` answers false and `connect` null, also when another
  * server has the port by then. It reaches only the sockets of this system, never a port of the computer.
  */
 export function routeTo(outside: Outside, listener: Server): RuntimeNetworkListenerRoute {
+  const closing = new Closing()
   return Object.freeze({
     request(request, sink, options = {}) {
       const { signal, host = `localhost:${listener.port}` } = options
@@ -30,7 +31,7 @@ export function routeTo(outside: Outside, listener: Server): RuntimeNetworkListe
     connect(sink, { signal }) {
       const told = bytesTo(sink)
       if (!outside.isListening(listener)) return null
-      const line = new Line(outside, listener, told, signal)
+      const line = new Line(outside, listener, told, signal, closing)
       return { write: (bytes) => line.write(bytes), close: () => line.close() }
     },
   } satisfies RuntimeNetworkListenerRoute)
