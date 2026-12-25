@@ -287,6 +287,17 @@ test("an old word makes nobody take its own runtime's lock for that of the leade
   await quiet()
   expect([b.role, b.starts]).toEqual(["leader", 1])
 })
+test("a parked tab keeps its runtime when it hears that another one leads", async () => {
+  const all = site()
+  const a = all.open("a", { parks: true })
+  await a.leads()
+  const b = all.open("b")
+  await b.follows(a)
+  a.hide()
+  await b.leads()
+  await quiet()
+  expect([a.role, a.runtimes.map(({ isGone }) => isGone)]).toEqual(["parked", [false]])
+})
 test("a tab believes a leader that can't say which runtime it has, as long as somebody has the lock", async () => {
   const all = site()
   const a = all.open("a")
