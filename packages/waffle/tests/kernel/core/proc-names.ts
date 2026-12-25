@@ -180,6 +180,8 @@ function namesIn(answer: string): string[] {
 }
 /** Whether a path is that of a link to an open file. */
 const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
+/** Whether a path is that of a link to a file, a program or a directory. */
+const LEADS_ON = /\/fd\/\d+$|\/dev\/(?:fd|std\w+)$|\/(?:exe|cwd|root)$/
 const SETS_TIMES: ReadonlySet<Name> = new Set<Name>([
   "path_filestat_set_times",
   "fd_filestat_set_times",
@@ -220,11 +222,15 @@ const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => 
     { name },
     { got, want },
   ) => name === "fd_readdir" && withoutDots(got) === withoutDots(want),
-  // TypeScript only looks whether somebody could run it, and no link looks as if.
-  "who may use a file": ({ name }, { got, want }) =>
+  // TypeScript only looks whether somebody could run it.
+  "who may read or write a file": ({ name }, { got, want }) =>
+    name === "path_access" && errnoOf(got) === Errno.ACCES && errnoOf(want) === 0,
+  // It looks at the link itself, which nobody can run.
+  "who may use what a link leads to": ({ name, paths = [] }, { got, want }) =>
     name === "path_access" &&
-    [got, want].some((answer) => errnoOf(answer) === Errno.ACCES) &&
-    [got, want].some((answer) => errnoOf(answer) === 0),
+    LEADS_ON.test(paths[0]!) &&
+    errnoOf(got) === 0 &&
+    errnoOf(want) === Errno.ACCES,
   "a descriptor that has only a name": ({ isNameOnly = false }, { got }) =>
     isNameOnly && errnoOf(got) === Errno.BADF,
   // TypeScript looks for it with the rights of whoever asks, and says that it is gone where those end.

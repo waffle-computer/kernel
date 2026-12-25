@@ -294,6 +294,10 @@ fn add_name(outside: &mut Outside, me: Caller, given: Given, other: Aside) -> Re
         if is_directory(inode) {
             return Err(Errno::EPERM.into());
         }
+        // Somebody has it open, and its last name is gone. Then it gets none any more.
+        if inode.row().links().is(0) {
+            return Err(Errno::ENOENT.into());
+        }
         let volume = parent.row().volume().get();
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));

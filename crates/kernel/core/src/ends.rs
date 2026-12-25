@@ -237,7 +237,8 @@ fn drop_computed(me: Locked, file: FileId) {
         me.add(global::blocks(), -1);
     }
     release_handle(me, handle);
-    me.add(row.refs(), -1);
+    // An orphan has had none.
+    me.set(row.refs(), 0);
     me.set(row.kind(), FileKind::Free);
     me.fill(global::file_hint(), file);
 }

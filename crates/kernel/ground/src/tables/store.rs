@@ -363,8 +363,6 @@ row! {
         held: [Word<OrZero<PageId>>; Owner::MOST.next_power_of_two() as usize] = HELD;
         mounts: [Mount; store::MAX_VOLUMES as usize] = MOUNTS;
         next_file: Word<i32> = NEXT_FILE;
-        /// The number of the last question to the page.
-        questions: Word<i32> = QUESTIONS;
         next_memory_file: Word<u32> = NEXT_MEMORY_FILE;
         /// How many rows all files in memory have together, of the table of inodes and of that of names.
         memory_inodes: Word<i32> = MEMORY_INODES;
@@ -406,7 +404,7 @@ impl Slot {
     #[inline(always)]
     pub fn ask(self) -> &'static Ask {
         let row: *const Load = self.load();
-        // SAFETY: both are the same words, of which any bits are a value, in cells.
+        // SAFETY: both are the same words, of which any bits are a value, in cells. Both rows have `load::WORDS` and the same alignment.
         unsafe { &*row.cast() }
     }
     /// The one question that a process has at a time.
