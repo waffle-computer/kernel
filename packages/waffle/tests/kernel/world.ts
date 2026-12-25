@@ -372,7 +372,7 @@ interface Table {
   /** Fields that mean nothing in one that is not. */
   readonly busy?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
-  /** Fields that hold a time of day. */
+  /** Fields that hold a time of day, or a note that says nothing about the system. */
   readonly times?: readonly number[]
 }
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
@@ -411,6 +411,8 @@ function freeNames({ at, store }: Tables): Set<number> {
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
 const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
+/** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
+const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -523,6 +525,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: 0,
       rows: 1,
       words: at.undo,
+      times: LOCK_NOTES,
       idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1],
       isFree: () => true,
     },
