@@ -3,7 +3,7 @@ import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { TerminalProperty } from "./properties.ts"
 
-const { JOBS, KERNEL, LINE, TTY } = Source
+const { JOBS, KERNEL, LINE, PAGE_SCREEN, TTY } = Source
 const { ANSWERS, ECHO, ENDS, GOES_ON, INPUT, LEFT, LINES, ROW, SCREEN, SETTINGS, STOPS, TURNS } =
   TerminalProperty
 
@@ -57,6 +57,13 @@ const ofOutput = [
     LINE,
     "    if (words[row + L.Shown] !== shown) Atomics",
     "    if (words[row + L.Shown] !== shown && this.tail === words[row + L.Shown]) Atomics",
+  ),
+  fault(
+    "page-asks-who-is-left-after-its-last-look",
+    SCREEN,
+    PAGE_SCREEN,
+    "      if (isLast) return undefined\n",
+    "      if (this.isLast || this.screens.terminals.isLeft(this.terminal)) return undefined\n",
   ),
   fault(
     "printed-although-a-key-has-stopped-it",

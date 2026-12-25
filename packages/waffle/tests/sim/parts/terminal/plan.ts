@@ -159,6 +159,8 @@ export enum N {
   FRONT = 22,
   /** This Worker was told to stop, and does nothing more. */
   TOLD = 23,
+  /** The last program has left, the page has all that it could get then, and looks for no more output. */
+  LOOKED = 24,
 }
 /** What the simulator saw of the tables. Each word was `a` and is `b`. */
 export enum Saw {

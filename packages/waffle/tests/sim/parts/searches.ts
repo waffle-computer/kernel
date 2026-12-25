@@ -30,6 +30,7 @@ export const SHORT_LISTS: readonly Name[] = [
   "a-writer-that-sees-to-the-page",
   "keys-after-the-output-is-stopped",
   "keys-while-the-settings-change",
+  "keys-while-the-input-is-thrown-away",
   "every-end-of-a-shell",
 ]
 export const ONLY_IN_ORDERS = {

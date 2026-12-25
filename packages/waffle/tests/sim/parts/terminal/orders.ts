@@ -1,8 +1,8 @@
 /** Somebody at the terminal ends before each of its accesses or stands still with the lock, while others print or the page types. */
-import { Signal } from "../../../kernel/core.ts"
+import { Flush, Signal } from "../../../kernel/core.ts"
 import type { Case, Pause } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
-import { searchOf } from "../../lock/scripted.ts"
+import { type Search, searchOf } from "../../lock/scripted.ts"
 import { everyEndOf } from "../every-end.ts"
 import {
   actorFor,
@@ -39,6 +39,8 @@ const ONE: TerminalPlan = {
 }
 const TWO: TerminalPlan = { ...ONE, writers: [writer(LONG), writer(1)], groups: [0, 0] }
 
+/** The page types when the writer has long ended. */
+const LATE: TerminalPlan = { ...ONE, types: [{ afterMs: 20, letters: 3 }] }
 /** The page only asks for a size. After a key it would look again as soon as it has shown something. */
 const SIZED: TerminalPlan = { ...ONE, sizes: [0] }
 /** The page types and asks for a size at once, or also for another one later. */
@@ -80,19 +82,21 @@ const MUTES: TerminalPlan = {
   writers: [writer(2 * LONG)],
   types: [STOP, { afterMs: 0, letters: 3 }, START],
 }
-/** The shell throws the input away with its new settings, and the page types the key that interrupts a little later. */
-const DROPS: TerminalPlan = {
+/** The shell throws the input away, with new settings or without, and the page types the key that interrupts a little later. */
+const dropsWith = (what: Asks, value: number): TerminalPlan => ({
   ...ONE,
   writers: [writer(LONG)],
-  asks: [{ afterMs: 0, what: Asks.FRESH, value: Mode.SILENT }],
+  asks: [{ afterMs: 0, what, value }],
   types: [{ afterMs: 1, letters: 0, key: Key.INTERRUPT }],
-}
+})
+const FRESH = dropsWith(Asks.FRESH, Mode.SILENT)
+const DROPS = dropsWith(Asks.DROP, Flush.INPUT)
 /** Somebody stands still each time it has just got the lock. The page types meanwhile, and the terminal looks at all keys at once. */
 class HeldUp extends LockOrders<TerminalPlan> {
-  *all(who: number): Generator<Case<TerminalPlan>> {
-    this.look([])
+  *all(plan: TerminalPlan, who: number): Generator<Case<TerminalPlan>> {
+    this.look([], { plan })
     for (const { own } of this.allTakes(who))
-      yield this.caseWith([], { pauses: [[who, own + 1, BOTH_MS]] })
+      yield this.caseWith([], { plan, pauses: [[who, own + 1, BOTH_MS]] })
   }
 }
 /** A program is stopped, and one in another group has not begun when the shell ends. */
@@ -105,6 +109,10 @@ const STOPPED: TerminalPlan = {
 /** Longer than the shell takes. */
 const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 
+const dropSearch = (plan: TerminalPlan): Search =>
+  searchOf(terminal, [Known.UNSEEN_KEYS], (runner) =>
+    new HeldUp(runner, terminal, plan, PAGE).all(plan, actorFor(shellOf(plan))),
+  )
 export const terminalSearches = {
   "every-end-of-a-writer": everyEndOf(terminal, {
     plans: [ONE, TWO],
@@ -112,15 +120,20 @@ export const terminalSearches = {
     first: WRITER,
     reaches: [Known.UNTOLD, TerminalMoment.BROKEN],
   }),
+  "every-end-of-a-writer-before-keys": everyEndOf(terminal, {
+    plans: [LATE],
+    mortal: WRITER,
+    first: WRITER,
+    reaches: [Known.UNTOLD],
+  }),
   "a-writer-that-sees-to-the-page": searchOf(terminal, [TerminalMoment.UNDONE], (runner) =>
     new Served(runner, terminal, ASKED, PAGE).all(),
   ),
   "keys-after-the-output-is-stopped": searchOf(terminal, [MUTED], (runner) =>
-    new HeldUp(runner, terminal, MUTES, PAGE).all(WRITER),
+    new HeldUp(runner, terminal, MUTES, PAGE).all(MUTES, WRITER),
   ),
-  "keys-while-the-settings-change": searchOf(terminal, [Known.UNSEEN_KEYS], (runner) =>
-    new HeldUp(runner, terminal, DROPS, PAGE).all(actorFor(shellOf(DROPS))),
-  ),
+  "keys-while-the-settings-change": dropSearch(FRESH),
+  "keys-while-the-input-is-thrown-away": dropSearch(DROPS),
   "every-end-of-a-shell": everyEndOf(terminal, {
     plans: [STOPPED],
     mortal: actorFor(shellOf(STOPPED)),

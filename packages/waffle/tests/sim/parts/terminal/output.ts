@@ -93,6 +93,10 @@ export class Output {
   get isLeft(): boolean {
     return !this.isStopped && this.held.some(({ isEcho }) => !isEcho)
   }
+  /** There may be no room for a new line, which needs the most. */
+  get isFull(): boolean {
+    return this.held.held + lengthOf(SHOWN_LINE) > RINGS.out
+  }
   private get tail(): number {
     return this.end - this.held.held
   }

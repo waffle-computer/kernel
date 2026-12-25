@@ -191,7 +191,8 @@ class Story {
     const call = this.calls.get(change.actor)
     const { kind, a } = call?.note ?? {}
     if (change.isUndone) return this.rules.sometimes(TerminalMoment.UNDONE)
-    if (change.by(Saw.OUT) !== 0) this.told.prints(change.actor, change.from(Saw.OUT))
+    if (change.by(Saw.OUT) !== 0)
+      this.told.prints(change.actor, change.from(Saw.OUT), kind !== N.WRITES)
     const isNew = call?.isNew === true
     if (call) call.isNew = false
     this.settings(change, call?.note)
@@ -239,8 +240,7 @@ class Story {
     const isRight = wrong === undefined || (isUnsure && show([]) === undefined)
     rules.always(ECHO, isRight || wrong.property !== ECHO, wrong?.cause ?? "", change.where)
     rules.always(STOPS, isRight || wrong.property !== STOPS, wrong?.cause ?? "", change.where)
-    if (isAsked && asks.b === (Asks.FRESH as number) && (isUnseen || wrong !== undefined))
-      rules.sometimes(Known.UNSEEN_KEYS)
+    if (isAsked && (isUnseen || wrong !== undefined)) rules.sometimes(Known.UNSEEN_KEYS)
     if (wrong !== undefined || !keys.includes(Key.INTERRUPT)) return
     ends.interrupt(since, change.step, isUnsure && (!input.isShown || output.isAbandoned))
     input.interrupted(change)
@@ -294,16 +294,20 @@ class Story {
     const { plan, ends, output } = this
     if (ends.isStopped(program)) return "it is stopped"
     if (program === plan.writers.length) return this.whyNotRead()
-    return output.isStopped || this.isUntold()
+    return output.isStopped || this.isKept()
       ? undefined
       : `it still has ${output.unprinted(program)} bytes`
   }
   private whyNotRead(): string | undefined {
-    const { input, output } = this
+    const { input } = this
     if (input.isReady) return "there is something to read"
-    // The terminal leaves keys alone that it cannot show for want of room.
-    if (input.unseen === 0 || output.isStopped || this.isUntold()) return undefined
+    // The terminal leaves keys alone that it cannot show for want of room, unless the output is stopped.
+    if (input.unseen === 0 || this.isKept()) return undefined
     return `the terminal has not looked at ${input.unseen} keys`
+  }
+  /** There is no room for more output, and nobody makes any. */
+  private isKept(): boolean {
+    return this.output.isFull && this.isUntold()
   }
   private isUntold(): boolean {
     if (this.told.isMissing) this.rules.sometimes(Known.UNTOLD)

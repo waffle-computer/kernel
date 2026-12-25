@@ -50,6 +50,7 @@ export class Page {
     const { screen, context } = this
     for (let bytes = await screen.read(); bytes; bytes = await screen.read())
       tell(context.note, N.SHOWS, bytes)
+    context.note(N.LOOKED)
   }
   /** Its Worker may also end by itself. */
   private settle(number: number): void {

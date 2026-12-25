@@ -53,13 +53,14 @@ export const MUTED = "terminal.muted"
 /** Wrong in the kernel and not repaired yet. The rules go on past it only where everything is exactly as it says here. */
 export const Known = {
   /**
-   * New settings that throw the input away also take keys that the terminal has not looked at, a Ctrl-C among them. So its
-   * program is not interrupted. Linux only throws away what the terminal has looked at.
+   * Whoever throws the input away, also with new settings, takes keys too that the terminal has not looked at, a Ctrl-C among
+   * them. So its program is not interrupted. Linux only throws away what the terminal has looked at.
    */
-  UNSEEN_KEYS: "known.new-settings-drop-unseen-keys",
+  UNSEEN_KEYS: "known.unseen-keys-thrown-away",
   /**
    * Whoever prints says in a second step up to where the page may take output. A Worker that ends between the two leaves output
    * that counts and that nobody shows, until somebody prints or types again. If it has filled the ring, others wait for room.
+   * If it was the last program, the page then looks for no more output, and nobody ever sees it.
    */
   UNTOLD: "known.last-output-not-shown-after-a-death",
 } as const

@@ -217,7 +217,7 @@ export class Ends {
     if (isBehind) this.rules.sometimes(TerminalMoment.HELD_BACK)
     this.rules.always(
       ENDS,
-      isBehind ? front !== 0 && (group === undefined || front !== group) : isSent,
+      isBehind ? front !== 0 && front !== group : isSent,
       "a program was stopped, and nobody has asked for that",
       `program ${program} with signal ${signal} at step ${step}`,
     )
