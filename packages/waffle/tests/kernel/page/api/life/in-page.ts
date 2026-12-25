@@ -141,7 +141,7 @@ const inPage = {
     live().registerAdapter(name, URL.createObjectURL(module))
     live().registerProgram(path, {
       adapter: name,
-      source: async () => new Uint8Array(await (await fetch("/tool.wasm")).arrayBuffer()),
+      source: async () => new Uint8Array(await (await fetch("/programs/echo.wasm")).arrayBuffer()),
       onLoad: (state) => state.kind === "error" && wrong.push(partsOf(state.error as Error)),
     })
     const { exit } = await live().run(path)
