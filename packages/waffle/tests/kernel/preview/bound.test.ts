@@ -226,10 +226,35 @@ test("many closed connections to a server that doesn't read leave sockets for ot
   routeTo(place.outside, other.listener).connect(sink, {})
   await (await other.accept()).send(new Uint8Array(1))
   expect(heard).toEqual([])
-  // The youngest still send all, once the server reads.
   expect(server.hasNobody()).toBe(false)
   expect(wires.at(-1)!.said).toEqual(["accepted", "end"])
 }, 60_000)
+
+test("they count together, whoever asks for the way to the server again", async () => {
+  const { memory, at, runtime } = await start()
+  const worker = new Kernel(memory, at, 0)
+  const slot = worker.createHost(0)
+  worker.setProc(slot, P.IsPage, 0)
+  const program = new Process(worker, slot)
+  program.listen(PORT)
+  const network = await runtime.network()
+  const [listener] = network.getListenerSnapshot()
+  const heard: string[] = []
+  const sink = { data() {}, end() {}, error: (why: string) => void heard.push(why) }
+  const count = MAX_SOCKETS + 76
+  for (let sent = 0; sent < count; sent++) {
+    const line = network.resolveListener({ ...listener!.route })!.connect(sink, {})!
+    void line.write(new Uint8Array(CHUNK * 2))
+    line.close()
+    if (sent % 50 === 0) await Bun.sleep(1)
+  }
+  expect(heard).toEqual(Array(count - MOST_CLOSING).fill("too many closed connections still send"))
+  // Another program still gets a socket.
+  program.listen(PORT + 1)
+  expect(network.getListenerSnapshot().map(({ route }) => route.port)).toEqual([PORT, PORT + 1])
+}, 60_000)
+/** As in `line.ts`. */
+const MOST_CLOSING = 64
 /** Both ends of those that are closed and still send, and what the servers have. */
 const USED = 200
 function used(place: Place): number {

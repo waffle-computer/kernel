@@ -1,6 +1,6 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -574,6 +574,32 @@ test("of closed connections that still send, the oldest ends when there are too 
   expect(seen.toSorted()).toEqual(right.toSorted())
   await settle()
   expect([server.hasNobody(), open.said, idle.said, all[2]!.said]).toEqual([true, [], [], []])
+})
+
+test("what the sink of the oldest one throws is nothing to the one that closes then", async () => {
+  const reported: unknown[] = []
+  const report = spyOn(globalThis, "reportError").mockImplementation(
+    (error) => void reported.push(error),
+  )
+  try {
+    const { server, route } = await begun()
+    const first = new Heard()
+    first.error = () => {
+      throw new Error("mine")
+    }
+    for (let at = 0; at <= MOST_CLOSING; at++)
+      route.connect(at === 0 ? first : new Heard(), {})!.close()
+    // Each of the others comes to its end.
+    for (let at = 0; at < MOST_CLOSING; at++) {
+      const peer = await server.accept()
+      expect((await peer.rest()).end).toBe(0)
+      peer.close()
+    }
+    await until(() => reported.length > 0, "the report")
+    expect(reported.map(String)).toEqual(["Error: mine"])
+  } finally {
+    report.mockRestore()
+  }
 })
 /** As in `line.ts`. */
 const MOST_CLOSING = 64

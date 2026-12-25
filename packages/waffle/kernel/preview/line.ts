@@ -1,5 +1,6 @@
 /** One connection from the page to a server in here, for code that is called back instead of waiting. */
 import type { ConnectionSink } from "../../preview/connection.ts"
+import { tell } from "../page/own/callbacks.ts"
 import { Errno, NetErrno, Option, Shut, Socket } from "../core.ts"
 import { type Connection, type Outside, type Server, SocketError } from "../sockets/outside.ts"
 
@@ -17,7 +18,7 @@ const MOST_WAITING = 1 << 20
 /** So many bytes a message counts besides its own, because each one that waits needs objects too. */
 const MESSAGE_COST = 512
 const UNREAD = "the server does not read what it is sent"
-/** So many closed connections of one route may still send. Each has a socket, and the kernel has 1,024 for all programs. */
+/** So many closed connections of one listener may still send. Each has a socket, and the kernel has 1,024 for all programs. */
 const MOST_CLOSING = 64
 const TOO_MANY = "too many closed connections still send"
 const GONE = "no server listens on this port any more"
@@ -30,14 +31,18 @@ const MESSAGES: Readonly<Record<number, string>> = {
 const messageOf = (error: unknown): string =>
   error instanceof SocketError ? (MESSAGES[error.errno] ?? error.message) : String(error)
 
-/** The closed connections of one route that still send, the oldest first. One too many ends the oldest, as Linux does. */
+/**
+ * The closed connections of one listener that still send, the oldest first. One too many ends the oldest. Linux ends the one
+ * that is closed at that moment (`tcp_max_orphans`), but then connections that a server never reads would keep out all later ones.
+ */
 export class Closing {
   private readonly lines = new Set<Line>()
   add(line: Line): void {
     this.lines.add(line)
     if (this.lines.size <= MOST_CLOSING) return
     const [oldest] = this.lines
-    oldest!.fail(TOO_MANY)
+    // Its sink may throw, and that is nothing to the one that closes now.
+    tell(() => oldest!.fail(TOO_MANY))
   }
   delete(line: Line): void {
     this.lines.delete(line)
