@@ -152,12 +152,11 @@ pipe. It doesn't have to call anything for that. A part that looks for signals b
 
 ## When it doesn't start
 
-| What happened                                         | The program ends with | The next start        |
-| ----------------------------------------------------- | --------------------- | --------------------- |
-| A part didn't load: its function threw an error       | `EIO`                 | loads all parts again |
-| The parts don't fit together, or one isn't valid Wasm | `ENOEXEC`             | loads all parts again |
+The program ends with `EIO` when one of its parts doesn't load, isn't valid Wasm or doesn't fit the
+others. A shell says "I/O error", and its status is 126. The next start loads all parts again.
 
-`onLoad` gets the error. Its message begins with `link` and the `id` of the part:
+`onLoad` gets the reason. That is the error your own function threw, or one with the `code` `"ENOEXEC"`
+and a message that begins with `link` and the `id` of the part:
 
 | Message                                                                     | What to do                                                    |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -165,6 +164,7 @@ pipe. It doesn't have to call anything for that. A part that looks for signals b
 | `link adder: GOT.func.strtol requires a core or same-side function export`  | The same. The library takes the address of the function.      |
 | `link adder: env.__stack_pointer requires a core mutable i32 global export` | Link the core with `--export=__stack_pointer`.                |
 | `link adder: passive data requires declared memory stages`                  | Name the function that copies the data in `initializeMemory`. |
+| `link core: exports no function library_memory`                             | Export the function that the plan names as `reserve`.         |
 | `link core: this core runs only in a memory group`                          | Link the core without `-pie`.                                 |
 
 ```ts
@@ -181,6 +181,9 @@ The page joins the parts once, for the first start. For a core of 17.9 MB with a
 that took 85 ms in Chromium, 110 ms in WebKit and 133 ms in Firefox on a desktop PC. The kernel then
 prepares and compiles the result like any program without a receipt. Later starts use the finished
 module.
+
+While it joins them, the page holds the parts, what the browser compiles from them and the joined
+program at the same time. That's the moment to look at if an iPhone runs out of memory.
 
 Stack traces keep the names of the core's functions, but not those of a library. The core's go too if a
 library imports a function of the kernel that the core doesn't import, because then all of them get

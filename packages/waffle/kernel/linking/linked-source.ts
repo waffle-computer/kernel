@@ -49,5 +49,8 @@ const keep = (member: LinkedMember): LinkedMember => ({
   initializeMemory: member.initializeMemory.slice(),
   initialize: member.initialize.slice(),
 })
-const bytesOf = async ({ source }: LinkedMember, signal: AbortSignal): Promise<Uint8Array> =>
-  typeof source === "function" ? source(signal) : source
+async function bytesOf({ id, source }: LinkedMember, signal: AbortSignal): Promise<Uint8Array> {
+  const bytes: unknown = typeof source === "function" ? await source(signal) : source
+  if (bytes instanceof Uint8Array) return bytes
+  throw new TypeError(`link ${id}: its source must return bytes`)
+}

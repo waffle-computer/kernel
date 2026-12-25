@@ -76,6 +76,16 @@ test("when one part cannot be had, the others are told to stop, and the next run
   isBroken = false
   expect(await load(never)).toEqual(await whole())
 })
+test("a source that answers something else than bytes is named, and is no program that can't run", async () => {
+  const { buffer } = library()
+  const load = linkedSource({
+    core: coreMember(core()),
+    libraries: [{ ...member("library", library()), source: async () => buffer as never }],
+    reserve: RESERVE,
+  })
+  const failure = await load(never).catch((error: unknown) => error)
+  expect(failure).toEqual(new TypeError("link library: its source must return bytes"))
+})
 test("a load that nobody wants any more gives no program", async () => {
   const load = linkedSource({
     core: coreMember(core()),
