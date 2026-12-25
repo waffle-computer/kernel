@@ -17,13 +17,13 @@
 import { AT_CWD } from "../../abi/calls.ts"
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
-import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
+import { blocksOf, COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, TEXT_LIMIT, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { OPEN_FILE } from "../../late/open-file.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { descriptorsIn, Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
 import { Device, FileSystem } from "../devices.ts"
 import type { Files } from "../files.ts"
 import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
@@ -42,7 +42,6 @@ const HANDLE_FLAGS = Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open
 const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 /** Entries of the log for a new description. */
 const OPENING = 6
-const FILE_BLOCK = 512
 const TWO_32 = 0x1_0000_0000
 /** Signals 9 and 19 cannot be blocked. The tables have each signal at the bit of its number. */
 const NEVER_BLOCKED = (1 << Signal.KILL) | (1 << Signal.STOP)
@@ -363,7 +362,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[G.FileHint] = (file + 1) % MAX_FILES
   }
   function freeFd(row: number): number {
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     for (let fd = 0; fd < limit; fd++) if (w[row + P.Fds + fd] === 0) return fd
     return -1
   }
@@ -387,7 +386,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const row = PROCS + home * P.WORDS
     const fds = row + P.Fds
     const file = fd >= 0 && fd < MAX_FDS ? w[fds + fd]! & FD_FILE : 0
-    const limit = Math.min(MAX_FDS, w[row + P.FileLimit]! || MAX_FDS)
+    const limit = descriptorsIn(w[row + P.FileLimit]!)
     if (file === 0 || target < 0 || target >= limit) return dupThere(home, fd, target, flags)
     const exact = (flags & DupFlag.EXACT) !== 0
     let to = target
@@ -562,7 +561,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const size = f[(r + I.SIZE) >> 1]!
     const isFifo = type === FileType.FIFO
     const rdev = type === FileType.CHAR ? w[r + I.AUX]! : 0
-    const blocks = Math.ceil(size / FILE_BLOCK)
+    const blocks = blocksOf(size)
     records[record + Record.INO] = 0
     records[record] = FileSystem.FILES + w[r + I.VOLUME]!
     records[record + 1] = 0

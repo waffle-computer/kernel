@@ -585,7 +585,7 @@ const starts: readonly Case[] = [
     ),
     limitMs: HANG_MS,
     fails: {
-      new: "a spawn doesn't wait for the other side, and then the other side waits for ever",
+      typescript: "a spawn doesn't wait for the other side, and then the other side waits for ever",
     },
   })),
   ...[25, 340].map((count) =>

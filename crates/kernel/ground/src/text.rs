@@ -5,7 +5,7 @@
 //!
 //! A literal in Rust is data of the module, and there must be none. [`say!`] turns one into numbers in the code.
 use crate::bytes::Bytes;
-use crate::ids::WorkerId;
+use crate::ids::Owner;
 use crate::tables::area::{Area, STAGE_BYTES};
 
 const WORD: u32 = 8;
@@ -16,7 +16,7 @@ pub const LONGEST: usize = 64;
 pub struct Text(&'static Area);
 impl Text {
     #[inline(always)]
-    pub fn begin(worker: WorkerId) -> Text {
+    pub fn begin(worker: Owner) -> Text {
         let text = Text(worker.area());
         text.0.text_end().put(0);
         text

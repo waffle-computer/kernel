@@ -1278,7 +1278,8 @@ function fillStat(node: Inode, out: Stat): number {
   out.mode = node.mode
   out.nlink = node.nlink
   out.size = node.size
-  out.blocks = Math.ceil(node.size / 512)
+  // In units of 512 bytes, but a file takes whole pages.
+  out.blocks = Math.ceil(node.size / 4096) * 8
   out.rdev = out.type === FT_CHAR ? 0x100 + node.kind : 0
   for (const [i, ms] of [node.atimeMs, node.mtimeMs, node.ctimeMs].entries()) putNs(out.times, i * 2, nsOf(ms))
   return 0

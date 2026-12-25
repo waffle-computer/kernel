@@ -28,9 +28,6 @@ const cases: readonly Case[] = [
     name: "a leader that handles SIGHUP still reads its last bytes",
     script: "hang-up with-handler; echo status $?",
     out: lines('"ab", SIGHUP 1, the end', "exited with 0", "status 0"),
-    fails: {
-      new: "a read that goes on after its handler counts as a new one, and gets the end of the file",
-    },
   },
   {
     name: "what works after a hang-up",

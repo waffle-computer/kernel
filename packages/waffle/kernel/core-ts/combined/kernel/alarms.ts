@@ -42,7 +42,7 @@ export function alarmOf(kernel: Kernel, slot: number): number {
 }
 /** Puts the alarm of the process into `out`. */
 export function readAlarm(kernel: Kernel, slot: number, out: AlarmSetting): void {
-  kernel.update(() => read(kernel, processOf(kernel, slot), out))
+  if (!kernel.core?.exchangeAlarm(slot, out)) kernel.update(() => read(kernel, processOf(kernel, slot), out))
 }
 function read(kernel: Kernel, row: number, out: AlarmSetting): void {
   const isSet = kernel.words[row + P.AlarmBy] !== NOBODY
@@ -50,7 +50,9 @@ function read(kernel: Kernel, row: number, out: AlarmSetting): void {
   out.every = isSet ? double(kernel, row + P.AlarmEvery) : 0
 }
 /** Sets it, or stops it when `left` is 0. Puts what was set before into `old`. */
-export function setAlarm(kernel: Kernel, slot: number, { left, every }: AlarmSetting, old: AlarmSetting): void {
+export function setAlarm(kernel: Kernel, slot: number, next: Readonly<AlarmSetting>, old: AlarmSetting): void {
+  if (kernel.core?.exchangeAlarm(slot, old, next)) return
+  const { left, every } = next
   kernel.update(() => {
     const row = processOf(kernel, slot)
     read(kernel, row, old)
@@ -66,6 +68,10 @@ const nextDue = (due: number, every: number, now: number): number =>
   due + every * (Math.floor((now - due) / every) + 1)
 /** For the thread that sees to it, once it is due. Answers when that thread has to ring the next time, or Infinity. */
 export function ringAlarm(kernel: Kernel, slot: number): number {
+  if (!kernel.core?.ringAlarm(slot)) ringHere(kernel, slot)
+  return alarmOf(kernel, slot)
+}
+function ringHere(kernel: Kernel, slot: number): void {
   kernel.update(() => {
     const row = processOf(kernel, slot)
     const now = sharedNow()
@@ -77,7 +83,6 @@ export function ringAlarm(kernel: Kernel, slot: number): number {
     else kernel.set(row + P.AlarmBy, NOBODY)
     kernel.sendLocked(kernel.homeOf(slot), Signal.ALRM)
   })
-  return alarmOf(kernel, slot)
 }
 /** Part of the update in which this thread leaves its program: another one sees to the alarm from now on, or the next program. */
 export function passAlarmOn(kernel: Kernel, slot: number): void {

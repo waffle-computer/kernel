@@ -1,4 +1,5 @@
 /** What a call that is made in Rust needs JavaScript for: putting the program's stack aside until its wake word moves, and running its signal handlers. */
+import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
@@ -9,48 +10,79 @@ import type { Task } from "../core-ts/combined/task.ts"
 export type Waits = Readonly<
   Record<
     | "wait"
-    | "wait_for_rest"
-    | "wait_for_child"
+    | "wait_once"
+    | "wait_on"
+    | "called"
+    | "now"
+    | "of_shared"
+    | "of_wall"
+    | "may_sleep"
     | "wait_for_lock"
     | "let_go"
+    | "handles"
     | "broken_pipe"
-    | "progress",
+    | "progress"
+    | "go_on_from"
+    | "pause",
     WebAssembly.ImportValue
   >
 >
 
-const HAS_WAITED = 1
+const interrupted = (): number => EINTR
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
-  const wait = (forChild: boolean, restart: Restart): WebAssembly.ImportValue =>
-    placement.blocking(seat, {
-      arity: 1,
-      restart,
-      interrupted: () => EINTR,
-      // Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more.
-      call: (seen) => {
-        const isOver = seat.progress === HAS_WAITED
-        seat.progress = isOver ? 0 : HAS_WAITED
-        if (isOver) return 0
-        calls.kernel.parkedAt = seen
-        seat.proc.forChild = forChild
-        return BLOCK
-      },
-    })
+  const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
+  // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
+  // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an
+  // exception between the two the next wait is over at once, and its call only looks once more.
+  let isAsked = false
+  seat.notes.push({
+    // The calls of a handler use files of their own. The call that waits looks its descriptor up anew after that, as on Linux. And
+    // a wait in the handler must not count as the answer to this one, or the call would sleep on what the handler has changed.
+    // Nor does the program wait for a lock meanwhile, which it would seem to.
+    putAside() {
+      letGo()
+      const was = isAsked
+      isAsked = false
+      return () => void (isAsked = was)
+    },
+    forget: () => void (isAsked = false),
+  })
+  const ask = ((seen: number, until: number, isForChild: number): number => {
+    isAsked = !isAsked
+    if (!isAsked) return 0
+    calls.kernel.parkedAt = seen
+    seat.proc.deadline = until
+    seat.proc.forChild = isForChild !== 0
+    return BLOCK
+  }) as WebAssembly.ImportValue
+  const wait = (restart: Restart): WebAssembly.ImportValue =>
+    placement.plain(seat, ask, "idi", { restart, interrupted })
   const brokenPipe = (): number => {
     const result = calls.brokenPipe(seat.proc)
     return result === GONE ? GONE : -result
   }
   return {
-    wait: wait(false, Restart.SYS),
-    // Once a part is done, the call ends with that part when a handler has run, whatever SA_RESTART says.
-    wait_for_rest: wait(false, Restart.NOHAND),
-    wait_for_child: wait(true, Restart.SYS),
+    wait: wait(Restart.SYS),
+    wait_once: wait(Restart.NOHAND),
+    wait_on: wait(Restart.NOINTR),
+    // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
+    called: placement.blocking(seat, {
+      arity: 0,
+      restart: Restart.NOINTR,
+      interrupted,
+      call: () => (calls.gone(seat.proc) ? GONE : 0),
+    }),
+    now: (() => performance.now()) as WebAssembly.ImportValue,
+    of_shared: ofShared as WebAssembly.ImportValue,
+    of_wall: ofWall as WebAssembly.ImportValue,
+    may_sleep: (() => 1) as WebAssembly.ImportValue,
     wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
-    let_go: (() => calls.kernel.releaseFiles(seat.proc.slot)) as WebAssembly.ImportValue,
+    let_go: letGo as WebAssembly.ImportValue,
+    handles: ((signal: number) => calls.handles(seat.proc, signal)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,
       restart: Restart.NOINTR,
-      interrupted: () => EINTR,
+      interrupted,
       call: brokenPipe,
     }),
     progress: ((bytes: number, fd: number) => {
@@ -58,5 +90,8 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       // Last, so that an exception before it leaves no half of this.
       seat.progress = bytes
     }) as WebAssembly.ImportValue,
+    go_on_from: ((from: number, to: number) =>
+      calls.goOnFrom(seat.proc, from, to)) as WebAssembly.ImportValue,
+    pause: placement.pause(seat),
   }
 }

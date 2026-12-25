@@ -32,6 +32,7 @@ import {
   accessOfRights,
   Clock,
   clockErrno,
+  EBADF,
   EFAULT,
   EINTR,
   EINVAL,
@@ -54,6 +55,7 @@ import {
   SetTime,
   SignalMode,
   Signal,
+  TIMER_ABSTIME,
   WaitOption,
   WANT_END,
   writeByteString,
@@ -81,7 +83,6 @@ const NO_DISPATCH = 0x100
  * began within the change, each signal of many would run its handler within the one before, on one more stack.
  */
 export const isQuietMask = (how: number): boolean => (how & NO_DISPATCH) !== 0
-const TIMER_ABSTIME = 1
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
 enum Sub {
@@ -276,9 +277,9 @@ export function makeImports<P>(
       if (n === GONE || n === AWAY) return n === AWAY ? BLOCK : GONE
       if (n === BLOCK && seat.progress === 0) return BLOCK
       if (n < 0) return endMove(out, -n)
-      if (n === ENDED) break
+      if (n === ENDED) return endMove(out, 0)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.READ)
   }
   /** It never waits, but it still says when a longer one would be refused. As on Linux, `readv` doesn't ask what the file is. */
   function readNothing(fd: number, count: number, out: number): number {
@@ -322,7 +323,15 @@ export function makeImports<P>(
       if (n === BLOCK || n === GONE) return n
       if (n < 0) return endMove(out, -n)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.WRITE)
+  }
+  /** All pieces were moved. Where all are empty, nobody has asked yet whether the descriptor is one for this, and Linux does. */
+  function endAll(out: number, fd: number, access: Access): number {
+    if (seat.progress > 0) return endMove(out, 0)
+    const result = calls.fdstat(seat.proc, fd, fdstat)
+    if (result < 0) return endMove(out, -result)
+    if ((fdstat.access & access) === 0) return endMove(out, EBADF)
+    return endMove(out, fdstat.type === FT_DIR ? EISDIR : 0)
   }
   function writePiece(fd: number, ptr: number, len: number): number {
     for (let since = 0; ;) {
@@ -579,8 +588,10 @@ export function makeImports<P>(
 
   seat.notes.push({
     putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
-    // After a jump out of a handler the wait is over, and the program has the mask that it has set itself.
-    forget: () => void calls.putMaskAside?.(seat.proc),
+    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
+    forget: nothing,
+    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
+    leave: () => void calls.putMaskAside?.(seat.proc),
   })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(

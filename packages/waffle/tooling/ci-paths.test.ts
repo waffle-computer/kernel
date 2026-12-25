@@ -1850,6 +1850,13 @@ test("the kernel's tests have the programs that they start, with both cores", ()
   ])
 })
 
+/** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
+function testsOfKernel(files: string): string[] {
+  const pattern = `packages/waffle/tests/kernel/${files}.ts`
+  const found = Array.from(new Glob(pattern).scanSync(repositoryRoot))
+  expect(found, pattern).not.toEqual([])
+  return found
+}
 test("a change of the kernel's core or of what its tests need starts the job that builds and tries it", () => {
   const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
   const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
@@ -1859,11 +1866,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
       ["hosts/contract", "hosts/compare", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
-      Array.from(
-        new Bun.Glob("packages/waffle/tests/kernel/{core/*,worker/*.test,apps/*.test}.ts").scanSync(
-          repositoryRoot,
-        ),
-      ),
+      ["core/*", "worker/*.test", "apps/*.test", "page/**/*.test"].flatMap(testsOfKernel),
     ),
   )
   expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")

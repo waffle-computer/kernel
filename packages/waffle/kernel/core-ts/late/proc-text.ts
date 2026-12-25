@@ -63,7 +63,7 @@ function stat(proc: Proc, row: number, isWhole: boolean): string {
   const [device, foreground] = terminal < 0 ? [0, NO_TERMINAL] : [TERMINAL_DEVICE + terminal, kernel.terminalWord(terminal, T.Foreground)]
   const who = `${parentOf(proc, slot)} ${group} ${kernel.proc(slot, P.Session)} ${device} ${foreground} ${zeros(5)}`
   // Nothing here tells the time in the kernel from that in the program.
-  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.proc(slot, P.CpuChildren))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - kernel.began))}`
+  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.childrenTime(slot))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - kernel.began))}`
   const memory = `${pages * WASM_PAGE} ${pages} ${NO_LIMIT}`
   return `${kernel.proc(row, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
 }

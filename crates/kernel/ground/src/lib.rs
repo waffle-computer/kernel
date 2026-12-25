@@ -18,7 +18,9 @@
 mod at;
 pub mod bytes;
 pub mod change;
+pub mod edit;
 pub mod free;
+pub mod held_pages;
 pub mod host;
 pub mod ids;
 pub mod lock;
