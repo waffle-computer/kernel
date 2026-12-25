@@ -3,7 +3,7 @@
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
-use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, rows_of, take_away};
+use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
@@ -472,13 +472,10 @@ fn is_empty(inode: InodeId) -> Result<(), Errno> {
 /// Whether `who` may take the name of `inode` out of `directory`. In one with the sticky bit, such as `/tmp`, everybody can make files,
 /// and only who owns the file or the directory takes names away.
 #[inline(always)]
-fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errno> {
+pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errno> {
     let row = directory.row();
-    let mode = row.mode().get();
-    if !who.may(row, mode, MAY_CHANGE) {
-        return Err(Errno::EACCES);
-    }
-    let is_free = mode.bits() & mode_bit::STICKY == 0;
+    may_change(who, row)?;
+    let is_free = row.mode().get().bits() & mode_bit::STICKY == 0;
     if is_free || owns(who, inode.row()) || owns(who, row) {
         Ok(())
     } else {
