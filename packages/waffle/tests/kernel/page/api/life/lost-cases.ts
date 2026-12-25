@@ -1,6 +1,9 @@
 /** A Worker for programs that ends by itself, as when the browser ends it. Nothing tells the page but its Web Lock. */
-import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
+import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.ts"
+import { startMachine } from "../../../../../kernel/page/own/machine.ts"
+import type { CommandResult, RunningCommand } from "../../../../../kernel/page/types/commands.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { P, ProcState } from "../../../core.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { sh } from "./in-page.ts"
 import { inVolume, leftBy, printed, until, withRuntime } from "./tools.ts"
@@ -21,6 +24,8 @@ const WAIT = ["-c", `until test -e ${GO}; do :; done; echo through`]
 const TICKING = "/usr/bin/ticking-threads"
 const LETTERS = ["a", "b", "c", "d"]
 const LETTERS_FILE = "/tmp/letters"
+/** Mostly enough for a program to get its Worker. */
+const PLACED_MS = 50
 /** Long enough for a thread that goes on to write some. */
 const TICKS_MS = 100
 
@@ -56,6 +61,8 @@ export interface Breaker {
 }
 interface Breakable extends Breaker {
   readonly failures: string[]
+  /** How many programs and threads this Worker has. */
+  runsIn(number: number): number
 }
 function breakerInPage(): Breaker {
   const channel = new BroadcastChannel(ORDERS)
@@ -88,12 +95,22 @@ async function withBreakable<T>(
 ): Promise<T> {
   const failures: string[] = []
   const breaker = breaking.begin()
+  let machine: Machine | undefined
+  const start: StartMachine = async (...given) =>
+    (machine = await (breaker.start ?? startMachine)(...given))
+  const runsIn = (number: number): number => {
+    const { kernel } = machine!
+    return Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter(
+      (slot) =>
+        kernel.proc(slot, P.State) === ProcState.Running && kernel.proc(slot, P.Worker) === number,
+    ).length
+  }
   const onError = (error: unknown): void => void failures.push(String(error))
   try {
     return await withRuntime(
       { ...more, ...breaker.options, onError },
-      (runtime) => use(runtime, { ...breaker, failures }),
-      breaker.start,
+      (runtime) => use(runtime, { ...breaker, failures, runsIn }),
+      start,
     )
   } finally {
     breaker.end()
@@ -113,8 +130,25 @@ async function inTime<T>(work: Promise<T>): Promise<T | "runs"> {
     clearTimeout(timer)
   }
 }
-const endOf = (command: ReturnType<typeof spawn>): Promise<unknown> =>
-  inTime(command.result.then(({ exit }) => exit?.status))
+const endOf = (result: Promise<CommandResult>): Promise<unknown> =>
+  inTime(result.then(({ exit }) => exit?.status))
+/**
+ * Runs this until each of these Workers has one of them. A Worker can take several before another one has woken up. Answers once it
+ * is so, with what will come of them.
+ */
+async function runInEach(
+  numbers: readonly number[],
+  script: readonly string[],
+  runtime: Runtime,
+  { runsIn }: Breakable,
+): Promise<{ readonly results: Promise<CommandResult>[] }> {
+  const results: Promise<CommandResult>[] = []
+  while (!numbers.every((number) => runsIn(number) > 0)) {
+    results.push(runtime.run(DASH, script, { env: ENV }))
+    await sleep(PLACED_MS)
+  }
+  return { results }
+}
 const pair = (runtime: Runtime) => [spawn(runtime, WAIT), spawn(runtime, WAIT)]
 /** Afterwards there are two Workers that have nothing to do. */
 async function warmTwo(runtime: Runtime, { ready }: Breakable): Promise<void> {
@@ -130,7 +164,20 @@ async function allWrite(runtime: Runtime): Promise<boolean> {
   const letters = await lettersIn(runtime)
   return LETTERS.every((letter) => letters.includes(letter))
 }
-/** Its first thread and the four others are in several Workers, and `victim` is one of them. */
+/** All its threads write, and `victim` has one of them. One Worker can take them all before the other has woken up. */
+async function tickIn(
+  victim: number,
+  runtime: Runtime,
+  { runsIn }: Breakable,
+): Promise<RunningCommand> {
+  for (;;) {
+    const command = runtime.spawn(TICKING, [LETTERS_FILE], { env: ENV })
+    await until(() => allWrite(runtime))
+    if (runsIn(victim) > 0) return command
+    await command.kill()
+    await sh(runtime, `rm ${LETTERS_FILE}`)
+  }
+}
 const lossOfThreads = (name: string, victim: number): PageCase => ({
   name: `when ${name} Worker of a program with threads ends by itself, its run ends and no thread goes on`,
   right: [KILLED, true, "next\n", [lost(victim)], {}],
@@ -140,10 +187,9 @@ const lossOfThreads = (name: string, victim: number): PageCase => ({
     const left = await leftBy(() =>
       withBreakable(async (runtime, breakable) => {
         await warmTwo(runtime, breakable)
-        const run = runtime.run(TICKING, [LETTERS_FILE], { env: ENV })
-        await until(() => allWrite(runtime))
+        const { result } = await tickIn(victim, runtime, breakable)
         breakable.tell(victim, Order.Close)
-        said.push(await inTime(run.then(({ exit }) => exit?.status)))
+        said.push(await endOf(result))
         const before = await lettersIn(runtime)
         await sleep(TICKS_MS)
         said.push((await lettersIn(runtime)) === before)
@@ -162,12 +208,12 @@ export const lostCases: readonly PageCase[] = [
       await place.runtime.dispose()
       const said: unknown[] = []
       const left = await leftBy(() =>
-        withBreakable(async (runtime, { failures, tell }) => {
+        withBreakable(async (runtime, breakable) => {
+          const { failures, tell } = breakable
           await sh(runtime, "true")
-          const busy = spawn(runtime, LOOP)
-          await sleep(100)
+          const { results } = await runInEach([0], LOOP, runtime, breakable)
           tell(0, Order.Close)
-          said.push(await endOf(busy))
+          said.push(await Promise.race(results.map(endOf)))
           said.push(await inTime(sh(runtime, "echo next")), failures)
         }),
       )
@@ -198,7 +244,7 @@ export const lostCases: readonly PageCase[] = [
   },
   {
     name: "when one of two Workers ends by itself, the program in the other one goes on",
-    right: [KILLED, "through\n", [lost(1)], {}],
+    right: [KILLED, ["0 through\n", `${KILLED} `], [lost(1)], {}],
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
@@ -206,16 +252,14 @@ export const lostCases: readonly PageCase[] = [
         withBreakable(async (runtime, breakable) => {
           const { failures, tell } = breakable
           await warmTwo(runtime, breakable)
-          // Each of them takes one.
-          const both = pair(runtime)
-          await sleep(100)
+          const { results } = await runInEach([0, 1], WAIT, runtime, breakable)
           tell(1, Order.Close)
-          const [end, lostOne] = await Promise.race(
-            both.map(async (command) => [await endOf(command), command] as const),
-          )
+          said.push(await Promise.race(results.map(endOf)))
           await sh(runtime, `echo >${GO}`)
-          const other = both.find((command) => command !== lostOne)!
-          said.push(end, textOf((await other.result).stdout.bytes), failures)
+          const ends = (await Promise.all(results)).map(
+            ({ exit, stdout }) => `${exit?.status} ${textOf(stdout.bytes)}`,
+          )
+          said.push(Array.from(new Set(ends)).toSorted(), failures)
         }),
       )
       return said.concat(left)
@@ -235,7 +279,7 @@ export const lostCases: readonly PageCase[] = [
         const busy = spawn(runtime, ["-c", `while :; do echo line >>${lines}; done`])
         await sleep(200)
         tell(0, Order.Close)
-        return [await endOf(busy), await sh(runtime, check), failures]
+        return [await endOf(busy.result), await sh(runtime, check), failures]
       }, inVolume("lost-files"))
       const [end, whole, failures] = said
       return [end, whole, await printed("lost-files", check), failures]
