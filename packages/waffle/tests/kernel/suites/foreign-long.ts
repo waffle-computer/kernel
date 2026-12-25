@@ -1,5 +1,4 @@
 /** All attempts of programs from outside: every call with numbers at every border too, and one Worker for all as well as four. */
-import { ATTEMPTS } from "../foreign/attempts.ts"
 import { attemptAll, Way } from "../foreign/in-pages.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
@@ -26,7 +25,7 @@ const suite: Suite = {
   guests: () => kernelGuests(...USUAL),
   async run(run) {
     const { way, share } = PARTS.get(run.plan.part)!
-    await attemptAll(run, way, Object.keys(ATTEMPTS), [share, SHARES])
+    await attemptAll(run, way, [share, SHARES])
   },
 }
 export default suite
