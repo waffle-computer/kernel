@@ -12,6 +12,7 @@ import {
   type Kernel,
   type LockKind,
   type LockMode,
+  type MaskChange,
   PIPE_BUF,
 } from "../../kernel/core.ts"
 import { untilWoken } from "../parts/tables.ts"
@@ -45,6 +46,14 @@ interface ProgramExports {
     data: bigint,
   ): number
   epoll_wait(caller: number, epoll: number, most: number, how: number): bigint
+  dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  close(caller: number, fd: number): number
+  /** Without the lock. It says `NOT_HERE` when that is not enough, and then `set_mask` does it. */
+  mask(caller: number, how: MaskChange, signals: number): bigint
+  /** Answers 0 or 1. */
+  is_called(caller: number): number
+  pause(caller: number, how: number): bigint
+  kill(caller: number, pid: number, signal: number): number
 }
 /** Behind the events, which take two words. */
 const NUMBER = 2
@@ -75,6 +84,14 @@ export class ProgramInRust {
   }
   private get caller(): number {
     return this.core.caller(this.slot)
+  }
+  /** Makes a call that waits for nothing but the lock. */
+  private onceFree(make: () => number): number {
+    for (;;) {
+      const answer = make()
+      if (answer !== Answer.BUSY) return answer
+      this.kernel.awaitLock()
+    }
   }
   /** Makes one step of a call until it is over. Its answer, or an errno below 0. */
   private step(how: number, make: (how: number) => bigint): number {
@@ -154,11 +171,7 @@ export class ProgramInRust {
   /** Begins, changes or ends a watch of `fd`, which tells the program this number. */
   control(epoll: number, how: Ctl, fd: number, events: number, number: number): number {
     const { calls, caller } = this
-    for (;;) {
-      const answer = calls.epoll_control(caller, epoll, how, fd, events, BigInt(number))
-      if (answer !== Answer.BUSY) return answer
-      this.kernel.awaitLock()
-    }
+    return this.onceFree(() => calls.epoll_control(caller, epoll, how, fd, events, BigInt(number)))
   }
   /** Sleeps until a watch has news. `tell` hears of at most so many. */
   wait(epoll: number, most: number, tell: (number: number, events: number) => void): number {
@@ -168,5 +181,36 @@ export class ProgramInRust {
     for (let at = 0; at < words.length; at += EPOLL_EVENT_BYTES / words.BYTES_PER_ELEMENT)
       tell(words[at + NUMBER]!, words[at]!)
     return this.over(told)
+  }
+
+  /** The copy has the first free number from `target` on. */
+  dup(fd: number, target: number): number {
+    return this.onceFree(() => this.calls.dup(this.caller, fd, target, 0, 0))
+  }
+  close(fd: number): number {
+    return this.onceFree(() => this.calls.close(this.caller, fd))
+  }
+
+  changeMask(how: MaskChange, signals: number): void {
+    const { core, calls, caller, slot } = this
+    const answer = answerOf(calls.mask(caller, how, signals))
+    if (answer === Answer.NOT_HERE) core.changeMask(slot, how, signals)
+    else if (answer !== Answer.DONE) throw new Error(`the core in Rust answers ${answer} to a mask`)
+  }
+  /** Every call of a program asks this at its end. When it is so, the program runs a handler, stops or leaves. */
+  isCalled(): boolean {
+    return this.calls.is_called(this.caller) !== 0
+  }
+  /** The signal whose handler begins now, or 0. */
+  claimSignal(): number {
+    return this.core.claimSignal(this.slot)?.signal ?? 0
+  }
+  /** As `pause` and `nanosleep` wait: only a signal ends it. */
+  untilCalled(): void {
+    this.kernel.parkedAt = valueOf(this.calls.pause(this.caller, 0)) | 0
+    if (!this.isCalled()) untilWoken(this.kernel, this.slot)
+  }
+  kill(pid: number, signal: number): number {
+    return this.onceFree(() => this.calls.kill(this.caller, pid, signal))
   }
 }

@@ -127,8 +127,8 @@ faults, and `sim:long` goes through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
-- `mask` has a thread that holds a signal back and lets it in again, several times, while somebody sends it
-  that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
+- `mask` has a thread that holds a signal back and lets it in again, several times, while another process
+  sends it that signal once. `mask/orders.ts` lets each of the two go on in the middle of the other one's calls.
 - `fast-calls` has Workers that copy and close descriptors, while the page ends one of them or gives up all.
   In some runs a call breaks down halfway, and what tidies up after it may break down too.
   `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
@@ -202,8 +202,8 @@ to reach shared memory go past the scheduler unnoticed. These are known, and the
 
 ### Simulate threads with the core in Rust
 
-The suites of the lock, of pipes, of `epoll` and of file locks are there once more, with the same plans and the
-same rules: `lock-lives-in-rust`, `lock-turns-in-rust`, `pipe-in-rust`, `epoll-in-rust` and
+Each of these suites is there once more, with the same plans and the same rules: `lock-lives-in-rust`,
+`lock-turns-in-rust`, `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `epoll-in-rust` and
 `file-locks-in-rust`. There the Workers make their changes with the
 [core in Rust](adr/014-rust-for-the-kernel-core.md), and so does the page as long as it does not have the lock
 itself. In `lock-turns-in-rust` only those Workers do that wait for the lock. The ones
@@ -237,14 +237,16 @@ A run that finds nothing says less there than the words "the core passes" would:
   of files out isn't tested.
 - A call that breaks down may leave a turn that is still to be counted. Nothing checks what becomes of it.
 - Of all that programs can ask for, the other suites have only `read` and `write` at a pipe, `epoll_ctl` and
-  `epoll_pwait` for one end of a pipe, file locks, `close` and the end of a process. They also take blocks and
-  give them back, and the page clears away one program. The rest of the kernel has no suite on this core.
+  `epoll_pwait` for one end of a pipe, file locks, `dup`, `close`, the end of a process, and one signal that is
+  sent with `kill`, held back and handled. They also take blocks and give them back, and the page clears away
+  one program or gives up the system. The rest of the kernel has no suite on this core.
 - An epoll is made in TypeScript before anybody runs, and after the run TypeScript asks it what it has to tell.
 - Only the read beside an epoll never waits. Every other call at a pipe may, and each program has one thread.
 - Nobody has a program, so the part of the core that stands beside programs is not there. `rust/program.ts`
-  does for a pipe, an epoll and a file lock what that part does: it moves the bytes, waits, and makes a call
-  again. It has no signals and no time limits, moves all bytes from one place, and gives the range of a lock
-  from the start of the file. A fault in the real part would not show.
+  does for these calls what that part does: it moves the bytes, waits, makes a call again, and asks after a
+  change of the mask whether a handler has to run. It has no time limits, no signal cuts another call short, it
+  moves all bytes from one place, and gives the range of a lock from the start of the file. A fault in the real
+  part would not show.
 - Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
   makes with the lock in hand, waiting for the lock, and writers that step aside.
 

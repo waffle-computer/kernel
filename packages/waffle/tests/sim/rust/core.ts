@@ -25,8 +25,9 @@ const told = ({ memory, numbers }: WasmContext, { at }: Kernel): Record<string, 
  * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
  * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
  *   at a pipe too, and hears that it is none. `program.ts` looks at what they answer.
+ * - `mask`: it changes the mask without the lock, and leaves to `set_mask` what needs it. The suite of the mask has to come to both.
  */
-const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest"])
+const MAY_ANSWER_SO: ReadonlySet<string> = new Set(["take_over", "take_pages", "rest", "mask"])
 function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }

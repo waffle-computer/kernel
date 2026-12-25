@@ -4,7 +4,7 @@
  */
 import {
   Disposition,
-  Kernel,
+  type Kernel,
   MaskChange,
   MAX_WORKERS,
   NONE,
@@ -13,31 +13,21 @@ import {
   Job,
   Signal,
 } from "../../../kernel/core.ts"
+import { useRust } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import {
-  AT,
-  fastCallsOf,
-  formatTables,
-  PAGES_WORKER,
-  rowOf,
-  TABLES_BYTES,
-  tablesFor,
-  untilWoken,
-} from "../tables.ts"
+import { AT, formatTables, PAGES_WORKER, rowOf, TABLES_BYTES, tablesFor } from "../tables.ts"
 import { Seen } from "../../lock/watch.ts"
+import { maskOf, type SignalCalls, signalCallsFor } from "./calls.ts"
 import { type MaskPlan, N, Role, Saw } from "./plan.ts"
 import { check } from "./rules.ts"
 
 const SIGNAL = Signal.INT
-/** The first row belongs to the page's own process. */
-const FIRST = 1
+/** The first row belongs to the page's own process. These are the process whose thread holds the signal back, and the one that sends. */
+const [FIRST, OTHER] = [1, 2] as const
 const FIRST_THREADS_WORKER = MAX_WORKERS - 2
 const MODULE = 0
-/** The mask that the thread asks for, in its memory. A program has signal 1 at bit 0. */
-const SET_AT = 8
-const MEMORY_BYTES = 16
 
 /** The row of the thread that holds the signal back. */
 function holderOf(kernel: Kernel): number {
@@ -49,20 +39,28 @@ function holderOf(kernel: Kernel): number {
 /** What a program that computes asks from time to time. */
 const isOver = (kernel: Kernel, slot: number): boolean => kernel.proc(slot, P.Kill) !== 0
 
-function hold({ plan, memories: [memory], note }: Context<MaskPlan>): void {
-  const tables = tablesFor(memory!, Role.HOLDER)
+interface Program {
+  readonly kernel: Kernel
+  readonly calls: SignalCalls
+  /** Its row. */
+  readonly slot: number
+}
+function programOf(
+  { me, memories: [memory], wasm }: Context<MaskPlan>,
+  slotIn: (kernel: Kernel) => number,
+): Program {
+  const tables = tablesFor(memory!, me)
   const { kernel } = tables
-  const slot = holderOf(kernel)
-  const { mask, quickMask } = fastCallsOf(tables)
-  const view = new DataView(new ArrayBuffer(MEMORY_BYTES))
-  view.setInt32(SET_AT, 1 << (SIGNAL - 1), true)
-  // As the import does it.
-  const change = (how: MaskChange): void => {
-    if (quickMask(slot, FIRST, view, MEMORY_BYTES, how, SET_AT, 0) === 0) return
-    mask(slot, view, MEMORY_BYTES, how, SET_AT, 0)
-  }
+  const slot = slotIn(kernel)
+  if (wasm) useRust(kernel, wasm)
+  const calls = signalCallsFor(tables, slot, kernel.proc(slot, P.Home), wasm !== undefined)
+  return { kernel, calls, slot }
+}
+function hold(context: Context<MaskPlan>): void {
+  const { plan, note } = context
+  const { kernel, calls, slot } = programOf(context, holderOf)
   const claim = (): boolean => {
-    const signal = kernel.deliverable(slot) ? kernel.claimSignal(slot) : 0
+    const signal = calls.claim()
     if (signal !== 0) note(N.HANDLES, signal)
     return signal !== 0
   }
@@ -73,24 +71,21 @@ function hold({ plan, memories: [memory], note }: Context<MaskPlan>): void {
     return true
   }
   for (let round = 0; round < plan.rounds; round++) {
-    change(MaskChange.Block)
+    calls.change(MaskChange.Block, maskOf(SIGNAL))
     note(N.HOLDS, round)
     for (let look = 0; look < plan.looks; look++) if (isOver(kernel, slot) || handle()) return
     note(N.LETS_IN, round)
-    change(MaskChange.Unblock)
+    calls.change(MaskChange.Unblock, maskOf(SIGNAL))
     if (isOver(kernel, slot) || handle()) return
   }
   if (!plan.isCaught) return
-  // It sleeps without the lock, as `nanosleep` does.
-  while (!handle()) {
-    kernel.blockUntil(slot)
-    if (!kernel.deliverable(slot)) untilWoken(kernel, slot)
-  }
+  while (!handle()) calls.sleep()
 }
-function send({ plan, memories: [memory], note, pause }: Context<MaskPlan>): void {
-  const kernel = new Kernel(memory!, AT, Role.SENDER)
+function send(context: Context<MaskPlan>): void {
+  const { plan, note, pause } = context
+  const { kernel, calls } = programOf(context, () => OTHER)
   for (let step = 0; step < plan.after; step++) pause()
-  note(N.SENT, kernel.kill(kernel.proc(FIRST, P.Pid), SIGNAL))
+  note(N.SENT, calls.kill(kernel.proc(FIRST, P.Pid), SIGNAL))
 }
 
 function addThread(memory: SharedArrayBuffer): void {
@@ -120,12 +115,14 @@ export const subject: Subject<MaskPlan> = {
   setUp([memory], { isSecond, isCaught }) {
     formatTables(memory!)
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
-    const slot = kernel.fork(kernel.createHost(PAGES_WORKER))
+    const host = kernel.createHost(PAGES_WORKER)
+    const slot = kernel.fork(host)
     kernel.setProc(slot, P.Worker, isSecond ? FIRST_THREADS_WORKER : Role.HOLDER)
+    kernel.setProc(kernel.fork(host), P.Worker, Role.SENDER)
     if (isCaught) kernel.dispose(slot, SIGNAL, Disposition.Handle, false)
     if (!isSecond) return
     addThread(memory!)
-    kernel.changeMask(slot, MaskChange.Set, 1 << SIGNAL)
+    kernel.changeMask(slot, MaskChange.Set, maskOf(SIGNAL))
     kernel.changeMask(holderOf(kernel), MaskChange.Set, 0)
   },
   act: (context) => (context.me === (Role.HOLDER as number) ? hold(context) : send(context)),
@@ -135,7 +132,7 @@ export const subject: Subject<MaskPlan> = {
       ...plan,
       memory: memory!,
       signal: SIGNAL,
-      row: holderOf(new Kernel(memory!, AT, PAGE_OWNER)),
+      row: holderOf(tablesFor(memory!, PAGE_OWNER).kernel),
     }),
   nameOf: (_memory, address) => nameOf(address),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
