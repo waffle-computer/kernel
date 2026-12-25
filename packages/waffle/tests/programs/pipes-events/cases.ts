@@ -511,7 +511,7 @@ const cases: readonly Case[] = sent.concat([
       "the time of the thread is there: 1, and none of the first one: 1",
       "the process has both: 1",
     ),
-    fails: { new: "the program goes on with the time of the first thread" },
+    fails: { typescript: "the program goes on with the time of the first thread" },
   },
   // Waits
   {
