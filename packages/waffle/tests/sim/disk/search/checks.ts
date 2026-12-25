@@ -89,3 +89,8 @@ export const FixedCheck = {
   /** Nobody hears that something is saved when the browser's last answer about the file is older than a second. */
   TRUST: "fixed.trust",
 } as const
+
+export const FixedWitness = {
+  /** Neither record is whole, so no volume is left. */
+  TWO_TORN_RECORDS: "fixed.two-torn-records",
+} as const

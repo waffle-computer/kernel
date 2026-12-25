@@ -47,7 +47,9 @@ const WASM_EXPORT_KIND = {
 } as const
 
 const WASM_TYPE_FUNC = 0x60
-/** Memory limits flags of a shared memory with a maximum (the threads proposal's only shared form). */
+/** Memory limits flags of a private memory with a maximum. */
+const WASM_LIMITS_WITH_MAXIMUM = 0x01
+/** The same of a shared memory (the threads proposal's only shared form). */
 const WASM_LIMITS_SHARED_WITH_MAXIMUM = 0x03
 const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00] as const
 const START_EXPORT = "_start"
@@ -357,7 +359,10 @@ export interface DefaultLauncherAbiOptions {
    * adds: `__waffle_fatal`, and for a threaded image the supervised waits.
    */
   readonly rewritten: boolean
+  /** Refuses what only the kernel has. */
   readonly privateCommand?: boolean
+  /** The host makes the private memory that a packed program imports. Without it, only a shared one may be imported. */
+  readonly hostMemory?: boolean
 }
 
 /** What one pass over the sections found; the module's shape is judged once it ends. */
@@ -419,7 +424,7 @@ export function inspectDefaultLauncherAbi(
     threadStart: undefined,
   }
   try {
-    const err = scanAbiSections(reader, bytes.byteLength, options.rewritten, scan)
+    const err = scanAbiSections(reader, bytes.byteLength, options, scan)
     if (err !== undefined) return { valid: false, reason: err }
   } catch (error) {
     // Without memory nobody knows yet whether it is valid.
@@ -475,7 +480,7 @@ function threadedShapeFailure(scan: AbiScan): string | undefined {
 function scanAbiSections(
   reader: SectionReader,
   totalLength: number,
-  rewritten: boolean,
+  options: DefaultLauncherAbiOptions,
   scan: AbiScan,
 ): string | undefined {
   while (reader.remaining > 0) {
@@ -483,7 +488,7 @@ function scanAbiSections(
     const size = reader.u32()
     const end = reader.position + size
     if (end > totalLength) return "truncated wasm section"
-    const err = parseAbiSection(id, reader, rewritten, scan)
+    const err = parseAbiSection(id, reader, options, scan)
     if (err !== undefined) return err
     reader.position = end
   }
@@ -493,14 +498,14 @@ function scanAbiSections(
 function parseAbiSection(
   id: number,
   reader: SectionReader,
-  rewritten: boolean,
+  options: DefaultLauncherAbiOptions,
   scan: AbiScan,
 ): string | undefined {
   if (id === WASM_SECTION.Type) {
     scan.types = parseTypeSection(reader)
     return undefined
   }
-  if (id === WASM_SECTION.Import) return validateImportSection(reader, scan, rewritten)
+  if (id === WASM_SECTION.Import) return validateImportSection(reader, scan, options)
   if (id === WASM_SECTION.Function) {
     const count = reader.u32()
     for (let i = 0; i < count; i++) scan.funcTypeIndices.push(reader.u32())
@@ -590,7 +595,7 @@ export function wasmSignatureMatches(
 function validateImportSection(
   reader: SectionReader,
   scan: AbiScan,
-  rewritten: boolean,
+  { rewritten, hostMemory = false }: DefaultLauncherAbiOptions,
 ): string | undefined {
   const count = reader.u32()
   for (let i = 0; i < count; i++) {
@@ -599,7 +604,7 @@ function validateImportSection(
     const kind = reader.byte()
     const err =
       kind === WASM_IMPORT_KIND.Memory
-        ? validateMemoryImport(reader, scan, mod, name)
+        ? validateMemoryImport(reader, scan, { mod, name, hostMemory })
         : validateFunctionImport(reader, scan, { mod, name, kind, rewritten })
     if (err !== undefined) return err
   }
@@ -609,12 +614,17 @@ function validateImportSection(
 function validateMemoryImport(
   reader: SectionReader,
   scan: AbiScan,
-  mod: string,
-  name: string,
+  { mod, name, hostMemory }: { mod: string; name: string; hostMemory: boolean },
 ): string | undefined {
   if (mod !== WasmImportModule.Env || name !== WASM_MEMORY_NAME)
     return `unsupported memory import ${mod}.${name}`
-  if (reader.byte() !== WASM_LIMITS_SHARED_WITH_MAXIMUM)
+  const flags = reader.byte()
+  if (hostMemory && flags <= WASM_LIMITS_WITH_MAXIMUM) {
+    reader.u32()
+    if (flags === WASM_LIMITS_WITH_MAXIMUM) reader.u32()
+    return undefined
+  }
+  if (flags !== WASM_LIMITS_SHARED_WITH_MAXIMUM)
     return `imported ${mod}.${name} must be shared with a maximum`
   reader.u32()
   reader.u32()

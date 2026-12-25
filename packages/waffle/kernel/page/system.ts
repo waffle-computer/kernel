@@ -323,12 +323,13 @@ export class System {
     const { firstPrograms = (load) => loadPrograms(load, guests) } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
+    const hasLanes = Boolean(options.host?.lanes?.length)
     // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
     const [{ rows, image }, core] = await loading(
       (load) =>
         Promise.all([
           firstPrograms(load),
-          coreBytes && loadCore((file) => load(coreBytes, file), at),
+          coreBytes && loadCore((file) => load(coreBytes, file), at, hasLanes),
         ]),
       options,
     )
@@ -340,9 +341,7 @@ export class System {
       counted?.add(image.bytes.byteLength + (image.vouched?.byteLength ?? 0))
       if (core) counted?.add(memory.byteLength)
       await unlessAborted(pageLock.held, signal)
-      const bell = options.host?.lanes?.length
-        ? { worker: LANES, words: new Int32Array(makeBell()) }
-        : undefined
+      const bell = hasLanes ? { worker: LANES, words: new Int32Array(makeBell()) } : undefined
       const { own, brought } = await openFiles(memory, at, image, options, pageLock, bell)
       const chosen = core ? { ...options, host: { ...options.host, core } } : options
       system = new System(memory, at, image, chosen, pageLock, own, brought, bell)
@@ -441,9 +440,10 @@ export class System {
     } catch (error) {
       failure = error
     }
-    if (this.stopped) return
+    // It may have gone with the lock, and the end of this system waits for that.
+    if (signal.aborted || (this.stopped && !undertaker.hasLock(DISK_OWNER))) return
     await undertaker.loseDisk(DISK_OWNER)
-    this.tellFailure(failure)
+    if (!this.stopped) this.tellFailure(failure)
   }
   /** `undefined` when it could not even begin. */
   private async startKeeper(signal: AbortSignal): Promise<OwnDisk | undefined> {
@@ -457,7 +457,7 @@ export class System {
       const quiet = { ...options, tellStage: undefined, signal, onGoAhead }
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
-      if (hasBegun || signal.aborted) throw error
+      if (hasBegun || this.stopped) throw error
       const news = this.keeperStarts.failed(error)
       if (news !== undefined) this.tellFailure(news)
       return undefined

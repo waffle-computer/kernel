@@ -4,12 +4,13 @@
 //!
 //! What a call has moved stays so. So when a step fails, a call that has moved something ends with that. When a step is not for
 //! this module, the import that was there before goes on behind what is moved already.
+#[cfg(not(feature = "lane"))]
 use crate::messages;
 use crate::program::{Pieces, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, host, once_free, once_free_long};
+use crate::{Here, again, errno_of, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 use abi::{Answer, Reply, TO_SAVE};
 
@@ -77,6 +78,20 @@ impl Moved {
     pub fn is_broken(&self) -> bool {
         matches!(self.end, Some(Err(failure)) if failure.is(Errno::EPIPE))
     }
+    /// What a call has moved is its answer, also when the rest is not for here. Whoever has taken a place in a file has moved
+    /// something. Should there be nothing after all, the program must not take that for the end of the file.
+    #[inline(always)]
+    fn over_with_a_part(self) -> Moved {
+        let otherwise = if self.bytes > 0 {
+            Ok(())
+        } else {
+            Err(Errno::EIO.into())
+        };
+        Moved {
+            end: Some(self.end.unwrap_or(otherwise)),
+            ..self
+        }
+    }
 }
 /// Tells the program what came of its call. When that isn't over, the import that was there before goes on behind what is moved
 /// already.
@@ -98,6 +113,9 @@ fn settle(
     // The handlers that `finish` runs make calls of their own.
     drop(tries);
     let errno = if moved.has_to_save {
+        if again::hands_on(bytes | TO_SAVE) {
+            return finish(call, 0, Errno::EINTR as i32);
+        }
         errno_of_saving()
     } else if bytes > 0 {
         wire::SUCCESS
@@ -106,6 +124,18 @@ fn settle(
     };
     if errno == wire::SUCCESS {
         out.put_word::<0>(bytes);
+    }
+    finish(call, 0, errno)
+}
+/// What is left of a write when the try before this one has written everything, as [`settle`] has handed it on.
+#[inline(never)]
+fn save_only(call: Call, out: u32, done: u32) -> Done {
+    let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
+        return finish(call, 0, Errno::EFAULT as i32);
+    };
+    let errno = errno_of_saving();
+    if errno == wire::SUCCESS {
+        out.put_word::<0>(done & !TO_SAVE);
     }
     finish(call, 0, errno)
 }
@@ -133,9 +163,9 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         Some(Err(failure)) => return finish(Call::Read, 0, failure.number()),
         None => return read_nothing(fd, pieces, count, out),
     };
-    let mut tries = tries_for(total > READ_AT_ONCE);
+    let mut tries = tries_for(total > READ_AT_ONCE).behind(again::done_before().unwrap_or(0));
     let mut taken: Option<Taken> = None;
-    let mut moved = read_pieces(
+    let moved = read_pieces(
         &mut tries,
         list,
         total,
@@ -152,10 +182,13 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         },
     );
     // A socket for datagrams says at the first try that it is one.
-    if !moved.has_begun() && !tries.has_begun() {
+    #[cfg(not(feature = "lane"))]
+    let moved = if moved.has_begun() || tries.has_begun() {
+        moved
+    } else {
         tries.let_go();
-        moved = messages::moved(messages::read_one(fd, pieces, count));
-    }
+        messages::moved(messages::read_one(fd, pieces, count))
+    };
     let Some(taken) = taken else {
         return settle(Call::Read, fd, out_there, tries, moved, make);
     };
@@ -174,6 +207,12 @@ fn settle_taken(
     taken: Taken,
     make: impl FnOnce(i64) -> i32,
 ) -> Done {
+    // JavaScript makes a call of a lane only when this module is through with it, and then nobody would put the position right.
+    let moved = if cfg!(feature = "lane") {
+        moved.over_with_a_part()
+    } else {
+        moved
+    };
     if moved.end.is_some() {
         taken.end(fd, moved.bytes, tries.how());
     }
@@ -291,7 +330,8 @@ pub fn read_pieces(
     ends_with: EndsWith,
     mut read: impl FnMut(u32, u32, u32) -> Reply,
 ) -> Moved {
-    let mut done = 0;
+    let mut done = tries.paid();
+    pieces.skip(done);
     let end = loop {
         let wanted = total - done;
         let came = match tries.after(read(done, wanted, tries.how())) {
@@ -309,6 +349,9 @@ pub fn read_pieces(
             break Some(Err(Errno::EFAULT.into()));
         }
         if needs_more {
+            if tries.hands_on(done) {
+                break Some(Ok(()));
+            }
             // It waits next, and that gives others their turn.
             tries.has_done_a_part(done);
             continue;
@@ -338,13 +381,17 @@ fn taken_with(moved: u32) -> Option<Taken> {
 
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
 pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
+    let done_before = again::done_before().unwrap_or(0);
+    if done_before & TO_SAVE != 0 {
+        return save_only(Call::Write, out, done_before);
+    }
     let make = || slow::fd_write(fd, pieces, count, out);
     let (out_there, list, total) = match begin(pieces, count, out) {
         Some(Ok(begun)) => begun,
         Some(Err(failure)) => return finish(Call::Write, 0, failure.number()),
         None => return elsewhere(Call::Write, 0, 0, make),
     };
-    let mut tries = tries_for(total > WRITE_AT_ONCE);
+    let mut tries = tries_for(total > WRITE_AT_ONCE).behind(done_before);
     if total > area::STAGE_BYTES {
         let (moved, taken) = write_long(&mut tries, fd, None, list, total);
         if let Some(taken) = taken {
@@ -358,6 +405,7 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
     }
     let mut moved = write_at_position(&mut tries, fd, list, total);
     // A socket for datagrams says at the first try that it is one.
+    #[cfg(not(feature = "lane"))]
     if !moved.has_begun() && !tries.has_begun() {
         tries.let_go();
         moved = messages::moved(messages::write_one(fd, pieces, count));
@@ -371,24 +419,32 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pwrite")]
 pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out: u32) -> Done {
+    let done_before = again::done_before().unwrap_or(0);
+    if done_before & TO_SAVE != 0 {
+        return save_only(Call::WriteAt, out, done_before);
+    }
     let make = || slow::fd_pwrite(fd, pieces, count, position, out);
     let (out_there, list, total) = match begin(pieces, count, out).filter(|_| position >= 0) {
         Some(Ok(begun)) => begun,
         Some(Err(failure)) => return finish(Call::WriteAt, 0, failure.number()),
         None => return elsewhere(Call::WriteAt, 0, 0, make),
     };
-    let mut tries = tries_at_place(total);
-    let from = position as f64;
+    let mut tries = tries_at_place(total).behind(done_before);
+    let moved = write_at(&mut tries, fd, position as f64, list, total);
+    settle(Call::WriteAt, fd, out_there, tries, moved, make)
+}
+/// All steps of a write that does not go by the position of the open file.
+#[inline(always)]
+fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> Moved {
     if total > area::STAGE_BYTES {
-        let (moved, _) = write_long(&mut tries, fd, Some(from), list, total);
+        let (moved, _) = write_long(tries, fd, Some(from), list, total);
         if moved.has_begun() {
-            return settle(Call::WriteAt, fd, out_there, tries, moved, make);
+            return moved;
         }
     }
-    let moved = write_pieces(&mut tries, list, total, |done, wanted, how| {
+    write_pieces(tries, list, total, |done, wanted, how| {
         kernel::write(caller(), fd, from + done as f64, wanted, how)
-    });
-    settle(Call::WriteAt, fd, out_there, tries, moved, make)
+    })
 }
 /// Says to the kernel that the bytes go where the position of the open file is.
 const AT_POSITION: f64 = -1.0;
@@ -487,7 +543,8 @@ fn write_pieces(
     total: u32,
     make: impl Fn(u32, u32, u32) -> Reply,
 ) -> Moved {
-    let (mut done, mut has_to_save) = (0, false);
+    let (mut done, mut has_to_save) = (tries.paid(), false);
+    pieces.skip(done);
     let end = loop {
         // Others use the stage while this one waits, so the bytes go there each time.
         let mut ahead = pieces;
@@ -520,7 +577,8 @@ fn write_pieces(
             pieces.skip(gone);
         }
         done += gone;
-        if done == total {
+        // One that saves hands itself on when all is out.
+        if done == total || !has_to_save && tries.hands_on(done) {
             break Some(Ok(()));
         }
         tries.has_done_a_part(done);

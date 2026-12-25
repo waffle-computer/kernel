@@ -1,8 +1,9 @@
 //! Names that only the page can bring. The kernel says that a call has missed one. Then the call asks the page, waits, and is made
 //! again, see [`Starts`](crate::starts::Starts).
-use crate::host;
 use crate::turns::caller;
 use crate::waits::Handled;
+use crate::{again, host};
+use abi::layout::Errno;
 use abi::{Failure, StopOf};
 
 mod kernel {
@@ -19,6 +20,10 @@ mod kernel {
 /// says that this call has waited for the page before.
 #[inline(always)]
 pub fn errno_of_asking(is_again: bool) -> i32 {
+    // The next try would ask once more, and the page would begin anew with what it was asked for.
+    if again::hands_on(0) {
+        return Errno::EINTR as i32;
+    }
     let Err(StopOf::NotYet(seen)) = kernel::ask(caller()).result() else {
         return 0;
     };

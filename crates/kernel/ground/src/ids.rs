@@ -2,7 +2,7 @@
 //!
 //! A number can come from a word that somebody else is changing, or from a program. So whoever makes one of these from a number
 //! cuts it to the size of its table: a wrong number leads to a wrong row, and never out of the tables.
-use crate::layout::{feature, kernel, proc_file, store};
+use crate::layout::{feature, group, kernel, proc_file, store};
 use crate::word::Named;
 use core::num::NonZeroU32;
 
@@ -105,6 +105,8 @@ rows_of! {
     FifoId below feature::MAX_FIFOS;
     /// A lock on a file.
     LockId below feature::MAX_LOCKS;
+    /// A part of a memory that several processes share, or what somebody has to do with one.
+    GroupRowId below group::MOST_GROUP_ROWS;
 }
 impl WorkerId {
     /// The Worker for programs without the tables. No other one has this number.

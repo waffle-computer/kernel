@@ -5,12 +5,14 @@
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, P, Signal, THREAD_OVER } from "../core.ts"
-import { keepProgram, stopClock, WORKER } from "../world.ts"
+import { Disposition, Errno, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
+import { AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
@@ -250,6 +252,59 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   f.isWhole(h)
 }
 
+/** Calls that change the files. Each is cut off before every one of its steps. */
+const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
+  "makes a directory": ({ task, world: { calls } }) =>
+    calls.mkdir(task, AT_CWD, "/open/more", 0o755),
+  "removes a file": ({ task, world: { calls } }) => calls.unlink(task, AT_CWD, "/open/b"),
+  "moves a directory": ({ task, world: { calls } }) =>
+    calls.rename(task, AT_CWD, "/open/d", AT_CWD, "/home/u/d"),
+}
+/** Each of them has more steps than this. */
+const FEWEST_STEPS = 40
+const LEADER = 2
+const CTRL_C = 3
+/** A process with a file and a terminal. Its first thread has ended and its other one hasn't begun, so a signal ends it at once. */
+function leaderOf(h: Hand): number {
+  const { kernel } = h.world
+  const { terminals } = addedTo(kernel)
+  h.as(LEADER).open("/etc/passwd")
+  const { slot, pid } = h.task
+  const terminal = kernel.update(() => terminals.create(Master.PAGE, 24, 80))
+  for (const field of [P.Session, P.Group]) kernel.setProc(slot, field, pid)
+  kernel.setProc(slot, P.IsPage, 0)
+  kernel.update(() => kernel.giveTerminal!(slot, terminal))
+  thread(h, h.task, false)
+  kernel.end(slot, THREAD_OVER)
+  return terminal
+}
+/** False when the call is over before that step. */
+function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): boolean {
+  const h = new Hand(false)
+  const { at, kernel, tasks } = h.world
+  const terminal = leaderOf(h)
+  let left = Infinity
+  const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+    if (left-- === 0) throw new RangeError("Maximum call stack size exceeded.")
+  })
+  const other = newWorker(kernel.memory, at, OTHER, tasks)
+  // It plays the page, which leaves a note when somebody else has the lock.
+  other.kernel.mutex.mayPark = false
+  h.with(doomed).as(0)
+  left = step
+  if (!isThrown(() => call(h))) return false
+  left = Infinity
+  addedTo(other.kernel).terminals.type(terminal, Uint8Array.of(CTRL_C))
+  abandonCall(doomed)
+  const isGone = other.kernel.proc(tasks[LEADER]!.slot, P.State) !== ProcState.Running
+  f.isTrue(`step ${step}: the signal has ended the other process`, isGone)
+  h.with(other)
+  f.isWhole(h)
+  f.equal("another Worker's change", other.calls.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
+  f.isWhole(h)
+  return true
+}
+
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
 const SEND = "a send of a long datagram broke down, and another program sends one"
@@ -283,6 +338,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("files that the thread still keeps", kept(h) + keptToo(h), 0)
     f.isWhole(h)
   },
+  ...Object.fromEntries(
+    Object.entries(CUT).map(([name, call]): [string, Case] => [
+      `a call that ${name} is cut off, and somebody has typed Ctrl-C meanwhile`,
+      (f) => {
+        let step = 0
+        while (f.wrong.length === 0 && cutWhileTyping(f, call, step)) step++
+        if (f.wrong.length === 0) f.isTrue(`it is over after ${step} steps`, step > FEWEST_STEPS)
+      },
+    ]),
+  ),
   [`${ALONE}: it is left, and a reader hears of the end of its pipe`](f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]

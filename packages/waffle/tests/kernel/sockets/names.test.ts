@@ -158,6 +158,19 @@ test("a program hears the answer under its own number, and its connection carrie
   ])
 })
 
+test("an answer that the page keeps in a Buffer stays as it was", async () => {
+  // Its `slice` makes no copy, and the program hears the answer under its own number.
+  let kept = Buffer.alloc(0)
+  let id = 0
+  const gateway = await outside.gateway({
+    resolve: async (query, signal) => {
+      id = u16(query, 0)
+      return (kept = Buffer.from(await fromTable(query, signal)))
+    },
+  })
+  expect(u16(await answerOf(gateway, question("one.test", 7)), 0)).toBe(7)
+  expect(u16(kept, 0)).toBe(id)
+})
 test("each question goes the way of the process that sent it, and one without a way learns nothing", async () => {
   const asked: string[] = []
   const way = (name: string): Promise<number> =>

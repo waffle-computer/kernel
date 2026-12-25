@@ -210,6 +210,8 @@ export interface Handles {
   reapLeft(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
+  /** The core in Rust undoes or finishes such a change of this Worker next. What is noted here about it goes. */
+  forgetChange(): void
 }
 /** A kind of open file that a module beside the kernel looks after. The lock is held in all of these. */
 export interface FileType {

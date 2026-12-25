@@ -34,6 +34,16 @@ unsafe extern "C" {
     pub safe fn handles(signal: i32);
     #[link_name = "broken_pipe"]
     safe fn tell_broken_pipe() -> i32;
+    /// A call on a stack of its own is over, with this result. JavaScript takes what it has told the program out of the room now,
+    /// because the next call uses the same room.
+    #[cfg(feature = "lane")]
+    pub safe fn over(result: i32);
+    /// See `again`. Whether this try can't wait, so that another one follows.
+    #[cfg(feature = "lane")]
+    pub safe fn hands_on(done: u32) -> bool;
+    /// What the try before this one has handed on, or 0. It says so once.
+    #[cfg(feature = "lane")]
+    pub safe fn done_before() -> u32;
     /// The call with `fd` that is made next has moved so many bytes already. It goes on in the open file that this call kept.
     pub safe fn progress(bytes: u32, fd: i32);
     /// The call with paths that is made next has waited already. It goes on from the directories that this one has kept for the

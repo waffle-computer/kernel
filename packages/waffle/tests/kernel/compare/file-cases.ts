@@ -251,11 +251,11 @@ export const FILE_CASES: Cases = {
   "read into what is not there": {
     notInRust: true,
     prepare: (p) => open(p, "/etc/passwd"),
-    call: (p) => p.call("fd_read", 0, FAR, 1, 0),
+    call: (p) => p.call("fd_read", 0, { at: FAR, length: 1 }, { at: 0 }),
   },
   "read without a place for the count": {
     prepare: (p) => open(p, "/etc/passwd"),
-    call: (p) => p.call("fd_read", 0, 0, 0, FAR),
+    call: (p) => p.call("fd_read", 0, { at: 0, length: 0 }, { at: FAR }),
   },
   // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {

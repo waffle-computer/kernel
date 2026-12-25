@@ -16,12 +16,14 @@ import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
+const threads = guestOf(join(API, "catalog/counting-threads.c"))
+/** The page brings these itself, as it would programs from somewhere else. Those that are prepared have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
-  guestOf(join(API, "catalog/counting-threads.c")),
+  threads,
+  { ...threads, name: "strange-threads", isUnprepared: true },
   // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
   {
     ...guestOf(join(API, "catalog/parts.c")),

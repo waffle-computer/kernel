@@ -2,6 +2,9 @@
 //! memory and nothing else: bytes go to the kernel's module in registers, or JavaScript puts them onto the Worker's stage there.
 //! It never learns an address of the kernel.
 //!
+//! With the feature `lane` it is something else: one instance for all programs in Workers of their own, which the kernel's memory
+//! never reaches. What takes the place of a program's memory then is said in `program`.
+//!
 //! Every exported function has the signature of the import it stands in for. What the kernel answers with `NotHere`, and anything
 //! unusual, goes on to the import that was there before, as if this module did not exist.
 //!
@@ -9,8 +12,16 @@
 //! can, have this module's globals, and know what JavaScript offers. In the files of the features only the names and types of
 //! imports and exports are.
 #![no_std]
+#![cfg_attr(
+    feature = "lane",
+    expect(
+        dead_code,
+        reason = "what only the calls have that a lane leaves to TypeScript"
+    )
+)]
 #![feature(asm_experimental_arch)]
 
+mod again;
 mod asks;
 mod attributes;
 mod children;
@@ -21,6 +32,8 @@ mod epoll;
 mod events;
 mod fifos;
 mod folder;
+// Nobody shares the memory of a program behind a lane.
+#[cfg(not(feature = "lane"))]
 mod futexes;
 mod groups;
 mod host;
@@ -28,10 +41,14 @@ mod kill;
 mod limits;
 mod listing;
 mod locks;
+// Nobody copies an address with its length or the lists of a `poll` into the room of the lanes yet. So all calls that only sockets and
+// terminals have, and `poll`, are for the import that was there before.
+#[cfg(not(feature = "lane"))]
 mod messages;
 mod names;
 mod notices;
 mod paths;
+#[cfg(not(feature = "lane"))]
 mod polls;
 mod positions;
 mod program;
@@ -39,9 +56,11 @@ mod registers;
 mod saves;
 mod signals;
 mod sleeps;
+#[cfg(not(feature = "lane"))]
 mod sockets;
 mod starts;
 mod streams;
+#[cfg(not(feature = "lane"))]
 mod terminals;
 mod threads;
 mod turns;

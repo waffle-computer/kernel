@@ -32,14 +32,16 @@ import { chooseCore } from "./version.ts"
 const FOLDER = "/open/net"
 const NAME = "brought"
 const PATH = `${FOLDER}/${NAME}`
-const { NOENT, IO } = Errno
+const { NOENT, IO, INTR } = Errno
 /** Another directory whose names the page brings, in a volume of its own. */
 const VOLUME = "/open/volume"
 /** Where a program goes while its call waits. Its names are all here. */
 const ELSEWHERE = "/open/elsewhere"
 const CONTENTS = new Uint8Array(3).fill(7)
-/** What a program's dispatcher answers after a handler. */
-const RAN = 1
+/** No signal that asks the program to end. */
+const USR1 = 10
+/** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
+const [RAN, RAN_AND_RESTARTS] = [1, 1 | 2]
 
 /** How another thread leaves the directory in which a path of the first one begins. */
 enum Way {
@@ -212,18 +214,23 @@ class Page {
     if (new Volumes(files).mount(VOLUME, { mode: 0o1777 }) < 0) throw new Error("no volume")
     files.awaitNames(VOLUME)
   }
-  /** While the program first waits, a signal comes, and its handler does this. */
-  interrupt(handler: () => void, act: (question: Question) => void): void {
+  /** While the program first waits, `signal` comes, and its handler does this. A wait for the page goes on after most of them. */
+  interrupt(
+    handler: () => void,
+    act: (question: Question) => void,
+    signal: number = USR1,
+    flags = RAN,
+  ): void {
     const { kernel } = this.h.world
     const { slot, pid } = this.h.task
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    kernel.dispose(slot, signal, Disposition.Handle, false)
     this.program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(slot) !== Signal.INT) return 0
+      if (kernel.claimSignal(slot) !== signal) return 0
       handler()
-      return RAN
+      return flags
     }
     this.act = (question) => {
-      if (this.waits === 1) return void kernel.kill(pid, Signal.INT)
+      if (this.waits === 1) return void kernel.kill(pid, signal)
       act(question)
     }
   }
@@ -363,6 +370,30 @@ const cases: Record<string, Case> = {
     }
     f.equal("stat", page.program.stat(PATH), 0)
     page.hasAsked(f, NAME, NAME)
+  },
+  "only a handler without SA_RESTART for a signal that asks the program to end does end the wait"(
+    f,
+  ) {
+    for (const [signal, flags, answer] of [
+      [Signal.INT, RAN, INTR],
+      [Signal.HUP, RAN, INTR],
+      [Signal.INT, RAN_AND_RESTARTS, 0],
+      [USR1, RAN, 0],
+      [Signal.CHLD, RAN, 0],
+    ] as const) {
+      const page = new Page()
+      let handled = 0
+      const brings = (question: Question): void => {
+        page.put()
+        page.answer(question)
+      }
+      page.interrupt(() => void handled++, brings, signal, flags)
+      const what = `signal ${signal}, flags ${flags}`
+      f.equal(what, page.program.stat(PATH), answer)
+      f.equal(`${what}: handlers`, handled, 1)
+      f.equal(`${what}: waits`, page.waits, answer === 0 ? 2 : 1)
+      page.hasAsked(f, NAME)
+    }
   },
   "a signal handler wants another name, and the question of the call that waits stays"(f) {
     const page = new Page()

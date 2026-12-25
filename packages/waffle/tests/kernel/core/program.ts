@@ -330,9 +330,9 @@ export class Program {
     return this.call(PROC, "signal_mask", how, MASK, 0)
   }
   /** Waits for a signal with this mask, or with its own one. */
-  suspend(set?: bigint): number | undefined {
+  suspend(set?: bigint, bytes = set === undefined ? 0 : MASK_BYTES): number | undefined {
     this.view.setBigUint64(MASK, set ?? 0n, true)
-    return this.call(PROC, "sigsuspend", MASK, set === undefined ? 0 : MASK_BYTES)
+    return this.call(PROC, "sigsuspend", MASK, bytes)
   }
   /** The signals that wait, as the program sees them. */
   pending(): bigint {

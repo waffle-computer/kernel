@@ -46,6 +46,7 @@ function inspect(store: SharedStore): string[] {
   const say = (text: string): void => void (bad.length < 20 && bad.push(text))
   if (w[Head.UNDO] !== 0) say(`undo log has ${w[Head.UNDO]} entries`)
   if ((w[Head.NAMES]! & 1) !== 0) say("names are open")
+  if ((w[Head.MOVED]! & 1) !== 0) say("names that move are open")
 
   const chain = (
     what: string,

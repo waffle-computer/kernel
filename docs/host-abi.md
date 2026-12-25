@@ -1433,7 +1433,9 @@ child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
 On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
-far longer, so the user must be able to stop it. `exec` and `exec_access` follow one rule:
+far longer, so the user must be able to stop it. The same goes for a name that a loader brings. All calls follow one
+rule while the page brings a file or a name: `exec`, `exec_access` and `spawn`, `open`, `stat`, `access`, `readlink`,
+`rename`, `unlink` and every other call that takes a path, and `ftruncate`:
 
 - A handled signal runs its handler at once, during the download.
 - The call then goes on waiting for the same download.
@@ -1443,9 +1445,16 @@ far longer, so the user must be able to stop it. `exec` and `exec_access` follow
 - A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
   signals ends its wait. It stays pending, and the call returns `-EINTR`.
 
+A call that ends so has changed nothing. For a `spawn`, no child is left, but files that its file actions have created
+or emptied by then stay so.
+
+Other waits of these calls keep their own rules. No handled signal ends a `stat`, an `open` or a `rename` that waits
+for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
+`SA_RESTART`, as on Linux.
+
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
-The same goes for a repeating `SIGALRM`.
+The same goes for a repeating `SIGALRM`, and for a program that opens a file while its child ends.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
 by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one

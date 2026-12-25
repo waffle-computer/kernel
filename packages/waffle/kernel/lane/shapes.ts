@@ -21,11 +21,11 @@ const WASI: Readonly<Record<string, string>> = {
   fd_filestat_set_times: "i I I i",
   fd_prestat_dir_name: "i b",
   fd_prestat_get: "i *8",
-  // These five have code of their own at the program's end.
-  fd_pread: "i i i I i",
-  fd_pwrite: "i i i I i",
-  fd_read: "i i i i",
-  fd_write: "i i i i",
+  // These five have code of their own at the program's end. What the pieces of a list lead to is not marked.
+  fd_pread: "i s8 I *4",
+  fd_pwrite: "i s8 I *4",
+  fd_read: "i s8 *4",
+  fd_write: "i s8 *4",
   poll_oneoff: "i i i i",
   fd_readdir: "i b@4 I *4",
   fd_renumber: "i i",

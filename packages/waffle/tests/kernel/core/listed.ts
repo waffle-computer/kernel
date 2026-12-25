@@ -9,14 +9,22 @@
 import { readdirSync } from "node:fs"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { coreFile } from "./files.ts"
+import { STOPS as GROUP_STOPS } from "./memory-groups/stops.ts"
 import { STOPPED } from "./stopped.ts"
 import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  condemn: ["tell another Worker to stop, and be lost"],
+  condemn: ["tell another Worker to stop, and be lost", "tell the Worker of a member to stop"],
   take_over: ["bury another Worker, and be lost"],
-  bury: ["bury another Worker, and be lost", "bury a Worker that was told to stop, and be lost"],
+  bury: [
+    "bury another Worker, and be lost",
+    "bury a Worker that was told to stop, and be lost",
+    "the Worker of a member is gone that nobody told to stop",
+    "the last who can write for a member is gone",
+    "the Worker of a member is gone, whose process goes on with another program",
+    "the Worker of a member is gone that waits",
+  ],
   revive: ["give the number of a Worker to a new one, and be lost"],
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   open: [
@@ -97,6 +105,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   spawn_child: [
     "spawn a child with a session",
     "spawn a child with a group, a mask and no handlers",
+    "start a process in a memory group",
   ],
   pipe: ["pipe"],
   pipes: ["several pipes of the page"],
@@ -289,6 +298,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "exit while an open of a FIFO waits",
     "end of a thread that was waiting for bytes",
     "leave with a signal whose handler has not begun",
+    "the program of a member ends",
+    "the program of the last member ends",
+    "a program ends when the numbers of losses are used up",
+    "a member goes on with another program",
+    "a member without a runner goes on with another program",
+    "a member ends while it waits",
   ],
   kill: [
     "kill",
@@ -315,10 +330,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   ],
   fchdir: ["fchdir"],
   retire: ["the last call of a thread"],
-  enter_wait: ["wait for a word"],
+  enter_wait: ["wait for a word", "wait for a word in a memory group"],
   waited: ["wait for a word until it is late"],
-  leave_wait: ["wait for a word, and leave"],
-  wake_at: ["wake two of three threads"],
+  leave_wait: ["wait for a word, and leave", "a member goes on that somebody woke"],
+  wake_at: ["wake two of three threads", "wake two members"],
   send_job: ["give a process to another Worker"],
   next_job: ["take a process"],
   finish_job: ["finish a job"],
@@ -332,7 +347,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   release_threads: ["let the other threads go on"],
   forget_child: ["forget a child"],
   add_memory: ["a memory that this Worker has made"],
-  release_memory: ["give a memory back"],
+  release_memory: ["give a memory back", "leave a group for a memory of one's own"],
   take_memory: ["take a free memory"],
   learn_memory: ["learn a memory"],
   pass_memory: ["lend a memory to a child"],
@@ -365,6 +380,32 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   reboot: ["turn a system off"],
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
+  open_group: ["begin a memory group"],
+  new_runner: ["a number for a runner"],
+  place_pages: ["the first pages of a program"],
+  grow_pages: [
+    "more pages behind the own ones",
+    "more pages elsewhere",
+    "pages for a member while others are lost",
+  ],
+  create_area: ["make an area"],
+  attach_area: ["attach an area", "attach an area once more"],
+  detach_area: [
+    "give an area back",
+    "give an area back that a lost member knows",
+    "a row that comes back for the last time",
+  ],
+  pin_area: ["pin an area"],
+  unpin_area: ["take a pin away"],
+  publish_area: ["publish an area"],
+  open_publication: ["open a publication"],
+  open_publication_into: ["open a publication"],
+  withdraw_area: ["withdraw a publication"],
+  runner_gone: [
+    "the runner of a program is gone that is over",
+    "the runner of a program is gone that is not over",
+    "the runner of a program is gone whose process waits for the next one",
+  ],
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
@@ -457,7 +498,7 @@ async function missedLines(directory: string): Promise<ReadonlyMap<string, reado
 }
 
 const wrong: string[] = []
-const known = new Set(STOPS.concat(STOPPED))
+const known = new Set(STOPS.concat(STOPPED, Object.keys(GROUP_STOPS)))
 for (const [name, cases] of Object.entries(STOPPED_IN))
   for (const one of cases)
     if (!known.has(one)) wrong.push(`${name}: there is no stop test "${one}"`)

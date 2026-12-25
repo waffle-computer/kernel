@@ -41,6 +41,7 @@ mod long_times;
 mod long_writes;
 mod masks;
 mod memories;
+mod memory_groups;
 mod mounts;
 mod names;
 mod needs;
@@ -234,6 +235,28 @@ core::arch::global_asm!(
     "i64.load 16",
     "end_function",
     ".export_name wait, wait",
+);
+// So does `open_publication`, see `memory_groups/areas.rs`.
+core::arch::global_asm!(
+    ".functype open_publication_into (i32, i32, i32) -> (i32)",
+    ".globl open_publication",
+    ".type open_publication, @function",
+    "open_publication:",
+    ".functype open_publication (i32, i32, i32) -> (i32, i32, i32, i32)",
+    "local.get 0",
+    "local.get 1",
+    "local.get 2",
+    "call open_publication_into",
+    "local.tee 0",
+    "i32.load 0",
+    "local.get 0",
+    "i32.load 4",
+    "local.get 0",
+    "i32.load 8",
+    "local.get 0",
+    "i32.load 12",
+    "end_function",
+    ".export_name open_publication, open_publication",
 );
 // So does `take_signal`, see `masks.rs`.
 core::arch::global_asm!(

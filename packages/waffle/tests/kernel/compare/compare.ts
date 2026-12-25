@@ -113,6 +113,7 @@ interface Left {
   readonly tables: Tables
   readonly onTerminals: Int32Array
 }
+/** The tables go to `room`, if there is some. */
 function leftBy(side: Side, room?: Tables): Left {
   const tables = comparable(side.live, room)
   clearListHints(tables)

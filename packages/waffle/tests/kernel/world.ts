@@ -117,8 +117,11 @@ export interface World {
 
 /** Times are part of the tables, so the tests set the clock. The one that nobody can set is `ahead` of it when a system begins. */
 export const clock = { now: 1_700_000_000_000, ahead: 0 }
-export function stopClock(): void {
+/** Answers what starts it again. A test file has to do that at its end: the next one may run in the same process. */
+export function stopClock(): () => void {
+  const { now } = Date
   Date.now = () => clock.now
+  return () => void (Date.now = now)
 }
 
 /** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
@@ -147,6 +150,7 @@ export const answering: Answering = {
 export const idle: Lifecycle = {
   exec: () => 0,
   spawn: () => 0,
+  leaveSpawn: () => {},
   forkReserve: () => 0,
   willFork: () => {},
   spawnThread: () => 0,
@@ -990,10 +994,15 @@ export function differences(left: Tables, right: Tables, undone = false): string
   }
   return bad
 }
+/** What there is to look at in a world or in the host of a Worker. */
+interface Audited {
+  readonly kernel: Kernel
+  readonly files: Files
+}
 /** What else a test file wants to have looked at in every world. */
-export const audits: ((world: World) => readonly string[])[] = []
+export const audits: ((world: Audited) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */
-export function broken(world: World, own: readonly number[] = []): string[] {
+export function broken(world: Audited, own: readonly number[] = []): string[] {
   const { kernel, files } = world
   const more = audits.flatMap((audit) => audit(world))
   return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)

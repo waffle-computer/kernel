@@ -78,6 +78,7 @@ class Child {
 const NO_PROGRAM: Lifecycle = {
   exec: () => -Errno.NOSYS,
   spawn: () => -Errno.NOSYS,
+  leaveSpawn: () => {},
   forkReserve: () => -Errno.NOSYS,
   willFork: () => {},
   spawnThread: () => -Errno.NOSYS,
