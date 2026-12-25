@@ -130,7 +130,8 @@ export class Caller implements LaneCalls, Cut {
     environ: StringBlock,
   ): Record<string, Record<string, Import>> {
     const own = this.own(argv, environ)
-    const all: Record<string, Record<string, Import>> = {}
+    // Without a prototype, so that no name reaches an inherited function.
+    const all = Object.create(null) as Record<string, Record<string, Import>>
     for (const [index, { module, name }] of wanted.entries()) {
       const key = `${module}.${name}`
       this.places.set(key, index)
@@ -138,7 +139,8 @@ export class Caller implements LaneCalls, Cut {
       const shape = SHAPES.get(key)
       const missing: Import = () => failureOf(key, ENOSYS)
       const shaped = shape && this.shaped(index, key, shape)
-      ;(all[module] ??= {})[name] = make?.(index) ?? shaped ?? missing
+      const space = (all[module] ??= Object.create(null) as Record<string, Import>)
+      space[name] = make?.(index) ?? shaped ?? missing
     }
     return all
   }

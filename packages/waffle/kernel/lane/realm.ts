@@ -8,6 +8,9 @@ export const fillRandom: <T extends ArrayBufferView>(array: T) => T = crypto.get
   crypto,
 ) as never
 export const report: (text: string) => void = console.error.bind(console)
+const descriptorOf = Object.getOwnPropertyDescriptor
+const isSame = Object.is
+const takeAway = Reflect.deleteProperty
 
 /** What the global object has from these, other objects have too. */
 const SHARED: ReadonlySet<object> = new Set([EventTarget.prototype, Object.prototype])
@@ -15,9 +18,11 @@ const ownersOf = (owner: object | null): readonly object[] =>
   !owner || SHARED.has(owner)
     ? []
     : [owner].concat(ownersOf(Object.getPrototypeOf(owner) as object | null))
+const isObject = (value: unknown): boolean =>
+  (typeof value === "object" && value !== null) || typeof value === "function"
 /** A number or a text that cannot be taken away can do no harm. So a browser that adds one still runs programs. */
 const isConstant = ({ configurable, get, value }: PropertyDescriptor): boolean =>
-  !configurable && !get && Object(value) !== value
+  !configurable && !get && !isObject(value)
 
 interface Closing {
   readonly owner: object
@@ -32,12 +37,9 @@ const closing: readonly Closing[] = ownersOf(globalThis).flatMap((owner) =>
     .map(([name, was]) => ({ owner, name, was })),
 )
 function isStillThere({ owner, name, was }: Closing): boolean {
-  const now = Object.getOwnPropertyDescriptor(owner, name)
+  const now = descriptorOf(owner, name)
   return (
-    now !== undefined &&
-    Object.is(now.value, was.value) &&
-    now.get === was.get &&
-    now.set === was.set
+    now !== undefined && isSame(now.value, was.value) && now.get === was.get && now.set === was.set
   )
 }
 
@@ -52,7 +54,7 @@ function isStillThere({ owner, name, was }: Closing): boolean {
  */
 export function closeRealm(): void {
   for (const each of closing)
-    if (isStillThere(each) && !Reflect.deleteProperty(each.owner, each.name))
+    if (isStillThere(each) && !takeAway(each.owner, each.name))
       throw new Error(`${each.name} stays`)
 }
 

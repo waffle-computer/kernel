@@ -586,6 +586,11 @@ export class SharedStore implements Store {
     if (d === 0) return parent
     return d < 0 ? d : -Errno.EXIST
   }
+  /** The same for anything but a directory. A slash at the end asks for one, so nothing else gets such a name. */
+  placeForOther(dir: number, path: string): number {
+    const parent = this.placeFor(dir, path)
+    return parent >= 0 && this.paths.who[Who.SLASH_BEHIND] !== 0 ? -Errno.NOENT : parent
+  }
   /**
    * The slot of the name that was looked up last, or 0. In a computed directory nobody can change names: there it is `-there`
    * when the name exists, or why it does not.
@@ -915,9 +920,29 @@ export class SharedStore implements Store {
     do this.nextStep()
     while (this.cut(ino, 0) === MORE)
   }
-  /** A handle that keeps a file for the rest of a call. Nobody hears of it. 0 when the table is full. Inside a change. */
+  /** The handle from `keep`, until the change that ends it is made. */
+  private kept = 0
+  /** A handle that keeps a file for the rest of a call, until `endKeeping`. Nobody hears of it. 0 when the table is full. Inside a change. */
   keep(ino: number): number {
-    return this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
+    this.kept = this.newHandle(ino, OpenFlag.PATH | OpenFlag.QUIET, this.owner)
+    return this.kept
+  }
+  /** Ends the last change of the call that has the handle from `keep`, which goes with it. */
+  endKeeping(): number {
+    this.releaseHandle(this.kept)
+    const result = this.end()
+    this.kept = 0
+    return result
+  }
+  /** After a call that broke down: closes its handle from `keep`, if it has left one. Outside of a change. */
+  closeKept(): void {
+    if (this.kept === 0) return
+    this.begin()
+    const h = this.at.handle + this.kept * H.WORDS
+    // The change that made it may have been taken back, and then somebody else can have its number by now.
+    if (this.w[h + H.INODE] !== 0 && this.w[h + H.OWNER] === this.owner) return void this.endKeeping()
+    this.abort(0)
+    this.kept = 0
   }
   /** One without a byte can still say that its contents are somewhere else. */
   hasContents(ino: number): boolean {
@@ -1964,7 +1989,7 @@ export class SharedStore implements Store {
     this.begin()
     const ino = this.find(fromDir, from, false)
     if (ino < 0) return this.abort(ino)
-    const parent = this.placeFor(toDir, to)
+    const parent = this.placeForOther(toDir, to)
     if (parent < 0) return this.abort(parent)
     if (ino >= COMPUTED || this.volumeOf(ino) !== this.volumeOf(parent)) return this.abort(-Errno.XDEV)
     const refused = this.refuseNew(parent)
@@ -1994,7 +2019,7 @@ export class SharedStore implements Store {
 
   private symlinkStep(target: string, dir: number, path: string): number {
     this.begin()
-    const parent = this.placeFor(dir, path)
+    const parent = this.placeForOther(dir, path)
     if (parent < 0) return this.abort(parent)
     const ino = this.add(parent, FileType.LINK, 0o777)
     if (ino < 0) return this.abort(ino)
@@ -2268,7 +2293,7 @@ export class SharedStore implements Store {
 
   /**
    * A call of this Worker threw, as with a full stack: undo what it had begun and let the others in. Whoever
-   * catches the throw calls it. A program that catches it by itself is covered by `enter`.
+   * catches the throw calls it. No program can: it ends by such a call, and then `Kernel.abandon` does this.
    */
   rollback(): number {
     if (!this.lock.held()) return 0

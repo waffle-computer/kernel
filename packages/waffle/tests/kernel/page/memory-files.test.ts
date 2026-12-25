@@ -23,6 +23,7 @@ import {
   LoadState,
   layoutOf,
   newMemory,
+  newStat,
   OpenFlag,
   PAGE,
   type Room,
@@ -213,6 +214,19 @@ test("files that come and go at random never take much more memory than they may
   expect(check(store)).toEqual([])
 })
 
+test("one question brings more pages back than a disk would be asked for at once", () => {
+  const { store, keeper, fill, counts } = world()
+  const pages = SIZES.pages / 2
+  fill("/a", pages)
+  fill("/b", SIZES.pages * 2)
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  const before = { ...counts(), loaded: keeper().loaded }
+  expect(store.loader!.load(stat.row, 0, pages)).toBe(0)
+  expect(counts().asked - before.asked).toBe(1)
+  expect(keeper().loaded - before.loaded).toBe(pages)
+})
+
 test("a volume that is mounted has as much room as the page allows", () => {
   const { store, fill, wrongPages } = world()
   expect(store.mkdir(ROOT_INO, "/m", 0o755)).toBe(0)
@@ -242,14 +256,14 @@ test.each(REFUSALS)("a browser without memory is a full disk, and loses nothing:
     if (isEmpty) throw refusal
     return new Uint8Array(bytes)
   }
-  const { w, store, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
+  const { store, keeper, fill, wrongPages } = world(new FileInMemory(make), LARGE_LIMIT)
   const before = fill("/a", SIZES.pages)
   isEmpty = true
   const { answer, pages } = fill("/b")
   expect([before.pages, answer]).toEqual([SIZES.pages, -Errno.NOSPC])
   expect(pages).toBeLessThan(LARGE_LIMIT / 4)
-  // Programs hear this one.
-  expect(w[Head.SYNC_ERRNO]).toBe(Errno.NOSPC)
+  // Both errors mean that there is no more room, and not that something broke.
+  expect(keeper().refusal).toBe(Errno.NOSPC)
   expect(wrongPages("/a", SIZES.pages) + wrongPages("/b", pages)).toBe(0)
   isEmpty = false
   expect(store.unlink(ROOT_INO, "/a")).toBe(0)

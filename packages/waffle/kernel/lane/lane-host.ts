@@ -8,9 +8,10 @@ import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN, Signal } from "../abi/wire.ts"
 import {
   type BlockingImport,
+  causeOf,
   ENDLESS,
   clearSeat,
-  endCall,
+  endLeft,
   type Placement,
   promisedWaits,
   type Seat,
@@ -122,6 +123,8 @@ class Runner {
   readonly handling: Handling[] = []
   task: Task | undefined
   seat: Seat<Task> | undefined
+  /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
+  runs = false
   /** The wake word of its process, as the program last heard of it. */
   heard = 0
   /** When a file that its program has only looked at gets ready by itself, such as a timer. */
@@ -156,6 +159,7 @@ class Runner {
 }
 interface Waiter {
   readonly p: Task
+  readonly runner: Runner
   readonly go: () => void
 }
 
@@ -183,6 +187,8 @@ export class LaneHost extends Host {
    * because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
+  /** Those that waited here and were woken from here. They go on after the call that woke them, not in the middle of it. */
+  private readonly wokenHere: number[] = []
   private readonly spins: number
   /**
    * The answer of the call that was just made, when it has to wait. Between the lane and a call there may be a function in
@@ -235,8 +241,9 @@ export class LaneHost extends Host {
         throw new Error("the Worker of a program does this")
       },
     }
-    kernel.onWake = () => {
-      this.isOwnWake = true
+    kernel.onWake = (slot) => {
+      if (this.waiting.has(slot)) this.wokenHere.push(slot)
+      else this.isOwnWake = true
     }
   }
   /**
@@ -313,6 +320,8 @@ export class LaneHost extends Host {
       found = true
       this.answer(runner)
     }
+    for (const slot of this.wokenHere) this.woken(slot)
+    this.wokenHere.length = 0
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
@@ -330,7 +339,7 @@ export class LaneHost extends Host {
       await undefined
     }
     // A child that has just ended, for example, woke its parent. That rings no bell, so nothing would end a sleep now.
-    found = this.place() || found || this.isOwnWake
+    found = this.place() || found || this.isOwnWake || this.wokenHere.length > 0
     if (found) this.napMs = FIRST_NAP_MS
     return found
   }
@@ -373,6 +382,7 @@ export class LaneHost extends Host {
   }
   private turn(): Promise<void> {
     const { askTurn } = this.options
+    this.standAllStill()
     return new Promise((resolve) => {
       this.turned = () => {
         this.turnAt = performance.now()
@@ -381,6 +391,19 @@ export class LaneHost extends Host {
       if (askTurn) askTurn(this.turned)
       else this.turns.ask()
     })
+  }
+  /**
+   * Nobody wakes a program to stop it when it counts as running. So here all say that they stand still, and whoever has stopped
+   * one hears of it. None is in the middle of a call now: each computes or waits.
+   */
+  private standAllStill(): void {
+    for (const runner of this.runners) {
+      const { task, runs } = runner
+      if (!task || !runs) continue
+      runner.runs = false
+      this.standStill(task)
+      this.attend(runner)
+    }
   }
   /** Something woke processes of this Worker, or gave it one. */
   private look(): boolean {
@@ -398,11 +421,17 @@ export class LaneHost extends Host {
     }
     return this.takeGiven() || found
   }
+  /**
+   * Has a program that computes make a call when there is something for it, or when it is stopped, for that call holds it.
+   * Right after a call, `runs` is still true. Then a stop can wait for the next call or turn, and nobody has to look for one.
+   */
   private attend(runner: Runner): void {
-    const { words, task, heard } = runner
+    const { words, task, heard, runs } = runner
     if (!task) return
     const isUp =
-      this.calls.gone(task) || this.calls.deliverable(task) || this.kernel.isStopped(task.slot)
+      this.calls.gone(task) ||
+      this.calls.deliverable(task) ||
+      (!runs && this.kernel.isStopped(task.slot))
     Atomics.store(words, L.Attention, isUp ? Flag.Up : Flag.Down)
     runner.heard = this.kernel.proc(task.slot, P.Wake)
     if (runner.heard !== heard) this.tellNews(runner)
@@ -425,13 +454,17 @@ export class LaneHost extends Host {
     runner.busy = true
     if (!runner.began) hasBegun(this.kernel, p.slot)
     runner.began = true
-    if (this.mayRun(p)) return this.perform(runner)
+    if (this.mayGoOn(runner, p)) return this.perform(runner)
     this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
   }
   /**
-   * Others see nothing of a program here but its calls, so it counts as running only while one is being answered. A stop
-   * holds it at its next call. Its parent hears of the stop at once, although the program's own code may go on computing.
+   * A stop holds a program here at its next call, for others see nothing of it but its calls. To say for each call that it runs,
+   * and then that it stands still, would cost as much as the shortest ones do. So it counts as running until the next turn.
    */
+  private mayGoOn(runner: Runner, p: Task): boolean {
+    if (!runner.runs || this.kernel.isStopped(p.slot)) runner.runs = this.mayRun(p)
+    return runner.runs
+  }
   private async holdBack(runner: Runner, p: Task): Promise<void> {
     await this.wait(p)
     if (this.calls.gone(p)) return this.leave(runner, LEAVE)
@@ -459,7 +492,7 @@ export class LaneHost extends Host {
   private rejected(runner: Runner, error: unknown): void {
     if (error !== JUMPED) return this.leave(runner, error)
     if (!runner.task) return
-    endCall(runner.seat!)
+    endLeft(runner.seat!)
     this.perform(runner)
   }
   /**
@@ -470,7 +503,8 @@ export class LaneHost extends Host {
     this.kernel.soonest = Infinity
     const now = served.call(...args) as number
     const late = this.takeLate()
-    runner.readyAt = Math.min(runner.readyAt, ofShared(this.kernel.soonest))
+    const { soonest } = this.kernel
+    if (soonest !== Infinity) runner.readyAt = Math.min(runner.readyAt, ofShared(soonest))
     if (this.options.traceLanes) this.trace(runner, served.name, args, late ?? now)
     if (!late) return this.done(runner, now)
     late
@@ -518,7 +552,6 @@ export class LaneHost extends Host {
     runner.moving = false
     Atomics.store(words, L.Turn, Turn.Program)
     if (Atomics.load(words, L.Asleep) !== Flag.Down) Atomics.notify(words, L.Turn)
-    if (runner.task) this.standStill(runner.task)
   }
   private handled(runner: Runner, flags: number): void {
     const call = runner.handling.pop()
@@ -539,7 +572,7 @@ export class LaneHost extends Host {
   private leave(runner: Runner, error: unknown): void {
     const p = runner.task
     if (!p) return
-    this.conclude(p, error)
+    this.conclude(p, runner.seat ? causeOf(runner.seat, error) : error)
     runner.task = undefined
     this.waiting.delete(p.slot)
     this.reply(runner, Reply.Gone, 0)
@@ -558,22 +591,23 @@ export class LaneHost extends Host {
     p.seen = this.kernel.parkedAt
     const runner = this.runnerOf(p)
     return new Promise((resolve) => {
-      if (runner) runner.moving = false
+      // It has left, and nobody goes on with its call.
+      if (!runner) return
+      runner.moving = false
       const go = (): void => {
-        if (runner) runner.moving = true
+        runner.moving = true
         p.deadline = Infinity
         resolve()
       }
-      this.waiting.set(p.slot, { p, go })
-      this.standStill(p)
+      this.waiting.set(p.slot, { p, runner, go })
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })
   }
   private woken(slot: number): void {
     const waiter = this.waiting.get(slot)
     if (!waiter) return
-    const { p, go } = waiter
-    if (!this.mayRun(p)) {
+    const { p, runner, go } = waiter
+    if (!this.mayGoOn(runner, p)) {
       // It is stopped. What it waited for can wait until it goes on, and that is another wake-up.
       p.seen = this.kernel.parkedAt
       p.deadline = Infinity
