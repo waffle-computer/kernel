@@ -26,6 +26,7 @@ import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import {
   Errno,
+  F,
   FileType,
   G,
   Head,
@@ -299,6 +300,8 @@ const before =
 /** Where volumes are mounted, and what the page has read or been asked last. */
 const PLACE = "/open/d"
 let handle = 0
+/** The first process has the file too, because each open file belongs to somebody in the tables. */
+const openIn = (h: Hand, path: string): number => h.row(h.open(path), F.Target)
 let question: Question | undefined
 const mounted = (h: Hand): void => {
   makeSlot(h)
@@ -363,7 +366,7 @@ const stops: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       makeSlot(h)
       h.addProc()
-      handle = h.world.files.open(ROOT_INO, "/proc/loadavg", OpenFlag.READ, 0)
+      handle = openIn(h, "/proc/loadavg")
     },
     call: onPage((page) => page.files.textOf(handle)),
     several: true,
@@ -585,21 +588,17 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     h.addProc()
     const page = pageOf(h.world, pageProcess(h.world))
-    const { files } = h.world
-    files.actFor(0, 0)
     const own = ["stat", "status", "statm", "comm", "cmdline"].map(
       (name) => `${h.task.pid}/${name}`,
     )
     const ofMachine = ["cpuinfo", "loadavg", "meminfo", "stat", "uptime", "sys/kernel/pid_max"]
     for (const name of ofMachine.concat(own)) {
-      const open = files.open(ROOT_INO, `/proc/${name}`, OpenFlag.READ, 0)
+      const text = page.files.textOf(openIn(h, `/proc/${name}`))
       const fd = page.open(`/proc/${name}`)
-      const text = page.files.textOf(open)
       const bytes = page.read(fd)
       f.equal(name, text instanceof Uint8Array ? asText(text) : text, asText(page.got(bytes)))
       f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
-      f.equal("the program's end", page.close(fd), 0)
-      f.equal("the page's end", files.close(open), 0)
+      f.equal("the end", page.close(fd), 0)
     }
     f.isWhole(h)
   },
@@ -611,9 +610,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { files, kernel } = h.world
     const gone = pageProcess(h.world)
     const page = pageOf(h.world, pageProcess(h.world))
-    files.actFor(0, 0)
-    const path = `/proc/${kernel.proc(gone, P.Pid)}/status`
-    const open = files.open(ROOT_INO, path, OpenFlag.READ, 0)
+    const open = openIn(h, `/proc/${kernel.proc(gone, P.Pid)}/status`)
     kernel.end(gone, 0)
     f.equal("the file", page.files.textOf(open), -Errno.SRCH)
     f.equal(
@@ -621,8 +618,7 @@ const cases: Readonly<Record<string, Case>> = {
       new Proc(kernel, files).readAt(open, new Uint8Array(100), 0),
       -Errno.SRCH,
     )
-    const other = files.open(ROOT_INO, "/etc/passwd", OpenFlag.READ, 0)
-    f.equal("another file", page.files.textOf(other), undefined)
+    f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), undefined)
     f.equal("no file", page.files.textOf(0), undefined)
     f.isWhole(h)
   },
@@ -692,7 +688,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.addProc()
     const page = pageOf(h.world, pageProcess(h.world))
     const { mutex } = page.world.kernel
-    const open = h.world.files.open(ROOT_INO, "/proc/uptime", OpenFlag.READ, 0)
+    const open = openIn(h, "/proc/uptime")
     const before = h.look(PLACE).ino
     const calls = [
       () => page.files.volumes.mount(PLACE, 0o755, 10),
