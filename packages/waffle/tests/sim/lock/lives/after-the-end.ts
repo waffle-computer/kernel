@@ -165,9 +165,13 @@ export class FreesAfterStop extends GoesOn {
   }
 }
 
-/** Its only call breaks down when so many accesses were made after the change. Then one of its files is still to be freed. */
+/**
+ * Its only call breaks down when so many accesses were made after the change. Then one of its files is still to be freed. It does not
+ * rest after that, or the page would come there each time, and it would hear that it has to stop before it frees anything.
+ */
 const seeks = (steps: number): Partial<Life> => ({
   times: 1,
+  restMs: 0,
   frees: true,
   loads: 1,
   seeks: true,
@@ -176,8 +180,8 @@ const seeks = (steps: number): Partial<Life> => ({
 /** More than it makes. */
 const UNCUT = 1 << 20
 /**
- * The victim still has a file to free after a call that broke down, and does that in a later turn, once it has looked for a program
- * in vain. It hears that it has to stop when it takes the lock for that.
+ * The victim still has a file to free after a call that broke down, and does that once it has looked for a program in vain. It hears
+ * that it has to stop when it takes the lock for that.
  */
 class SeeksAfterStop extends GoesOn {
   constructor(

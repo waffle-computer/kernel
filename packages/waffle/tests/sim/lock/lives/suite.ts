@@ -11,10 +11,17 @@ const [FEWEST_NUMBERS, MOST_NUMBERS] = [2, 4] as const
 const MOST_LIVES = 9
 const RESTS_MS = [0, 0, 0.2, 2] as const
 
-/** A change takes about so many accesses at the most, and one that closes files with all that comes before it. */
-const [CHANGE_STEPS, FREEING_STEPS] = [40, 800] as const
+/** A change takes about so many accesses at the most. */
+const CHANGE_STEPS = 40
+/** One that frees files opens them first, and takes the lock after so many accesses. All of it takes so many. */
+const [OPENING_STEPS, FREEING_STEPS] = [1300, 1700] as const
+function stepsOf(dice: Dice, frees: boolean): number {
+  if (!frees) return dice.below(CHANGE_STEPS)
+  const from = dice.chance(0.5) ? OPENING_STEPS : 0
+  return from + dice.below(FREEING_STEPS - from)
+}
 function cutOf(dice: Dice, { times, frees }: Life): Cut {
-  const steps = dice.below(frees ? FREEING_STEPS : CHANGE_STEPS)
+  const steps = stepsOf(dice, frees === true)
   const cut = { change: dice.below(times), steps }
   return dice.chance(0.3) ? { ...cut, again: dice.below(12) } : cut
 }

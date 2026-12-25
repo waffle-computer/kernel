@@ -1904,9 +1904,14 @@ test("both halves of the job for the kernel's core build it, and each of its che
   expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(
     calls.indexOf("run.ts contract,core-scripts,compare bun"),
   )
-  expect(calls).toContain("bun run test:sim:rust")
   const programs = commandsOf(stepsOf("programs"))
-  for (const check of ["cargo fmt", "cargo clippy", "LAB_CORE=rust ", "LAB_CORE=rust-checked "])
+  for (const check of [
+    "cargo fmt",
+    "cargo clippy",
+    "bun run test:sim:rust",
+    "LAB_CORE=rust ",
+    "LAB_CORE=rust-checked ",
+  ])
     expect(programs, check).toContain(check)
 })
 
