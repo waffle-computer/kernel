@@ -36,6 +36,7 @@ import {
   FOLLOW,
   Futex,
   G,
+  Head,
   Job,
   kernelLayout,
   type Lifecycle,
@@ -58,6 +59,8 @@ import {
   answering,
   AT_CWD,
   broken,
+  clearBehindEnds,
+  clearFreeHandles,
   clock,
   copyOf,
   differences,
@@ -93,13 +96,14 @@ export const [IOVS, OUT, TIME, PATH, QUESTIONS, ANSWERS, BUFFER] = [
 ] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
+const FS = "runtime_fs"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
 const IMPORTS = {
   read: [WASI, "fd_read", "iiii"],
   write: [WASI, "fd_write", "iiii"],
   close: [WASI, "fd_close", "i"],
   flags: [WASI, "fd_fdstat_set_flags", "ii"],
-  open: ["runtime_fs", "path_open_mode", "iiiiiIIiii"],
+  open: [FS, "path_open_mode", "iiiiiIIiii"],
   pipe: [PROC, "pipe2", "ii"],
   dup: [PROC, "fd_dup", "iii"],
   wait: [PROC, "waitid", "iiii"],
@@ -116,15 +120,27 @@ const IMPORTS = {
   thread: [PROC, "thread_id_of", "i"],
   threadKill: [PROC, "thread_kill", "ii"],
   waitAt: [PROC, "__waffle_wait32", "iiIi"],
-  stat: ["runtime_fs", "path_filestat_ext", "iiiiii"],
+  stat: [FS, "path_filestat_ext", "iiiiii"],
   seek: [WASI, "fd_seek", "iIii"],
   sleep: [PROC, "clock_nanosleep", "iiii"],
-  mkdir: ["runtime_fs", "path_create_directory_mode", "iiii"],
+  mkdir: [FS, "path_create_directory_mode", "iiii"],
   rmdir: [WASI, "path_remove_directory", "iii"],
   unlink: [WASI, "path_unlink_file", "iii"],
   symlink: [WASI, "path_symlink", "iiiii"],
   link: [WASI, "path_link", "iiiiiii"],
   rename: [WASI, "path_rename", "iiiiii"],
+  fstat: [FS, "fd_filestat_ext", "iii"],
+  chmod: [FS, "path_filestat_set_mode", "iiiii"],
+  fchmod: [FS, "fd_filestat_set_mode", "ii"],
+  utimensat: [WASI, "path_filestat_set_times", "iiiiIIi"],
+  futimens: [WASI, "fd_filestat_set_times", "iIIi"],
+  access: [FS, "path_access", "iiiii"],
+  readdir: [WASI, "fd_readdir", "iiiIi"],
+  readlink: [WASI, "path_readlink", "iiiiii"],
+  ftruncate: [WASI, "fd_filestat_set_size", "iI"],
+  truncate: [FS, "path_truncate", "iiiI"],
+  pread: [WASI, "fd_pread", "iiiIi"],
+  pwrite: [WASI, "fd_pwrite", "iiiIi"],
   poll: [WASI, "poll_oneoff", "iiii"],
   ...SOCKET_IMPORTS,
 } as const
@@ -562,6 +578,7 @@ export class Side {
     const { kernel } = this.workers[0]!
     return Array.from({ length: PROCESSES }, (_, slot) => kernel.proc(slot, P.Wake))
   }
+  private changes = 0
   /** As far as both must agree. How often somebody was woken is not part of that, and neither are the bells of the Workers. */
   comparable(): Tables {
     const tables = copyOf(this.tables)
@@ -585,6 +602,12 @@ export class Side {
     }
     joinWaiting(tables)
     for (const page of unusedPages(tables)) tables.store.fill(0, page, page + PAGE_WORDS)
+    clearBehindEnds(tables)
+    clearFreeHandles(tables)
+    // TypeScript frees a file in a change of its own, after the one that takes its last name. So only whether something changed is the same.
+    const changes = tables.store[Head.CHANGES]!
+    tables.store[Head.CHANGES] = Number(changes !== this.changes)
+    this.changes = changes
     return tables
   }
 }

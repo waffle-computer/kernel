@@ -173,7 +173,7 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
-              - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "lab/files/src/shared/**"
               - "lab/isolation/**"
               - "packages/waffle/tests/{kernel,sim,store}/**"
@@ -310,6 +310,7 @@ jobs:
               - "packages/waffle/interrupt/**"
               - "packages/waffle/memory/**"
               - "packages/waffle/browser/**"
+              - "packages/waffle/preview/**"
               - "packages/waffle/group/**"
               - "packages/waffle/link/**"
               - "packages/waffle/runtime.ts"
@@ -502,6 +503,7 @@ jobs:
               - "packages/waffle/package.json"
               # What the tests' runner and the tools for its programs are made of.
               - "packages/waffle/browser/net/**"
+              - "packages/waffle/preview/preview-protocol.ts"
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{page,programs}/**/*.ts"
@@ -1125,10 +1127,10 @@ jobs:
           name: browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-parallel-protocol.log
           retention-days: 7
-      # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.
+      # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
-        run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+        run: sudo -n dmesg --ctime | grep -i -E 'traps:|segfault|general protection|out of memory|killed process' | tail -n 40 || true
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1379,10 +1381,10 @@ jobs:
           name: browser-protocol-webkit-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/waffle-browser-webkit-protocol.log
           retention-days: 7
-      # The kernel records memory faults and its own OOM kills; other process deaths leave nothing here.
+      # The kernel records memory faults, traps such as a browser's failed check, and its own OOM kills. An abort leaves nothing here.
       - name: Show kernel crash and out-of-memory records
         if: failure() && needs.artifacts.outputs.browser == 'true'
-        run: sudo -n dmesg --ctime | grep -i -E 'segfault|general protection|out of memory|killed process' | tail -n 40 || true
+        run: sudo -n dmesg --ctime | grep -i -E 'traps:|segfault|general protection|out of memory|killed process' | tail -n 40 || true
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1638,6 +1640,8 @@ jobs:
           LAB_CORE: rust
         run: |
           bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/file-rules.ts
+          bun packages/waffle/tests/kernel/core/repaired.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/talks.ts
@@ -1654,6 +1658,8 @@ jobs:
         run: |
           mkdir "$LAB_REACHED"
           bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/file-rules.ts
+          bun packages/waffle/tests/kernel/core/repaired.ts
           bun packages/waffle/tests/kernel/core/thrown.ts
           bun packages/waffle/tests/kernel/core/waiting.ts
           bun packages/waffle/tests/kernel/core/talks.ts

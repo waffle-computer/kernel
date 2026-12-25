@@ -67,9 +67,12 @@ impl FileFlags {
         FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
     }
     #[inline(always)]
+    pub fn is_path_only(self) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 != 0
+    }
+    #[inline(always)]
     fn allows(self, wanted: i32) -> bool {
-        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
-            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+        !self.is_path_only() && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
     }
     #[inline(always)]
     pub fn may_read(self) -> bool {

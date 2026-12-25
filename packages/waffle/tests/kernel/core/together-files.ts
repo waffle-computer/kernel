@@ -1,8 +1,9 @@
 /** Random programs that work with files and names, for `together.ts`. */
 import { Stat } from "../../../kernel/abi/calls.ts"
-import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
-import { FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
+import { FILE_PATH_ONLY } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { F, FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
 import {
   BUFFER,
@@ -179,12 +180,15 @@ function through(
   }
 }
 
+/** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
+const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
+  texts.includes("") ? AT_CWD : directory
 /** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
-const mayName = ({ runners }: Side, { slot }: Now, path: string): boolean => {
+const mayName = ({ runners }: Side, { slot }: Now, directory: number, path: string): boolean => {
   const { worker, task } = runners.get(slot)!
   const uid = worker.kernel.proc(task.home, P.Uid)
   const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.stat(task, AT_CWD, path, false, found))
+  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, false, found))
   const isFile = found.type === FileType.FILE && (found.mode & 0o6666) === 0o666
   return errno !== 0 || uid === 0 || found.uid === uid || isFile
 }
@@ -194,10 +198,19 @@ const isEmpty = ({ runners }: Side, { slot, directory, path }: Now, follows: boo
   const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, follows, found))
   return errno === 0 && found.size === 0
 }
+/**
+ * With these flags Rust answers as Linux does, and TypeScript with another error, or later: a directory cannot be new, a link that
+ * is not followed is no directory, and nobody makes a directory in this way, whatever the path says.
+ */
+function otherwiseIn(path: string, follows: boolean, flags: number): number {
+  const isNoFile = !follows || (flags & Open.CREAT) !== 0
+  return (/(^|\/)\.{0,2}$/.test(path) ? Open.EXCL : 0) | (isNoFile ? Open.DIRECTORY : 0)
+}
 const open: Make = (now) => {
   const { dice, directory, path } = now
   const follows = dice.rarely(5) ? 0 : FOLLOW
-  const flags = flagsFrom(dice)
+  const some = flagsFrom(dice)
+  const flags = some & ~otherwiseIn(path, follows !== 0, some)
   const rights = dice.of([READS, WRITES, READS | WRITES, READS | WRITES])
   const appends = dice.rarely(5) ? FdFlag.APPEND : 0
   const openWith = (some: number): Step => {
@@ -216,27 +229,85 @@ const stat: Make = (now) => {
   const args = [directory, follows, PATH, path.length, BUFFER, STAT_BYTES]
   return call(now, "stat", args, path, putText(path))
 }
-function move(now: Now, name: "read" | "write"): Step {
-  const { dice, index, fd } = now
+/** What a call says of bytes in the program's memory, and how it puts them there. */
+function pieceFrom({ dice, index }: Now, isWritten: boolean): readonly [length: number, Fill] {
   const at = BUFFER + dice.below(9)
   const length = Math.min(dice.of(LENGTHS), GUEST_PAGES * PAGE - at)
   const fill: Fill = (bytes, view) => {
     view.setUint32(IOVS, at, true)
     view.setUint32(IOVS + 4, length, true)
-    if (name === "read") return
+    if (!isWritten) return
     for (let i = 0; i < length; i++) bytes[at + i] = index + i + (i >>> 8)
   }
-  return call(now, name, [fd, IOVS, 1, OUT], `${length} bytes`, fill)
+  return [length, fill]
+}
+function move(now: Now, name: "read" | "write"): Step {
+  const [length, fill] = pieceFrom(now, name === "write")
+  return call(now, name, [now.fd, IOVS, 1, OUT], `${length} bytes`, fill)
+}
+function moveAt(now: Now, name: "pread" | "pwrite"): Step {
+  const place = now.dice.of(PLACES)
+  const [length, fill] = pieceFrom(now, name === "pwrite")
+  return call(now, name, [now.fd, IOVS, 1, place, OUT], `${length} bytes`, fill)
+}
+/** Rust refuses these for a name that is open and for nothing, as Linux does. TypeScript works on the file behind the name. */
+const withFile =
+  (make: Make): Make =>
+  (now) => {
+    const [step, other] = [make(now), stat(now)]
+    return { ...step, run: (at) => (hasFile(at, now) ? step : other).run(at) }
+  }
+const hasFile = ({ runners }: Side, { slot, fd }: Now): boolean => {
+  const { worker, task } = runners.get(slot)!
+  const { kernel } = worker
+  const file = kernel.file(task.home, fd)
+  return file >= 0 && (kernel.fileWord(file, F.Flags) & FILE_PATH_ONLY) === 0
 }
 const seek: Make = (now) => {
   const place = now.dice.of(PLACES)
   if (now.dice.rarely(4)) return call(now, "seek", [now.fd, place % FIRST_MAP, Whence.END, OUT])
   return call(now, "seek", [now.fd, place, Whence.SET, OUT])
 }
+const ftruncate: Make = (now) => call(now, "ftruncate", [now.fd, now.dice.of(PLACES)])
 const truncate: Make = (now) => {
-  const { fd } = now
-  const size = now.dice.of(PLACES)
-  return through(now, `truncate(${fd}, ${size})`, (calls, task) => calls.truncate(task, fd, size))
+  const { dice, path } = now
+  const args = [directoryFor(now, path), PATH, path.length, dice.of(PLACES)]
+  return call(now, "truncate", args, path, putText(path))
+}
+/** From some name on, into some room. */
+const readdir: Make = (now) => {
+  const room = Math.min(now.dice.of(LENGTHS), GUEST_PAGES * PAGE - BUFFER)
+  return call(now, "readdir", [now.fd, BUFFER, room, now.dice.of([0, 0, 1, 2, 5, 30]), OUT])
+}
+/** Of an empty path Rust says that it leads nowhere, as Linux does, unless a link is open there. */
+const readlink: Make = (now) => {
+  const { dice, directory, path } = now
+  if (path === "") return stat(now)
+  const args = [directory, PATH, path.length, BUFFER, dice.of([5, 100, PAGE]), OUT]
+  return call(now, "readlink", args, path, putText(path))
+}
+/** Rust asks the mode of a file, as Linux does. TypeScript only asks it who may run one. */
+const access: Make = (now) => {
+  const { path } = now
+  const args = [directoryFor(now, path), PATH, path.length, 0, FOLLOW]
+  return call(now, "access", args, path, putText(path))
+}
+const TIMES = [1_234_567_890_123, 9_876_543_210_987] as const
+const timesFrom = (dice: Dice): number =>
+  dice.of([
+    SetTime.ATIME | SetTime.MTIME,
+    SetTime.ATIME_NOW | SetTime.MTIME_NOW,
+    SetTime.ATIME | SetTime.MTIME_NOW,
+    SetTime.MTIME,
+    0,
+  ])
+const futimens: Make = (now) => call(now, "futimens", [now.fd, ...TIMES, timesFrom(now.dice)])
+const utimensat: Make = (now) => {
+  const { dice, path } = now
+  const follows = dice.rarely(3) ? 0 : FOLLOW
+  const directory = directoryFor(now, path)
+  const args = [directory, follows, PATH, path.length, ...TIMES, timesFrom(dice)]
+  return call(now, "utimensat", args, path, putText(path))
 }
 /** Where a call finds its second text. */
 const OTHER = 2 * PAGE
@@ -249,9 +320,6 @@ const putTexts =
     ] as const)
       for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
   }
-/** Of a text that is empty and a descriptor that is not open, Rust tells the first, as Linux does, and TypeScript the second. */
-const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
-  texts.includes("") ? AT_CWD : directory
 /** Only a directory has a name with a slash at its end. Rust knows that, and TypeScript looks past the slash. */
 const withoutSlash = (path: string): string => path.replace(/([^/])\/+$/, "$1")
 const withPath =
@@ -277,20 +345,24 @@ const withTwoPaths =
   (now) => {
     const [path, from] = [now.path, pathFrom(now.dice)].map(withoutSlash) as [string, string]
     const flags = name === "link" ? [0] : []
-    const to = [directoryFor(now, path, from), PATH, path.length]
-    const args = [[AT_CWD], flags, [OTHER, from.length], to].flat()
+    const directory = directoryFor(now, path, from)
+    // Rust looks the first path up before it asks for the second directory, as Linux. So both have the same, or none is asked for.
+    const to = [from.startsWith("/") ? AT_CWD : directory, PATH, path.length]
+    const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     if (name === "rename") return step
-    return { ...step, run: (at) => (mayName(at, now, from) ? step : stat(now)).run(at) }
+    const other = stat(now)
+    return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
   }
 const chdir: Make = (now) =>
   through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))
+const MODES = [0o777, 0o666, 0o644, 0o600, 0o400, 0o1777, 0] as const
 const chmod: Make = (now) => {
-  const mode = now.dice.of([0o777, 0o666, 0o644, 0o600, 0o400, 0])
-  return through(now, `chmod(${now.path}, ${mode.toString(8)})`, (calls, task) =>
-    calls.chmod(task, now.directory, now.path, true, mode),
-  )
+  const { dice, path } = now
+  const args = [directoryFor(now, path), PATH, path.length, FOLLOW, dice.of(MODES)]
+  return call(now, "chmod", args, path, putText(path))
 }
+const fchmod: Make = (now) => call(now, "fchmod", [now.fd, now.dice.of(MODES)])
 const close: Make = (now) => call(now, "close", [now.fd])
 /** A child has the positions of its parent. */
 const fork: Make = (now) => {
@@ -315,10 +387,19 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [4, stat],
   [6, (now) => move(now, "write")],
   [4, (now) => move(now, "read")],
-  [3, seek],
+  [3, withFile(seek)],
   [3, close],
   [1, (now) => call(now, "dup", [now.fd, now.dice.below(12), now.dice.below(4)])],
+  [1, withFile(ftruncate)],
   [1, truncate],
+  [1, (now) => moveAt(now, "pread")],
+  [1, (now) => moveAt(now, "pwrite")],
+  [2, (now) => call(now, "fstat", [now.fd, BUFFER, STAT_BYTES])],
+  [2, withFile(readdir)],
+  [1, readlink],
+  [1, access],
+  [1, withFile(futimens)],
+  [1, utimensat],
   [2, withPath("unlink")],
   [1, symlink],
   [1, withTwoPaths("link")],
@@ -327,6 +408,7 @@ const CHOICES: readonly (readonly [number, Make])[] = [
   [1, withPath("rmdir")],
   [1, chdir],
   [1, chmod],
+  [1, fchmod],
   [1, fork],
   [1, startThread],
   [1, exit],

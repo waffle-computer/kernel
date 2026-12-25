@@ -51,6 +51,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
   const modules = await compileCore(buildOf(core, bytesOf))
   const isStepped = core !== Core.RUST
   answering.isStepped = isStepped
+  answering.isRepaired = true
   answering.tables = (at) => {
     const tables = newTables(at)
     const words = tables.buffer as unknown as SharedArrayBuffer

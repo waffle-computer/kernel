@@ -23,7 +23,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     .into()
 }
 #[inline(always)]
-fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
+pub fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     let (own, from) = (caller.thread, caller.process);
     let new = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
     // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.

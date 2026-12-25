@@ -20,7 +20,7 @@ import {
   WORKER,
 } from "../world.ts"
 import { Findings } from "./findings.ts"
-import { bytesOf, read, write } from "./programs.ts"
+import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
 import { secondThread, Talker } from "./talker.ts"
 
 const PATH = "/open/read"
@@ -62,7 +62,7 @@ function fill(h: Hand, path: string, content: Uint8Array): void {
   if (written !== content.length) throw new Error(`${path}: ${written}`)
   h.world.five.close(fd)
 }
-/** What both get lies behind each other in the file. A long read may end after one of its steps when somebody else has read on. */
+/** What both get lies behind each other in the file, and the reader gets all that it wants. */
 function readOn(wanted: number): Act {
   const whole = text(Kind.Old)
   const isInOrder = (first: Uint8Array, second: Uint8Array): boolean =>
@@ -79,10 +79,8 @@ function readOn(wanted: number): Act {
       const count = other.world.calls.read(child!, OWN, into)
       return into.subarray(0, count)
     },
-    right: (got, theirs = new Uint8Array()) => {
-      const isEnough = got.length === wanted || (theirs.length > 0 && got.length >= STEP)
-      return isEnough && (isInOrder(got, theirs) || isInOrder(theirs, got))
-    },
+    right: (got, theirs = new Uint8Array()) =>
+      got.length === wanted && (isInOrder(got, theirs) || isInOrder(theirs, got)),
   }
 }
 const acts: Readonly<Record<string, Act>> = {
@@ -215,9 +213,57 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
+/** All that is told of a file was true at one moment. */
+function lookWhileChanged(bad: string[]): string {
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.chmod(PATH, 0o666)
+  // The cut changes the size and the time.
+  setTimes(h, PATH)
+  h.open(PATH)
+  const look = (): string => {
+    const errno = fstat(h, OWN)
+    return errno === 0 ? toldOf(h) : `errno ${errno}`
+  }
+  const old = look()
+  const change = (other: Hand): void => {
+    if (truncate(other, PATH, SHORT) !== 0) throw new Error("it stays as long")
+  }
+  const live = tablesOf(h.world)
+  const before = copyOf(live)
+  change(h)
+  const changed = look()
+  restore(live, before)
+  return atEachStep("fstat while somebody cuts the file", h, OWN, change, (step) => {
+    const told = look()
+    if (told !== old && told !== changed) bad.push(`fstat at step ${step} tells of two moments`)
+  })
+}
+/** Two processes move one position, and no move is lost. */
+function seekTogether(bad: string[]): string {
+  const [MINE, THEIR] = [5, 7] as const
+  const h = new Hand(false)
+  fill(h, PATH, text(Kind.Old))
+  h.open(PATH)
+  const slot = h.world.kernel.fork(h.task.slot)
+  const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
+  let moves = 0
+  const move = (other: Hand): void => {
+    moves += THEIR
+    other.world.calls.seek(child, OWN, THEIR, Whence.CUR)
+  }
+  return atEachStep("seek while another process does", h, OWN, move, (step) => {
+    const errno = seek(h, OWN, MINE, Whence.CUR)
+    const at = h.world.calls.seek(h.task, OWN, 0, Whence.CUR)
+    if (errno !== 0 || at !== MINE + moves)
+      bad.push(`seek at step ${step}: ${errno}, and it is at ${at}`)
+    moves = 0
+  })
+}
+
 export function between(): PartResult {
   const bad: string[] = []
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
-  said.push(readWhileWritten(bad), sendWhileReplaced(bad))
+  said.push(readWhileWritten(bad), lookWhileChanged(bad), seekTogether(bad), sendWhileReplaced(bad))
   return { text: said.join("\n"), bad }
 }

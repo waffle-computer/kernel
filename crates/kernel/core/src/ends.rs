@@ -1,4 +1,5 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
+use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::exec::go_on;
@@ -288,6 +289,7 @@ fn finish(me: Locked, home: Slot, status: Status) {
 fn leave_first(me: Locked, row: &Process, status: Status) {
     me.set(row.first_left(), true);
     me.set(row.worker(), Lives::Nowhere);
+    pass_alarm_on(me, row.home().get());
     if status == Status::THREAD_OVER {
         me.set(row.thread(), 0);
         me.set(row.blocked(), SignalSet::ALL);
@@ -297,6 +299,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     let row = slot.row();
     let home = row.home().get();
     let process = home.row();
+    pass_alarm_on(me, slot);
     me.add(process.cpu_past(), row.cpu().get() as i32);
     let Some(before) =
         threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))

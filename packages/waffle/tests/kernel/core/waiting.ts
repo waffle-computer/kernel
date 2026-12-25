@@ -20,7 +20,17 @@ import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Disposition, Errno, Head, P, Signal as KernelSignal, Task, WaitResult } from "../core.ts"
+import {
+  Disposition,
+  Errno,
+  Head,
+  P,
+  Signal as KernelSignal,
+  Task,
+  W,
+  WaitResult,
+  WORKER_BASE,
+} from "../core.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -52,6 +62,7 @@ const chosen = coreNamed(process.env.LAB_CORE)
  * place for ever. That core is a copy that goes when the last call is in Rust, so it stays as it is.
  */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "programs that read one pipe are woken in turns, so that each gets something",
   "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
   "a sleep for a time that is none",
   "a handler is due, and runs before a call comes back",
@@ -222,6 +233,8 @@ const OF_HANDLERS: ReadonlySet<string> = new Set([MASK, CLAIMS])
 const A_TURN = 256
 /** No descriptor, process, clock or kind of anything has this number. */
 const UNKNOWN = 9999
+/** As a place, it is behind the end of every memory. */
+const OUTSIDE = -1
 const FIRST_THREAD = 1
 /** SIGTSTP, which a program can hold back. The list for programs doesn't have it. */
 const STOP_FROM_KEYS = 20
@@ -407,6 +420,56 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "fd_read")
   },
+  "programs that read one pipe are woken in turns, so that each gets something"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [reader, writer, first] = [new Program(h), new Program(h), new Program(h)]
+    reader.pipe()
+    reader.pipe()
+    for (const program of [reader, first]) program.list([BUFFER, PIPE_BYTES])
+    const readers = Array.from({ length: 3 }, () => childOf(h, h.task, WORKER))
+    let woken: number[] = []
+    kernel.onWake = (slot) => void woken.push(slot)
+    const nextToRead = (): number => {
+      for (const by of readers) {
+        reader.by = by
+        f.equal("a read of the empty pipe", reader.read(0), undefined)
+      }
+      // One that is woken alone takes nobody's turn.
+      f.equal("a read of the other pipe", first.read(2), undefined)
+      writes(f, writer, 3, NEW)
+      reads(f, first, 2, NEW)
+      woken = []
+      writes(f, writer, 1, OLD)
+      f.equal("readers that were woken", woken.length, readers.length)
+      reader.by = readers.find(({ slot }) => slot === woken[0])
+      reads(f, reader, 0, OLD)
+      return readers.indexOf(reader.by!)
+    }
+    f.equal("who reads", Array.from({ length: 5 }, nextToRead).join(), "0,1,2,0,1")
+    f.isWhole(h)
+    isInRust(f, h, "fd_read")
+  },
+  "programs that another Worker has woken together go on in turns"(f) {
+    const { kernel } = new Hand(false).world
+    const row = WORKER_BASE + kernel.worker * W.WORDS + W.Woken
+    const [low, high] = [1 << 1, 1 << 30]
+    const nextToGoOn = (): string => {
+      const told: number[] = []
+      kernel.words[row] = low | high
+      kernel.words[row + 1] = low
+      kernel.takeWoken((slot) => void told.push(slot))
+      // One that is woken alone takes nobody's turn.
+      kernel.words[row] = low
+      kernel.takeWoken((slot) => void f.equal("the one alone", slot, 1))
+      return told.join()
+    }
+    f.equal(
+      "who goes on",
+      Array.from({ length: 4 }, nextToGoOn).join("; "),
+      "1,30,33; 30,33,1; 33,1,30; 1,30,33",
+    )
+  },
   "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
     const h = new Hand(false)
     const [reader, writer] = [new Program(h), new Program(h)]
@@ -552,6 +615,51 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       isInRust(f, h, `fd_${name}`)
     }
+  },
+  "a call that saves waits for the disk, and a handler without SA_RESTART does not end it"(f) {
+    const ways = {
+      fd_sync: (program: Program, fd: number) => program.sync(fd),
+      fd_datasync: (program: Program, fd: number) => program.datasync(fd),
+      sync: (program: Program) => program.syncAll(),
+    } as const
+    for (const [name, save] of Object.entries(ways))
+      for (const errno of [0, Errno.IO]) {
+        const h = new Hand(true)
+        const program = new Program(h)
+        const { w } = h.world.files
+        const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
+        writes(f, program, fd, OLD)
+        const handled = handles(h, program, RAN)
+        let waits = 0
+        program.onPark = () => {
+          f.equal(
+            `${name}: how often somebody has asked`,
+            w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]!,
+            1,
+          )
+          if (++waits === 1) return send(h)
+          w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+          w[Head.SYNC_ERRNO] = errno
+          h.world.kernel.wakeDiskWaiters()
+        }
+        const want = name === "sync" ? 0 - errno : errno
+        f.equal(`${name} that ends with ${errno}`, save(program, fd), want)
+        f.equal(`${name}, its waits`, waits, 2)
+        f.equal(`${name}, handlers that ran`, handled(), 1)
+        f.isWhole(h)
+        isInRust(f, h, name)
+      }
+  },
+  // Nobody wakes a call for what was over before it could wait.
+  "the disk has saved everything before a call can wait for that"(f) {
+    const h = new Hand(true)
+    const program = new Program(h)
+    const { w } = h.world.files
+    const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
+    writes(f, program, fd, OLD)
+    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]! + 1
+    f.equal("fd_sync", program.sync(fd), 0)
+    f.isWhole(h)
   },
   "a write to a file with O_SYNC waits for the disk"(f) {
     for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC]) {
@@ -923,7 +1031,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const [name, call] of Object.entries(offered)) {
       if (OF_HANDLERS.has(name)) continue
       // Also when it finds at once that there is nothing to do.
-      for (const first of [0, UNKNOWN]) {
+      for (const first of [0, UNKNOWN, OUTSIDE]) {
         const [inTurn, after] = BUDGETS.map((budget) => call(budget, first).join())
         f.equal(`${name} with ${first}`, after, inTurn ? `${CLOCK},${inTurn}` : CLOCK)
       }
@@ -1335,11 +1443,13 @@ const cases: Readonly<Record<string, Case>> = {
     const [forBytes, forRoom] = [childOf(h, h.task, WORKER), childOf(h, h.task, WORKER)]
     const woken = new Set<number>()
     kernel.onWake = (slot) => void woken.add(slot)
+    // Those that are woken together take turns, so their order says nothing here.
+    const namesOf = (slots: readonly number[]): string => slots.toSorted((a, b) => a - b).join()
     const wokenBy = (what: string, act: () => number | undefined, ...wanted: Task[]): void => {
       woken.clear()
       f.equal(what, act(), 0)
       kernel.update(() => {})
-      f.equal(`woken by ${what}`, Array.from(woken).join(), wanted.map(({ slot }) => slot).join())
+      f.equal(`woken by ${what}`, namesOf(Array.from(woken)), namesOf(wanted.map((t) => t.slot)))
     }
     const sleeps = (task: Task, epoll: number): void => {
       const { proc } = h.world.seat

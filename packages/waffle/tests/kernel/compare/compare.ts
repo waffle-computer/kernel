@@ -2,7 +2,7 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import { copyOf, differences, restore, type Tables } from "../world.ts"
+import { clearListHints, copyOf, differences, restore, type Tables } from "../world.ts"
 import type { Case } from "./case.ts"
 import { Ended } from "./program.ts"
 import { comparable, Side, type Version } from "./side.ts"
@@ -22,10 +22,12 @@ function differencesNow(sides: readonly [Side, Side]): string[] {
   const inMemory = firstDifference(one.program.bytes, two.program.bytes)
   const inPipes = firstDifference(one.blocks(), two.blocks())
   const [woken, wokenToo] = [one.woken(), two.woken()]
+  const [changed, changedToo] = [one.hasChanged(), two.hasChanged()]
   return differences(comparable(one.live), comparable(two.live)).concat(
     inMemory ? [`the program's memory ${inMemory}`] : [],
     inPipes ? [`what is in the pipes ${inPipes}`] : [],
     woken === wokenToo ? [] : [`woken were ${woken} and ${wokenToo}`],
+    changed === changedToo ? [] : [`something new for the disk: ${changed} and ${changedToo}`],
     sides.flatMap((side) => side.broken().map((text) => `${side.version.name}: ${text}`)),
   )
 }
@@ -97,6 +99,11 @@ async function stopEverywhere(side: Side, look: (step: number) => boolean): Prom
     if (!look(step) || isOver) return step
   }
 }
+function leftBy({ live }: Side): Tables {
+  const tables = comparable(live)
+  clearListHints(tables)
+  return tables
+}
 const isSame = (a: Tables, b: Tables): boolean => differences(a, b, true).length === 0
 function brokenAt(side: Side, step: number): string[] {
   return side.broken().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
@@ -113,14 +120,14 @@ async function compareStops(sides: readonly [Side, Side], { isInPieces }: Case):
   const known: Tables[] = []
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = comparable(one.live)
+    const left = leftBy(one)
     if (!known.some((state) => isSame(left, state))) known.push(left)
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = comparable(two.live)
+    const left = leftBy(two)
     if (isInPieces || known.some((state) => isSame(left, state))) return bad.length === 0
     const all = known.map((state) => differences(left, state, true))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))

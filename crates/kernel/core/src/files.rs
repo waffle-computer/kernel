@@ -7,11 +7,11 @@ use crate::leaf::{Last, Leaf, entry_of, walk_locked};
 use crate::path::*;
 use crate::stat::Question;
 use crate::writes::{empty, is_long};
-use abi::Refusal;
 use abi::layout::{
     Device, Errno, FileKind, FileType, access, fd_flag, kept_rows, may, open, open_flag as flag,
     store,
 };
+use abi::{Refusal, makes_directory};
 use ground::Cut;
 use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
@@ -40,17 +40,20 @@ pub struct Wanted {
 impl Wanted {
     /// `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
     #[inline(always)]
-    fn sane(self) -> Wanted {
+    fn sane(self) -> Result<Wanted, Errno> {
         const WITH_PATH: i32 = flag::PATH | flag::DIRECTORY | open::CLOEXEC;
-        if !self.has(flag::PATH) {
-            return self;
+        if self.has(flag::PATH) {
+            return Ok(Wanted {
+                flags: self.flags & WITH_PATH,
+                access: 0,
+                fd_flags: 0,
+                ..self
+            });
         }
-        Wanted {
-            flags: self.flags & WITH_PATH,
-            access: 0,
-            fd_flags: 0,
-            ..self
+        if makes_directory(self.flags) {
+            return Err(Errno::EINVAL);
         }
+        Ok(self)
     }
     #[inline(always)]
     fn has(self, flag: i32) -> bool {
@@ -99,15 +102,14 @@ pub fn open(
     given: Given,
     wanted: Wanted,
 ) -> Result<Fd, Refusal> {
-    let wanted = wanted.sane();
+    let wanted = wanted.sane()?;
     let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
     } else {
         0.0
     };
     let opened = edit_hot(outside, me.worker, |edit| {
-        // Another thread changes the directory where the path starts only with the lock.
-        let question = given.by(me)?;
+        let question = given.by(edit.quiet(), me)?;
         let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
         Ok(opening.make(edit, me, question, wanted, ms))
     });
@@ -247,11 +249,11 @@ fn may_open(who: Who, row: &Inode, wanted: Wanted) -> Result<(), Refusal> {
     let is_directory = kind == Some(FileType::Dir);
     let only_name = wanted.has(flag::PATH);
     let changes = !only_name && (wanted.writes() || wanted.has(flag::TRUNC));
-    if kind == Some(FileType::Link) && !only_name {
-        return Err(Errno::ELOOP.into());
-    }
     if !is_directory && wanted.has(flag::DIRECTORY) {
         return Err(Errno::ENOTDIR.into());
+    }
+    if kind == Some(FileType::Link) && !only_name {
+        return Err(Errno::ELOOP.into());
     }
     if is_directory && changes {
         return Err(Errno::EISDIR.into());
@@ -326,9 +328,6 @@ pub fn find(_: Quiet, question: Question) -> Result<InodeId, Refusal> {
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
 fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Target, Refusal> {
-    if wanted.has(flag::DIRECTORY) {
-        return Err(Errno::EINVAL.into());
-    }
     let known = question.known().filter(|_| !wanted.has(flag::EXCL));
     if let Some(Led::To(inode)) = known.filter(is_no_directory) {
         return Ok(Target::There(inode));
@@ -339,10 +338,14 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
     let mut linked = 0;
     loop {
         let leaf = Leaf::of(quiet, at)?;
-        // A slash at the end asks for a directory, and this makes files.
         let name = match leaf.last {
             Last::Name(name) if !leaf.has_slash => name,
-            _ => return Err(Errno::EISDIR.into()),
+            // A slash at the end asks for a directory, and this makes files.
+            Last::Name(_) => return Err(Errno::EISDIR.into()),
+            Last::Nothing | Last::Here | Last::Above if wanted.has(flag::EXCL) => {
+                return Err(Errno::EEXIST.into());
+            }
+            Last::Nothing | Last::Here | Last::Above => return Err(Errno::EISDIR.into()),
         };
         let Some(entry) = entry_of(quiet, leaf.parent, name)? else {
             let new = NewFile::plan(quiet, at.who, leaf.parent, name, 0)?;

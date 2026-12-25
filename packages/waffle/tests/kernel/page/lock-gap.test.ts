@@ -9,15 +9,14 @@ import {
   auditFiles,
   Files,
   Kernel,
-  endEverybody,
   G,
   IS_RETIRED,
   P,
   PAGE_OWNER,
   ProcState,
   kernelLayout,
-  newMemory,
 } from "../core.ts"
+import { memoryFor, pageCore } from "./api/memory.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { stopByForce } from "../../../kernel/page/over.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -33,9 +32,10 @@ const DELAYS = [BEFORE, 0, 1, 2, 3, 5, 8]
 
 function scene() {
   const at = kernelLayout({ pages: 512, processes: 64 })
-  const memory = newMemory(at)
+  const { memory, core } = memoryFor(at)
   SharedStore.format(memory, at, false)
   const page = new Kernel(memory, at, PAGE_OWNER)
+  pageCore(page, core)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = page.mutex.mayPark = false
   const undertaker = new Undertaker(page, files)
@@ -180,7 +180,7 @@ test("a change of the page that throws is undone, and the lock is free", async (
   await expect(failed).rejects.toThrow("out of stack")
   expect(page.words[G.Blocks]).toBe(before!)
   expect(page.mutex.holder).toBe(0)
-  await page.whenTaken(() => endEverybody(page))
+  await page.whenFree(() => page.endEverybody())
 })
 
 test("whoever gives the lock back must have it", () => {

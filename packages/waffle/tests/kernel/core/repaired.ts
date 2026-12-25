@@ -14,9 +14,13 @@ import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, Findings, runCases } from "./findings.ts"
 import {
+  closeAtExec,
+  closesAtExec,
+  dupTo,
   INFINITE,
   kill,
   limitsOf,
+  pipe,
   setLimits,
   setpgid,
   signal,
@@ -350,6 +354,17 @@ const cases: Cases = {
     h.as(STRANGER)
     f.equal("of another user", limitsOf(h, CORE, owner.pid), -Errno.PERM)
     f.equal("a limit for another user", setLimits(h, CORE, [1n, 1n], owner.pid), -Errno.PERM)
+    f.isWhole(h)
+  },
+  "a flag or a mode without a meaning is refused, and nothing changes"(f) {
+    const h = new Hand(false)
+    f.equal("a file", h.open("/etc"), 0)
+    f.equal("a pipe", pipe(h, 2), -Errno.INVAL)
+    for (const flags of [4, 6, -1])
+      f.equal(`a copy with ${flags}`, dupTo(h, 0, 1, flags), -Errno.INVAL)
+    for (const mode of [3, -1]) f.equal(`the mode ${mode}`, closeAtExec(h, 0, mode), -Errno.INVAL)
+    f.equal("whether it closes at exec", closesAtExec(h, 0), 0)
+    f.equal("the next file", h.open("/etc"), 1)
     f.isWhole(h)
   },
 }

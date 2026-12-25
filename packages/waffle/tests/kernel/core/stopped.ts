@@ -3,9 +3,13 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
 import { FdFlag, Open, Resource, SignalMode, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
+import { AREA } from "../../../kernel/core/area.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
-import { LAST_PID, MAX_WORKERS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  FILE_ACCESS,
+  LAST_PID,
+  MAX_WORKERS,
+} from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   COLD_MAP,
   DiskState,
@@ -64,27 +68,43 @@ import {
 } from "../world.ts"
 import { toRead, toWrite } from "./polling.ts"
 import {
+  access,
+  chmod,
   closeAtExec,
+  fchmod,
   closesAtExec,
   fill,
   joinApp,
+  fillAt,
+  fstat,
   kill,
   killGroup,
   leaves,
   link,
+  list,
   mkdir,
   pipe,
   poll,
   read,
+  readAt,
+  readlink,
+  readOverList,
   rename,
   renumber,
+  resize,
   rmdir,
+  save,
+  saveAll,
+  seek,
+  setTimes,
+  setTimesOpen,
   setFlags,
   setLimits,
   setpgid,
   setsid,
   signal,
   symlink,
+  truncate,
   threadExit,
   threadKill,
   umask,
@@ -95,7 +115,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
-import { HOST_STOPS } from "./stopped-hosts.ts"
+import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
 import { addFifos } from "./fifos.ts"
 import { eventsOf } from "./eventful.ts"
 import {
@@ -186,6 +206,16 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
   const at = h.world.calls.seek(h.task, fd, place, Whence.SET)
   if (at !== place) throw new Error(`${path}: ${at} instead of ${place}`)
   return fd
+}
+/** Without a disk there is nothing to save, and so nothing to wait for. */
+const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
+/** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
+function fillFarApart(h: Hand, path: string): void {
+  for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
+    openAt(h, path, SECOND_MAPPED + i * PAGE_WORDS * PAGE)
+    fill(h, 0, 1)
+    h.world.five.close(0)
+  }
 }
 /** The first process waits for a page of its file that only the disk has, and is woken without it. */
 function askDisk(h: Hand): void {
@@ -665,15 +695,8 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => unlink(h, "/open/a"),
   },
   "unlink of a file whose bytes are not here": { call: (h) => unlink(h, "/bin/tool") },
-  // One step looks at so many places of the maps, and nearly all of these are holes.
   "unlink of a file that takes several steps": {
-    prepare: (h) => {
-      for (let i = 0; i <= STEP_LOOKS / PAGE_WORDS; i++) {
-        openAt(h, "/open/a", SECOND_MAPPED + i * PAGE_WORDS * PAGE)
-        fill(h, 0, 1)
-        h.world.five.close(0)
-      }
-    },
+    prepare: (h) => fillFarApart(h, "/open/a"),
     call: (h) => unlink(h, "/open/a"),
     several: true,
   },
@@ -685,6 +708,104 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => rmdir(h, "/open/d/more"),
   },
+  fstat: { prepare: (h) => void h.open("/open/a"), call: (h) => fstat(h, 0), quiet: true },
+  "fstat of a terminal": {
+    prepare: (h) => void h.world.kernel.openTerminal(h.task.slot, 0, 0, 3 << FILE_ACCESS),
+    call: (h) => fstat(h, 0),
+    quiet: true,
+  },
+  "fstat of a file that others have": {
+    prepare: (h) => {
+      h.open("/open/a")
+      thread(h, true)
+    },
+    call: (h) => fstat(h, 0),
+    quiet: true,
+  },
+  access: { call: (h) => access(h, "/homel/file", 0), quiet: true },
+  chmod: { call: (h) => chmod(h, "/homel/file", 0o600) },
+  "chmod of a directory": { call: (h) => chmod(h, "/home/u", 0o700) },
+  fchmod: { prepare: (h) => void h.open("/open/a"), call: (h) => fchmod(h, 0, 0o600) },
+  utimensat: { call: (h) => setTimes(h, "/homel/file") },
+  futimens: { prepare: (h) => void h.open("/open/a"), call: (h) => setTimesOpen(h, 0) },
+  // TypeScript stores a place and the list of who waits for the disk in no steps, so these three are quiet.
+  seek: { prepare: (h) => void h.open("/open/a"), call: (h) => seek(h, 0, 700), quiet: true },
+  "seek in a file that others have": {
+    prepare: (h) => {
+      h.open("/open/a")
+      thread(h, true)
+    },
+    call: (h) => seek(h, 0, 700),
+  },
+  pread: {
+    prepare: (h) => void h.open("/home/u/file"),
+    call: (h) => readAt(h, 0, 1000, 5000),
+    quiet: true,
+  },
+  // Its first step has moved the position over both. The second gives back what had no place.
+  "read that finds no place for its end": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 2 * AREA.STAGE_BYTES)
+      seek(h, 0, 0)
+    },
+    call: (h) => readOverList(h, 0, AREA.STAGE_BYTES),
+    several: true,
+  },
+  // Its open file is kept from one step to the next.
+  "pread of several steps in a thread": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      fill(h, 0, 2 * AREA.STAGE_BYTES)
+      thread(h, true)
+    },
+    call: (h) => readAt(h, 0, 5, 2 * AREA.STAGE_BYTES - 100),
+    several: true,
+  },
+  pwrite: {
+    prepare: (h) => void openAt(h, "/home/u/file", 0),
+    call: (h) => fillAt(h, 0, 1000, 8192),
+  },
+  "ftruncate to less": {
+    prepare: (h) => void openAt(h, "/home/u/file", 0),
+    call: (h) => resize(h, 0, 5000),
+  },
+  "ftruncate to more": {
+    prepare: (h) => {
+      openAt(h, "/home/u/file", 0)
+      resize(h, 0, 5000)
+    },
+    call: (h) => resize(h, 0, 9000),
+  },
+  "ftruncate of a file that takes several steps, in a thread": {
+    prepare: (h) => {
+      fillFarApart(h, "/open/a")
+      openAt(h, "/open/a", 0)
+      thread(h, true)
+    },
+    call: (h) => resize(h, 0, 1),
+    several: true,
+  },
+  truncate: { call: (h) => truncate(h, "/homel/file", 100) },
+  "truncate of a file that takes several steps": {
+    prepare: (h) => fillFarApart(h, "/open/a"),
+    call: (h) => truncate(h, "/open/a", 1),
+    several: true,
+  },
+  list: { prepare: (h) => void h.open("/open"), call: (h) => list(h, 0, 4) },
+  // First it asks the disk Worker, and then its thread goes onto the list.
+  "fsync that has to wait": {
+    prepare: (h) => void openAt(h, "/open/a", 0),
+    call: (h) => savesOr(h, () => save(h, 0)),
+    several: true,
+    quiet: true,
+  },
+  "sync that has to wait": {
+    call: (h) => savesOr(h, () => saveAll(h)),
+    several: true,
+    quiet: true,
+  },
+  readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
     prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
     call: (h) => wait(h),
@@ -797,6 +918,12 @@ const single: Readonly<Record<string, Stop>> = {
       h.open("/etc")
       thread(h, true)
     },
+    call: (h) => closesAtExec(h, 0),
+    quiet: true,
+  },
+  // Rust looks a second time with the lock, because TypeScript empties a place for a moment.
+  "ask in a thread whether a number without a file closes at exec": {
+    prepare: (h) => void thread(h, true),
     call: (h) => closesAtExec(h, 0),
     quiet: true,
   },
@@ -1243,6 +1370,21 @@ const ends: Readonly<Record<string, End>> = {
     status: THREAD_OVER,
   },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
+  "end of a thread that sees to the alarm": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+      setAlarmOf(h, LAST.at)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
+  },
+  "end of the first thread, which sees to the alarm": {
+    prepare: (h) => {
+      thread(h, true)
+      setAlarmOf(h, h.task.slot)
+    },
+    status: THREAD_OVER,
+  },
   "leave with a signal whose handler has not begun": {
     prepare: (h) => {
       const { kernel } = h.world
@@ -1342,7 +1484,7 @@ async function tryEnd(
     if (gone !== undefined) await judge.kernel.revive(gone)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
-    for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
+    for (let time = 0; time < times; time++) judge.kernel.endEverybody()
     return comparable(live)
   }
   restore(live, before)
@@ -1370,12 +1512,14 @@ async function tryEnd(
   }
 }
 
-/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that puts the thread on the list. */
+/** TypeScript keeps the open file of a thread's call in a change of its own, before the one that moves it or puts the thread on the list. */
 const KEEPS_FIRST = [
   "write in a thread that has to wait",
   "read in a thread that has to wait",
   "read in a thread that waits for the disk",
   "read of a timer that has to wait",
+  "seek in a file that others have",
+  "fstat of a file that others have",
 ].concat(SOCKETS_KEEP_FIRST)
 
 /** It frees what nobody names any more in a change of its own, after the one that takes the name away. */
@@ -1392,7 +1536,18 @@ const FREES_LATER = [
 ]
 /** It sets the soft limit and then the hard one, without the lock. */
 const SETS_BOTH = ["set the limit of descriptors"]
-const IN_TWO_CHANGES = new Set(KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH))
+/** It gives the child what it asks for in a change after the one that makes it. */
+const SPAWNS_FIRST = [
+  "spawn a child with a session",
+  "spawn a child with a group, a mask and no handlers",
+]
+/** TypeScript opens a file for a call that names it, in a change of its own. */
+const OPENS_FIRST = ["utimensat", "truncate"]
+const IN_TWO_CHANGES = new Set(
+  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+)
+/** TypeScript stores where a list goes on in no step. */
+const IN_NO_STEP = new Set(["list"])
 
 /** Every `of`-th case, or the one that is named. */
 export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
@@ -1405,7 +1560,8 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   for (const name of Object.keys(single).filter(isMine)) {
     const stop = single[name]!
     const several = stop.several ?? (!isInRust && IN_TWO_CHANGES.has(name))
-    const quiet = stop.quiet ?? (!isInRust && SOCKETS_ONLY_IN_RUST.includes(name))
+    const isNowhere = IN_NO_STEP.has(name) || SOCKETS_ONLY_IN_RUST.includes(name)
+    const quiet = stop.quiet ?? (!isInRust && isNowhere)
     for (const durable of [false, true]) {
       const tried = tryAll(name, { ...stop, several, quiet }, durable, (world) =>
         eventsOf(world).epolls.audit(),

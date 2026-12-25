@@ -17,6 +17,7 @@ import { BUFFER, Program } from "./program.ts"
 import { inet } from "./socket-steps.ts"
 import { kept, keptToo, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
+import { Watching } from "./watching.ts"
 
 /** More than one step of the module. */
 const LONG = 16384
@@ -279,11 +280,12 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     begin(h, program)
-    const { files, five } = h.world
-    const fd = h.open("/open/a", { write: true })
-    const { seek } = files
-    files.seek = () => {
-      files.seek = seek
+    const { calls, five } = h.world
+    // For an epoll Rust asks TypeScript.
+    const fd = new Watching(h).create()
+    const { seek } = calls
+    calls.seek = () => {
+      calls.seek = seek
       throw new RangeError("Maximum call stack size exceeded.")
     }
     f.equal(

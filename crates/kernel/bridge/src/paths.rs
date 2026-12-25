@@ -3,7 +3,8 @@ use crate::program::{Path, Span};
 use crate::registers::{self, Found};
 use crate::turns::{Call, Done, elsewhere, finish, turns};
 use crate::{Here, errno_of, once_free};
-use abi::layout::{FileType, access, open, stat_has, wire};
+use abi::layout::{Errno, FileType, access, open, open_how, stat_has, wire};
+use abi::makes_directory;
 
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -78,14 +79,14 @@ fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32
         path.send();
         let (answer, found) = registers::stat(directory, flags & wire::FOLLOW, path);
         if answer.result().is_ok() {
-            tell(out, &found);
+            tell::<STAT_BYTES>(out, &found);
         }
         answer
     })
 }
-/// The fields of `filestat_ext`.
+/// The first `BYTES` bytes of the fields of `filestat_ext`. Preview 1 has the first 64.
 #[inline(always)]
-fn tell(out: Span, found: &Found) {
+pub fn tell<const BYTES: u32>(out: Span, found: &Found) {
     /// Those that are valid for every file.
     const HAS: i32 = stat_has::MODE | stat_has::OWNER | stat_has::BLOCKS;
     const BLOCK_BYTES: u64 = 512;
@@ -111,10 +112,19 @@ fn tell(out: Span, found: &Found) {
     out.put_long::<40>(found.accessed);
     out.put_long::<48>(found.modified);
     out.put_long::<56>(found.changed);
+    if BYTES < STAT_BYTES {
+        return;
+    }
+    // Neither a FIFO nor a pipe has any.
+    let blocks = if is_fifo {
+        0
+    } else {
+        found.size.div_ceil(BLOCK_BYTES)
+    };
     out.put_word::<64>((HAS | of_fifo | of_device) as u32);
     out.put_word::<68>(mode & 0xffff);
     out.put_long::<72>(found.owner);
-    out.put_long::<80>(found.size.div_ceil(BLOCK_BYTES));
+    out.put_long::<80>(blocks);
     out.put_long::<88>(device);
 }
 
@@ -134,25 +144,26 @@ struct Wanted {
     out: u32,
 }
 impl Wanted {
-    /// Whether to follow links, the access and the flags of the descriptor, as the kernel's `open` has them.
+    /// The bits of `layout::open_how`.
     #[inline(always)]
     fn how(&self) -> i32 {
-        const FOLLOW_SHIFT: i32 = 2;
-        const FD_FLAGS_SHIFT: i32 = 8;
         let reads = self.rights & wire::RIGHT_READ as u64 != 0;
         let writes =
             self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
         let read = if reads { access::READ } else { 0 };
         let write = if writes { access::WRITE } else { 0 };
-        read | write
-            | (self.follow & wire::FOLLOW) << FOLLOW_SHIFT
-            | self.fd_flags << FD_FLAGS_SHIFT
+        let follows = self.follow & wire::FOLLOW != 0;
+        let follow = if follows { open_how::FOLLOW } else { 0 };
+        read | write | follow | self.fd_flags << open_how::FD_FLAGS_SHIFT
     }
     #[inline(always)]
     fn open(&self) -> Here<()> {
         turns(self.bytes);
         let out = Span::of(self.out, size_of::<u32>() as u32)?;
-        let path = Path::of(self.path, self.bytes)?;
+        let Some(path) = Path::of(self.path, self.bytes) else {
+            // Linux looks at the flags before it looks for the path.
+            return makes_directory(self.flags).then_some(Err(Errno::EINVAL.into()));
+        };
         let how = self.how();
         let opened = once_free(|| {
             path.send();

@@ -32,13 +32,16 @@ import {
   accessOfRights,
   Clock,
   clockErrno,
+  EBADF,
   EFAULT,
   EINTR,
   EINVAL,
+  EISDIR,
   ENOSYS,
   ENOTSUP,
   ERANGE,
   FdFlag,
+  FT_DIR,
   type GuestMemory,
   MOST_PIECES,
   msOfNs,
@@ -183,13 +186,7 @@ const SELDOM_WAIT = new Set([
 /** Handlers run at once, and the call goes on after them. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
 /** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
-const UNMETERED = new Set([
-  "proc_exit",
-  "fd_get_seals",
-  "fd_add_seals",
-  "start_status",
-  "release_start_status",
-])
+const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
 
@@ -266,9 +263,9 @@ export function makeImports<P>(
       if (n === GONE || n === AWAY) return n === AWAY ? BLOCK : GONE
       if (n === BLOCK && seat.progress === 0) return BLOCK
       if (n < 0) return endMove(out, -n)
-      if (n === ENDED) break
+      if (n === ENDED) return endMove(out, 0)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.READ)
   }
   /** Answers 0 when all came, and otherwise `ENDED`, `AWAY` when the turn is over, or what the kernel said. */
   function readPiece(fd: number, ptr: number, len: number): number {
@@ -306,7 +303,15 @@ export function makeImports<P>(
       if (n === BLOCK || n === GONE) return n
       if (n < 0) return endMove(out, -n)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.WRITE)
+  }
+  /** All pieces were moved. Where all are empty, nobody has asked yet whether the descriptor is one for this, and Linux does. */
+  function endAll(out: number, fd: number, access: Access): number {
+    if (seat.progress > 0) return endMove(out, 0)
+    const result = calls.fdstat(seat.proc, fd, fdstat)
+    if (result < 0) return endMove(out, -result)
+    if ((fdstat.access & access) === 0) return endMove(out, EBADF)
+    return endMove(out, fdstat.type === FT_DIR ? EISDIR : 0)
   }
   function writePiece(fd: number, ptr: number, len: number): number {
     for (let since = 0; ;) {
@@ -688,12 +693,20 @@ export function makeImports<P>(
       ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
       fromHost: true,
     },
+    "wasi_snapshot_preview1.proc_exit": {
+      ...waits(1, (status) => calls.exit(seat.proc, status), Restart.NOINTR),
+      holdsBack: isHeld,
+      isVoid: true,
+    },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
-    "runtime_proc.exec": waits(
-      2,
-      starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
-      Restart.NOINTR,
-    ),
+    "runtime_proc.exec": {
+      ...waits(
+        2,
+        starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
+        Restart.NOINTR,
+      ),
+      holdsBack: isHeld,
+    },
     "runtime_proc.spawn": waits(
       2,
       starting(
@@ -760,10 +773,6 @@ export function makeImports<P>(
       if (errno !== 0) return errno
       writeNs(guest.view, out >>> 0, timeOf(clock))
       return 0
-    },
-    "wasi_snapshot_preview1.proc_exit": (status: number) => {
-      calls.exit(seat.proc, status)
-      throw LEAVE
     },
     "wasi_snapshot_preview1.fd_close": (fd: number) => code(calls.close(seat.proc, fd)),
     "wasi_snapshot_preview1.fd_fdstat_get": (fd: number, out: number) => {

@@ -10,7 +10,14 @@ export { Device, FileSystem } from "./core-ts/combined/devices.ts"
 export { Files } from "./core-ts/combined/files.ts"
 export { holding } from "./core-ts/combined/holding.ts"
 export {
+  alarmOf,
+  type AlarmSetting,
+  readAlarm,
+  setAlarm,
+} from "./core-ts/combined/kernel/alarms.ts"
+export {
   Start,
+  Starting,
   appCount,
   endApp,
   hasBegun,
@@ -23,7 +30,7 @@ export {
   startErrnoOf,
   valueOf,
 } from "./core-ts/combined/kernel/child-status.ts"
-export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
+export { Over, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,
   Condemned,
@@ -48,11 +55,13 @@ export {
   HOME,
   I,
   Job,
+  LANES,
   LEAVING,
   MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
+  NO_BIRTH,
   NONE,
   P,
   PAGE_OWNER,
@@ -149,6 +158,8 @@ export { type Around, type Beside, type CoreModules, RustCore } from "./core/cor
 export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { PageCore } from "./core/page.ts"
 export { type FileFacts, FilesInRust } from "./core/files-in-rust.ts"
+export { PipesInRust } from "./core/pipes-in-rust.ts"
+export type { PipePair } from "./core/host-calls.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { Proc } from "./core-ts/late/proc.ts"
@@ -156,8 +167,11 @@ export { processors } from "./core-ts/late/processors.ts"
 export { type Question } from "./core-ts/late/questions.ts"
 export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
 export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
+export { Kind } from "./core-ts/terminals/kernel/kinds.ts"
 export { LockErrno, LockKind, LockMode, NO_END } from "./core-ts/terminals/kernel/locks.ts"
 export {
+  APP_BASE,
+  App,
   INOTIFY_BASE,
   Inotify,
   NETWORK_BASE,
@@ -167,13 +181,15 @@ export {
 export {
   Domain,
   NetErrno,
+  Option,
   Shut,
   SocketType,
   type Sockets,
   newAddress,
   newReceived,
 } from "./core-ts/terminals/kernel/sockets.ts"
-export { Master, type Terminals } from "./core-ts/terminals/kernel/tty.ts"
+export { Lflag, Oflag, TermiosWord } from "./core-ts/terminals/kernel/termios.ts"
+export { Master, type Terminals, Y as TerminalRow } from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,

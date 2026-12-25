@@ -242,12 +242,12 @@ export class SharedDisk {
 
   /**
    * Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it.
-   * `isLast`: the file is closed right after, so it does not grow for what programs could write later.
+   * `mustFit`: nobody can wait until the file has grown, so it does not grow for what programs could write later.
    */
-  save(isSync = false, isLast = false): void {
+  save(isSync = false, mustFit = false): void {
     if (this.w[Head.FAILED] !== 0) return
     this.retries.begin()
-    this.space.beginSave(isLast)
+    this.space.beginSave(mustFit)
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && this.hasToSave(isSync))
@@ -477,6 +477,16 @@ export class SharedDisk {
   get isTight(): boolean {
     if (performance.now() < this.growAt) return false
     return !this.space.isEnough(this.promised, this.w[Head.DIRTY_PAGE_COUNT]!)
+  }
+  /**
+   * The next save has room in the file as it is. Not the first one, because `prove` can make the file longer, nor one that
+   * writes a new tree first. Nor one when nobody may add anything, also because the disk refuses or has failed: whoever wants
+   * to asks with a sync, and would take an answer before the file has grown for a full disk.
+   */
+  get canSaveNow(): boolean {
+    const { w } = this
+    if (!this.isProven || this.mustStartOver || w[Head.FULL] !== 0) return false
+    return this.space.isEnough(0, w[Head.DIRTY_PAGE_COUNT]!)
   }
   /** Before this the disk is not asked again to let the file grow for later saves. One that needs it asks all the same. */
   private growAt = 0

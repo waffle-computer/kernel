@@ -35,19 +35,30 @@ import { buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { Rounds } from "./rounds.ts"
+// For `sigtimedwait` in TypeScript.
+import "./timers.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
+  [FS, "fd_filestat_ext"],
+  [FS, "fd_filestat_set_mode"],
+  [FS, "path_access"],
   [FS, "path_filestat_ext"],
+  [FS, "path_filestat_set_mode"],
   [FS, "path_open_mode"],
   [FS, "path_create_directory_mode"],
   [WASI, "path_link"],
+  [WASI, "path_readlink"],
   [WASI, "path_remove_directory"],
   [WASI, "path_rename"],
   [WASI, "path_symlink"],
   [WASI, "path_unlink_file"],
   [WASI, "fd_close"],
+  [WASI, "fd_filestat_set_size"],
+  [WASI, "fd_pread"],
+  [WASI, "fd_pwrite"],
   [WASI, "fd_read"],
+  [WASI, "fd_readdir"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
   [PROC, "fd_dup"],
@@ -82,7 +93,7 @@ async function newKernel(core: Core, bytesOf: BytesOf): Promise<CombinedCalls> {
   return new CombinedCalls(kernel, new Files(memory, at, WORKER + 1), image, idle)
 }
 
-const PROGRAM_PAGES = 4
+const PROGRAM_PAGES = 8
 /** The memory of a program with threads. */
 const sharedMemory = (): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: PROGRAM_PAGES, maximum: PROGRAM_PAGES, shared: true })
@@ -161,6 +172,8 @@ const RAN = 1
 const FOLLOW = 1
 const [READ, READ_WRITE] = [0x2n, 0x42n]
 const MODE = 0o666
+/** So many names need less than half of that room. */
+const [NAMES, LIST_BYTES] = [100, 8 * KIB] as const
 /** Everything that is timed, by its name. */
 function costsOf(calls: CombinedCalls): readonly Costs[] {
   const { files, kernel } = calls
@@ -173,33 +186,41 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const waker = new Program(calls, task, () => {})
   const out = program.room(STAT_BYTES)
 
-  const stat = (path: string): Turns => ({
-    calls: [
-      program.call("path_filestat_ext", AT_CWD, FOLLOW, ...program.text(path), out, STAT_BYTES),
-    ],
-  })
-  const open = (path: string, flags = 0, rights = READ): Made => {
-    const [at, size] = program.text(path)
-    return program.call("path_open_mode", AT_CWD, FOLLOW, at, size, flags, rights, 0n, 0, MODE, out)
+  const stat = (path: string, by = program): Turns => {
+    const to = by === program ? out : by.room(STAT_BYTES)
+    return {
+      calls: [by.call("path_filestat_ext", AT_CWD, FOLLOW, ...by.text(path), to, STAT_BYTES)],
+    }
+  }
+  const open = (path: string, flags = 0, rights = READ, by = program, to = out): Made => {
+    const [at, size] = by.text(path)
+    return by.call("path_open_mode", AT_CWD, FOLLOW, at, size, flags, rights, 0n, 0, MODE, to)
   }
   const close = program.call("fd_close", { word: out })
-  const opened = (path: string, flags?: number, rights?: bigint): number => {
-    program.once(open(path, flags, rights))
-    return program.word(out)
+  const opened = (path: string, flags?: number, rights?: bigint, by = program): number => {
+    const to = by === program ? out : by.room(4)
+    by.once(open(path, flags, rights, by, to))
+    return by.word(to)
   }
-  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number): Made =>
-    program.call(name, fd, program.piece(bytes), 1, out)
+  const moved = (name: "fd_read" | "fd_write", fd: number, bytes: number, by = program): Made =>
+    by.call(name, fd, by.piece(bytes), 1, by === program ? out : by.room(4))
   /** Goes through a file, and begins again at its end. */
-  const through = (name: "fd_read" | "fd_write", fd: number, bytes: number): Turns => ({
-    calls: [moved(name, fd, bytes)],
+  const through = (
+    name: "fd_read" | "fd_write",
+    fd: number,
+    bytes: number,
+    by = program,
+  ): Turns => ({
+    calls: [moved(name, fd, bytes, by)],
     most: Math.floor(FILE_BYTES / bytes),
-    after: [program.call("fd_seek", fd, 0n, Whence.SET, out)],
+    after: [by.call("fd_seek", fd, 0n, Whence.SET, by === program ? out : by.room(8))],
   })
 
   files.putNow("/open/file", new Uint8Array(FILE_BYTES).fill(7), MODE)
   files.makeDirs(DEEP)
   files.putNow(`${DEEP}/file`, new Uint8Array(1), MODE)
   const file = opened("/open/file")
+  const fileOfThreads = opened("/open/file", 0, READ, threaded)
   const written = opened("/open/written", Open.CREAT, READ_WRITE)
   program.once(program.call("pipe2", out, 0))
   const [from, into] = [program.word(out), program.word(out + 4)]
@@ -228,8 +249,33 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const unlink = (path: readonly [number, number]): Made =>
     program.call("path_unlink_file", AT_CWD, ...path)
   const signals = signalsOf(new Program(calls, childOf(calls, task), () => {}))
+  const link = program.text("/open/link")
+  program.once(program.call("path_symlink", ...here, AT_CWD, ...link))
+  for (let i = 0; i < NAMES; i++) files.putNow(`/open/many/name-${i}`, new Uint8Array(1), MODE)
+  const many = opened("/open/many", Open.DIRECTORY)
+  const list = program.room(LIST_BYTES)
+  // Others go on from the position of a file, and rely on its size.
+  const [sought, sized] = [opened("/open/file"), opened("/open/sized", Open.CREAT, READ_WRITE)]
   const costs: Record<string, Turns> = {
     stat: stat("/open/file"),
+    // The program works in `/open`.
+    "stat, a relative name": stat("file"),
+    // Another thread could go to another directory meanwhile, so the file is looked for under the lock.
+    "stat, a relative name with two threads": stat("file", threaded),
+    fstat: { calls: [program.call("fd_filestat_ext", file, out, STAT_BYTES)] },
+    access: { calls: [program.call("path_access", AT_CWD, ...here, 0, FOLLOW)] },
+    chmod: { calls: [program.call("path_filestat_set_mode", AT_CWD, ...here, FOLLOW, MODE)] },
+    fchmod: { calls: [program.call("fd_filestat_set_mode", written, MODE)] },
+    readlink: { calls: [program.call("path_readlink", AT_CWD, ...link, list, LIST_BYTES, out)] },
+    lseek: { calls: [program.call("fd_seek", sought, 100n, Whence.SET, out)] },
+    "list 100 names": { calls: [program.call("fd_readdir", many, list, LIST_BYTES, 0n, out)] },
+    "pread 64 bytes": { calls: [program.call("fd_pread", file, program.piece(64), 1, 100n, out)] },
+    "pwrite 64 bytes": {
+      calls: [program.call("fd_pwrite", written, program.piece(64), 1, 100n, out)],
+    },
+    "make a file longer and shorter": {
+      calls: [8192n, 100n].map((size) => program.call("fd_filestat_set_size", sized, size)),
+    },
     "stat, five names": stat(`${DEEP}/file`),
     "open and close": { calls: [open("/open/file"), close] },
     "dup and close": {
@@ -241,6 +287,9 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
     "write 64 bytes into a file": through("fd_write", written, 64),
     "write 4 KiB into a file": through("fd_write", written, 4 * KIB),
     "write 5,000 bytes into a file": through("fd_write", written, 5000),
+    "read 64 KiB of a file": through("fd_read", file, 64 * KIB),
+    // The position is taken for all of it at once.
+    "read 64 KiB of a file with two threads": through("fd_read", fileOfThreads, 64 * KIB, threaded),
     "make and remove a file": {
       calls: [open("/open/made", Open.CREAT, READ_WRITE), close, unlink(made)],
     },

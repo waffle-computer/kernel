@@ -8,6 +8,7 @@ use crate::abi::layout::{
 };
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
+use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
@@ -124,6 +125,11 @@ row! {
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.
         is_page: Word<bool> = IS_PAGE;
+        /// The thread that sees to the alarm of this process, while one is set.
+        alarm_by: Word<OrZero<Slot>> = ALARM_BY;
+        /// When it rings, and how long after that it rings again, or 0.
+        alarm_at: Word<Moment> = ALARM_AT;
+        alarm_every: Word<Milliseconds> = ALARM_EVERY;
         /// All descriptors from here on are free.
         fd_high: Word<u32> = FD_HIGH;
         fds: [Word<OrZero<Descriptor>>; Fd::MOST as usize] = FDS;
@@ -218,6 +224,9 @@ impl Uid {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct Gid(pub i32);
+impl Gid {
+    pub const ROOT: Gid = Gid(kernel::ROOT_UID);
+}
 stored_as! {
     Pid: i32, Pid, |pid: Pid| pid.0;
     Uid: i32, Uid, |uid: Uid| uid.0;
@@ -325,7 +334,7 @@ macro_rules! signals {
         )+}
     };
 }
-signals! { HUP ILL TRAP BUS FPE KILL SEGV CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
+signals! { HUP ILL TRAP BUS FPE KILL SEGV ALRM CHLD CONT STOP TSTP TTIN TTOU URG WINCH CANCEL SYS }
 
 /// Some signals, each at the bit of its number. `CANCEL` is at bit 0.
 #[derive(Clone, Copy, PartialEq, Eq)]
