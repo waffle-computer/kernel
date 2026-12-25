@@ -25,6 +25,55 @@ const LIMIT_MS = MINUTE_MS
 /** The first program of a system whose console is a shell. */
 const FIRST = guestOf(join(import.meta.dir, "../page/api/boot/first.c"))
 
+/** Longer than a tab that is seen again waits for its volume. */
+const BUSY_MS = 5000
+/** Somebody looks at another window for a moment. */
+const GLANCE_MS = 600
+/**
+ * The first tab is hidden, and seen again after a moment. The other one stands still from before that until long after it, so it can't
+ * have done anything with the files.
+ */
+const comesBackBeside =
+  (isJoining: boolean) =>
+  async (bench: Bench): Promise<string | undefined> => {
+    const { volume } = bench
+    const a = await bench.leader("a", true)
+    await a.call("begin", "while :; do echo tick >>/work/ticks; sleep 0.05; done")
+    await a.sh("while [ ! -e /work/ticks ]; do sleep 0.01; done")
+    const b = await (isJoining ? bench.bare("b") : bench.open("b"))
+    if (!isJoining) await b.until("follower")
+    const stand = (): Promise<boolean> =>
+      isJoining
+        ? b.call("joinAndStandStill", volume, BUSY_MS)
+        : b.call("standStill", volume, BUSY_MS)
+    const hide = async (): Promise<void> => {
+      await a.call("hide")
+      await a.until("parked")
+    }
+    // One in line gets its turn while it stands still. One that joins looks while nobody has the files.
+    if (isJoining) await hide()
+    let isStill = true
+    const standing = stand().then(() => void (isStill = false))
+    await untilObserved(() => a.call("seesStill", volume), "a tab that stands still")
+    if (!isJoining) await hide()
+    await Bun.sleep(GLANCE_MS)
+    await a.call("show")
+    const { starts, story, error } = await a.until("leader", "follower", "ended")
+    const wrong = unlike(
+      [starts, story, error],
+      [1, ["starting", "leader", "parked", "leader"], null],
+    )
+    if (wrong) return wrong
+    const count = async (): Promise<number> => Number(await a.sh("wc -l </work/ticks"))
+    const before = await count()
+    await untilObserved(async () => (await count()) > before, "programs that go on")
+    if (!isStill) return "the other tab had time by then"
+    await a.call("wake", volume)
+    await standing
+    await b.until("follower")
+    return undefined
+  }
+
 const CASES: readonly TabsCase[] = [
   {
     name: "a second tab starts nothing, and goes on with the files when the first is closed",
@@ -119,6 +168,16 @@ const CASES: readonly TabsCase[] = [
       await untilObserved(async () => (await count()) > before, "programs that go on")
       return unlike([starts, story], [1, ["starting", "leader", "parked", "leader"]])
     },
+  },
+  {
+    name: "a tab that is seen again has its files at once, though the page of the one in line stands still",
+    needsThreads: true,
+    work: comesBackBeside(false),
+  },
+  {
+    name: "a tab that is seen again has its files at once, though the page of one that joins stands still",
+    needsThreads: true,
+    work: comesBackBeside(true),
   },
   {
     name: "another tab goes on with a hidden phone tab's files, and they take turns",

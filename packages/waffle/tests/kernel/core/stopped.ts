@@ -144,6 +144,7 @@ import {
   wakeAt,
   write,
 } from "./programs.ts"
+import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
@@ -1920,9 +1921,13 @@ function comparable(live: Tables): Tables {
     words[word] = 0
   words[NETWORK_BASE + Network.Listeners] = 0
   dropOldNotes(words, at.processes)
+  dropNotedEnds(words, at.processes)
   return copy
 }
-/** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
+/**
+ * What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. In Rust the parent hears
+ * how the program was going to end.
+ */
 async function tryEnd(
   name: string,
   { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
@@ -1944,6 +1949,7 @@ async function tryEnd(
   prepare?.(hand)
   const leaving = slot(hand)
   if (leaving === NONE) throw new Error(`${name}: nobody is there to leave`)
+  const pid = kernel.proc(kernel.proc(leaving, P.Home), P.Pid)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
@@ -1988,6 +1994,7 @@ async function tryEnd(
   }
   restore(live, before)
   const old = await lost()
+  const killed = kernel.core ? [old, withOwnEnd(old, pid, status)] : [old]
   const bad: string[] = []
   if (await run(Infinity)) bad.push(`${name}: stopped too early`)
   const done = await lost()
@@ -1998,11 +2005,12 @@ async function tryEnd(
     if (fate === Fate.GOES_ON && kernel.mutex.holder !== 0) say("nobody else gets the lock")
     const now = await lost()
     for (const text of broken(judge).concat(auditAdded(judge.kernel))) say(text)
-    const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
-    if (notOld.length === 0) count.old++
+    const isOld = killed.some((state) => differences(now, state, true).length === 0)
+    const notDone = differences(now, done, true)
+    if (isOld) count.old++
     if (notDone.length === 0) count.done++
-    if (notOld.length > 0 && notDone.length > 0)
-      for (const text of notOld.concat("or", notDone)) say(text)
+    else if (!isOld)
+      for (const text of differences(now, killed.at(-1)!, true).concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
     for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
