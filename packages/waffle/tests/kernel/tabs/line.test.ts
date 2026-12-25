@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { SiteCleared } from "../../../store/disk/disk-file.ts"
+import type { SiteSign } from "../../../store/disk/site-sign.ts"
 import { DiskRefusal } from "../../../kernel/page/disk-trouble.ts"
 import { Line, type LineBrowser } from "../../../kernel/tabs/line.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
@@ -12,15 +13,27 @@ class PlayedLine implements LineBrowser<string> {
   failures = { records: 0, find: 0, file: 0 }
   fileError: () => Error = gone
   record: VolumeRecord | undefined = { file: AT.file }
+  /** What the file was opened with. */
+  sign: SiteSign | undefined
+  opens = 0
+  /** Ends each connection to the records that is open now. */
+  ends = (): void => {}
   readonly events: string[] = []
   private fails(what: keyof PlayedLine["failures"]): boolean {
     return this.failures[what]-- > 0
   }
   async openRecords(): Promise<RecordBook> {
+    this.opens++
     if (this.fails("records")) throw gone()
+    let isEnded = false
+    const endOthers = this.ends
+    this.ends = () => {
+      endOthers()
+      isEnded = true
+    }
     return {
       find: async () => {
-        if (this.fails("find")) throw gone()
+        if (isEnded || this.fails("find")) throw gone()
         return this.record
       },
       findOrMake: async () => ({ file: AT.file }),
@@ -32,7 +45,8 @@ class PlayedLine implements LineBrowser<string> {
     this.events.push("lock")
     return async () => void this.events.push("given back")
   }
-  async openFile(name: string): Promise<string> {
+  async openFile(name: string, sign: SiteSign): Promise<string> {
+    this.sign = sign
     if (this.fails("file")) throw this.fileError()
     return name
   }
@@ -67,6 +81,18 @@ test("a file that another tab still has is opened as soon as that is over", asyn
   const { file } = await Line.with(AT, browser).open(() => (hasLock = true))
   expect(file).toBe(AT.file)
   expect(hasLock).toBe(true)
+})
+
+test("the volume's record is the sign that its file is still the site's", async () => {
+  const browser = new PlayedLine()
+  await Line.with(AT, browser).open(() => {})
+  const sign = browser.sign!
+  expect([await sign.isUnbroken(), browser.opens]).toEqual([true, 1])
+  browser.ends()
+  expect([await sign.isUnbroken(), await sign.isKept(), browser.opens]).toEqual([false, true, 2])
+  browser.ends()
+  browser.record = { file: "volume-2" }
+  expect(await sign.isKept()).toBe(false)
 })
 
 test("after a clear the lock is given back at once, and nobody looks for the file again", async () => {

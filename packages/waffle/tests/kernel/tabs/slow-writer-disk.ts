@@ -36,6 +36,9 @@ class LateFile extends MemoryFile implements OpenFile {
     this.hasWritten = true
     writeFile(memory, Owner.PROGRAM, "/late")
   }
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
   async isCurrent(): Promise<boolean> {
     return true
   }

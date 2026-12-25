@@ -150,6 +150,7 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
     }
     return {
       find: async () => {
+        if (!isOpen) throw new DOMException("the connection has ended", "InvalidStateError")
         if (this.findFailures-- > 0) throw new DOMException("not now", "UnknownError")
         return this.record
       },

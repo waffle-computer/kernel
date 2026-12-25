@@ -1,6 +1,7 @@
 /** A disk Worker's place in line for its volume. It waits for the lock, makes sure that the file is still the site's, and opens it. */
 import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
 import { holdVolume } from "../../store/disk/disk-watch.ts"
+import { type SignBook, SiteSign } from "../../store/disk/site-sign.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
 import { explained } from "../page/disk-trouble.ts"
 import type { LineUp } from "./news.ts"
@@ -11,12 +12,12 @@ import { type RecordBook, Records } from "./record.ts"
 export interface LineBrowser<F> {
   openRecords(): Promise<RecordBook>
   holdVolume(volume: string, signal: AbortSignal): Promise<GiveBack>
-  openFile(name: string): Promise<F>
+  openFile(name: string, sign: SiteSign): Promise<F>
 }
 const BROWSER: LineBrowser<VolumeFile> = {
   openRecords: () => Records.open(() => undefined),
   holdVolume,
-  openFile: async (name) => VolumeFile.open(name, await VolumeFile.root()),
+  openFile: async (name, sign) => VolumeFile.open(name, await VolumeFile.root(), undefined, sign),
 }
 export interface Opened<F> {
   readonly file: F
@@ -60,10 +61,18 @@ export class Line<F = VolumeFile> {
     const records = await patiently(() => this.browser.openRecords(), { limitMs })
     await this.takeTurn(records)
     const lockAt = Date.now()
-    records.close()
     onLock()
-    const file = await this.openFile()
+    const file = await this.openFile(this.signIn(records))
     return { file, lockAt, openAt: Date.now() }
+  }
+  /** The volume's record goes with the site's files, and names one that no other volume ever has. */
+  private signIn(known: RecordBook): SiteSign {
+    const { volume, file } = this.at
+    const bookOf = (records: RecordBook): SignBook => ({
+      read: async () => (await records.find(volume))?.file,
+      close: () => records.close(),
+    })
+    return new SiteSign(async () => bookOf(await this.browser.openRecords()), bookOf(known), file)
   }
   /**
    * Wait behind the leading tab. The record comes before the file: after a clear, a look for the old file would make some
@@ -106,8 +115,8 @@ export class Line<F = VolumeFile> {
    * A tab that just ended may hold the file longer than its lock, in Firefox for seconds on a busy machine. Nobody else can take
    * it now. But not for ever: after a clear, Chromium 159 can refuse a file for good.
    */
-  private openFile(): Promise<F> {
-    return patiently(() => this.browser.openFile(this.at.file), {
+  private openFile(sign: SiteSign): Promise<F> {
+    return patiently(() => this.browser.openFile(this.at.file, sign), {
       limitMs: this.limitMs,
       isAnswer: (error) => error instanceof SiteCleared,
     })

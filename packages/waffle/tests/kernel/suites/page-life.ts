@@ -11,6 +11,8 @@ import type { TestRun, Work } from "../runner/test-run.ts"
 const READY = "life"
 /** Chromium with a broken storage takes many seconds for each answer. */
 const LIMIT_MS = 2 * MINUTE_MS
+/** Twice as long as the disk Worker goes without asking whether the file is still there. */
+const BUSY_MS = 2000
 const PROGRAMS = "/worker.js"
 const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
@@ -73,6 +75,13 @@ const typed = (): string | undefined => (globalThis as unknown as InPage).kept
 const loop = (): void => (globalThis as unknown as InPage).life.loop()
 const killed = (script: string): Promise<unknown> =>
   (globalThis as unknown as InPage).life.killed(script)
+const saveForGood = (): void =>
+  void (globalThis as unknown as InPage).life
+    .sh("while :; do echo new >/work/file; sync; done")
+    .catch(() => {})
+const beBusy = (ms: number): void => {
+  for (const end = performance.now() + ms; performance.now() < end;);
+}
 const trouble = (): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.storageTrouble()
 const leaveOther = (): Promise<void> => (globalThis as unknown as InPage).life.leaveOther()
@@ -263,6 +272,21 @@ async function clearWhileOpen({ tab }: Bench): Promise<string | undefined> {
   await tab.evaluate(clear, `/${CLEAR}`)
   return unlike(await startAgain(tab), undefined)
 }
+/** A page that has no time doesn't hear of the clear. Meanwhile its disk Worker, which saves all the time, has asked for the file. */
+async function clearWhileBusy({ tab }: Bench): Promise<string | undefined> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(saveForGood, undefined)
+  const saved = async (): Promise<boolean> =>
+    (await tab.evaluate(say, "cat /work/file")) === "new\n"
+  await untilObserved(saved, "a program that saves")
+  const other = await tab.context.newPage()
+  const isFree = tab.evaluate(beBusy, BUSY_MS)
+  await other.goto(`${tab.url}${CLEAR}`)
+  await isFree
+  await other.close()
+  return unlike(await startAgain(tab), undefined)
+}
 /** Chromium before 161 deletes what the other page has saved, and that one hears of it. Nobody has to wait for its volume then. */
 async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefined> {
   const seen = await tab.evaluate(lateFileBesideOther, [`/${CLEAR}`, IMPATIENT] as const)
@@ -304,6 +328,10 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a start after a clear while the volume was open",
       work: clearWhileOpen,
+    },
+    {
+      name: "a start after a clear while the page was busy and a program saved",
+      work: clearWhileBusy,
     },
     {
       name: "a page from before a clear uses its old folder beside a new one",

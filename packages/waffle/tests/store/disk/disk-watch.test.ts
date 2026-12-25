@@ -1,75 +1,15 @@
 import { expect, test } from "bun:test"
-import { Head, layoutOf, SiteState } from "../../kernel/core.ts"
-import { siteState } from "../../../store/disk/disk-hold.ts"
+import { Head, layoutOf } from "../../kernel/core.ts"
 import { freeVolume, watchSite } from "../../../store/disk/disk-watch.ts"
+import { PlayedDatabases } from "./played-databases.ts"
 
-/** What the browser has for the page's one database. It answers when the test lets it. */
-class PlayedDatabases {
-  /** What is in the database, or nothing while there is none. */
-  text: unknown
-  /** So many requests fail. */
-  failures = 0
-  opens = 0
-  /** Requests wait for this. */
-  ready: Promise<void> = Promise.resolve()
-  private readonly connections = new Set<{ onclose: () => void }>()
-  get isOpen(): boolean {
-    return this.connections.size > 0
-  }
-  get open(): IDBFactory["open"] {
-    return () => {
-      this.opens++
-      return this.request(() => this.connect()) as IDBOpenDBRequest
-    }
-  }
-  /** Ends all connections, as the browser does when its storage starts again, and in a clear. */
-  ends(): void {
-    const ended = Array.from(this.connections)
-    this.connections.clear()
-    for (const connection of ended) connection.onclose()
-  }
-  clears(): void {
-    this.text = undefined
-    this.ends()
-  }
-  private request<T>(work: () => T): IDBRequest<T> {
-    const request = {
-      result: undefined as T,
-      error: new DOMException("not now", "UnknownError"),
-      onsuccess: () => {},
-      onerror: () => {},
-      onupgradeneeded: () => {},
-    }
-    void this.ready.then(() => {
-      if (this.failures-- > 0) return request.onerror()
-      request.result = work()
-      if (this.text === undefined) request.onupgradeneeded()
-      request.onsuccess()
-    })
-    return request as unknown as IDBRequest<T>
-  }
-  private connect(): IDBDatabase {
-    const store = {
-      put: (text: unknown) => void (this.text = text),
-      get: () => this.request(() => this.text),
-    }
-    const connection = {
-      onclose: () => {},
-      close: () => void this.connections.delete(connection),
-      createObjectStore: () => store,
-      transaction: () => ({ objectStore: () => store }),
-    }
-    this.connections.add(connection)
-    return connection as unknown as IDBDatabase
-  }
-}
 const tables = (): Int32Array =>
   new Int32Array(
     new SharedArrayBuffer(layoutOf({ inodes: 16, dentries: 32, handles: 4, pages: 4 }).bytes),
   )
 
-/** What the page has told the disk Worker, once nothing is under way any more. */
-const told = (w: Int32Array) => [siteState(w), w[Head.FILE_DOUBTS]]
+/** So often the page has told the disk Worker to look whether the file is still the site's. */
+const doubts = (w: Int32Array): number => w[Head.FILE_DOUBTS]!
 
 test("a page that ends before the browser has opened its database leaves none open", async () => {
   const databases = new PlayedDatabases()
@@ -80,77 +20,33 @@ test("a page that ends before the browser has opened its database leaves none op
   page.abort()
   late.resolve()
   await watching
-  expect([databases.opens, databases.isOpen]).toEqual([1, false])
+  expect([databases.opens, databases.connected]).toEqual([1, 0])
 })
 
-test("one database is open until the page ends", async () => {
+test("each time that the browser ends the page's connection the disk Worker hears of it at once, and there is a new one", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()
   const w = tables()
   await watchSite(w, page.signal, databases)
-  expect([databases.isOpen, ...told(w)]).toEqual([true, SiteState.KEPT, 0])
-  databases.ends()
-  await Bun.sleep(1)
-  expect(databases.isOpen).toBe(true)
+  expect([databases.connected, doubts(w)]).toEqual([1, 0])
+  for (const count of [1, 2]) {
+    databases.failures = 2
+    databases.ends()
+    expect(doubts(w)).toBe(count)
+    while (databases.connected === 0) await Bun.sleep(1)
+    expect([databases.connected, doubts(w)]).toEqual([1, count])
+  }
   page.abort()
-  expect([databases.isOpen, databases.opens]).toEqual([false, 2])
+  expect(databases.connected).toBe(0)
 })
 
-test.each([
-  { what: "the browser's storage starts again", ends: "ends", means: SiteState.KEPT },
-  { what: "the site's data is cleared", ends: "clears", means: SiteState.CLEARED },
-] as const)(
-  "when $what, the disk Worker hears that the page is not sure, and then what it was",
-  async ({ ends, means }) => {
-    const databases = new PlayedDatabases()
-    const page = new AbortController()
-    const w = tables()
-    await watchSite(w, page.signal, databases)
-    const over = Promise.withResolvers<void>()
-    databases.ready = over.promise
-    databases.failures = 2
-    databases[ends]()
-    expect(told(w)).toEqual([SiteState.UNSURE, 1])
-    over.resolve()
-    while (siteState(w) === SiteState.UNSURE) await Bun.sleep(1)
-    expect(told(w)).toEqual([means, 2])
-    page.abort()
-  },
-)
-
-test("when the page's first look at its database fails, the disk Worker waits for the next one and then asks for the file", async () => {
+test("a first look that fails is a sign too, and the next one works", async () => {
   const databases = new PlayedDatabases()
   const page = new AbortController()
   const w = tables()
   databases.failures = 2
-  const watching = watchSite(w, page.signal, databases)
-  while (siteState(w) !== SiteState.UNSURE) await Bun.sleep(1)
-  await watching
-  expect(told(w)).toEqual([SiteState.KEPT, 2])
-  databases.clears()
-  while (siteState(w) !== SiteState.CLEARED) await Bun.sleep(1)
-  page.abort()
-  expect(databases.isOpen).toBe(false)
-})
-
-test("a page whose databases always fail waits for them only for a moment, and then the disk Worker asks for the file", async () => {
-  const databases = new PlayedDatabases()
-  const w = tables()
-  databases.failures = Infinity
-  const watching = watchSite(w, new AbortController().signal, databases)
-  expect(await watching.catch((error: Error) => error.name)).toBe("UnknownError")
-  expect(told(w)).toEqual([SiteState.KEPT, 2])
-})
-
-test("after a clear a page isn't misled by the database of a new page", async () => {
-  const databases = new PlayedDatabases()
-  const page = new AbortController()
-  const w = tables()
   await watchSite(w, page.signal, databases)
-  databases.text = "made by a new page"
-  databases.ends()
-  while (siteState(w) === SiteState.UNSURE) await Bun.sleep(1)
-  expect(siteState(w)).toBe(SiteState.CLEARED)
+  expect([databases.connected, doubts(w)]).toEqual([1, 1])
   page.abort()
 })
 

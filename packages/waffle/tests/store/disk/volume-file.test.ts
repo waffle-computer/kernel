@@ -1,10 +1,11 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import {
   HandleLost,
   SiteCleared,
   VolumeFile,
   isVolumeThere,
 } from "../../../store/disk/disk-file.ts"
+import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
 import { FakeStorage } from "../fake-storage.ts"
 import { MemoryFile } from "../memory-file.ts"
 
@@ -131,6 +132,62 @@ test("one wrong comparison and lookups that fail for a while are no clear", asyn
   storage.failing = 3
   storage.run++
   expect(await file.reopen()).toBe(true)
+})
+
+/** A volume with a sign, and how often the browser was asked for the site's folder since it was opened. */
+async function openWithSign(storage: FakeStorage) {
+  let text = "first"
+  let isEnded = false
+  const book = (): SignBook => ({
+    read: async () => {
+      if (isEnded) throw new Error("ended")
+      return text
+    },
+    close: () => {},
+  })
+  const openBook = async (): Promise<SignBook> => {
+    isEnded = false
+    return book()
+  }
+  const sign = new SiteSign(openBook, book(), text)
+  const root = await VolumeFile.root(storage)
+  const file = await VolumeFile.open("main", root, storage, sign)
+  const folders = spyOn(storage, "getDirectory")
+  return {
+    file,
+    asked: () => folders.mock.calls.length,
+    restarts: () => void (isEnded = true),
+    clears: () => {
+      isEnded = true
+      text = "second"
+    },
+  }
+}
+test("while the site's sign is there, nobody asks for its folder", async () => {
+  const { file, asked } = await openWithSign(new FakeStorage())
+  expect([await file.isSiteKept(), await file.isCurrent(), asked()]).toEqual([true, true, 0])
+})
+test("after a clear nobody asks for the site's folder any more, not even to open the file again", async () => {
+  const storage = new FakeStorage()
+  const { file, asked, clears } = await openWithSign(storage)
+  clears()
+  storage.calls.length = 0
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(false)
+  file.close()
+  expect([await file.isSiteKept(), await file.reopen()]).toEqual([false, false])
+  expect([asked(), storage.calls]).toEqual([0, []])
+})
+test("after a restart of the browser's storage the sign is not enough: the handle may have ended", async () => {
+  const storage = new FakeStorage()
+  const { file, asked, restarts } = await openWithSign(storage)
+  storage.run++
+  restarts()
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(true)
+  expect(asked()).toBeGreaterThan(0)
+  expect(await file.reopen()).toBe(true)
+  expect(await file.isCurrent()).toBe(true)
 })
 
 test("whoever waited for the volume through a clear does not open it", async () => {

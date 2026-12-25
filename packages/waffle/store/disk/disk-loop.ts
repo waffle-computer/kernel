@@ -1,6 +1,7 @@
 import {
   StoreErrno as Errno,
   isDirty,
+  isInDoubt,
   loseDisk,
   DiskHold,
   DiskState,
@@ -13,12 +14,11 @@ import {
   LoadState,
   LossState,
   type PageLoader,
-  SiteState,
   sleep,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { fileState, setFileState, siteState } from "./disk-hold.ts"
+import { fileState, setFileState } from "./disk-hold.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -33,8 +33,7 @@ const LOOK_MS = 5
 const LOOK_FOR_CHANGES_MS = 250
 /** A browser that has not said by then how much room there is does not say it at all. */
 const ROOM_MS = 5000
-/** A clear can take seconds. A page that knows no more by then may never know: perhaps its databases are what fails. */
-const UNSURE_MOST_MS = 20_000
+const CLEARED = "the site's data was cleared"
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
 export const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
@@ -46,6 +45,8 @@ export type DiskSleep = (wake: number, limitMs: number) => void
 /** What the loop needs of a volume's file beyond its bytes. */
 export interface OpenFile extends DiskFile {
   readonly isLost: boolean
+  /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
+  isSiteKept(): Promise<boolean>
   isCurrent(): Promise<boolean>
   reopen(): Promise<boolean>
   /** How much more the site may store, or `undefined` when nobody knows. */
@@ -59,8 +60,6 @@ export interface DiskJob {
   readonly disk: SharedDisk
   readonly file: OpenFile
   readonly sleep?: DiskSleep
-  /** Wait this long at most for a page that does not know whether the site's data was cleared. */
-  readonly unsureMostMs?: number
   /** The volume's lock: take it, which can take as long as another tab lives, or give it back. */
   takeLock(): Promise<void>
   giveLockBack(): Promise<void>
@@ -101,11 +100,6 @@ class DiskLoop {
   private readonly sleep: DiskSleep
   /** When the browser was last asked about the file. */
   private askedAt = performance.now()
-  /** How many doubts there had been at the last look. */
-  private doubts = 0
-  /** Since when the page has not known whether the site's data was cleared. */
-  private unsureAt: number | undefined
-  private readonly unsureMostMs: number
   private losses = 0
   /** When the last commit was made that a program waited for. */
   private syncedAt = 0
@@ -116,7 +110,6 @@ class DiskLoop {
     const { w, disk } = job
     this.calm = new Calm(w, disk)
     this.sleep = job.sleep ?? ((wake, limitMs) => sleep(w, Head.DISK_WAKE, wake, limitMs))
-    this.unsureMostMs = job.unsureMostMs ?? UNSURE_MOST_MS
   }
   private rest(wake: number, limitMs: number): void {
     this.tellUnsaved()
@@ -139,12 +132,11 @@ class DiskLoop {
     // Read before anything is looked at, so that whatever comes after the look ends the sleep.
     const wake = Atomics.load(w, Head.DISK_WAKE)
     try {
-      if (this.hasToWait() && !this.isGivenUp) return await this.waitForPage(wake)
       if (file.isLost) {
         await this.openAgain()
         await this.commit()
       }
-      if (!file.isLost && !this.hasToWait()) await this.settleDoubt()
+      if (!file.isLost && isInDoubt(w)) await this.workUntil(this.ask())
       // Else the next turn opens it again. Until then nothing can be read, and that is no place's fault.
       if (!file.isLost) await this.workOrLetGo(wake)
     } catch (error) {
@@ -268,65 +260,46 @@ class DiskLoop {
     const want = Atomics.load(w, Head.SYNC_WANT)
     const isAsked = want !== Atomics.load(w, Head.SYNC_DONE)
     const now = performance.now()
-    if (!isAsked || now > trustedUntil || !disk.canSaveNow || this.hasToWait())
+    if (!isAsked || now > trustedUntil || !disk.canSaveNow || isInDoubt(w))
       return this.rest(wake, Math.max(0, end - now))
     disk.save(true, true)
     this.syncedAt = performance.now()
     this.tellUnsaved()
-    // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a sign of a clear came.
+    // What did not work, or took too long, is tried again once the browser has answered. So is a save in which a doubt came.
     if (file.isLost || w[Head.SYNC_ERRNO] !== NO_ERROR || this.syncedAt > trustedUntil) return
-    if (this.hasToWait()) return
+    if (isInDoubt(w)) return
     disk.answer(want)
     this.calm.reset()
-  }
-
-  private async settleDoubt(): Promise<void> {
-    const doubts = Atomics.load(this.job.w, Head.FILE_DOUBTS)
-    if (doubts === this.doubts) return
-    this.doubts = doubts
-    await this.workUntil(this.ask())
-  }
-
-  /**
-   * After a sign of a clear nobody asks for the file and no sync is answered until the page knows what the sign meant, see
-   * `watchSite`. Throws if everything was cleared.
-   */
-  private hasToWait(): boolean {
-    const state = siteState(this.job.w)
-    if (state === SiteState.CLEARED)
-      throw new MountOver(FileState.CLEARED, "the site's data was cleared")
-    if (state === SiteState.KEPT) this.unsureAt = undefined
-    else this.unsureAt ??= performance.now()
-    return this.unsureAt !== undefined && performance.now() - this.unsureAt < this.unsureMostMs
-  }
-  /** Programs get what they read meanwhile. Firefox finishes the clear only if its messages reach this Worker. */
-  private async waitForPage(wake: number): Promise<void> {
-    const { w, disk, file } = this.job
-    Atomics.store(w, Head.DISK_IDLE, DiskState.GATHERING)
-    // Without a commit, which could make the file grow.
-    if (!file.isLost) disk.serveLoads(false)
-    await this.restInReach(wake)
   }
 
   /** The last question about the file is so old that nobody may be told of a save before the next answer. */
   private get isAnswerOld(): boolean {
     return performance.now() - this.askedAt >= ASK_EVERY_MS
   }
-  /**
-   * Is the file still the site's? If not, the mount is over, unless only the handle has ended. While `hasToWait`, nobody is asked,
-   * so look at that again before anything is said about the file.
-   */
+  /** Is the file still the site's? If not, the mount is over, unless only the handle has ended. */
   private async ask(): Promise<void> {
-    const { file } = this.job
-    if (this.hasToWait()) return
+    const { w, file } = this.job
+    const doubts = Atomics.load(w, Head.FILE_DOUBTS)
     this.askedAt = performance.now()
-    if (!(await file.isCurrent()) && !file.isLost)
-      throw new MountOver(FileState.CLEARED, "the site's data was cleared")
+    const isCurrent = await file.isCurrent()
+    if (isCurrent) return this.settle(doubts)
+    if (!file.isLost) throw new MountOver(FileState.CLEARED, CLEARED)
+  }
+  /** The same while the file is closed. A Worker without a file may not ask for the site's folder, so only its sign tells. */
+  private async askSign(): Promise<void> {
+    const { w, file } = this.job
+    const doubts = Atomics.load(w, Head.FILE_DOUBTS)
+    if (!(await file.isSiteKept())) throw new MountOver(FileState.CLEARED, CLEARED)
+    this.settle(doubts)
+  }
+  /** Whatever came after the question still needs an answer. */
+  private settle(doubts: number): void {
+    Atomics.store(this.job.w, Head.DOUBTS_SETTLED, doubts)
   }
 
   /**
    * Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it.
-   * Nobody hears that something is saved on an answer about the file that is older than `ASK_EVERY_MS`.
+   * Nobody hears that something is saved on an answer about the file that is older than `ASK_EVERY_MS`, or than a doubt.
    * Only when the file is given up, also if that happens meanwhile, nobody waits for the browser: a page that is left waits for
    * this save, and WebKit answers a Worker only while its page is not busy. It then stops the Worker, which would keep the file.
    */
@@ -349,7 +322,7 @@ class DiskLoop {
     // first, whoever waits goes on waiting until it is back.
     const isSure =
       !disk.isRefusing || file.isLost || (!isLast && (await this.workUntil(this.ask())))
-    if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR) || this.hasToWait()) return
+    if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR) || isInDoubt(w)) return
     disk.answer(want)
     this.calm.reset()
   }
@@ -384,21 +357,14 @@ class DiskLoop {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) break
       this.listenForChange()
-      if (siteState(w) === SiteState.UNSURE) await this.restInReach(wake)
+      // Firefox finishes a clear only when each Worker that has used the site's folder has answered it, with or without an open file.
+      if (isInDoubt(w)) await this.askSign()
       else this.rest(wake, Infinity)
     }
     await this.takeFileBack()
     Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
     // What the disk did not take before is tried at once, not only when the next try would be due.
     if (w[Head.SYNC_ERRNO] !== NO_ERROR) await this.commit()
-  }
-  /**
-   * Sleep without the file, but so that the browser reaches this Worker. Firefox finishes a clear of the site's data only when each
-   * Worker that has used the site's folder has answered it, with or without an open file, and asks a moment after the sign.
-   */
-  private async restInReach(wake: number): Promise<void> {
-    this.tellUnsaved()
-    await this.wokenOrLate(wake)
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {

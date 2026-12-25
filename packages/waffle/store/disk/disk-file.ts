@@ -1,3 +1,5 @@
+import type { SiteSign } from "./site-sign.ts"
+
 /**
  * The only way to a volume's bytes. A `FileSystemSyncAccessHandle` fits as it is, and a test can put its own in place.
  *
@@ -103,6 +105,7 @@ export class VolumeFile implements DiskFile {
     private root: Directory,
     private readonly path: string,
     private handle: DiskFile,
+    private readonly sign?: SiteSign,
   ) {}
 
   /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
@@ -110,11 +113,16 @@ export class VolumeFile implements DiskFile {
     return storage.getDirectory()
   }
 
-  /** Open the volume, or make its file. Only with the volume's lock. */
-  static async open(volume: string, root: Directory, storage = siteStorage()): Promise<VolumeFile> {
+  /** Open the volume, or make its file. Only with the volume's lock. Without a `sign` only the site's folder tells of a clear. */
+  static async open(
+    volume: string,
+    root: Directory,
+    storage = siteStorage(),
+    sign?: SiteSign,
+  ): Promise<VolumeFile> {
     const path = (await pathIn(volume, root, storage)) ?? `${volume}.${crypto.randomUUID()}`
     const entry = await root.getFileHandle(path, { create: true })
-    return new VolumeFile(storage, root, path, await openHandle(entry))
+    return new VolumeFile(storage, root, path, await openHandle(entry), sign)
   }
   /** The same for a volume that is there. Never makes a file. */
   static async find(
@@ -171,9 +179,15 @@ export class VolumeFile implements DiskFile {
     this.handle.close()
   }
 
+  /** False when the site's sign says that its data was cleared, as of some moment after the call. Asks for no file and no folder. */
+  async isSiteKept(): Promise<boolean> {
+    return this.sign?.isKept() ?? true
+  }
+
   /**
    * True when what is written here is still the site's, as of some moment after the call. After a clear in Chromium
-   * and WebKit, writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not
+   * and WebKit, writes and flushes go on without an error, into a file that is deleted. The site's sign says whether that can
+   * have happened. If something has, but no clear, or if there is no sign, the root has to be compared, not
    * the file looked up by its name: in Chromium that would delete the next tab's files. Firefox waits for this file to be
    * closed before it finishes the clear.
    *
@@ -181,7 +195,9 @@ export class VolumeFile implements DiskFile {
    * just said that the file is still there, and what the answer says is only about the handle from before.
    */
   async isCurrent(): Promise<boolean> {
-    const { handle } = this
+    const { handle, sign } = this
+    if (await sign?.isUnbroken()) return true
+    if (!(await this.isSiteKept())) return false
     try {
       if (await isSameRoot(this.storage, this.root)) return true
     } catch {
@@ -246,6 +262,7 @@ export class VolumeFile implements DiskFile {
 
   /** Open the same file again. False when it is not there any more. Never makes one. */
   async reopen(): Promise<boolean> {
+    if (!(await this.isSiteKept())) return false
     try {
       await insist(() => this.openSame())
       return true

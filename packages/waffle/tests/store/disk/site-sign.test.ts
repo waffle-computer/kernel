@@ -1,0 +1,112 @@
+import { expect, test } from "bun:test"
+import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
+import { PlayedDatabases } from "./played-databases.ts"
+
+const found = async (databases: PlayedDatabases): Promise<SiteSign> => {
+  const sign = await SiteSign.find(databases)
+  expect(sign).toBeDefined()
+  return sign!
+}
+/** Whether nothing has happened, and whether everything is still there. */
+const says = async (sign: SiteSign): Promise<boolean[]> => [
+  await sign.isUnbroken(),
+  await sign.isKept(),
+]
+
+test("while nothing happens, all looks go through one connection, also for a visitor who was never here", async () => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  for (let i = 0; i < 3; i++) expect(await says(sign)).toEqual([true, true])
+  expect([databases.opens, databases.connected]).toEqual([1, 1])
+})
+
+test("a restart of the browser's storage is no clear, and only the first look sees it", async () => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  databases.ends()
+  databases.failures = 2
+  expect(await says(sign)).toEqual([false, true])
+  expect(await says(sign)).toEqual([true, true])
+  expect(databases.connected).toBe(1)
+})
+
+test.each([
+  { what: "nobody came after it", next: undefined },
+  { what: "a new page came at once", next: "made by a new page" },
+])("a clear is seen for ever, also when $what", async ({ next }) => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  databases.clears()
+  databases.text = next
+  expect(await says(sign)).toEqual([false, false])
+  expect(await says(sign)).toEqual([false, false])
+})
+
+test("a clear that ends the first look is over at the next one", async () => {
+  const databases = new PlayedDatabases()
+  databases.failures = 2
+  expect(await says(await found(databases))).toEqual([true, true])
+})
+
+test("two who look at once open the database once", async () => {
+  const databases = new PlayedDatabases()
+  const sign = await found(databases)
+  databases.ends()
+  expect(await Promise.all([sign.isKept(), sign.isKept()])).toEqual([true, true])
+  expect([databases.opens, databases.connected]).toEqual([2, 1])
+})
+
+const NEVER = new Promise<never>(() => {})
+const TROUBLES: Record<string, (databases: PlayedDatabases) => void> = {
+  "always fail": (databases) => void (databases.failures = Infinity),
+  "never answer": (databases) => void (databases.ready = NEVER),
+}
+test.each(Object.entries(TROUBLES))(
+  "databases that %s hold up a start only for a moment, and then there is no sign",
+  async (_, trouble) => {
+    const databases = new PlayedDatabases()
+    trouble(databases)
+    expect(await SiteSign.find(databases)).toBeUndefined()
+  },
+)
+
+/** So long a sign is looked for in these tests. */
+const MOST_MS = 30
+const goneBook: SignBook = { read: () => Promise.reject(new Error("ended")), close: () => {} }
+test.each([
+  { what: "always fail", open: () => Promise.reject(new Error("not now")), book: goneBook },
+  { what: "never answer", open: () => NEVER, book: goneBook },
+  {
+    what: "have never answered a request",
+    open: () => NEVER,
+    book: { read: () => NEVER, close: () => {} },
+  },
+])(
+  "databases that $what after a sign keep nobody waiting for ever, and only the first time",
+  async ({ open, book }) => {
+    let opens = 0
+    const counted = (): Promise<SignBook> => {
+      opens++
+      return open()
+    }
+    const sign = new SiteSign(counted, book, "text", MOST_MS)
+    expect(await sign.isKept()).toBe(true)
+    const after = opens
+    expect(after).toBeGreaterThan(0)
+    expect(await says(sign)).toEqual([false, true])
+    expect(opens).toBe(after)
+  },
+)
+
+test("a connection that never answers is closed, and the next one does", async () => {
+  let closed = 0
+  const silent: SignBook = { read: () => NEVER, close: () => void closed++ }
+  const next: SignBook = { read: () => Promise.resolve("text"), close: () => {} }
+  const sign = new SiteSign(() => Promise.resolve(next), silent, "text", MOST_MS)
+  expect(await sign.isKept()).toBe(true)
+  expect([closed, await sign.isUnbroken()]).toEqual([1, true])
+})
+
+test("where there are no databases there is no sign", async () => {
+  expect(await SiteSign.find()).toBeUndefined()
+})

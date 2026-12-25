@@ -60,6 +60,9 @@ export class ToldFile implements OpenFile {
   close(): void {
     this.file.close()
   }
+  isSiteKept(): Promise<boolean> {
+    return this.file.isSiteKept()
+  }
   isCurrent(): Promise<boolean> {
     return this.file.isCurrent()
   }

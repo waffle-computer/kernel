@@ -99,6 +99,7 @@ export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {
   failForGood,
   isDirty,
+  isInDoubt,
   isSaved,
   loseDisk,
   type Room,
@@ -122,7 +123,6 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
-  SiteState,
 } from "./core-ts/files/src/shared/layout.ts"
 export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"

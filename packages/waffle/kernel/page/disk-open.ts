@@ -7,6 +7,7 @@ import {
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
+import type { SiteSign } from "../../store/disk/site-sign.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
@@ -201,9 +202,18 @@ type OpenVolume<File> = (
   lock?: VolumeLock,
   site?: SiteStorage,
 ) => Promise<OwnVolume<File>>
-/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`. */
-export const openOwn: OpenVolume<VolumeFile> = (...given) => openWith(VolumeFile.open, ...given)
-/** The same, but it never makes a file. */
+/**
+ * The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`.
+ * The file is opened only once the sign was found, or a clear in between would never be noticed.
+ */
+export const openOwn =
+  (finding: Promise<SiteSign | undefined>): OpenVolume<VolumeFile> =>
+  (...given) =>
+    openWith(
+      async (name, root, storage) => VolumeFile.open(name, root, storage, await finding),
+      ...given,
+    )
+/** The same without a sign, and it never makes a file. */
 export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
   openWith(VolumeFile.find, ...given)
 

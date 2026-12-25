@@ -29,6 +29,9 @@ const NEW_MODE = 0o644
 /** A `MemoryFile` as the loop wants it: it can be closed and opened again. */
 export class LoopFile extends MemoryFile implements OpenFile {
   isLost = false
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
   async isCurrent(): Promise<boolean> {
     return !this.isLost
   }

@@ -5,6 +5,7 @@ import {
   DiskHold,
   FileState,
   Head,
+  isInDoubt,
   InodeField,
   LOAD_ROOM,
   LoadField,
@@ -14,7 +15,6 @@ import {
   failForGood,
   type StoreSizes as Sizes,
   SharedStore,
-  SiteState,
   StoreErrno as Errno,
   newStat,
   OpenFlag,
@@ -23,7 +23,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
-import { doubtFile, fileState, letGo, takeBack, tellSite } from "../../../store/disk/disk-hold.ts"
+import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { openVolume, openWithRetries } from "../../../store/disk/volume.ts"
@@ -101,6 +101,9 @@ class EndingFile implements OpenFile {
   }
   close(): void {
     this.isLost = true
+  }
+  async isSiteKept(): Promise<boolean> {
+    return !this.isCleared
   }
   async isCurrent(): Promise<boolean> {
     if (this.saysFull) this.isLost = true
@@ -212,7 +215,7 @@ async function opened(
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   return { disk, memory }
 }
-interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock" | "unsureMostMs">> {
+interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> {
   readonly sizes?: Sizes
   /** What a program does before the disk Worker's first turn. In its first pause it writes the last commit once more. */
   readonly before?: (store: SharedStore) => void
@@ -1475,31 +1478,55 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
   expect(how).toBe(FINISHED)
 })
 
+/** A person needs this long to look at the page again, or its page to have time. */
+const LATER_MS = 50
 test.each(["before", "after"])(
-  "a sign of a clear %s the file was given up keeps this thread from sleeping until the file is wanted back",
+  "a doubt that comes %s the file was given up is looked into without the file",
   async (when) => {
-    const file = new EndingFile(new MemoryFile())
-    const how = await run(file, function* ({ store, w, locks }) {
+    const file = new AskingFile(new MemoryFile())
+    const how = await run(file, function* (system) {
+      const { store, w, locks } = system
       put(store, "/a", 1)
-      const sign = (): void => tellSite(w, SiteState.UNSURE)
-      if (when === "before") sign()
+      yield* sync(system)
+      const { reopened } = file
+      const looks = spyOn(file, "isSiteKept")
+      // The browser doesn't answer before the file has to go.
+      file.isBusy = when === "before"
+      if (when === "before") doubtFile(w)
       letGo(w)
-      if (when === "after") {
-        while (fileState(w) !== FileState.CLOSED) yield
-        sign()
-      }
-      // The browser gets to this thread only when it doesn't sleep, and so does this timer.
-      setTimeout(() => {
-        tellSite(w, SiteState.KEPT)
-        takeBack(w)
-      }, 20)
-      yield
+      while (fileState(w) !== FileState.CLOSED) yield
+      if (when === "after") doubtFile(w)
+      if (when === "after") yield
+      expect([isInDoubt(w), looks.mock.calls.length]).toEqual([false, 1])
+      expect([file.reopened, locks]).toEqual([reopened, ["given"]])
+      file.isBusy = false
+      takeBack(w)
+      yield* sync(system)
       expect(fileState(w)).toBe(FileState.OPEN)
-      expect(locks).toEqual(["given", "taken"])
     })
     expect(how).toBe(FINISHED)
   },
 )
+
+test("a clear while the file is given up ends the mount at once, and nobody asks for the lock or the file again", async () => {
+  const file = new CountingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w, locks } = system
+    put(store, "/a", 1)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    const { asked } = file
+    put(store, "/late", 2)
+    const ticket = store.askSync()
+    file.isCleared = true
+    doubtFile(w)
+    yield
+    expect(store.waitSync(ticket)).toBe(-Errno.IO)
+    expect(fileState(w)).toBe(FileState.CLEARED)
+    expect([file.asked, file.reopened, locks]).toEqual([asked, 0, ["given"]])
+  })
+  expect(how).toContain("cleared")
+})
 
 test("taking a volume back that somebody else wrote to ends the mount, and theirs stays whole", async () => {
   const file = new EndingFile(new MemoryFile())
@@ -1562,87 +1589,77 @@ test("after the site's data was cleared, a sync fails although the handle still 
   expect(how).toContain("cleared")
 })
 
-/** After a sign of a clear, a page that needs this long to find out what it meant. */
-const PAGE_LOOKS_MS = 50
 const MEANINGS = [
-  { what: "nothing", state: SiteState.KEPT, errno: 0, how: FINISHED },
-  { what: "a clear", state: SiteState.CLEARED, errno: -Errno.IO, how: "cleared" },
+  { what: "nothing", isCleared: false, errno: 0, how: FINISHED },
+  { what: "a clear", isCleared: true, errno: -Errno.IO, how: "cleared" },
 ] as const
 test.each(MEANINGS)(
-  "after a sign that meant $what, nobody asks for the file and no sync is done until the page knows",
-  async ({ state, errno, how }) => {
-    const file = new CountingFile(new MemoryFile())
+  "after a doubt that meant $what, no sync is done until the browser has answered",
+  async ({ isCleared, errno, how }) => {
+    const file = new AskingFile(new MemoryFile())
     const ended = await run(file, function* (system) {
       const { store, w } = system
       put(store, "/a", 1)
       yield* sync(system)
-      // A second later every commit asks, too.
-      Bun.sleepSync(1001)
-      const { asked } = file
-      let isKnown = false
-      let early = 0
-      tellSite(w, SiteState.UNSURE)
+      file.isBusy = true
+      doubtFile(w)
       put(store, "/a", 2)
       const ticket = store.askSync()
       const isDone = (): boolean => Atomics.load(w, Head.SYNC_DONE) - ticket >= 0
-      // The disk Worker is in reach of the browser meanwhile, or these timers would not run.
-      const looks = setInterval(() => (early += Number(isDone() || file.asked !== asked)), 1)
+      let wasDone: boolean | undefined
       setTimeout(() => {
-        clearInterval(looks)
-        isKnown = true
-        tellSite(w, state)
-      }, PAGE_LOOKS_MS)
+        wasDone = isDone()
+        file.isCleared = isCleared
+        file.isBusy = false
+      }, LATER_MS)
       while (!isDone()) yield
-      expect([isKnown, early]).toEqual([true, 0])
+      expect(wasDone).toBe(false)
       expect(store.waitSync(ticket)).toBe(errno)
-      expect(file.asked > asked).toBe(state === SiteState.KEPT)
     })
     expect(ended).toContain(how)
   },
 )
 
-/** The page says that everything was cleared, and hears what was asked and done until then. */
-const learnsLater = (file: CountingFile, w: Int32Array): Promise<readonly unknown[]> =>
-  new Promise((resolve) => {
-    setTimeout(() => {
-      resolve([file.asked, w[Head.SYNC_DONE]])
-      tellSite(w, SiteState.CLEARED)
-    }, PAGE_LOOKS_MS)
+/** Everything is cleared during the next save. Tells whether its sync is done by the time that the browser is asked for the file. */
+function clearInSave(file: EndingFile, w: Int32Array): Promise<boolean> {
+  const done = w[Head.SYNC_DONE]
+  const found = Promise.withResolvers<boolean>()
+  spyOn(file, "flush").mockImplementationOnce(() => {
+    file.isCleared = true
+    doubtFile(w)
+    spyOn(file, "isCurrent").mockImplementation(async () => {
+      found.resolve(w[Head.SYNC_DONE] !== done)
+      return false
+    })
   })
-test("while a save takes long, a sign of a clear comes: nobody asks for the file any more, and the sync is not done", async () => {
-  const file = new CountingFile(new MemoryFile())
-  let before: unknown
-  // The program would go on at once. Here it can look only once the disk has ended, and then hears of that instead.
-  let whileUnsure: Promise<unknown> | undefined
+  return found.promise
+}
+test("a clear during a save is found out before the sync is done", async () => {
+  const file = new EndingFile(new MemoryFile())
+  // The program itself gets no turn between the two.
+  let doneBefore: Promise<boolean> | undefined
   const how = await run(file, function* (system) {
     const { store, w } = system
     put(store, "/a", 1)
     yield* sync(system)
-    before = [file.asked, w[Head.SYNC_DONE]]
-    spyOn(file, "flush").mockImplementationOnce(() => {
-      tellSite(w, SiteState.UNSURE)
-      // By then the last answer about the file is too old for a sync.
-      Bun.sleepSync(1001)
-      whileUnsure = learnsLater(file, w)
-    })
+    doneBefore = clearInSave(file, w)
     put(store, "/a", 2)
     yield* sync(system, -Errno.IO)
   })
   expect(how).toContain("cleared")
-  expect(await whileUnsure).toEqual(before)
+  expect(await doneBefore).toBe(false)
 })
 
-test("a sign of a clear also ends the syncs that were done while the page had no time", async () => {
+test("a doubt also ends the syncs that were done while the page had no time", async () => {
   const file = new AskingFile(new MemoryFile())
   const how = await run(file, function* (system) {
     const { store, w } = system
     yield* untilBusy(system, file)
     expect(yield* isAnswered(system, () => put(store, "/before", 1))).toBe(true)
-    tellSite(w, SiteState.UNSURE)
+    doubtFile(w)
     const { flushes } = file
     expect(yield* isAnswered(system, () => put(store, "/after", 2))).toBe(false)
     expect([file.isBusy, file.flushes]).toEqual([true, flushes])
-    tellSite(w, SiteState.KEPT)
     file.isBusy = false
     yield* sync(system)
     expect(valueOf(afterCrash(file.memory), "/after")).toBe(2)
@@ -1650,7 +1667,7 @@ test("a sign of a clear also ends the syncs that were done while the page had no
   expect(how).toBe(FINISHED)
 })
 
-test("a sync that was being saved when the sign came is not done, also while the page had no time", async () => {
+test("a sync that was being saved when the doubt came is not done, also while the page had no time", async () => {
   const file = new AskingFile(new MemoryFile())
   let wasSaving = false
   const how = await run(file, function* (system) {
@@ -1660,12 +1677,11 @@ test("a sync that was being saved when the sign came is not done, also while the
     const flush = file.flush.bind(file)
     spyOn(file, "flush").mockImplementationOnce(() => {
       flush()
-      tellSite(w, SiteState.UNSURE)
+      doubtFile(w)
       wasSaving = true
     })
     expect(yield* isAnswered(system, () => put(store, "/during", 2))).toBe(false)
     expect([wasSaving, file.isBusy]).toEqual([true, true])
-    tellSite(w, SiteState.KEPT)
     file.isBusy = false
     yield* sync(system)
     expect(valueOf(afterCrash(file.memory), "/during")).toBe(2)
@@ -1673,51 +1689,48 @@ test("a sync that was being saved when the sign came is not done, also while the
   expect(how).toBe(FINISHED)
 })
 
-test("after a sign of a clear a program hears only from the disk Worker that everything is saved", async () => {
+test("while the file is in doubt a program hears only from the disk Worker that everything is saved", async () => {
   const how = await run(new EndingFile(new MemoryFile()), function* (system) {
     const { store, w } = system
     put(store, "/a", 1)
     yield* sync(system)
     expect(store.isClean()).toBe(true)
-    tellSite(w, SiteState.UNSURE)
+    doubtFile(w)
     expect(store.isClean()).toBe(false)
-    let isKept = false
-    setTimeout(() => {
-      isKept = true
-      tellSite(w, SiteState.KEPT)
-    }, PAGE_LOOKS_MS)
     yield* sync(system)
-    expect(isKept).toBe(true)
     expect(store.isClean()).toBe(true)
   })
   expect(how).toBe(FINISHED)
 })
 
-test("a page that never finds out what a sign meant keeps no sync waiting for ever", async () => {
+test("a doubt that comes while the browser is asked is another question", async () => {
   const file = new CountingFile(new MemoryFile())
-  const program: Program = function* (system) {
+  const how = await run(file, function* (system) {
     const { store, w } = system
     put(store, "/a", 1)
     yield* sync(system)
     const { asked } = file
-    const from = performance.now()
-    tellSite(w, SiteState.UNSURE)
-    put(store, "/a", 2)
-    yield* sync(system)
-    expect(performance.now() - from).toBeGreaterThanOrEqual(PAGE_LOOKS_MS)
-    expect(file.asked).toBeGreaterThan(asked)
-    expect(valueOf(afterCrash(file.memory), "/a")).toBe(2)
-  }
-  expect(await run(file, program, undefined, { unsureMostMs: PAGE_LOOKS_MS })).toBe(FINISHED)
+    spyOn(file, "isCurrent").mockImplementationOnce(async () => {
+      doubtFile(w)
+      return true
+    })
+    doubtFile(w)
+    // In a browser the first sleep would end at once.
+    yield
+    expect(isInDoubt(w)).toBe(true)
+    yield
+    expect([file.asked - asked, isInDoubt(w)]).toEqual([1, false])
+  })
+  expect(how).toBe(FINISHED)
 })
 
-test("a sign that comes while the file is opened again is not forgotten when the page never finds out what it meant", async () => {
+test("a doubt that comes while the file is opened again is not forgotten", async () => {
   const file = new EndingFile(new MemoryFile())
   const program: Program = function* (system) {
     const { w } = system
     yield* sync(system)
     file.onReopen = () => {
-      tellSite(w, SiteState.UNSURE)
+      doubtFile(w)
       // The file is there again, and right after that everything is cleared.
       file.isCleared = true
     }
@@ -1726,22 +1739,24 @@ test("a sign that comes while the file is opened again is not forgotten when the
     const end = performance.now() + 5000
     while (fileState(w) !== FileState.CLEARED && performance.now() < end) yield
   }
-  const how = await run(file, program, undefined, { unsureMostMs: PAGE_LOOKS_MS })
-  expect(how).toContain("cleared")
+  expect(await run(file, program)).toContain("cleared")
 })
 
-test("programs read from the disk while the page looks into a sign of a clear", async () => {
-  const how = await run(new EndingFile(new MemoryFile()), function* (system) {
+test("programs read from the disk while the browser is asked after a doubt", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
     const { w } = system
     const { row } = yield* bad(system)
-    let whileUnsure: number | undefined
-    tellSite(w, SiteState.UNSURE)
+    let whileBusy: number | undefined
+    file.isBusy = true
+    doubtFile(w)
     setTimeout(() => {
-      whileUnsure = w[LOAD + LoadField.STATE]
-      tellSite(w, SiteState.KEPT)
-    }, PAGE_LOOKS_MS)
+      whileBusy = w[LOAD + LoadField.STATE]
+      file.isBusy = false
+    }, LATER_MS)
     yield* ask(system, row, 0)
-    expect(whileUnsure).toBe(LoadState.DONE)
+    while (file.isBusy) yield
+    expect(whileBusy).toBe(LoadState.DONE)
   })
   expect(how).toBe(FINISHED)
 })

@@ -137,8 +137,9 @@ const HELD = "NoModificationAllowedError"
 const LOST = "InvalidStateError"
 const patient = (handoffTimeoutMs: number) =>
   ({ onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs }) as const
+const NO_SIGN = Promise.resolve(undefined)
 const openIn = (site: SiteStorage, handoffMs: number, tell: (stage: string) => void) =>
-  openOwn("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
+  openOwn(NO_SIGN)("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
 
 /** The volume was there before. */
 function siteWithFile(refusals: string[]): Site {
@@ -154,6 +155,17 @@ test("a file that its last owner has for a moment longer is waited for, and that
   expect(told).toEqual(["lock-acquired", "storage-handoff"])
   expect(site.opened).toBe(1)
   expect(file.getSize()).toBe(0)
+})
+test("the file is opened only once the browser has answered about the site's sign", async () => {
+  const site = new Site()
+  const finding = Promise.withResolvers<undefined>()
+  const own = openOwn(finding.promise)
+  const opening = own("one", patient(0), () => {}, lockThatIsTaken(false), site)
+  await Bun.sleep(1)
+  expect(site.opened).toBe(0)
+  finding.resolve(undefined)
+  await opening
+  expect(site.opened).toBe(1)
 })
 test("how much more the site may store reaches whoever saves the volume", async () => {
   const { file } = await openIn(new Site(), 0, () => {})

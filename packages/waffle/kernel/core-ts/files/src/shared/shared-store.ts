@@ -5,9 +5,9 @@ import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, SiteState, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
-import { isSaved, type Room, roomOf } from "./disk-state.ts"
+import { isInDoubt, isSaved, type Room, roomOf } from "./disk-state.ts"
 import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { mountRow } from "./mounts.ts"
@@ -2176,8 +2176,7 @@ export class SharedStore implements Store {
   isClean(): boolean {
     this.enter()
     const { w } = this
-    const clean =
-      isSaved(w) && load(w, Head.MARKED) !== 0 && load(w, Head.SITE) === SiteState.KEPT
+    const clean = isSaved(w) && load(w, Head.MARKED) !== 0 && !isInDoubt(w)
     this.lock.drop()
     return clean
   }
