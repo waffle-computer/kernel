@@ -3,7 +3,7 @@ import type { Question } from "../core.ts"
 import type { GraphicsReply, GraphicsRequest } from "../graphics/messages.ts"
 import type { ForkFileReply, ForkFileRequest } from "./fork-files.ts"
 import type { WorkerSetup } from "./join.ts"
-import type { Prepared } from "./prepare.ts"
+import type { Prepared } from "./first-memory.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import type { KnownMemory } from "./shared-images.ts"
 
