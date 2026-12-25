@@ -86,7 +86,7 @@ export class SiteDatabases {
   constructor(private readonly post: Post) {}
 
   /** What `indexedDB` is for one page or Worker. */
-  factoryOf(client: string): Pick<IDBFactory, "open"> {
+  factoryOf(client: string): Pick<IDBFactory, "open" | "databases"> {
     const open = (name: string): Request => {
       const request = new Request()
       const answer = (): void => this.post(client, () => this.connect(client, name, request))
@@ -94,7 +94,12 @@ export class SiteDatabases {
       else answer()
       return request
     }
-    return { open } as unknown as Pick<IDBFactory, "open">
+    /** In a clear they are gone already. */
+    const databases = (): Promise<IDBDatabaseInfo[]> =>
+      new Promise((resolve) =>
+        this.post(client, () => resolve(Array.from(this.databases.keys(), (name) => ({ name })))),
+      )
+    return { open, databases } as unknown as Pick<IDBFactory, "open" | "databases">
   }
   private connect(client: string, name: string, request: Request): void {
     const known = this.databases.get(name)

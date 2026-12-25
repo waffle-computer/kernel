@@ -146,7 +146,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "closes-the-file-of-a-tab-that-is-seen-again",
     file: storeFile("disk-hold.ts"),
-    find: "  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD\n",
+    find: "  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)\n",
     replace: "  w !== undefined\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
@@ -233,7 +233,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "ends-without-its-last-save",
     file: OWN_DISK,
-    find: "    letGo(w)\n    await this.whileIn(w, isOpen, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
+    find: "    await this.saveAndClose(w, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
     replace: "    const isSavedNow = true\n",
     caughtBy: Rule.SAVES_ALL,
   },
@@ -241,8 +241,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a wait for a dead disk Worker: this one lives, and has given its volume back.
     name: "waits-although-all-is-saved",
     file: OWN_DISK,
-    find: "    await this.whileIn(w, isOpen, limitMs)\n",
-    replace: "    await this.whileIn(w, () => true, limitMs)\n",
+    find: "    await this.whileIn(w, isOpen, () => Math.max(untilQuiet(), closeEnd))\n",
+    replace: "    await this.whileIn(w, () => true, () => Math.max(untilQuiet(), closeEnd))\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {

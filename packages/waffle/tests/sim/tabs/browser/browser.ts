@@ -56,7 +56,7 @@ interface Peer {
 export interface Page<Exports = unknown> extends Client {
   readonly actor: Actor<Exports>
   readonly window: PageWindow
-  readonly databases: Pick<IDBFactory, "open">
+  readonly databases: Pick<IDBFactory, "open" | "databases">
   /** The page as the site's channels know it. */
   readonly peer: Peer
   readonly workers: Worker[]

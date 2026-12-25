@@ -93,7 +93,6 @@ export const GLOBALS = {
   addEventListener: BROWSER,
   document: BROWSER,
   localStorage: BROWSER,
-  reportError: BROWSER,
 
   Bun: ABSENT,
   CSS: ABSENT,

@@ -102,6 +102,8 @@ type Bindings = Record<GlobalName, unknown>
 export interface BrowserGlobals extends Partial<Record<BrowserName, unknown>> {
   /** Members of `navigator`, such as `locks` and `storage`. */
   readonly navigator?: object
+  /** Hears what the program reports. Without it a report fails the run. */
+  readonly reportError?: (error: unknown) => void
 }
 
 /** Holds its target for good: when the engine's own lets go is up to its collector. */
@@ -174,9 +176,9 @@ export function globalsFor(
     crypto: cryptoFor(actor),
     navigator: { hardwareConcurrency: LOGICAL_CORES, ...browser.navigator },
     performance: performanceFor(actor),
-    // Nobody listens for the event that it makes in a browser.
     reportError: (error: unknown) => {
       actor.enter("reportError")
+      if (browser.reportError) return browser.reportError(error)
       actor.failed(error)
     },
     setInterval: timers.setRepeating,

@@ -40,12 +40,14 @@ const STANDS_STILL: Mutant = {
 `,
   replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",
 }
-/** Loaded only when a page starts its runtime, and this one has no use for it. */
+/** What a runtime gets beside its files is loaded only when it starts, and this one has no use for it. */
 const UNFURNISHED: Mutant = {
   name: "unfurnished",
   file: pageFile("api/life/run.ts"),
-  find: '() => import("../../own/furnished.ts")\n',
-  replace: "() => Promise.reject()\n",
+  find: `      const { furnished } = await import("../../own/machine.ts")
+      return furnished(machine, life, onError)
+`,
+  replace: "      return machine as Started\n",
 }
 const NEWER: Mutant = {
   name: "newer-messages",

@@ -2,7 +2,7 @@
  * One page of the site, with an app that shares its workspace with other tabs. Its presence, its runtime's life and the way it
  * starts, hurries and ends its disk Worker are the kernel's own. Only the tables, the programs and the other Workers are missing.
  */
-import type { Life, Machine, Started } from "../../../kernel/page/api/page.ts"
+import type { Life, Machine } from "../../../kernel/page/api/page.ts"
 import { readLife } from "../../../kernel/page/api/life/options.ts"
 import { takePage } from "../../../kernel/page/api/life/page-owner.ts"
 import { pageView } from "../../../kernel/page/api/life/parking.ts"
@@ -10,11 +10,12 @@ import { live } from "../../../kernel/page/api/life/run.ts"
 import { joinWorkspace } from "../../../kernel/page/api/tabs.ts"
 import { Busy } from "../../../kernel/page/disk-messages.ts"
 import { errorOf } from "../../../kernel/page/disk-errors.ts"
+import { lossOf } from "../../../kernel/page/loss.ts"
 import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
-import { lossOf, type OwnDisk } from "../../../kernel/page/own-disk.ts"
-import { unlessAborted } from "../../../kernel/page/own/aborts.ts"
+import { diskEnded, type OwnDisk } from "../../../kernel/page/own-disk.ts"
 import { startOwnDisk } from "../../../kernel/page/start-own.ts"
 import type { LeaderRuntime, PresenceStartup } from "../../../kernel/page/types/tabs.ts"
+import { unlessAborted } from "../../../kernel/late/aborts.ts"
 import { lifeLock, watchSite } from "../../../store/disk/disk-watch.ts"
 import { KeptLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { OPFS_VFS, OwnerLossReason, VfsError, VfsErrorCode } from "../../../vfs/runtime-error.ts"
@@ -74,7 +75,6 @@ async function start(setup: PageSetup, startup: PresenceStartup): Promise<Leader
     view: pageView(),
     onError: (error) => console.error(error),
     leavePage: takePage(),
-    load: async () => ({ furnished: async (machine) => furnished(machine) }),
   })
   try {
     await page.started
@@ -88,13 +88,11 @@ async function start(setup: PageSetup, startup: PresenceStartup): Promise<Leader
   return api
 }
 
-/** A runtime with nothing in it but its files. */
-const furnished = (machine: Machine): Started =>
-  ({
-    ...machine,
-    process: { stop: async () => {}, endPrograms: async () => {} },
-    notices: { stop: () => {} },
-  }) as unknown as Started
+/** All that a runtime has beside its files, see `UNFURNISHED` in `suite.ts`. */
+const NO_PROGRAMS = {
+  process: { stop: async () => {}, endPrograms: async () => {} },
+  notices: { stop: () => {} },
+}
 
 /** What `System` does for the volume, and nothing else of it. */
 async function startMachine(
@@ -107,13 +105,15 @@ async function startMachine(
   format(w)
   const pageLock = new KeptLock(navigator.locks, life)
   const setup = { memory: shared, at: AT, name: plan.volume!, life, pageLock: life, places: 0 }
-  const ended = new AbortController()
+  const watchEnd = new AbortController()
   let isLost = false
-  const stop = async (own: OwnDisk): Promise<boolean> => {
-    ended.abort()
+  let isStopped = false
+  const stop = async (own: OwnDisk, gone: Promise<void>): Promise<boolean> => {
+    isStopped = true
     // Its programs have ended.
     words = undefined
-    const isKept = await own.close({ w, at: AT }, plan.shutdownTimeoutMs)
+    const isKept = await own.close({ w, at: AT }, plan.shutdownTimeoutMs, gone)
+    watchEnd.abort()
     const isFree = own.end()
     pageLock.release()
     await isFree
@@ -129,27 +129,28 @@ async function startMachine(
     )
     words = w
     hears.opens(w)
-    const isGone = Promise.race([whenReleased(navigator.locks, lifeLock(life)), own.whenLost])
-    const lost = isGone.then(() => {
-      if (ended.signal.aborted) return
+    const gone = Promise.race([whenReleased(navigator.locks, lifeLock(life)), own.whenLost])
+    const lost = gone.then(() => {
+      if (isStopped) return
       isLost = true
       ownership.lose(lossOf(w, own.trouble))
     })
-    void watchSite(w, ended.signal, databases)
+    void watchSite(w, watchEnd.signal, databases)
     // The runtime's first files, and its first programs.
     change(w)
     const installing = new Promise((resolve) => setTimeout(resolve, installMs))
     const failed = lost.then(() => {
-      throw own.trouble ? errorOf(own.trouble) : new Error("the disk Worker has ended")
+      throw own.trouble ? errorOf(own.trouble) : diskEnded()
     })
     failed.catch(() => {})
     try {
       await unlessAborted(Promise.race([installing, failed]), signal)
     } catch (error) {
-      await stop(own)
+      await stop(own, gone)
       throw error
     }
-    return { files: { w }, stop: () => stop(own) } as unknown as Machine
+    const files = { w, isLost: false, isDurable: true }
+    return { ...NO_PROGRAMS, files, stop: () => stop(own, gone) } as unknown as Machine
   } catch (cause) {
     pageLock.release()
     const error =
