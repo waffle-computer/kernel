@@ -575,17 +575,18 @@ const cases: Cases = {
   ) {
     const results = new Map<string, number>()
     const surprises = new Set<string>()
-    for (const [name, work] of Object.entries(WORKS)) {
-      for (const [before, after] of SWAPS) {
-        const swap = (rival: Rival): void => rival.become(after)
-        for (let at = 0, goesOn = true; goesOn; at++) {
-          const own = f.wrong.length
-          const { isDisturbed, result } = await disturbed(f, work, before, swap, at)
-          if (f.wrong.length > own) f.wrong.push(`(${name}, ${before} to ${after}, moment ${at})`)
-          if (result !== "done" && !EXPECTED.has(result)) surprises.add(`${name}: ${result}`)
-          results.set(result, (results.get(result) ?? 0) + 1)
-          goesOn = isDisturbed && f.wrong.length < 20
-        }
+    const pairs = Object.entries(WORKS).flatMap(([name, work]) =>
+      SWAPS.map(([before, after]) => ({ name, work, before, after })),
+    )
+    for (const { name, work, before, after } of pairs) {
+      const swap = (rival: Rival): void => rival.become(after)
+      for (let at = 0, goesOn = true; goesOn; at++) {
+        const own = f.wrong.length
+        const { isDisturbed, result } = await disturbed(f, work, before, swap, at)
+        if (f.wrong.length > own) f.wrong.push(`(${name}, ${before} to ${after}, moment ${at})`)
+        if (result !== "done" && !EXPECTED.has(result)) surprises.add(`${name}: ${result}`)
+        results.set(result, (results.get(result) ?? 0) + 1)
+        goesOn = isDisturbed && f.wrong.length < 20
       }
     }
     console.log(`   ${Array.from(results, ([what, count]) => `${what} ${count}`).join(", ")}`)

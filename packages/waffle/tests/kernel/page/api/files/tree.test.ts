@@ -1,7 +1,7 @@
 /** Listing, looking up, moving and removing files. */
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { type Files, FileSystem, newStat, ROOT_INO, Volumes } from "../../../core.ts"
+import { FileSystem, newStat, ROOT_INO, Volumes } from "../../../core.ts"
 import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
