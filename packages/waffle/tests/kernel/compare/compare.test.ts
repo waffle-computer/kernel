@@ -55,7 +55,7 @@ const FAULTS: Readonly<
         return (pair >>> 16) | ((pair & 0xffff) << 16)
       }
     },
-    /^the program's memory at \d+: 0 and 1/,
+    /^the program's memory at word \d+: 0 and 1/,
   ],
   "another word in the tables": [
     (calls) => {
