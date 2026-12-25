@@ -13,6 +13,7 @@ export const Scene = {
   FORMS: "forms",
   REFUSED: "refused",
   LOST_ERROR: "lost error",
+  GONE_WITH_AN_ERROR: "gone with an error",
   COPIES: "copies",
   HALF_COPY: "half a copy",
   STORED: "stored",
@@ -195,6 +196,10 @@ const first: Readonly<Record<Scene, Play>> = {
       note(Number(seen.length === 8 && seen.every((word, i) => word === right[i])))
     }
   },
+  async [Scene.GONE_WITH_AN_ERROR]({ terminate, gone }) {
+    terminate(1)
+    await gone(1)
+  },
   async [Scene.HALF_COPY]({ note, terminate, gone }, words) {
     const seen = words.slice(0, LONG)
     note(0, Number(new Set(seen).size > 1))
@@ -300,6 +305,11 @@ const second: Partial<Record<Scene, Play>> = {
     for (const data of [1, 2, 3]) post(0, data)
   },
   [Scene.LOST_ERROR]: ({ post }) => post(0, 1),
+  // Its event loop never has a turn.
+  [Scene.GONE_WITH_AN_ERROR](_context, words) {
+    reportError(new Error("reported before the end"))
+    for (;;) Atomics.add(words, 0, 1)
+  },
   [Scene.TERMINATE](_context, words) {
     for (;;) Atomics.add(words, 0, 1)
   },

@@ -25,6 +25,11 @@ export class Held {
     )
     return new Held(this.kind, this.modes.with(request.file, bytes))
   }
+  /** Its lock on this byte of a file, if it has one. */
+  modesOf(file: number, byte: number): readonly LockMode[] {
+    const mode = this.modes[file]![Math.min(byte, LAST_BYTE)]!
+    return mode === LockMode.NONE ? [] : [mode]
+  }
   /** What it has once it got this. */
   after(request: Request): Held {
     return this.with(request, () => request.mode)

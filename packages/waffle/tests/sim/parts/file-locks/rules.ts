@@ -1,5 +1,5 @@
 /** Nobody has a lock beside one that excludes it, and nobody is refused without a reason. */
-import { LockErrno, LockKind, P } from "../../../kernel/core.ts"
+import { LockErrno, LockKind, NO_END, P } from "../../../kernel/core.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
@@ -7,13 +7,25 @@ import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { rowOf } from "../tables.ts"
 import { Held } from "./held.ts"
-import { type FileLocksPlan, N, pageOf, type Request, slotOf, VICTIM } from "./plan.ts"
+import {
+  type FileLocksPlan,
+  LAST_BYTE,
+  N,
+  pageOf,
+  type Request,
+  Saw,
+  slotOf,
+  VICTIM,
+} from "./plan.ts"
+import { type Owner, Rows } from "./rows.ts"
 
 export const FileLocksProperty = {
   ALONE: "file-locks.alone",
   REFUSED: "file-locks.refused",
   /** Somebody only waits while a lock of another one is in its way. */
   WAITS: "file-locks.waits",
+  /** After each call the kernel's table has the bytes that the program should have, and no others. */
+  ROWS: "file-locks.rows",
   /** In the end nobody has a lock or waits for one. */
   LEFT: "file-locks.left",
 } as const
@@ -48,6 +60,8 @@ interface Asking {
   callers: ReadonlySet<Program> | undefined
 }
 interface Program {
+  /** By the file. */
+  readonly owners: Owner[]
   /** What it had when it last made no call. */
   held: Held
   asking: Asking | undefined
@@ -59,9 +73,13 @@ interface Program {
   isDead: boolean
 }
 
+/** One lock can end with the last byte that a request names, and another one has no end. */
+const BYTES = Array.from({ length: LAST_BYTE + 1 }, (_, byte) => byte).concat(NO_END)
+
 class Story {
   readonly parts: PartRules
   private readonly programs: readonly Program[]
+  private readonly rows = new Rows()
   /** The answers to all requests, in the order in which each program made them. */
   private readonly refusals: ReadonlySet<string>
   constructor(
@@ -71,6 +89,7 @@ class Story {
   ) {
     this.parts = new PartRules(rules, plan.ends ? pageOf(plan) : NOBODY)
     this.programs = plan.programs.map(() => ({
+      owners: [],
       held: new Held(plan.kind),
       asking: undefined,
       isEnding: false,
@@ -88,6 +107,8 @@ class Story {
     // The page has none.
     if (program) this.hears(program, note)
     if (kind === Called.CHANGED) this.calls(a)
+    if (kind === Saw.ROW) this.rows.add(note)
+    if (kind === N.OWNS) program!.owners[a] = { number: note.b, inode: note.d }
     // From here on the page does what is left of its call.
     if (kind === N.BURIES) this.ends(this.programs[VICTIM]!)
     if (kind === N.BURIED) {
@@ -158,11 +179,25 @@ class Story {
     program.asking = undefined
     program.isDead = false
   }
+  /** Between its calls nobody else changes its locks. */
+  private compare({ held, owners }: Program, { actor, step }: Note): void {
+    for (const [file, owner] of owners.entries())
+      for (const byte of BYTES) {
+        const [has, should] = [this.rows.over(owner, byte), held.modesOf(file, byte)]
+        this.rules.always(
+          FileLocksProperty.ROWS,
+          has.join() === should.join(),
+          "the table has other locks than the program",
+          `byte ${byte} of file ${file} has [${has.join()}] and not [${should.join()}], after a call of program ${actor} at step ${step}`,
+        )
+      }
+  }
   private othersOf(one: Program): readonly Program[] {
     return this.programs.filter((program) => program !== one)
   }
 
-  private gets(program: Program, asking: Asking, { actor, a, step }: Note): void {
+  private gets(program: Program, asking: Asking, note: Note): void {
+    const { actor, a, step } = note
     const { request, hasSlept, isOrphans } = asking
     const other = this.othersOf(program).find((one) => this.surelyHeldBy(one)?.excludes(request))
     this.rules.always(
@@ -174,10 +209,12 @@ class Story {
     this.isThrough(program)
     program.held = program.held.after(request)
     program.asking = undefined
+    this.compare(program, note)
     if (hasSlept) this.rules.sometimes(FileLocksMoment.WAITED)
     if (hasSlept && isOrphans) this.rules.sometimes(FileLocksMoment.FREED)
   }
-  private isRefused(program: Program, asking: Asking, { actor, a, b, step }: Note): void {
+  private isRefused(program: Program, asking: Asking, note: Note): void {
+    const { actor, a, b, step } = note
     const { request, isBlocked, isInCircle } = asking
     const isOfProcess = this.plan.kind === LockKind.PROCESS
     // A program that may not wait is told so. One that may is refused only when nobody could ever go on.
@@ -193,6 +230,7 @@ class Story {
     this.isThrough(program)
     program.held = program.held.afterRefusal(request)
     program.asking = undefined
+    this.compare(program, note)
     if (b === LockErrno.DEADLK) this.rules.sometimes(FileLocksMoment.CIRCLE)
   }
   private surelyHeldBy({ held, asking, isEnding }: Program): Held | undefined {

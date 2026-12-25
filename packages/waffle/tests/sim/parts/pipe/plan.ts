@@ -19,6 +19,9 @@ export const borrowerOf = (plan: PipePlan): number => readerOf(plan, plan.reads.
 export const actorsOf = ({ writes, reads, borrows }: PipePlan): number =>
   writes.length + reads.length + Number(borrows > 0)
 
+/** The first row belongs to the shell that has started the others. */
+export const slotOf = (actor: number): number => actor + 1
+
 export enum N {
   /** A writer is about to write `a` bytes with one call, and `write` has answered `a`. */
   WRITES = 1,

@@ -250,7 +250,7 @@ test("copies do what those of the browser do", () => {
     )
 })
 
-test("others may find a copy half done, and nobody ends in the middle of one", () => {
+test("others may find a copy half done, and no access at which somebody ends comes between the halves", () => {
   const all = Array.from({ length: 200 }, (_, seed) => play(Scene.HALF_COPY, BigInt(seed)).notes)
   expect(all.some(([seen]) => seen![1] === 1)).toBe(true)
   for (const [, atTheEnd] of all) expect(atTheEnd).toEqual([1, 0])
@@ -274,6 +274,14 @@ test.each(Object.values(Place))(
       })
   },
 )
+
+test("an error that somebody has reported ends the run, although that one is ended before its next event", () => {
+  for (const seed of seeds)
+    expect(play(Scene.GONE_WITH_AN_ERROR, seed)).toMatchObject({
+      end: End.THREW,
+      message: "Error: reported before the end",
+    })
+})
 
 test("code is cut off once, before the access that was asked for, and goes on after that", () => {
   const { end, notes } = play(Scene.CUT_OFF)

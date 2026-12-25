@@ -11,7 +11,7 @@ export type FunctionRun = readonly [output: number, source: number, count: numbe
 export const WAFFLIFY_REVISION = 8
 
 /** Size and SHA-256 of a module's bytes. */
-interface PreparedIdentity {
+export interface PreparedIdentity {
   readonly bytes: number
   readonly sha256: string
 }

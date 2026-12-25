@@ -2,7 +2,7 @@
 import type { ForkFileReply } from "../worker/fork-files.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import type { FromWorker } from "../worker/messages.ts"
-import type { Compiled } from "../worker/program.ts"
+import type { Compiled, CompiledFile } from "../worker/program.ts"
 import type { CallerOptions } from "./caller.ts"
 import type { LaneBuffers } from "./layout.ts"
 
@@ -18,6 +18,7 @@ export interface LaneSetup {
 export type ToLaneWorker =
   | { readonly setup: WorkerSetup; readonly lanes: LaneSetup }
   | { readonly compiled: Compiled }
+  | { readonly compiledFile: CompiledFile }
   | { readonly shared: unknown }
   | { readonly lost: number }
   | ForkFileReply

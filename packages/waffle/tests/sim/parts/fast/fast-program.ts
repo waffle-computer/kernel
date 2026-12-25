@@ -6,6 +6,7 @@
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import {
   Condemned,
+  Head,
   type Kernel,
   KernelRows,
   P,
@@ -18,19 +19,28 @@ import { Seen } from "../../lock/watch.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import {
+  AT,
   fastCallsOf,
   formatTables,
   PAGES_WORKER,
+  rowOf,
   type Tables,
   TABLES_BYTES,
   tablesFor,
   tablesForPage,
 } from "../tables.ts"
-import { COPY, type FastPlan, N, pageOf, PIPE, VICTIM } from "./plan.ts"
+import {
+  COPY,
+  type FastPlan,
+  N,
+  pageOf,
+  PAGES_ROW,
+  PIPE,
+  rowOfWorker,
+  Saw,
+  VICTIM,
+} from "./plan.ts"
 import { check, type Process } from "./rules.ts"
-
-/** The first row belongs to the page's own process, the next ones to the Workers' in turn. */
-const FIRST = 1
 
 /** As in `System`. */
 const LAST_LOCK_MS = 1_000
@@ -64,9 +74,10 @@ function work(context: Context<FastPlan>): void {
   const { kernel, files } = tables
   kernel.mutex.chaos = files.lock.chaos = atRisk
   const { dup, close } = fastCallsOf(tables)
-  const closeCopy = (): number => close(FIRST + me, COPY)
+  const slot = rowOfWorker(me)
+  const closeCopy = (): number => close(slot, COPY)
   const round = (): void => {
-    note(N.COPIED, dup(FIRST + me, PIPE, COPY, 0))
+    note(N.COPIED, dup(slot, PIPE, COPY, 0))
     note(N.CLOSED, closeCopy())
     if (plan.isMixed) kernel.awaitLock()
   }
@@ -110,6 +121,16 @@ async function endThem(context: Context<FastPlan>): Promise<void> {
   note(N.BURIED, undone)
 }
 
+const NOTED = AT.base + Head.UNDO
+class FastWatch extends CallWatch {
+  stored(address: number, old: number, now: number): void {
+    if (address === NOTED && old === 0 && now > 1) this.watching.note(Saw.AT_ONCE, now)
+    const slot = Math.floor((address - rowOf(0)) / P.WORDS)
+    if (slot < 0 || slot >= AT.processes || address !== rowOf(slot) + P.Fds + COPY) return
+    this.watching.note(Saw.NAMES, slot, (now & KernelRows.FD_FILE) - 1)
+  }
+}
+
 export const subject: Subject<FastPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], { workers }) {
@@ -123,19 +144,19 @@ export const subject: Subject<FastPlan> = {
     }
   },
   act: (context) => (context.me === pageOf(context.plan) ? endThem(context) : work(context)),
-  watch: (watching) => new CallWatch(watching),
+  watch: (watching) => new FastWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const processes = Array.from({ length: plan.workers }, (_, worker): Process => {
-      const at = (field: number): number => kernel.proc(FIRST + worker, field)
+      const at = (field: number): number => kernel.proc(rowOfWorker(worker), field)
       const fds = Array.from({ length: KernelRows.MAX_FDS }, (_word, fd) => fd)
       return {
         isRunning: at(P.State) === ProcState.Running,
         open: fds.filter((fd) => at(P.Fds + fd) !== 0),
       }
     })
-    check(rules, notes, { plan, memory: memory!, processes })
+    check(rules, notes, { plan, memory: memory!, processes, file: kernel.file(PAGES_ROW, PIPE) })
   },
   nameOf: (_memory, address) => nameOf(address),
-  noteOf: (kind) => N[kind] ?? Called[kind] ?? Seen[kind]!,
+  noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,
 }

@@ -24,6 +24,7 @@ interface Offered {
   js_ready(fd: number): number
   js_spawn(path: number, out: number): number
   js_kill(pid: number, signal: number): number
+  js_timer(ms: number): number
   js_wait(pid: number): number
   js_now(): number
 }
@@ -74,6 +75,8 @@ function scriptAdapter(guest: GuestMemory, lane: LaneCalls): Adapter {
       return { pid, fd: copyOf(out, 4).getInt32(0, true) }
     },
     isReady: (fd: number): boolean => c.js_ready(fd) > 0,
+    /** A descriptor that is ready after so long. */
+    timer: (ms: number): number => c.js_timer(ms),
     heard: (): number => Atomics.load(lane.news, 0),
     /** Until there is news after `heard`, while timers and other promises go on. */
     news: async (heard: number): Promise<unknown> =>

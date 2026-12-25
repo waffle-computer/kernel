@@ -14,8 +14,9 @@ const halvesOf = (count: number): readonly (readonly [from: number, to: number])
   ]
 }
 /**
- * Others may find a copy half done. But the browser makes it in one call of its own code and ends nobody in there, so that it never
- * stays like that.
+ * Others may find a copy half done. A browser makes it in one call of its own code and ends nobody in there. So no access at which
+ * an actor ends comes between the halves. Half a copy can still stay: when the actor is put aside there and ends meanwhile, or
+ * when its code is cut off there.
  */
 export function copyMany(
   op: Op.READ_MANY | Op.WRITE_MANY,

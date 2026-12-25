@@ -4,7 +4,7 @@ import { Source } from "../changes.ts"
 import { FileLocksProperty } from "./rules.ts"
 
 const { EVENTS, FILE_LOCKS, KERNEL } = Source
-const { ALONE, LEFT, REFUSED, WAITS } = FileLocksProperty
+const { ALONE, LEFT, REFUSED, ROWS, WAITS } = FileLocksProperty
 
 export const faults = [
   fault(
@@ -20,6 +20,13 @@ export const faults = [
     FILE_LOCKS,
     "      if (this.wide(row + L.Start) <= end && start <= this.wide(row + L.End)) return row\n",
     "      if (this.wide(row + L.Start) < end && start <= this.wide(row + L.End)) return row\n",
+  ),
+  fault(
+    "rest-of-a-lock-begins-a-byte-late",
+    ROWS,
+    FILE_LOCKS,
+    "words[row + L.Mode]!, end + 1, to)",
+    "words[row + L.Mode]!, Math.min(end + 2, to), to)",
   ),
   fault(
     "circle-seen-where-somebody-only-waits",

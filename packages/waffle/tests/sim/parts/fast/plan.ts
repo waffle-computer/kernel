@@ -1,5 +1,6 @@
 /** Workers that copy and close a descriptor again and again with the fast calls, and a page that ends the first of them, or all. */
 import type { Checked } from "../../lock/changes.ts"
+import { FIRST_OF_PART } from "../calls.ts"
 
 /** The calls of a Worker break down in one round, before that access of it. What tidies up may be cut off too. */
 export interface Cut {
@@ -24,6 +25,9 @@ export interface FastPlan extends Checked {
 }
 export const VICTIM = 0
 export const pageOf = ({ workers }: FastPlan): number => workers
+/** The first row belongs to the page's own process, the next ones to the Workers' in turn. */
+export const PAGES_ROW = 0
+export const rowOfWorker = (worker: number): number => 1 + worker
 
 export enum N {
   /** Copying has answered the descriptor `a`, or minus an errno. */
@@ -36,6 +40,16 @@ export enum N {
   BURIED = 4,
   /** The page has told every Worker to stop, and still has the lock. */
   GIVEN_UP = 5,
+}
+/** What the simulator saw. */
+export enum Saw {
+  /**
+   * `actor` has noted `a` changes at once. Only the calls that take the lock by themselves do that. The kernel's general way notes
+   * one change after the other.
+   */
+  AT_ONCE = FIRST_OF_PART,
+  /** The copy of the process in row `a` names the open file `b` from now on. */
+  NAMES = FIRST_OF_PART + 1,
 }
 /** The descriptor that each program copies, and the one that the copy gets. */
 export const [PIPE, COPY] = [0, 5] as const
