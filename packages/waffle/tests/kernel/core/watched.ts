@@ -423,24 +423,15 @@ const cases: Readonly<Record<string, Case>> = {
     }
     isGood(f, h, "fd_write")
   },
-  "another file is written after the first step of a cut"(f) {
-    const [h, program] = programOf()
-    const { files } = h.world
-    const fd = program.inotify(Flag.NONBLOCK)!
-    const file = longFile(f, h)
-    program.observe(fd, "/open", Change.WRITTEN)
-    let locks = 0
-    const write = (): void => {
-      files.meanwhile = ++locks < 2 ? write : undefined
-      if (locks === 2) files.putNow("/open/b", new Uint8Array(3))
+  "another file is written between two steps of a cut, or of an opening that empties a file"(f) {
+    for (const [what, call, name] of [
+      ["ftruncate", (h, file) => resize(h, file, 1), "fd_filestat_set_size"],
+      ["O_TRUNC", (h) => Math.min(0, open(h, "/open/big", Open.TRUNC)), "path_open_mode"],
+    ] as readonly [string, (h: Hand, file: number) => number, string][]) {
+      let steps = 0
+      while (toldOnce(f, what, call, name, steps + 1)) steps++
+      f.isTrue(`${what} takes several steps`, steps > 1)
     }
-    files.meanwhile = write
-    works(f, "ftruncate", resize(h, file, 1))
-    files.meanwhile = undefined
-    f.equal("steps before the other file", locks, 2)
-    // The same news twice in a row would be one, so only this shows how often it is told.
-    tells(f, program, fd, "told once, at the end", "1:2 b, 1:2 big")
-    isGood(f, h, "fd_filestat_set_size")
   },
   "a read in several steps"(f) {
     const [h, program] = programOf()
@@ -769,6 +760,37 @@ function longFile(f: Findings, h: Hand): number {
     works(f, `a byte at ${place}`, fillAt(h, file, place, 1))
   return file
 }
+/**
+ * Makes `call` empty a long file, and another file is written before its lock number `at`. Whoever watches hears once of each of
+ * them. The same news twice in a row would be one, so only the other file shows how often something is told. Answers whether the
+ * call has so many locks.
+ */
+function toldOnce(
+  f: Findings,
+  what: string,
+  call: (h: Hand, file: number) => number,
+  name: string,
+  at: number,
+): boolean {
+  const [h, program] = programOf()
+  const { files } = h.world
+  const fd = program.inotify(Flag.NONBLOCK)!
+  const file = longFile(f, h)
+  program.observe(fd, "/open", Change.WRITTEN)
+  let locks = 0
+  const write = (): void => {
+    files.meanwhile = ++locks < at ? write : undefined
+    if (locks === at) files.putNow("/open/b", new Uint8Array(3))
+  }
+  files.meanwhile = write
+  works(f, what, call(h, file))
+  files.meanwhile = undefined
+  if (locks < at) return false
+  const told = String(program.news(fd)).split(", ").toSorted().join(", ")
+  f.equal(`${what}, another file before lock ${at}`, told, "1:2 b, 1:2 big")
+  isGood(f, h, name)
+  return true
+}
 /** Another file in a directory that has no short path. */
 function putIn({ world: { files } }: Hand, directory: number, name: string): number {
   const handle = files.open(directory, name, 0x40 | 0x1, 0o644)
@@ -778,7 +800,8 @@ function putIn({ world: { files } }: Hand, directory: number, name: string): num
 }
 
 /** This one acts between two steps of the module, which only the build for tests lets it do. */
-const NEEDS_STEPS = "another file is written after the first step of a cut"
+const NEEDS_STEPS =
+  "another file is written between two steps of a cut, or of an opening that empties a file"
 const chosen = coreNamed(process.env.LAB_CORE)
 await chooseCore(chosen, coreFile)
 await runCases(cases, (name) => name === NEEDS_STEPS && chosen !== Core.CHECKED)

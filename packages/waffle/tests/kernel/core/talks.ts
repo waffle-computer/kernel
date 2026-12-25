@@ -745,7 +745,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isFileCallInRust(f, h, "fd_filestat_ext")
   },
-  "a program has no socket at the port of the name server"(f) {
+  "only the page has a socket at the port of the name server"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
     for (const type of [SocketType.STREAM, SocketType.DGRAM]) {
@@ -755,6 +755,11 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`bind of type ${type}`, at(DNS_PORT), Errno.ACCES)
       f.equal(`the next port, type ${type}`, at(DNS_PORT + 1), 0)
     }
+    h.world.kernel.setProc(h.task.slot, P.IsPage, 1)
+    const own = talker.socket(Domain.INET4, SocketType.STREAM)
+    const address = putAddress(talker.program.place.memory!, inet(DNS_PORT))
+    f.equal("bind of the page itself", talker.net("bind", own, ...address), 0)
+    h.world.kernel.setProc(h.task.slot, P.IsPage, 0)
     f.isWhole(h)
     isInRust(f, h, "bind")
   },
