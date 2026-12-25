@@ -2,7 +2,7 @@
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { Spread } from "../../../kernel/worker/options.ts"
+import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import type { SystemImage } from "../../../kernel/late/system-image.ts"
@@ -12,12 +12,19 @@ import { testReleased } from "../program-tests.ts"
 
 type Instead = (signal: AbortSignal) => Promise<Compiled>
 
+/**
+ * No turn ends, neither a program's own nor that of a child in its parent's instance. The parent gets an instance of its own
+ * when one does, and on a busy computer even `echo` takes that long.
+ */
+const ENDLESS_TURNS = { sliceMs: Infinity, lentSliceMs: Infinity }
+
 interface Given {
   /** Before the script begins. */
   readonly prepare?: (host: SuspendHost) => void
   readonly instead?: Instead
   /** One more Worker may come once the kernel traces such a call. */
   readonly roomFrom?: string
+  readonly turns?: Pick<HostOptions, "sliceMs" | "lentSliceMs">
 }
 
 /** The next copy of a whole program of the image finds no memory. */
@@ -39,7 +46,7 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
+async function run(script: string, { prepare, instead, roomFrom, turns }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
   const trace = (line: string): void => {
@@ -53,6 +60,7 @@ async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
       instead && rows[id]?.id === "cat"
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
+    ...turns,
   })
   prepare?.(host)
   const { out, status } = await sh(host, script)
@@ -61,7 +69,7 @@ async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
 }
 
 testReleased("the first pipeline needs no second instance of the shell", async () => {
-  const { host, out } = await run("echo hello | cat | cat | wc -c")
+  const { host, out } = await run("echo hello | cat | cat | wc -c", { turns: ENDLESS_TURNS })
   expect(out).toBe("6\n")
   expect(host.counters.splits).toBe(0)
 })
@@ -88,9 +96,10 @@ testReleased("it ends when there is no memory for the copy that is compiled", as
   expect(out).toBe("137\na\n0\n")
 })
 testReleased("it goes to another Worker only once its program is compiled", async () => {
-  // The first job computes here, and the page can start another Worker just before the second one becomes `cat`.
-  const count = "i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done"
-  const script = `echo a >x; (${count}) & cat x & wait`
+  // The first job computes here until the second one is over, however long that takes to compile. The page can start another
+  // Worker just before the second one becomes `cat`.
+  const script =
+    "echo a >x; (while :; do :; done) & job=$!; cat x & wait $!; kill $job; wait $job || :"
   const { host, out } = await run(script, { roomFrom: "0/3 getcwd" })
   expect(out).toBe("a\n")
   expect(host.counters.sent).toBe(1)
