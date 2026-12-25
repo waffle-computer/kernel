@@ -137,27 +137,32 @@ static void next_reader(void) {
   printf("%s\n", news_of(child));
 }
 
-/* Two read from one end. Each byte is for one of them, and a read ends with nothing only at the end. */
+/* Two read from one end. Each byte is for one of them, and a read ends with nothing only at the end. Whoever has read once waits
+   until the other one has too, because a fast one could take everything. */
 static void two_readers(void) {
-  enum { READERS = 2, ROUNDS = 5000 };
+  enum { READERS = 2, ROUNDS = 5000, MOST = 300 };
   struct {
     long bytes, sum, reads;
     int error;
   } result, all = {0};
-  int ends[2], results[2];
+  int ends[2], results[2], begun[2], both[2];
   sure(pipe(ends), "pipe");
   sure(pipe(results), "pipe");
+  sure(pipe(begun), "pipe");
+  sure(pipe(both), "pipe");
   for (int who = 0; who < READERS; who++) {
     if (checked(fork()) != 0) continue;
     close(ends[1]);
     memset(&result, 0, sizeof result);
-    unsigned char block[300];
+    unsigned char block[MOST];
     ssize_t count;
     srand(who + 1);
     while ((count = read(ends[0], block, 1 + rand() % sizeof block)) > 0) {
       for (ssize_t at = 0; at < count; at++) result.sum += block[at];
       result.bytes += count;
-      result.reads++;
+      if (result.reads++ > 0) continue;
+      tell(begun[1], 'r');
+      hear(both[0]);
     }
     result.error = count < 0 ? errno : 0;
     write(results[1], &result, sizeof result);
@@ -166,11 +171,17 @@ static void two_readers(void) {
   close(ends[0]);
   unsigned char block[200];
   long bytes = 0, sum = 0;
+  int have_met = 0;
   srand(3);
   for (int round = 0; round < ROUNDS; round++) {
     size_t size = 1 + rand() % sizeof block;
     for (size_t at = 0; at < size; at++) sum += block[at] = (bytes + at) % 251;
     bytes += write(ends[1], block, size);
+    /* More than one of them can take at once, so there is something for each. */
+    if (have_met || bytes <= MOST) continue;
+    have_met = 1;
+    for (int who = 0; who < READERS; who++) hear(begun[0]);
+    for (int who = 0; who < READERS; who++) tell(both[1], 'b');
   }
   close(ends[1]);
   int took_part = 0;
