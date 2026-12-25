@@ -148,7 +148,9 @@ impl Wanted {
     /// The bits of `layout::open_how`.
     #[inline(always)]
     fn how(&self) -> i32 {
-        let reads = self.rights & wire::RIGHT_READ as u64 != 0;
+        // Go and Zig ask only for the second one when they want to list a directory.
+        const TO_READ: i32 = wire::RIGHT_READ | wire::RIGHT_READDIR;
+        let reads = self.rights & TO_READ as u64 != 0;
         let writes =
             self.rights & wire::RIGHT_WRITE as u64 != 0 || self.flags & open::WRITE_INTENT != 0;
         let read = if reads { access::READ } else { 0 };

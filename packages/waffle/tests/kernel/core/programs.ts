@@ -4,6 +4,7 @@ import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/plac
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   RIGHT_READ,
+  RIGHT_READDIR,
   RIGHT_WRITE,
   SetTime,
   type SignalMode,
@@ -255,7 +256,10 @@ export const toldOf = (h: Hand): string =>
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
 /** What a program wants to do with a file, as `open` gets it. */
 export enum Rights {
+  NONE = 0,
   READ = RIGHT_READ,
+  /** All that Go and Zig ask for when they list a directory. */
+  LIST = RIGHT_READDIR,
   WRITE = RIGHT_WRITE,
   BOTH = RIGHT_READ | RIGHT_WRITE,
 }

@@ -49,6 +49,10 @@ fn list_from(locked: Locked, me: Caller, fd: i32, cookie: i64, room: u32) -> Res
     if !file.kind().is(FileKind::Directory) {
         return Err(Errno::ENOTDIR.into());
     }
+    // Whoever may only search it can open it too, but not to learn the names.
+    if !file.flags().get().may_read() {
+        return Err(Errno::EBADF.into());
+    }
     let directory = inode_behind(file)?;
     let row = directory.row();
     if row.is_absent().get() {
