@@ -45,6 +45,21 @@ test("an installed program is there at once, and nothing is loaded until it runs
   expect(await world.print("/usr/bin/tool", ["a"])).toBe("/usr/bin/tool a")
   expect(tool.loads).toBe(1)
 })
+test("a package can bring its program in any kind of buffer", async () => {
+  const world = new World(toolBehaviours(tell))
+  const room = { maxByteLength: 2 * WASM.length }
+  for (const buffer of [
+    new ArrayBuffer(WASM.length, room),
+    new SharedArrayBuffer(WASM.length),
+    new SharedArrayBuffer(WASM.length, room),
+  ]) {
+    const bytes = new Uint8Array(buffer)
+    bytes.set(WASM)
+    const { dispose } = await installPrograms(world.runtime, [new Tool({ bytes }).pkg])
+    expect(await world.print("/usr/bin/tool")).toBe("/usr/bin/tool")
+    await dispose()
+  }
+})
 test("programs that start together share one load, also under other names", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()

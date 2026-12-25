@@ -45,6 +45,26 @@ test("a Worker ends by itself in the middle of a change, just before the page wa
   expect(page.audit().concat(auditFiles(page, files))).toEqual([])
 })
 
+test("a burial ends when the system is given up while another Worker keeps the lock", async () => {
+  const { kernel, at, tasks } = makeWorld()
+  const memory = kernel.words.buffer as SharedArrayBuffer
+  const holder = newWorker(memory, at, OTHER + 1, tasks).kernel
+  holder.begin()
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  page.mutex.mayPark = false
+  const files = new Files(memory, at, PAGE_OWNER + 1)
+  const undertaker = new Undertaker(page, files)
+  // Once the tables are whole again, and before the pages of the lost Worker are free.
+  const orphansOf = spyOn(files, "orphansOf").mockImplementation(() => {
+    expect(holder.mutex.tryTake()).toBe(true)
+    setTimeout(() => (undertaker.isOver = true), 5)
+    return []
+  })
+  await undertaker.find({ number: OTHER, gone: Promise.resolve() })
+  expect(orphansOf).toHaveBeenCalledTimes(1)
+  expect(page.mutex.holder).toBe(OTHER + 2)
+})
+
 test("pages that a lost Worker has taken for a long write are free again", async () => {
   const TAKEN = 300
   const { kernel, files, at } = makeWorld(false, 1024)
