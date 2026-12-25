@@ -463,26 +463,46 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
     }
   },
-  async "a core that can't start costs no process, and is tried again after a while"(f) {
+  "a core that can't start costs no process, and is tried again after a while"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
     const { modules } = kernel.core as RustCore
     const told: unknown[] = []
-    let tries = 0
+    let [tries, now, works] = [0, 0, false]
     const start = (): RustCore => {
-      if (tries++ === 0) throw new Error("no memory")
+      tries++
+      if (!works) throw new Error("no memory")
       return kernel.core as RustCore
     }
-    const files = new FilesInRust(new PageCore(kernel, modules, (e) => told.push(e), start))
+    const core = new PageCore(
+      kernel,
+      modules,
+      (e) => told.push(e),
+      start,
+      () => now,
+    )
+    const files = new FilesInRust(core)
     const look = (): number | undefined => files.stat("/etc/passwd", true, newStat())
     const before = processesOf(h.world)
-    for (let i = 0; i < 100; i++) f.equal("a look without the core", look(), undefined)
-    f.equal("tries", tries, 1)
-    f.equal("what was told", told.join(), "Error: no memory")
+    // How long nothing is tried after each start that fails, in seconds.
+    const pauses: number[] = []
+    for (let since = 0; pauses.length < 9; since = now) {
+      f.equal("a look without the core", look(), undefined)
+      const sofar = tries
+      while (tries === sofar) {
+        now += 500
+        f.equal("a look in the pause", look(), undefined)
+      }
+      pauses.push((now - since) / 1000)
+    }
+    f.equal("pauses", pauses.join(), "1,2,4,8,16,32,60,60,60")
+    f.equal("tries", tries, pauses.length + 1)
+    f.equal("times it was told", told.length, tries)
+    f.equal("what was told", String(told[0]), "Error: no memory")
     f.equal("processes", processesOf(h.world), before)
-    for (let i = 0; i < 50 && look() === undefined; i++) await Bun.sleep(100)
+    works = true
+    now += 60_000
     f.equal("a look with the core", look(), 0)
-    f.equal("tries in all", tries, 2)
     f.equal("processes with the page's", processesOf(h.world), before + 1)
     f.isWhole(h)
   },
