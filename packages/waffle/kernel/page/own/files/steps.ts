@@ -73,6 +73,10 @@ export interface Found {
   readonly stat: FileFacts
   readonly target?: string
 }
+/** The same with what stands for contents that are not in the store. */
+export interface FoundWhole extends Found {
+  readonly stat: StoreStat
+}
 
 /** An open file, and what it was when somebody looked at it. */
 export interface Unchanged {
@@ -258,12 +262,23 @@ export class Steps {
   async look(name: string, follow: boolean): Promise<FileFacts | undefined> {
     return (await this.find(ROOT_INO, name, follow))?.stat
   }
-  async find(from: number, name: string, follow: boolean): Promise<Found | undefined> {
+  find(from: number, name: string, follow: boolean): Promise<Found | undefined> {
+    return this.findBy(this.files.inRust, from, name, follow)
+  }
+  /** Rust doesn't tell what stands for contents that are elsewhere. */
+  findWhole(from: number, name: string, follow: boolean): Promise<FoundWhole | undefined> {
+    return this.findBy(undefined, from, name, follow)
+  }
+  private async findBy(
+    inRust: FilesInRust | undefined,
+    from: number,
+    name: string,
+    follow: boolean,
+  ): Promise<FoundWhole | undefined> {
     const { files } = this
     const stat = newStat()
     let target = ""
     const errno = await this.attempt(() => {
-      const { inRust } = files
       const missing = inRust?.stat(name, follow, stat, from) ?? files.stat(from, name, follow, stat)
       if (missing < 0 || stat.type !== FileType.LINK) return missing
       const text = inRust?.readlink(name, from) ?? files.readlink(from, name)

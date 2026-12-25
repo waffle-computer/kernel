@@ -21,6 +21,8 @@ export interface PageCase {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
+  /** Why the kernel fails it, for now. The suite fails as soon as it is right. */
+  readonly fails?: string
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */

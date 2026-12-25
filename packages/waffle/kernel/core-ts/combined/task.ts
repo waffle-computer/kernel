@@ -59,6 +59,8 @@ export class Task {
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
+  /** Its Worker had no time left for it. So many checkpoints it passes the next time, whether there is time or not. */
+  owed = 0
   /** While it waits: when it goes on in any case. */
   goesOnAt = Infinity
   /** Lets its parent go on, which waits until this one has waited, ended or used up two turns. */
@@ -67,12 +69,16 @@ export class Task {
   forChild = false
   /** Signal handlers that are running on stacks of their own. */
   handlers = 0
+  /** The signal of the handler that runs, or 0 before it is taken, see `CombinedCalls.handling`. */
+  handled = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false
   /** The child of the `posix_spawn` that it waits in. */
   preparing: Preparing | undefined
   /** What its `exec` or `posix_spawn` knows of the program while it waits for the rest. */
   starting: Starting | undefined
+  /** The same of the calls whose handlers run, the outermost first. */
+  readonly startsAside: (Starting | undefined)[] = []
   /** It has an event loop, so it also hears of the descriptors that it only looked at. */
   hears = false
   /** Lets others write where its `write` has begun and isn't through. */

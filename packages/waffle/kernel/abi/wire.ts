@@ -69,7 +69,9 @@ export function rightsOfAccess(access: number, hasPosition = true): number {
 }
 
 export enum Signal {
+  HUP = 1,
   INT = 2,
+  QUIT = 3,
   ABRT = 6,
   KILL = 9,
   SEGV = 11,

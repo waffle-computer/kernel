@@ -16,7 +16,16 @@ import {
 } from "../../../core.ts"
 import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
 import { ROOT } from "./rights.ts"
-import { failure, type Found, type InRust, isErrno, must, orMissing, type Steps } from "./steps.ts"
+import {
+  failure,
+  type Found,
+  type FoundWhole,
+  type InRust,
+  isErrno,
+  must,
+  orMissing,
+  type Steps,
+} from "./steps.ts"
 
 const NEW_DIRECTORY = 0o755
 const TOP = "/"
@@ -93,8 +102,8 @@ export class Tree {
   }
 
   /** Nothing when there is no such file. */
-  find(path: string, follow: boolean): Promise<Found | undefined> {
-    return this.steps.admit(async () => this.steps.find(ROOT_INO, toStore(path), follow))
+  find(path: string, follow: boolean): Promise<FoundWhole | undefined> {
+    return this.steps.admit(async () => this.steps.findWhole(ROOT_INO, toStore(path), follow))
   }
   /** The same without following a link, and a directory with all that is in it. */
   lookup(path: string): Promise<Looked | undefined> {

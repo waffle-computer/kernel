@@ -104,6 +104,9 @@ export class PageProcess {
   private mustCollect = false
   private isStopped = false
   private loading: Promise<PageTerminals> | undefined
+  private readonly speaking = Promise.withResolvers<void>()
+  /** Settled when a program has first said something or has ended. All that it needed until then is there. */
+  readonly spoken = this.speaking.promise
 
   private constructor(
     private readonly kernel: Kernel,
@@ -260,6 +263,7 @@ export class PageProcess {
       const next = pipesInRust?.read(fd, most) ?? kernel.update(() => this.takeHere(fd, most))
       return isLast && next === WOULD_BLOCK ? 0 : next
     })
+    this.hasSpoken()
     if (typeof taken !== "number") return taken
     must(taken, "read")
     return undefined
@@ -271,6 +275,10 @@ export class PageProcess {
     const bytes = new Uint8Array(Math.min(most, kernel.held(pipe)))
     const count = kernel.fromPipe(slot, pipe, false, bytes)
     return count > 0 ? bytes : count
+  }
+  /** What programs print on a terminal comes another way. */
+  hasSpoken(): void {
+    this.speaking.resolve()
   }
   /** How many of these bytes found room. A negative errno when nobody reads any more. */
   give(fd: number, bytes: Uint8Array): Promise<number> {
@@ -414,6 +422,7 @@ export class PageProcess {
     programs.delete(pid)
     this.notices.sooner()
     if (!child) return true
+    this.hasSpoken()
     remaining.set(pid, child)
     child.over.resolve(status)
     return true

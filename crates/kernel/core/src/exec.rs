@@ -2,7 +2,7 @@
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::{Caller, begin};
 use crate::ends::{can_anybody_end, can_drop, dismiss, drop_from, end_process, put_descriptor};
-use crate::jobs::{Request, place, place_in, set_job};
+use crate::jobs::{Request, can_leave_file, place, place_in, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::signals::settle;
@@ -97,6 +97,9 @@ pub extern "C" fn replace(
         let request = request?;
         if !own.kill().is(None) {
             return Ok(false);
+        }
+        if !can_leave_file(locked.quiet(), process, request) {
+            return Err(Refusal::NotHere);
         }
         let home = own.home().get();
         set_job(locked, home, request, own);

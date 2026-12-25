@@ -120,8 +120,10 @@ row! {
         taken: Word<OrZero<Signal>> = TAKEN;
         exec_cpu: Word<u32> = EXEC_CPU;
         long_times: Word<u32> = LONG_TIMES;
-        /// The program that it goes on with.
+        /// The program that it goes on with, until that is read. One with threads keeps it, for those that start in other Workers.
         program: Word<OrZero<FileId>> = PROGRAM;
+        /// For a thread that is about to start: which contents of that file its process runs.
+        version: Word<i64> = VERSION;
         /// The Worker that was told to stop and may still write here.
         held_by: Word<OrZero<WorkerId>> = HELD_BY;
         /// The command or app that it belongs to.

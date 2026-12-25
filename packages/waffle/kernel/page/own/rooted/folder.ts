@@ -115,6 +115,10 @@ export class Folder {
   get volume(): number {
     return this.start.volume
   }
+  /** The row of its directory. */
+  get row(): number {
+    return this.start.row
+  }
   /** The number of its directory. */
   get ino(): number {
     return this.start.ino

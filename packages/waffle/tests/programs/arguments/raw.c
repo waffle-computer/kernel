@@ -102,7 +102,6 @@ static void others(void) {
   printf("a process that has gone: %s\n", answer(limits(child, CORE, &found)));
   printf("that and an unknown limit: %s\n", answer(limits(child, NO_RESOURCE, &found)));
   printf("an unknown limit: %s\n", answer(limits(0, NO_RESOURCE, &found)));
-  printf("the first process: %s\n", answer(limits(1, CORE, &found)));
 }
 static void parent(void) {
   struct rlimit found;
@@ -128,7 +127,11 @@ static void times(void) {
   set("one given, one present", file, ATIME | MTIME_NOW);
   set("both given", file, ATIME | MTIME);
 }
-static void differs(void) { nap("an unknown flag", MONOTONIC, OTHER_FLAG, 0, 0); }
+static void differs(void) {
+  nap("an unknown flag", MONOTONIC, OTHER_FLAG, 0, 0);
+  struct rlimit found;
+  printf("the limits of the first process: %s\n", answer(limits(1, CORE, &found)));
+}
 #else
 static void times(void) {}
 static void differs(void) {}

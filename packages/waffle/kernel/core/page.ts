@@ -301,6 +301,7 @@ export class PageCore {
       broken_pipe: (() => Errno.PIPE) as WebAssembly.ImportValue,
       // Only a process with threads keeps a file.
       let_go: never,
+      handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,
       progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,

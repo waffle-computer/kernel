@@ -83,6 +83,7 @@ const NO_WAITS: Omit<Waits, "pause"> = {
   may_sleep: never,
   wait_for_lock: never,
   let_go: never,
+  handles: (() => {}) as WebAssembly.ImportValue,
   broken_pipe: never,
   progress: never,
 }

@@ -3,6 +3,7 @@ import { OPFS_VFS, type OwnerLoss, OwnerLossReason, VfsError } from "../../../vf
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
+import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import { packedProblem } from "../../worker/packed.ts"
 import type { LifePlan } from "../api/life/options.ts"
@@ -29,7 +30,14 @@ export async function startSystem(
   supplies: Supplies,
 ): Promise<Machine> {
   const zones = new Zones(life.plan.timezone, supplies)
-  const supplier = { name: zones.name, contents: supplies.contents }
+  const supplier: Supplier = {
+    contents: supplies.contents,
+    name: async (path, signal) => {
+      await zones.name(path)
+      await supplies.name(path, signal)
+    },
+    look: supplies.look,
+  }
   const system = await boot({ ...around, supplier }, onError, life)
   const { kernel, files } = system
   const { plan, signal } = life
@@ -46,6 +54,7 @@ export async function startSystem(
     image: new SystemImage(system.image),
     watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
+    compileAhead: (path) => system.compileAhead(path),
     placeCopies: (...given) => system.forkFiles.place(...given),
     packedProblem,
     // Whoever has lost the volume was told of it, and has nothing left to save.

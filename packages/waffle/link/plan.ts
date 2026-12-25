@@ -5,7 +5,7 @@ import {
   formatError,
   type CheckedMember,
   type CheckedPlan,
-  type LinkPlanSource,
+  type LinkMemberSource as MemberSource,
 } from "./check.js"
 import {
   snapshotImage,
@@ -18,8 +18,18 @@ import { issueGroupPlan } from "./issuance.js"
 import { invalid, type ModuleProfile } from "./metadata.js"
 import { relayModule } from "./relay.js"
 
-export type { LinkMemberSource, LinkPlanSource } from "./check.js"
 export type { SharedLinkPlan } from "./image.js"
+
+/** Nobody prepares these parts, so each has to say that it looks for signals itself, and where. */
+export interface LinkMemberSource extends MemberSource {
+  readonly cooperative: true
+  readonly checkpoint: { readonly module: string; readonly name: string }
+}
+export interface LinkPlanSource {
+  readonly core: LinkMemberSource
+  readonly libraries: readonly LinkMemberSource[]
+  readonly reserve: string
+}
 
 const plans = new WeakMap<PreparedLinkPlan, PlanImage>()
 const NO_SELF: SelfImage = { targets: [], targetSlots: [], relay: undefined }
@@ -40,6 +50,9 @@ export class PreparedLinkPlan {
   }
   static async prepare(source: LinkPlanSource): Promise<PreparedLinkPlan> {
     const checked = checkLinkPlan(source)
+    requireTrust(source.core, checked.core)
+    for (const [index, member] of checked.libraries.entries())
+      requireTrust(source.libraries[index]!, member)
     // Every rejection is observed as compilation starts. All byte reads end before this await.
     const members = [checked.core].concat(checked.libraries)
     const results = await Promise.allSettled(members.map(compileMember))
@@ -69,6 +82,15 @@ export class PreparedLinkPlan {
     plans.set(plan, image)
     return plan
   }
+}
+function requireTrust(member: LinkMemberSource, { id, profile }: CheckedMember): void {
+  // Untyped runtime input: only the literal `true` grants cooperative trust.
+  const cooperative: unknown = member.cooperative
+  if (cooperative !== true) invalid(id, "explicit cooperative trust is required")
+  const { module, name } = member.checkpoint
+  if (profile.functionImports.some((entry) => entry.module === module && entry.name === name))
+    return
+  invalid(id, `checkpoint import ${module}.${name} is absent`)
 }
 function requirePrivateMemory({ id, module }: MemberImage): void {
   if (WebAssembly.Module.exports(module).some((entry) => entry.kind === WasmJsKind.Memory))

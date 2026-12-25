@@ -4,6 +4,7 @@ import type { ChildStart, JobRequest, Kernel } from "../core-ts/combined/kernel/
 import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
 import type { Job } from "../core-ts/combined/kernel/layout.ts"
 import { sharedNow } from "../../store/clock.ts"
+import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { AREA, PROGRAM } from "./area.ts"
@@ -85,7 +86,14 @@ export interface KernelExports {
   end(caller: number, status: number, now: number): number
   give_pages_back(caller: number): number
   forget_child(caller: number): number
-  spawn_thread(caller: number, program: number, argument: number, now: number): number
+  spawn_thread(
+    caller: number,
+    program: number,
+    argument: number,
+    versionLow: number,
+    versionHigh: number,
+    now: number,
+  ): number
   hold_threads(caller: number): number
   release_threads(caller: number): number
   send_job(caller: number, to: number, now: number, ...job: JobWords): number
@@ -408,13 +416,14 @@ export abstract class HostCalls {
     const at = address / WORD_BYTES
     const [size] = new Float64Array(words.buffer, address + PROGRAM.LENGTH * WORD_BYTES, 1)
     const isElsewhere = words[at + PROGRAM.IS_ELSEWHERE] !== 0
+    const contents = {
+      volume: words[at + PROGRAM.VOLUME]!,
+      ino: words[at + PROGRAM.INO]!,
+      version: nsAt(words, at + PROGRAM.CONTENTS),
+    }
     return {
-      key: keyOf(
-        words[at + PROGRAM.VOLUME]!,
-        words[at + PROGRAM.INO]!,
-        words,
-        at + PROGRAM.CONTENTS,
-      ),
+      ...contents,
+      key: keyOf(contents),
       row: words[at + PROGRAM.ROW]!,
       size: size!,
       source: isElsewhere ? words.slice(at + PROGRAM.SOURCE, at + PROGRAM.WORDS) : undefined,
@@ -505,8 +514,9 @@ export abstract class HostCalls {
     return this.ask("spawn_child", this.caller(slot), sharedNow(), ...start)
   }
   /** Another thread for the process of `slot`. Answers its number or a negative errno. */
-  spawnThread(slot: number, program: number, argument: number): number {
-    return this.ask("spawn_thread", this.caller(slot), program, argument, sharedNow())
+  spawnThread(slot: number, program: number, argument: number, version: bigint): number {
+    const [low, high] = [Number(BigInt.asIntN(32, version)), Number(version >> 32n)]
+    return this.ask("spawn_thread", this.caller(slot), program, argument, low, high, sharedNow())
   }
   holdThreads(slot: number): boolean {
     return this.ask("hold_threads", this.caller(slot)) !== 0
