@@ -122,7 +122,8 @@ function statStep(dice: Dice): Step {
     },
   }
 }
-const BLOCK = 512
+/** A file takes whole pages, and `stat` counts 512 bytes. */
+const blocksOf = (size: number): number => Math.ceil(size / 4096) * 8
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
 /** The record that `stat` leaves, field by field as the C library declares it. */
@@ -130,7 +131,7 @@ function record(memory: DataView, out: number, node: Node, ino: number): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, Math.ceil(node.size / BLOCK)]] as const) long(at, value)
+  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, blocksOf(node.size)]] as const) long(at, value)
   for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }

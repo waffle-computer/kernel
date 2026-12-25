@@ -4,6 +4,7 @@ import { causeOf, parkPlacement, type Placement } from "../../../kernel/abi/plac
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   RIGHT_READ,
+  RIGHT_READDIR,
   RIGHT_WRITE,
   SetTime,
   type SignalMode,
@@ -251,6 +252,9 @@ export function identityOf(h: Hand): string {
 }
 /** The mode of a file, as `stat` or `fstat` has told it. */
 export const modeOf = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT + 68, true)
+/** How much room it takes, in units of 512 bytes. */
+export const blocksOf = (h: Hand): number =>
+  Number(placeOf(h.world).guest.view.getBigUint64(OUT + 80, true))
 /** Everything that they have told. */
 export const toldOf = (h: Hand): string =>
   placeOf(h.world)
@@ -260,7 +264,10 @@ export const toldOf = (h: Hand): string =>
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
 /** What a program wants to do with a file, as `open` gets it. */
 export enum Rights {
+  NONE = 0,
   READ = RIGHT_READ,
+  /** All that Go and Zig ask for when they list a directory. */
+  LIST = RIGHT_READDIR,
   WRITE = RIGHT_WRITE,
   BOTH = RIGHT_READ | RIGHT_WRITE,
 }
@@ -422,11 +429,12 @@ export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
 export const access = (h: Hand, path: string, mode: number): number =>
   made(h, FS, "path_access", AT_CWD, ...text(h, 0, path), mode, FOLLOW)
-const TIMES = [1_234_567_890_123n, 9_876_543_210_987n, SetTime.ATIME | SetTime.MTIME] as const
-export const setTimes = (h: Hand, path: string): number =>
-  made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES)
-export const setTimesOpen = (h: Hand, fd: number): number =>
-  made(h, WASI, "fd_filestat_set_times", fd, ...TIMES)
+const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
+const BOTH_TIMES = SetTime.ATIME | SetTime.MTIME
+export const setTimes = (h: Hand, path: string, which: number = BOTH_TIMES): number =>
+  made(h, WASI, "path_filestat_set_times", AT_CWD, FOLLOW, ...text(h, 0, path), ...TIMES, which)
+export const setTimesOpen = (h: Hand, fd: number, which: number = BOTH_TIMES): number =>
+  made(h, WASI, "fd_filestat_set_times", fd, ...TIMES, which)
 export const seek = (h: Hand, fd: number, offset: number, whence: number = Whence.SET): number =>
   made(h, WASI, "fd_seek", fd, BigInt(offset), whence, OUT)
 export const resize = (h: Hand, fd: number, size: number): number =>

@@ -6,11 +6,16 @@ import {
   beganIn,
   check,
   DentryField as D,
+  Durable,
   END,
+  FIRST_VOLUME,
   HandleField as H,
   Head,
   InodeField as I,
   type Layout,
+  leftInMemory,
+  MountField,
+  mountRow,
   PAGE_WORDS,
   PageField,
   PageState,
@@ -821,6 +826,18 @@ export function differences(left: Tables, right: Tables, undone = false): string
 /** `own` are the handles that a Worker has for itself. */
 export function broken({ kernel, files }: World, own: readonly number[] = []): string[] {
   return kernel.audit().concat(auditFiles(kernel, files, own), check(files))
+}
+/**
+ * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so
+ * many `pages` more. Without a disk Worker there is nothing to change, because nothing is counted then.
+ */
+export function keepInMemory({ files }: World, pages: number): void {
+  const KEPT = 3
+  const { w } = files
+  if (w[Head.DURABLE] === Durable.NO) return
+  w[Head.DURABLE] = Durable.WORKER
+  w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
 }
 /** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
 export function allWritten({ words, at }: World): void {

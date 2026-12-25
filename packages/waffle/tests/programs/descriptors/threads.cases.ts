@@ -25,7 +25,8 @@ const cases: readonly Case[] = [
     script: "swaps close-on-exec",
     out: lines("F_SETFD: wrong 0", "F_GETFD: wrong 0"),
     fails: {
-      new: "`F_SETFD` and `F_GETFD` look without the lock, and find the number empty while `dup2` changes it",
+      typescript:
+        "`F_SETFD` and `F_GETFD` look without the lock, and find the number empty while `dup2` changes it",
     },
   },
   {
@@ -129,7 +130,7 @@ const cases: readonly Case[] = [
       "the link: ok",
       "it leads to target",
     ),
-    fails: { new: "a link that was opened path-only can not be read" },
+    fails: { typescript: "a link that was opened path-only can not be read" },
   },
   {
     name: "a handler closes and copies descriptors while its thread does the same",

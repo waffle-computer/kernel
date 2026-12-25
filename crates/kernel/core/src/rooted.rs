@@ -8,11 +8,13 @@
 //! The page has looked at the same path before, without the lock, and decided what it wants. The call then has to find the same:
 //! the same file, unchanged, in the same directory, or nothing there as before. Otherwise it changes nothing and says `EAGAIN`, and
 //! the page looks once more.
+use crate::entries::may_change;
 use crate::leaf::{Last, child_with, last_name, searched, without_slashes};
+use crate::names::may_take;
 use crate::path::{Miss, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, size_of_link};
 use crate::rights::{expect, is_only_roots, is_planted, is_roots};
 use crate::stat::{Head64, Question};
-use abi::layout::{ActsAs, Errno, FileType, may, path_how, store};
+use abi::layout::{ActsAs, Errno, FileType, path_how, store};
 use abi::{Refusal, Small};
 use ground::ids::InodeId;
 use ground::packed::Packed;
@@ -269,13 +271,12 @@ impl End {
             ActsAs::User => true,
             // The page has made something for the user, and now gives it a name there as root.
             ActsAs::ForUser => {
-                const CHANGE: i32 = may::WRITE | may::SEARCH;
                 if who == Who::ROOT {
                     return Err(Errno::EAGAIN.into());
                 }
-                let row = directory.row();
-                if !who.may(row, row.mode().get(), CHANGE) {
-                    return Err(Errno::EACCES.into());
+                match found {
+                    Some(file) => may_take(who, directory, file)?,
+                    None => may_change(who, directory.row())?,
                 }
                 false
             }

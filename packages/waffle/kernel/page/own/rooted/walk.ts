@@ -26,6 +26,7 @@ import {
   type StoreStat,
   USER,
 } from "../../../core.ts"
+import { ModeBit } from "../../../abi/wire.ts"
 import { ROOT } from "../files/rights.ts"
 
 /** As in the kernel's lookup: how many links one path may have, and how much text in all of them. */
@@ -288,7 +289,11 @@ export class Walk {
     const errno = files.stat(this.directory, HERE, false, parent)
     if (errno < 0) return errno
     const { CHANGE } = Mode
-    return ((parent.mode >> shiftFor(user, parent)) & CHANGE) === CHANGE ? 0 : -StoreErrno.ACCES
+    if (((parent.mode >> shiftFor(user, parent)) & CHANGE) !== CHANGE) return -StoreErrno.ACCES
+    // As in `/tmp`, where everybody can make names, and only who owns the file or the directory takes one away.
+    const isKept = this.isThere && (parent.mode & ModeBit.STICKY) !== 0
+    const isOwners = user === parent.uid || user === this.found.uid
+    return isKept && !isOwners ? -StoreErrno.PERM : 0
   }
 }
 

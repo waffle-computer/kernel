@@ -8,13 +8,13 @@
  * With `LAB_CORE=typescript` TypeScript makes the change. Each time it is taken back in Rust, and once more in TypeScript,
  * because the Worker that comes next may have either.
  */
-import { beforeStores } from "./between-stores.ts"
+import { Doomed, inRust, inTypeScript, type TakeOver } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { addressesOf, newTables } from "../../../kernel/core/tables.ts"
+import { newTables } from "../../../kernel/core/tables.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { FOLLOW, Head, InodeField as I, LockTaken, STAT_BYTES, type Task } from "../core.ts"
 import {
@@ -29,7 +29,6 @@ import {
   OTHER,
   restore,
   stopClock,
-  type Tables,
   tablesOf,
   WORKER,
   type World,
@@ -48,7 +47,6 @@ import {
   symlink,
   unlink,
 } from "./programs.ts"
-import { transparent } from "./sim.ts"
 import { chooseCore, memories } from "./version.ts"
 
 const [ROOT, OWNER] = [0, 1]
@@ -78,8 +76,6 @@ const FSTAT = "fd_filestat_ext"
 /** The memory of the program for `FSTAT`. */
 const seen = new WebAssembly.Memory({ initial: 1, maximum: 1 })
 const THEN = 1_700_000_000_000
-class Stopped extends Error {}
-const nothing = (): void => {}
 const chosen = coreNamed(process.env.LAB_CORE)
 /** TypeScript frees a file in a change of its own, after the one that takes its last name away. That one stays when this one is taken back. */
 const FREES_LATER = chosen === Core.TYPESCRIPT
@@ -98,29 +94,6 @@ else {
   }
 }
 const plain = { ...answering }
-const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
-/** Takes the lock over and the change back. Answers how many words that were. `before` runs before each store. */
-type TakeOver = (world: World, before: () => void) => number
-const inRust: TakeOver = ({ kernel: { memory }, at }, before) => {
-  const tables = memories.get(memory)!
-  const { exports } = new WebAssembly.Instance(paused, {
-    kernel: { memory: tables },
-    at: addressesOf(tables, at),
-    host: { now: () => clock.now, woken: nothing, ring: nothing, notes: nothing, spend: nothing },
-    sim: { ...transparent(tables, before) },
-  })
-  const { take_over: take } = exports as unknown as {
-    take_over(worker: number, gone: number): number
-  }
-  return take(TAKER, WORKER)
-}
-const inTypeScript: TakeOver = (_, before) => {
-  const { files } = another(TAKER)
-  if (!files.lock.takeOver(WORKER + 1)) return 0
-  const undone = beforeStores(before, () => files.mend())
-  files.lock.drop()
-  return undone
-}
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
@@ -209,13 +182,12 @@ const LOOKS = (PATHS as readonly (string | number)[]).concat(
 const live = tablesOf(hand.world)
 const before = copyOf(live)
 clock.now = THEN + 1_000_000_001
-let left = Infinity
-let relic: Tables | undefined
-const step = (): void => {
-  if (left-- > 0) return
-  relic ??= copyOf(live)
-  throw new Stopped()
-}
+const doomed = new Doomed(live, (step) => {
+  Object.assign(answering, stepped)
+  const world = newWorker(memory, at, WORKER, tasks, step)
+  Object.assign(answering, plain)
+  return world
+})
 
 /** What happened during one kind of change. A test in which one of these is 0 is none. */
 interface Result {
@@ -245,25 +217,8 @@ class Trial {
     this.fresh = view(another(OTHER))
     if (this.old.join() === this.fresh.join()) this.wrong.push("nobody sees this change")
   }
-  /** Makes the change up to the step `stop`. Answers false when it was made. */
   private isStoppedAt(stop: number): boolean {
-    relic = undefined
-    Object.assign(answering, stepped)
-    const doomed = newWorker(memory, at, WORKER, tasks, step)
-    Object.assign(answering, plain)
-    left = stop
-    try {
-      const errno = this.change(hand.with(doomed).as(OWNER))
-      if (errno !== 0) throw new Error(`the change fails with ${errno}`)
-      return false
-    } catch (error) {
-      if (!(error instanceof Stopped)) throw error
-      live.kernel.set(relic!.kernel)
-      live.store.set(relic!.store)
-      return true
-    } finally {
-      left = Infinity
-    }
+    return doomed.isLostAt(stop, (world) => this.change(hand.with(world).as(OWNER)))
   }
   /** What several Workers were told, one after the other: what was there before, and from some moment on what is there now. */
   private inOrder(what: string, told: readonly (readonly (string | undefined)[])[]): void {
@@ -299,7 +254,7 @@ class Trial {
       return true
     }
     const looks: string[] = []
-    const count = takeOver(reader, () => {
+    const count = takeOver(another(TAKER), WORKER, () => {
       if (isOpen(reader)) looks.push(view(reader).join())
     })
     result.looks += looks.length

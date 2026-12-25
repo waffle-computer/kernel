@@ -33,6 +33,7 @@ import {
   Head,
   I as Pipe,
   InodeField,
+  leftInMemory,
   LoadField,
   LoadState,
   LOCK_WAITERS,
@@ -46,6 +47,7 @@ import {
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
+  ROOM_TRIES,
   ROOT_INO,
   type StoreStat,
   Task,
@@ -464,6 +466,9 @@ function goOnAfterEach(
   }
 }
 
+/** A call of the page needs less than that from the disk. */
+const MOST_ANSWERS = 20
+
 /** The page on a system whose files are on a disk that has forgotten all names, and what a look at one of them needs. */
 class ColdPage {
   readonly h: Hand
@@ -473,9 +478,11 @@ class ColdPage {
   readonly forgotten: number
   readonly page: Page
   private readonly state: number
-  constructor() {
+  constructor(most?: number) {
     const disks: NearDisk[] = []
-    const world = worldOn((memory, at) => void disks.push(new NearDisk(memory, at, false)))
+    const world = worldOn(
+      (memory, at) => void disks.push(new NearDisk(memory, at, false, undefined, most)),
+    )
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
     this.other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
@@ -495,16 +502,49 @@ class ColdPage {
     this.forgotten = first < 0 ? 0 : rows.length - first
   }
   look(): number | undefined {
-    return this.page.files.stat("/home/u/pub/deep", true, newStat())
+    return this.step(() => this.page.files.stat("/home/u/pub/deep", true, newStat()))
+  }
+  /** What the page makes again until none of its calls has to wait, as `PageFiles.patient` does. */
+  step<T>(work: () => T): T {
+    const result = work()
+    if (result !== BLOCK) this.page.files.over()
+    return result
+  }
+  /** The same, when the disk brings whatever it needs. */
+  brought<T>(work: () => T): T {
+    for (let answers = 0; answers < MOST_ANSWERS; answers++) {
+      const result = this.step(work)
+      if (result !== BLOCK) return result
+      this.near.disk.serveLoads()
+    }
+    throw new Error("The disk has brought all of it, and the page still waits.")
+  }
+  /** A new file that the page may write to. */
+  makes(name: string): number {
+    const { files } = this.page
+    const flags = OpenFlag.CREAT | OpenFlag.WRITE
+    const handle = this.brought(() => files.open(name, flags, MODE, { acts: ActsAs.Itself }))
+    if (handle === undefined || handle < 0) throw new Error(`Could not make ${name}: ${handle}`)
+    return handle
+  }
+  get words(): Int32Array {
+    return this.h.world.files.w
   }
   get question(): number {
-    return this.h.world.files.w[this.state]!
+    return this.words[this.state]!
+  }
+  /** The disk has no room for more, until it is asked to save again. */
+  fillUp(): void {
+    const { words } = this
+    this.near.disk.commit()
+    words[Head.FULL] = Errno.NOSPC
+    words[Head.FULL_AT] = words[Head.CHANGES]! - 1
   }
   /** What the disk says about it, without bringing anything. */
   answer(errno: number): void {
-    const { w } = this.h.world.files
-    w[this.state - LoadField.STATE + LoadField.ERRNO] = errno
-    w[this.state] = LoadState.DONE
+    const { words } = this
+    words[this.state - LoadField.STATE + LoadField.ERRNO] = errno
+    words[this.state] = LoadState.DONE
   }
 }
 
@@ -514,6 +554,9 @@ const processesOf = ({ kernel, at }: World): number =>
     (state) => state !== 0,
   ).length
 
+const PAGE = 4096
+/** For all files of a system that saves nothing. */
+const FEW_PAGES = 100
 const [NAME, OF_SYSTEM] = ["/open/a", "/etc/shadow"]
 /** One of `USERS`, who may change what is in `/open`. */
 const STRANGER = 3
@@ -835,7 +878,8 @@ const cases: Readonly<Record<string, Case>> = {
     w[map] = kept
     w[question + LoadField.STATE] = LoadState.DONE
     f.equal("the read afterwards", page.read(fd), 100)
-    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    page.files.over()
+    f.equal("the question after that step", w[question + LoadField.STATE], LoadState.NONE)
     f.isWhole(h)
   },
   "a lock that somebody has is there for the page when they give it back"(f) {
@@ -930,6 +974,103 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("a new look", cold.look(), BLOCK)
     f.equal("its question", cold.question, LoadState.ASKED)
+  },
+  // It goes away to wait, and makes the call from its start again. So the core counts for it.
+  "the page asks for room only so often"(f) {
+    const cold = new ColdPage(FEW_PAGES)
+    const { files } = cold.page
+    const handle = cold.makes("/open/much")
+    let end = 0
+    for (; leftInMemory(cold.words) > 1; end += PAGE) {
+      const count = cold.brought(() => files.write(handle, new Uint8Array(PAGE), end))
+      if (count !== PAGE) throw new Error(`No room after ${end} bytes: ${count}`)
+    }
+    /** Each answer is `errno`, and saves nothing. The page looks once more before it comes, and that is no new question. */
+    const write = (bytes: number, errno: number): { answer: number | undefined; asked: number } => {
+      const from = new Uint8Array(bytes)
+      const again = (): number | undefined => cold.step(() => files.write(handle, from, end))
+      for (let asked = 0; ; asked++) {
+        const answer = again()
+        if (answer !== BLOCK || asked > 2 * ROOM_TRIES) return { answer, asked }
+        f.equal(`${bytes} bytes, before the answer`, again(), BLOCK)
+        cold.answer(errno)
+      }
+    }
+    for (const bytes of [BYTES_AT_ONCE, 3 * BYTES_AT_ONCE]) {
+      const helpless = write(bytes, 0)
+      f.equal(`${bytes} bytes`, helpless.answer, -Errno.NOSPC)
+      f.equal(`${bytes} bytes: so often it asked`, helpless.asked, ROOM_TRIES)
+      const refused = write(bytes, -Errno.IO)
+      f.equal(`${bytes} bytes that the disk refuses`, refused.answer, -Errno.IO)
+      f.equal(`${bytes} bytes: it asked again`, refused.asked, 1)
+    }
+    f.isWhole(cold.h)
+  },
+  "the page asks once for a save, however often it looks"(f) {
+    const cold = new ColdPage()
+    const { files } = cold.page
+    const { words } = cold
+    const handle = cold.makes("/open/much")
+    const write = (): number | undefined =>
+      cold.step(() => files.write(handle, new Uint8Array(PAGE), 0))
+    const waits = (what: string): void => {
+      cold.fillUp()
+      const before = words[Head.SYNC_WANT]!
+      let looks = 0
+      while (looks < 2 * ROOM_TRIES && write() === BLOCK) looks++
+      f.equal(`${what}: looks`, looks, 2 * ROOM_TRIES)
+      f.equal(`${what}: saves that it asked for`, words[Head.SYNC_WANT]! - before, 1)
+    }
+    waits("with room afterwards")
+    cold.near.disk.commit()
+    f.equal("the write", write(), PAGE)
+    waits("with a disk that fails")
+    words[Head.SYNC_ERRNO] = Errno.IO
+    words[Head.SYNC_DONE] = words[Head.SYNC_WANT]!
+    f.equal("the write that the disk fails", write(), -Errno.IO)
+    words[Head.SYNC_ERRNO] = 0
+    waits("once more")
+    f.isWhole(cold.h)
+  },
+  async "a step of the page hears what the disk can't bring, whichever of its calls has asked"(f) {
+    /** Counts what `patient` hears of. */
+    class Counting extends PageFiles {
+      get asks(): number {
+        return this.asked
+      }
+    }
+    const cold = new ColdPage()
+    const { files: rust, core } = cold.page
+    const { kernel, at } = cold.h.world
+    const files = new Counting(kernel.memory, at, new LastCalls(0), rust)
+    // Nobody has anything in these directories in use, so their names can leave.
+    const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
+    const SECOND = `${DIRECTORY}/file`
+    f.equal(
+      "the directory",
+      cold.brought(() => rust.mkdir(DIRECTORY, 0o755, { acts: ActsAs.Itself })),
+      0,
+    )
+    rust.close(cold.makes(SECOND))
+    cold.near.forget()
+    let questions = 0
+    /** Asks for the names above, and then for those in the directory. `errno` is what the disk says to that. */
+    const look = (errno: number) => (): number => {
+      const first = rust.stat(FIRST, false, newStat())!
+      const result = first === 0 ? rust.stat(SECOND, false, newStat())! : first
+      if (result !== BLOCK) return result
+      questions++
+      if (first === BLOCK || errno === 0) cold.near.disk.serveLoads()
+      else cold.answer(errno)
+      return BLOCK
+    }
+    f.equal("the look that the disk fails", await files.patient(look(-Errno.IO)), -Errno.IO)
+    f.isTrue("it had to ask for both", questions > 1)
+    f.equal("questions that it knows of", files.asks, questions)
+    f.equal("the question afterwards", cold.question, LoadState.NONE)
+    f.equal("how often it has asked, for the next step", core.asked, 0)
+    f.equal("the next look", await files.patient(look(0)), 0)
+    f.isWhole(cold.h)
   },
   "a question that somebody with the lock kept from waiting is answered too"(f) {
     const cold = new ColdPage()

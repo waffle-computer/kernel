@@ -205,6 +205,8 @@ export class PageCore {
   readonly data: number
   /** What the page says beside its calls, for the core. */
   private readonly said: Int32Array
+  /** How often the calls of this step have asked the disk Worker for something. */
+  private readonly askedBefore: Int32Array
   private instance: Instance | undefined
   /** The process of `PAGE_ITSELF`. */
   private itself: number | undefined
@@ -214,7 +216,7 @@ export class PageCore {
   private slot = 0
   /** What a `read` or `write` has moved before it came to a part that is for TypeScript. */
   private moved = 0
-  /** Processes with a call that would have waited and is not over. */
+  /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
 
   /** `onError` hears why there is no instance. The calls go to TypeScript then. `now` is the clock of the pauses. */
@@ -234,6 +236,7 @@ export class PageCore {
     this.data = room + ROOM.DATA
     const area = areaOf(modules.tables, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
+    this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
   }
   private begin(): Instance {
     const { modules } = this
@@ -349,6 +352,18 @@ export class PageCore {
     said[at + ASKED.CHANGED] = changed?.times[Time.CHANGED] ?? 0
     said[at + ASKED.CHANGED + 1] = changed?.times[Time.CHANGED + 1] ?? 0
   }
+  /** Grows when the disk Worker has to bring something else, or to save again. */
+  get asked(): number {
+    return this.askedBefore[0]!
+  }
+  /**
+   * A step of the page is over, which may have made several calls. It makes all of them again until none has to wait. So what the
+   * disk has answered is for any of them, and not for the next step.
+   */
+  over(): void {
+    for (const process of this.waiting) this.instance?.core.fileOver(process)
+    this.waiting.clear()
+  }
   /** Whether the last call has opened a file that wasn't there before. */
   get hasMade(): boolean {
     return this.said[Said.HAS_MADE] !== 0
@@ -392,8 +407,6 @@ export class PageCore {
     instance.enter(slot)
     try {
       const result = call(calls)
-      // What the disk has answered to this call is not for the next one.
-      if (this.waiting.delete(slot)) core.fileOver(slot)
       return result === Answer.NOT_HERE ? this.elsewhere() : result
     } catch (error) {
       // The part beside a program lets no exception out, but notes it and traps.
@@ -463,7 +476,6 @@ export class PageCore {
         this.waiting.add(process)
         return BLOCK
       }
-      if (this.waiting.delete(process)) core.fileOver(process)
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
       return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
     }

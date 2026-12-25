@@ -76,10 +76,16 @@ const NEED_OF = COPY_TO + 4
 const NEED_FIRST = NEED_OF + 4
 const NEED_COUNT = NEED_FIRST + 4
 /**
+ * How often a call of the page has asked for that, and the ticket of the save that it waits for. The page goes away to wait, and then
+ * makes the call from its start again.
+ */
+const ASKED_BEFORE = NEED_COUNT + 4
+const ASKED_SAVE = ASKED_BEFORE + 4
+/**
  * What the page says beside a call, because a program can't say it: for whom it acts (`ActsAs`), and something about each of its
  * paths. Nobody looks at these in the area of a Worker.
  */
-const ACTS_AS = NEED_COUNT + 4
+const ACTS_AS = ASKED_SAVE + 4
 /** What it says about one path, in words. */
 export const ASKED = {
   /** The row of the directory where a path without a slash begins. Somebody has it open. */
@@ -161,6 +167,8 @@ export const AREA = {
   NEED_OF,
   NEED_FIRST,
   NEED_COUNT,
+  ASKED_BEFORE,
+  ASKED_SAVE,
   ACTS_AS,
   ASKED: ASKED_AT,
   ASKED_BYTES,

@@ -127,6 +127,9 @@ export const NAME_CASES: Cases = {
   },
   "make a link without a text": { call: (p) => symlink(p, "", "/open/link") },
   "make a link where a file is": { call: (p) => symlink(p, "b", "/open/a") },
+  // A slash asks for a directory, and no link is one.
+  "make a link with a slash behind its name": { call: (p) => symlink(p, "b", "/open/more/") },
+  "make a link with a slash where a file is": { call: (p) => symlink(p, "b", "/open/a/") },
   "make a link where one leads nowhere": { call: (p) => symlink(p, "b", "/open/new") },
   "make a link where only root may": { call: (p) => symlink(p.as(OWNER), "b", "/etc/link") },
   "make a link behind a link with a long text": {
@@ -150,6 +153,8 @@ export const NAME_CASES: Cases = {
     prepare: mountMemory,
     call: (p) => link(p, "/open/a", `${MEMORY}/a`),
   },
+  "give a file a name with a slash behind it": { call: (p) => link(p, "/open/a", "/open/c/") },
+  "give a file a taken name with a slash": { call: (p) => link(p, "/open/a", "/open/b/") },
   "give a file a name where only root may": { call: (p) => link(p.as(OWNER), "/open/a", "/etc/a") },
   "give a file a name in a removed directory": {
     prepare: workInRemoved,

@@ -470,9 +470,9 @@ Some limits follow from running in a browser:
 `fd_filestat_set_times` and `path_filestat_set_times` follow `utimensat(2)`. Each time is set
 independently: `ATIM` or `MTIM` takes the given value, `ATIM_NOW` or `MTIM_NOW` takes the
 filesystem clock, and neither leaves that time unchanged. A time with its `NOW` flag, or an
-unknown flag bit, is `EINVAL` (28). With no time selected the call changes nothing. Any change
-also sets ctime to the current time. The inode owner or root can set times on a file
-without write permission. A read-only mount still blocks the change.
+unknown flag bit, is `EINVAL` (28). With no time selected the call succeeds without looking at
+the file, as on Linux. Any change also sets ctime to the current time. The inode owner or root
+can set times on a file without write permission. A read-only mount still blocks the change.
 
 Filestat records report atime, mtime and ctime separately, with the full unsigned 64-bit
 nanosecond value a guest set, including across reloads of OPFS workspaces. The

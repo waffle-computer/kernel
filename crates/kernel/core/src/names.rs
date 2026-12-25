@@ -3,7 +3,7 @@
 use crate::attributes::owns;
 use crate::calls::{Caller, Given, begin, with_paths};
 use crate::create::{Maker, NewFile, put_link_text, runs_as_group};
-use crate::entries::{MAY_CHANGE, NewEntry, free_pieces, may_add, rows_of, take_away};
+use crate::entries::{NewEntry, free_pieces, may_add, may_change, rows_of, take_away};
 use crate::files::{find, is_watched};
 use crate::inodes::{Times, dirty_inode, is_kept, lacks_room, no_room, touch_directory};
 use crate::leaf::{Last, Leaf, entry_of};
@@ -366,21 +366,21 @@ fn move_name(
             Some(there) => Some((there, child_of(there)?)),
             None => None,
         };
-        if (source.has_slash || target.has_slash) && !is_directory(inode) {
-            return Err(Errno::ENOTDIR.into());
-        }
+        // What Linux asks, in its order. First whether one of them is somewhere in the other.
         if is_directory(inode) && is_within(to, inode) {
             return Err(Errno::EINVAL.into());
         }
-        let who = first.who;
-        // What Linux asks, in its order.
-        match over {
-            Some((_, old)) if old == inode => return Ok(false),
-            Some((_, old)) if is_directory(old) && is_within(from, old) => {
-                return Err(Errno::ENOTEMPTY.into());
-            }
-            _ => may_take(who, from, inode)?,
+        if over.is_some_and(|(_, old)| is_directory(old) && is_within(from, old)) {
+            return Err(Errno::ENOTEMPTY.into());
         }
+        if (source.has_slash || target.has_slash) && !is_directory(inode) {
+            return Err(Errno::ENOTDIR.into());
+        }
+        if over.is_some_and(|(_, old)| old == inode) {
+            return Ok(false);
+        }
+        let who = first.who;
+        may_take(who, from, inode)?;
         match over {
             Some((_, old)) => {
                 may_take(who, to, old)?;
@@ -472,13 +472,10 @@ fn is_empty(inode: InodeId) -> Result<(), Errno> {
 /// Whether `who` may take the name of `inode` out of `directory`. In one with the sticky bit, such as `/tmp`, everybody can make files,
 /// and only who owns the file or the directory takes names away.
 #[inline(always)]
-fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errno> {
+pub fn may_take(who: Who, directory: InodeId, inode: InodeId) -> Result<(), Errno> {
     let row = directory.row();
-    let mode = row.mode().get();
-    if !who.may(row, mode, MAY_CHANGE) {
-        return Err(Errno::EACCES);
-    }
-    let is_free = mode.bits() & mode_bit::STICKY == 0;
+    may_change(who, row)?;
+    let is_free = row.mode().get().bits() & mode_bit::STICKY == 0;
     if is_free || owns(who, inode.row()) || owns(who, row) {
         Ok(())
     } else {
@@ -594,7 +591,7 @@ fn take_what_it_has(edit: Edit, inode: InodeId, ms: f64) -> bool {
             true
         }
         kind => {
-            let left = empty(edit, inode, ms);
+            let left = empty(edit, inode, ms, None);
             if kind == Some(FileType::File) && !row.aux().is(0) {
                 // Its contents were elsewhere, and this says where.
                 let first = EntryId::from_word(row.aux().get());

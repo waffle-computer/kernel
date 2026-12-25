@@ -302,13 +302,13 @@ const access: Make = (now) => {
   return call(now, "access", args, path, putText(path))
 }
 const TIMES = [1_234_567_890_123, 9_876_543_210_987] as const
+/** With none of them Rust answers as Linux does, and TypeScript looks for the file first. `file-rules.ts` has that. */
 const timesFrom = (dice: Dice): number =>
   dice.of([
     SetTime.ATIME | SetTime.MTIME,
     SetTime.ATIME_NOW | SetTime.MTIME_NOW,
     SetTime.ATIME | SetTime.MTIME_NOW,
     SetTime.MTIME,
-    0,
   ])
 const futimens: Make = (now) => call(now, "futimens", [now.fd, ...TIMES, timesFrom(now.dice)])
 const utimensat: Make = (now) => {

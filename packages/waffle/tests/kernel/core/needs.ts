@@ -18,6 +18,7 @@ import {
   Disposition,
   Errno,
   Head,
+  leftInMemory,
   LibcOpen,
   LoadField,
   LoadState,
@@ -69,6 +70,8 @@ const chosen = coreNamed(process.env.LAB_CORE)
 const PAGE_BYTES = 4096
 /** A call never asks so often. */
 const MOST_PARKS = 5000
+/** For all files of a system that saves nothing. */
+const FEW_PAGES = 100
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
 
@@ -91,10 +94,11 @@ class Cold {
   constructor(
     private readonly f: Findings,
     sizes?: Sizes,
+    most?: number,
   ) {
     const disks: NearDisk[] = []
     const world = worldOn((memory, at) => {
-      disks.push(new NearDisk(memory, at, false, this.file))
+      disks.push(new NearDisk(memory, at, false, this.file, most))
     }, sizes)
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
@@ -611,6 +615,25 @@ const cases: Cases = {
     f.isTrue("it waited for pages", waits > 0)
     f.equal("the size", cold.look("/open/long").size, 64 * 5 * PAGE_BYTES)
     cold.cold("a text that has left", (h) => readlink(h, "/many/3/100"), 0)
+    f.isWhole(h)
+  },
+  // Nobody saves that before the write is over.
+  "a write that finds no room does not wait for what it has changed itself"(f) {
+    const cold = new Cold(f, {}, FEW_PAGES)
+    const { h, words } = cold
+    const fd = cold.try((h) => open(h, "/open/long", Open.CREAT))
+    const [one, two] = [1, 2].map((pages) => (h: Hand) => fill(h, fd, pages * PAGE_BYTES)) as [
+      (h: Hand) => number,
+      (h: Hand) => number,
+    ]
+    while (leftInMemory(words) > 1) cold.gives("a page", one, 0)
+    f.equal("so many pages have room", leftInMemory(words), 1)
+    cold.gives("two pages", two, Errno.NOSPC)
+    cold.gives("two pages again", two, Errno.NOSPC)
+    // The core in TypeScript waits until it has asked too often.
+    if (chosen !== Core.TYPESCRIPT) f.equal("it waits again", cold.parks, 0)
+    cold.gives("the last page", one, 0)
+    cold.gives("one page too much", one, Errno.NOSPC)
     f.isWhole(h)
   },
   "a full disk is asked again only when something has changed"(f) {

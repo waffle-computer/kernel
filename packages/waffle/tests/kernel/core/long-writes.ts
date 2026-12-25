@@ -23,6 +23,7 @@ import { Change, DIRECT_PAGES as DIRECT, Errno, Head, newStat, ROOT_INO } from "
 import {
   AT_CWD,
   copyOf,
+  keepInMemory,
   makeWorld,
   newWorker,
   OTHER,
@@ -404,6 +405,65 @@ const cases: Cases = {
       model.put(BEFORE, bytes.subarray(0, fits))
       model.position = pages * PAGE
       team.compare(`room for ${room} pages`)
+    }
+  },
+  // All files have a limit together there, and what isn't saved yet counts with what is.
+  "on a page without storage a file gets the part that fits, once everything is saved"(f) {
+    const LENGTH = 5
+    interface Try {
+      readonly room: number
+      /** So many pages of the file are there and saved. */
+      readonly before?: number
+      /** Something else is not saved yet, and so many pages come free when it is. */
+      readonly leaves?: number
+      /** How long the file is each time it waits. */
+      readonly waits: readonly number[]
+      readonly fits: number
+      /** The file is in a volume that is only in memory, and may have so many pages itself. */
+      readonly own?: number
+    }
+    const tries: Readonly<Record<string, Try>> = {
+      "everything is saved": { room: 3, waits: [3], fits: 3 },
+      "something isn't saved, and makes room": { room: 3, leaves: 2, waits: [0], fits: 5 },
+      "something isn't saved, and makes none": { room: 3, leaves: 0, waits: [0, 3], fits: 3 },
+      "over pages that are saved": { room: 3, before: 2, waits: [3], fits: 5 },
+      "in a volume in memory": { room: 3, own: 9, waits: [], fits: 3 },
+      "beside something that isn't saved": { room: 3, own: 9, leaves: 2, waits: [0], fits: 5 },
+      "in a volume that is full itself": { room: 3, own: 3, leaves: 2, waits: [], fits: 3 },
+    }
+    for (const [what, { room, before = 0, leaves, waits, fits, own }] of Object.entries(tries)) {
+      const h = new Hand(true)
+      const disk = new Disk(f, h)
+      const elsewhere = h.open("/tmp-file", { flags: Open.CREAT, write: true })
+      f.isTrue(`${what}: another file: ${elsewhere}`, elsewhere >= 0)
+      if (own !== undefined) mountHere(f, h, own)
+      const team = new Team(f, h)
+      const { one, position, model } = team
+      if (before > 0) team.byOne(long(Way.POSITION, before * PAGE, 0, OLD))
+      team.seek(0)
+      disk.take()
+      disk.finish()
+      if (leaves !== undefined) f.equal("a change elsewhere", one.resize(elsewhere, 1), 0)
+      const { w } = h.world.files
+      keepInMemory(h.world, room)
+      const sizes: number[] = []
+      one.onPark = () => {
+        const found = newStat()
+        h.other.files.stat(ROOT_INO, PATH, true, found)
+        sizes.push(found.size / PAGE)
+        disk.take()
+        disk.finish()
+        // A save also finds out what others have left, and what was replaced.
+        if (sizes.length === 1) w[Head.DISK_FREE]! += before + (leaves ?? 0)
+      }
+      one.fill(NEW, LENGTH * PAGE)
+      one.list([BUFFER, LENGTH * PAGE])
+      f.equal(`${what}: the answer`, one.write(position), 0)
+      f.equal(`${what}: pages that were written`, (one.moved ?? 0) / PAGE, fits)
+      f.equal(`${what}: how long the file was at each wait`, String(sizes), String(waits))
+      model.put(0, bytesOf(NEW, fits * PAGE))
+      model.position = fits * PAGE
+      team.compare(what)
     }
   },
   "a file in a volume in memory gets no page that the disk still looks at"(f) {

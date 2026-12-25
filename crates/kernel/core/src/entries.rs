@@ -9,11 +9,11 @@ use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::free::{Free, Listed, Unread, has_free};
 use ground::ids::{EntryId, InodeId};
-use ground::tables::store::{Entry, NamePiece, bucket, head};
+use ground::tables::store::{Entry, Inode, NamePiece, bucket, head};
 use ground::word::{OrZero, Word};
 
 /// To add names to a directory and take them away.
-pub const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
+const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
 const WORD: u32 = 4;
 
 /// Whether somebody may give this name to a file in `parent`, where none has it. `NotHere` is for whoever has looked for it.
@@ -27,6 +27,11 @@ pub fn may_add(who: Who, parent: InodeId, name: Name) -> Result<(), Errno> {
     if has_zero(name.text) {
         return Err(Errno::EINVAL);
     }
+    may_change(who, directory)
+}
+/// Whether `who` may change the names in a directory.
+#[inline(always)]
+pub fn may_change(who: Who, directory: &Inode) -> Result<(), Errno> {
     if who.may(directory, directory.mode().get(), MAY_CHANGE) {
         Ok(())
     } else {

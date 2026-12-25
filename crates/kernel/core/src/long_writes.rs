@@ -9,11 +9,11 @@
 //! the lock.
 use crate::calls::{Caller, begin};
 use crate::held::{Step, keep, opened};
-use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
+use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
 use crate::pages::{
-    Halt, Spared, count_pages, kept_pages, lose_place, made_run, page_index, page_offset,
-    pages_left,
+    Halt, Spared, after_a_save, count_pages, has_own_room, is_memory_spent, kept_pages, lose_place,
+    made_run, page_index, page_offset, pages_left,
 };
 use crate::reads::NO_FILE;
 use crate::writes::{Spot, Target, clear_past_end, fitting, target_of};
@@ -112,7 +112,7 @@ fn after(first: HeldPage, count: u32) -> Result<HeldPage, Refusal> {
 #[inline(always)]
 fn pages_to_leave(edit: Edit, volume: i32, count: u32) -> u32 {
     let spared = Spared::by(edit, count);
-    if head().is_durable().get() {
+    if has_disk_worker() {
         kept_pages(volume, spared)
     } else {
         0
@@ -315,7 +315,8 @@ impl Write {
             edit.set(handle.position(), end + left as f64);
         }
         let size = if end > size { end } else { size };
-        touch_file(edit, inode, size, Times::take(edit.quiet(), self.ms));
+        let times = Times::take(edit.quiet(), self.ms);
+        touch_file(edit, inode, size, times, Some(me.process));
         Ok(Written::All(count))
     }
     /// How many bytes the later steps have, which go to the places behind this one. The position is behind all of them at once, so
@@ -412,7 +413,7 @@ impl Part {
                 Err(halt) => return Err(halt.into()),
             };
             // A page of the map takes room too.
-            hanging.room = pages_left(self.volume) - hanging.grown as i32;
+            hanging.room = pages_left(self.volume);
             for index in index..run.end.min(end) {
                 hanging.put(edit, self, run.word(self.inode, index), index)?;
             }
@@ -461,7 +462,7 @@ struct Hanging {
     /// The first page on the list for the disk, and how many have come onto it.
     dirty: i32,
     listed: u32,
-    /// How many pages the file has more, and how many more than those there is room for.
+    /// How many pages the file has more, and for how many there was room when this run of the map began.
     grown: u32,
     room: i32,
     /// The pages that were there before.
@@ -476,9 +477,12 @@ impl Hanging {
         word: &Word<Place>,
         index: u32,
     ) -> Result<(), Stopped> {
+        let old = word.get();
+        if old == Place::Hole && self.room <= self.counted(part.volume) {
+            return Err(self.no_page_more(edit, part, index));
+        }
         let held = self.next.ok_or(Refusal::NotHere)?;
         self.next = held.next();
-        let old = word.get();
         part.keep_rest(index, held.bytes(), old)?;
         let is_kept = is_kept(part.volume);
         let comes_onto_list = is_kept && !held.is_on_list();
@@ -492,17 +496,35 @@ impl Hanging {
         edit.set(word, Place::In(page));
         match old {
             Place::In(old) => self.unused.add(*edit, old),
-            Place::Hole if self.room <= 0 => return Err(Stopped::Room(index - part.first)),
-            Place::Hole => {
-                self.room -= 1;
-                self.grown += 1;
-            }
+            Place::Hole => self.grown += 1,
             Place::OnDisk => {
                 lose_place(edit, part.volume);
                 self.grown += 1;
             }
         }
         Ok(())
+    }
+    /// How many of them count for that room, and nobody has counted yet. In the first volume it is what the disk Worker doesn't have.
+    #[inline(always)]
+    fn counted(&self, volume: i32) -> i32 {
+        let pages = if volume == store::FIRST_VOLUME {
+            self.listed
+        } else {
+            self.grown
+        };
+        pages as i32
+    }
+    /// There is no room for a new page at `index`. What comes before is written when nothing can change that.
+    #[inline(always)]
+    fn no_page_more(&self, edit: Edit, part: Part, index: u32) -> Stopped {
+        let pages = self.counted(part.volume);
+        if is_memory_spent(pages) && has_own_room(part.volume, pages) {
+            let refusal = after_a_save(edit, part.volume);
+            if refusal == Refusal::Needs {
+                return refusal.into();
+            }
+        }
+        Stopped::Room(index - part.first)
     }
     /// The pages that were taken and not needed go back too, and the `spare` first ones.
     #[inline(always)]

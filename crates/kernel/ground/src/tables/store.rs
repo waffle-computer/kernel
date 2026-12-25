@@ -1,8 +1,8 @@
 //! The file store: inodes, names, handles and pages. A page chooses the sizes of these tables when it starts, and makes sure that
 //! a number which is cut to them stays inside the memory.
 use crate::abi::layout::{
-    DiskState, FileType, LoadState, SiteState, dentry, handle, head, inode, load, mount, name_hash,
-    overflow, page, store,
+    DiskState, Durable, FileType, LoadState, SiteState, dentry, handle, head, inode, load, mount,
+    name_hash, overflow, page, store,
 };
 use crate::abi::stored::Stored;
 use crate::abi::{Numbered, stored_as};
@@ -330,8 +330,8 @@ row! {
         dirty_page_count: Word<u32> = DIRTY_PAGE_COUNT;
         /// The first file that nothing names or holds any more. Its pages are freed step by step.
         dying: Word<OrZero<InodeId>> = DYING;
-        /// There is a disk.
-        is_durable: Word<bool> = DURABLE;
+        /// What becomes of changes in the first volume.
+        durable: Word<Durable> = DURABLE;
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
@@ -343,6 +343,9 @@ row! {
         is_committing: Word<bool> = COMMITTING;
         /// No other tab can take back what this one has found on the disk.
         is_marked: Word<bool> = MARKED;
+        /// How many pages the disk Worker has room for, and how many of them it had free after it saved last.
+        disk_pages: Word<i32> = DISK_BLOCKS;
+        disk_free: Word<i32> = DISK_FREE;
         /// Whether the site's data was cleared.
         site: Word<SiteState> = SITE;
         /// Why the disk takes no more than what is unsaved now, as an errno, or 0. And what `changes` said when it was tried last.
