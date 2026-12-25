@@ -8,6 +8,9 @@ export const IpFamily = {
 } as const
 export type IpFamily = (typeof IpFamily)[keyof typeof IpFamily]
 
+/** Where the C library asks for names. The kernel's own name server has it, and no program. */
+export const DNS_PORT = 53
+
 /** Byte lengths of a binary IP address. */
 export const IPV4_BYTES = 4
 export const IPV6_BYTES = 16

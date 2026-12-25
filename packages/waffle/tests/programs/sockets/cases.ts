@@ -353,6 +353,11 @@ const alone: readonly Case[] = [
     fails: { new: "another socket can take the port of a client that is connected" },
   },
   {
+    name: "no program gets the port of the name server",
+    script: "ports names",
+    out: lines("TCP: EACCES EACCES EACCES EACCES", "UDP: EACCES EACCES EACCES EACCES"),
+  },
+  {
     name: "a queue for N connections takes one more",
     script: "backlog size",
     out: lines("0: 1 wait", "1: 2 wait", "2: 3 wait", "3: 4 wait"),

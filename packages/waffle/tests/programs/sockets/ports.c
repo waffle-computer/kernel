@@ -76,6 +76,21 @@ static void own_port(void) {
   close(client);
   printf("then the port is free: %s\n", binds(here(port)));
 }
+/* Where the C library asks for names. Linux keeps all low ports for root. */
+static void name_server(int type, const char *kind) {
+  enum { NAMES = 53 };
+  struct address any = here(NAMES), six = any_six();
+  any.four.sin_addr.s_addr = htonl(INADDR_ANY);
+  six.six.sin6_port = htons(NAMES);
+  const struct address all[] = {here(NAMES), any, here_six(NAMES), six};
+  printf("%s:", kind);
+  for (size_t at = 0; at < sizeof all / sizeof *all; at++) {
+    int fd = socket_of(all[at].any.sa_family, type);
+    printf(" %s", answer(bind_to(fd, all[at])));
+    close(fd);
+  }
+  printf("\n");
+}
 
 int main(int count, char **args) {
   begin();
@@ -83,5 +98,9 @@ int main(int count, char **args) {
   if (strcmp(scene, "both") == 0) both_families();
   if (strcmp(scene, "one") == 0) one_family();
   if (strcmp(scene, "own") == 0) own_port();
+  if (strcmp(scene, "names") == 0) {
+    name_server(SOCK_STREAM, "TCP");
+    name_server(SOCK_DGRAM, "UDP");
+  }
   return 0;
 }

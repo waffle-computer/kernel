@@ -2,6 +2,7 @@
  * Sockets between programs of this computer: Unix sockets, and TCP and UDP on localhost. A connected stream is two
  * pipes, so its bytes go through no code of its own.
  */
+import { DNS_PORT } from "../../../../browser/net/net-constants.ts"
 import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
 import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
 import { newFileFor } from "./epoll.ts"
@@ -275,10 +276,12 @@ export class Sockets implements FileType {
     }
     return 0
   }
-  /** Part of a change that has also made the file of a name in the file system. */
-  bindWithin(socket: number, address: Address): number {
+  /** Part of a change that has also made the file of a name in the file system. `isProgram` is false for the kernel's own servers. */
+  bindWithin(socket: number, address: Address, isProgram = true): number {
     if (this.get(socket, K.Port) || this.get(socket, K.NameLength)) return -Errno.INVAL
     if (isInternet(address.domain) !== isInternet(this.get(socket, K.Domain))) return -NetErrno.AFNOSUPPORT
+    // As on Linux for a user who isn't root.
+    if (isProgram && address.isLocal && address.port === DNS_PORT) return -Errno.ACCES
     const type: SocketType = this.get(socket, K.Type)
     const isTaken = address.port !== 0 || address.name.length > 0 ? this.find(address, type) !== NONE : false
     if (isTaken) return -NetErrno.ADDRINUSE
@@ -292,8 +295,8 @@ export class Sockets implements FileType {
     if (address.isAny) this.put(socket, K.Options, this.get(socket, K.Options) | Option.ANY)
     return 0
   }
-  bind(file: number, address: Address): number {
-    return this.kernel.update(() => this.bindWithin(this.socketOf(file), address))
+  bind(file: number, address: Address, isProgram = true): number {
+    return this.kernel.update(() => this.bindWithin(this.socketOf(file), address, isProgram))
   }
   setOption(file: number, option: Option, on: boolean): void {
     this.kernel.update(() => {
@@ -349,7 +352,8 @@ export class Sockets implements FileType {
     })
   }
   private gatewayOf(slot: number): number {
-    const number = this.kernel.proc(slot, P.Gateway)
+    // The row of a thread doesn't have it.
+    const number = this.kernel.proc(this.kernel.homeOf(slot), P.Gateway)
     if (number === 0) return NONE
     for (let socket = 0; socket < MAX_SOCKETS; socket++)
       if (this.get(socket, K.Inode) === number && this.get(socket, K.State) === SocketState.LISTENING && this.get(socket, K.Options) & Option.GATEWAY) return socket

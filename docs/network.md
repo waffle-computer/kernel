@@ -264,9 +264,17 @@ await runtime.run("/usr/bin/git", ["fetch"], { networkEgress: { connect, resolve
 All programs that the command starts have it too, and no other command has. A program of a
 command without it gets `ENETUNREACH` for other computers. Waffle copies the record when you
 start the command. When the last program of the command has ended, its way out is closed. See
-[Outbound egress](host-abi.md#outbound-egress). DNS goes to a kernel forwarder at
-`127.0.0.1:53`, which forwards each query to the record's `resolve`; see
-[Name resolution](host-abi.md#name-resolution).
+[Outbound egress](host-abi.md#outbound-egress).
+
+What a program has sent before it closes a connection or ends still goes out. Waffle writes it to
+the `writable` of your connection in pieces of at most 16 KiB. If `writable` takes none of them for
+10 seconds, Waffle gives the connection up: it aborts `writable` and the `signal` that `connect`
+got, and cancels `readable`. A computer that reads slowly gets everything. A program that keeps its
+connection open can wait for as long as it likes. `runtime.dispose()` gives up all connections at
+once.
+
+DNS goes to a kernel forwarder at `127.0.0.1:53`, which forwards each query to the record's
+`resolve`; see [Name resolution](host-abi.md#name-resolution). No program can bind that port.
 
 ## UDP and DNS
 

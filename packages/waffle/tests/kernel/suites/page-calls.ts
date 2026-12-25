@@ -24,6 +24,7 @@ const GUESTS = BROUGHT.concat(
     "commands/tree.c",
     "life/ticking-threads.c",
     "network/addresses.c",
+    "network/crew.c",
     "network/dials.c",
     "network/serves.c",
     "rooted/rival.c",

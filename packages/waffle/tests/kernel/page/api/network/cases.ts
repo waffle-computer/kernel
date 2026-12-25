@@ -10,6 +10,7 @@ import { type Client, Service } from "./service.ts"
 
 const DIALS = "/usr/bin/dials"
 const ADDRESSES = "/usr/bin/addresses"
+const CREW = "/usr/bin/crew"
 const HOSTS = "/etc/hosts"
 const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
@@ -203,6 +204,22 @@ export const networkCases: readonly PageCase[] = [
       } finally {
         await filesystem.writeFile(HOSTS, own ?? "")
       }
+    },
+  },
+  {
+    name: "each thread of a command reaches another computer, and so does a program that a thread starts",
+    right: [
+      "main asks: found",
+      "main: x",
+      "thread asks: found",
+      "thread: x",
+      "child of a thread: x",
+      "main again: x",
+      "",
+    ].join("\n"),
+    async got({ runtime }) {
+      const { stdout } = await runtime.run(CREW, [], { env: ENV, networkEgress: farAway([]) })
+      return textOf(stdout.bytes)
     },
   },
   {

@@ -38,6 +38,7 @@ import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily } from "../../browser/net/net-constants.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
+import { letGo, MOST_STALL_MS, opened, PIECE, relay } from "./far-side.ts"
 import type { Listening } from "./listening.ts"
 
 const CHUNK = 65536
@@ -46,6 +47,8 @@ const MOST_NEWS = 64
 /** So long a listener waits after a table was full, and each time twice as long. */
 const FIRST_PAUSE_MS = 5
 const LAST_PAUSE_MS = 1_000
+/** So often somebody who waits for another computer looks whether the program is still there. */
+const LOOK_MS = 1_000
 /** A table is full, until somebody closes something. */
 export const FULL: ReadonlySet<number> = new Set([
   Errno.MFILE,
@@ -123,6 +126,20 @@ export class Connection {
     await this.outside.watch(this, Ctl.MOD, Ready.Out)
     while (!(await this.outside.on(this, (file) => this.outside.isGone(file)))) await this.news()
   }
+  /** Whether the other side is still there when `work` is over. The answer comes sooner when it leaves. Nobody may read meanwhile. */
+  async outlasts(work: Promise<unknown>): Promise<boolean> {
+    let isOver = false
+    const over = (): void => {
+      isOver = true
+      this.tell()
+    }
+    work.then(over, over)
+    for (;;) {
+      await this.newsWithin(LOOK_MS)
+      if (isOver) return true
+      if (await this.outside.on(this, (file) => this.outside.isGone(file))) return false
+    }
+  }
   async close(): Promise<void> {
     await this.outside.close(this)
   }
@@ -174,6 +191,8 @@ export class Outside {
   private woken: (() => void)[] = []
   /** Who can reach other computers, by the numbers that programs have. */
   private readonly ways = new Map<number, Gateway>()
+  /** One for each connection to another computer, to end it. */
+  private readonly carried = new Set<AbortController>()
   private names: KnownNames | undefined
   /** After a failure the next gateway begins again. */
   private readonly startNames: () => Promise<KnownNames>
@@ -190,6 +209,7 @@ export class Outside {
     private readonly epoll: number,
     load: NamesLoader,
     private readonly patience: Patience,
+    private readonly mostStall: number,
   ) {
     this.startNames = memoizeLoad(() => load().then(({ serveNames }) => serveNames(this)))
     const isPage = kernel.worker === PAGE_OWNER
@@ -202,7 +222,12 @@ export class Outside {
       kernel.onWake = (woken) =>
         woken === slot && !this.isStopped ? queueMicrotask(() => this.look()) : others?.(woken)
   }
-  static async start(kernel: Kernel, load = loadNames, patience = endless): Promise<Outside> {
+  static async start(
+    kernel: Kernel,
+    load = loadNames,
+    patience = endless,
+    mostStall = MOST_STALL_MS,
+  ): Promise<Outside> {
     const { sockets, epolls } = addedTo(kernel)
     const slot = await changed(kernel, patience, () => kernel.createHost(kernel.worker))
     if (slot < 0) throw new SocketError(-slot)
@@ -212,12 +237,13 @@ export class Outside {
       return made
     })
     if (epoll < 0) throw new SocketError(-epoll)
-    return new Outside(kernel, sockets, epolls, slot, epoll, load, patience)
+    return new Outside(kernel, sockets, epolls, slot, epoll, load, patience, mostStall)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
     if (this.isStopped) return
     this.isStopped = true
+    for (const each of this.carried) each.abort()
     this.lookout.stop()
     const all = Array.from(this.open.values())
     this.open.clear()
@@ -398,7 +424,7 @@ export class Outside {
   }
   private async bound(type: SocketType, port: number): Promise<Connection> {
     const socket = await this.socket(type)
-    return this.kept(socket, (file) => this.sockets.bind(file, { ...newAddress(), port }))
+    return this.kept(socket, (file) => this.sockets.bind(file, { ...newAddress(), port }, false))
   }
   /** The socket after this step, or nothing: a socket that is no use is given back. */
   private async kept(socket: Connection, step: (file: number) => number): Promise<Connection> {
@@ -513,16 +539,18 @@ export class Outside {
   /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
   private async carry(inner: Connection, way: NetworkEgress): Promise<void> {
     const abort = new AbortController()
+    this.carried.add(abort)
     // Before it is connected the program can send nothing, so all there may be to read is that it has given up.
-    const first = inner.read()
+    const first = inner.read(PIECE)
     let isOpen = false
     const givenUp = (): void => void (isOpen || abort.abort())
     void first.then(givenUp, givenUp)
     try {
       const outer = await this.reach(inner, way, abort.signal)
       isOpen = true
-      if (outer) await relay(inner, outer, first)
+      if (outer) await relay(inner, outer, first, abort, this.mostStall)
     } finally {
+      this.carried.delete(abort)
       await inner.close()
       abort.abort()
     }
@@ -544,7 +572,8 @@ export class Outside {
     let outer: NetOutboundStream | undefined
     let errno = way.connect ? 0 : NetErrno.NETUNREACH
     try {
-      outer = await way.connect?.(names ? { ...target, names } : target, signal)
+      if (way.connect)
+        outer = await opened(way.connect, names ? { ...target, names } : target, signal)
     } catch (error) {
       errno = netErrorErrno((error as { code?: string } | undefined)?.code)
     }
@@ -573,35 +602,6 @@ async function changed<T>(kernel: Kernel, patience: Patience, work: UnderLock<T>
 /** Nothing in place of a connection when a table was full. */
 function unlessFull(error: unknown): undefined {
   if (!(error instanceof SocketError) || !FULL.has(error.errno)) throw error
-}
-function letGo({ readable, writable }: NetOutboundStream): void {
-  void readable.cancel().catch(ignore)
-  void writable.abort().catch(ignore)
-}
-/** Carries bytes in both directions until both are over, or the program has closed its socket. Throws when either breaks. */
-async function relay(
-  inner: Connection,
-  { readable, writable }: NetOutboundStream,
-  first: Promise<Uint8Array | undefined>,
-): Promise<void> {
-  const [reader, writer] = [readable.getReader(), writable.getWriter()]
-  const send = async (): Promise<void> => {
-    for (let bytes = await first; bytes; bytes = await inner.read()) await writer.write(bytes)
-    await writer.close()
-  }
-  const receive = async (): Promise<void> => {
-    for (let next = await reader.read(); !next.done; next = await reader.read())
-      await inner.write(next.value)
-    await inner.finish()
-  }
-  const [sent, received] = [send(), receive()]
-  try {
-    await Promise.all([sent, Promise.race([received, sent.then(() => inner.gone())])])
-  } finally {
-    received.catch(ignore)
-    void reader.cancel().catch(ignore)
-    void writer.abort().catch(ignore)
-  }
 }
 /** An address in the way that people write it. One of the old kind stays one when a program wraps it into a new one. */
 export function hostText(host: Uint8Array): string {

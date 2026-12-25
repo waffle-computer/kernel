@@ -32,7 +32,7 @@ import {
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { DNS_PORT } from "../../../kernel/sockets/names.ts"
+import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 
 const TABLE: Table = {
@@ -241,14 +241,16 @@ test(
   LIMIT_MS,
 )
 
-test("nobody else gets the port", () => {
-  for (const type of [SocketType.DGRAM, SocketType.STREAM]) {
-    const program = new Program(0, type)
-    expect(sockets.bind(program.file, { ...newAddress(), port: DNS_PORT })).toBe(
-      -NetErrno.ADDRINUSE,
-    )
-    program.end()
-  }
+test("no program gets the port, whichever address it asks for", () => {
+  const bound = [SocketType.DGRAM, SocketType.STREAM].flatMap((type) =>
+    [false, true].map((isAny) => {
+      const program = new Program(0, type)
+      const answer = sockets.bind(program.file, { ...newAddress(), port: DNS_PORT, isAny })
+      program.end()
+      return answer
+    }),
+  )
+  expect(bound).toEqual(bound.map(() => -Errno.ACCES))
   expect(one.audit()).toEqual([])
   expect(one.find(999)).toBe(NONE)
 })

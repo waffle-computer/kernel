@@ -10,11 +10,11 @@ import {
   truncatedReply,
 } from "../../browser/net/dns-message.ts"
 import { NameHints } from "../../browser/net/name-hints.ts"
+import { DNS_PORT } from "../../browser/net/net-constants.ts"
 import type { NetworkEgress } from "../../browser/net/outbound.ts"
 import type { Connection, Datagram, KnownNames, Outside } from "./outside.ts"
 import { Questions } from "./questions.ts"
 
-export const DNS_PORT = 53
 const MOST_STREAMS = 16
 /** A stream closes when it has asked nothing for so long. */
 const IDLE_MS = 10_000
