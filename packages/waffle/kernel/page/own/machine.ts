@@ -3,8 +3,10 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
+import { kernelLayout, MEMORY_SHARE, PAGE } from "../../core.ts"
 import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
+import type { LifePlan } from "../api/life/options.ts"
 import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
@@ -51,6 +53,7 @@ async function boot(
     return await System.boot({
       ...given,
       volume: plan.volume,
+      ...placesOf(plan),
       patience: plan,
       saveLimitMs: plan.shutdownTimeoutMs,
       lastCalls,
@@ -66,6 +69,18 @@ async function boot(
     if (loss) ownership.lose(loss)
     throw error
   }
+}
+/**
+ * What a disk Worker keeps of the files in memory, so that they get as much as the budget says. Beside a saved volume, a part
+ * of the cache is for them in any case.
+ */
+function placesOf({
+  volume,
+  mounts: { budgetBytes },
+}: LifePlan): Pick<SystemOptions, "memoryPlaces"> {
+  if (budgetBytes === undefined) return {}
+  const cached = volume === undefined ? 0 : Math.floor(kernelLayout().pages * MEMORY_SHARE)
+  return { memoryPlaces: Math.max(0, Math.floor(budgetBytes / PAGE) - cached) }
 }
 /** What a program may ask about the page and the network. A volume that has no room for it is still of use, so that ends no start. */
 async function furnish(

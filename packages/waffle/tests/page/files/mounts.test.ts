@@ -69,13 +69,13 @@ test.failing(
     await source.close()
   },
 )
-test.failing("a path doesn't leave its mount", async () => {
+test("a path doesn't leave its mount", async () => {
   const page = start()
   const root = await page.filesystem.root("/")
   expect(await codeOf(root.stat("tmp/file"))).toBe("EXDEV")
   await root.close()
 })
-test.failing("mounts are made at the start, at paths that are bytes too", async () => {
+test("mounts are made at the start, at paths that are bytes too", async () => {
   const paths = [RAW, "/mnt/café", LOOK_ALIKE]
   const page = start({
     mounts: [

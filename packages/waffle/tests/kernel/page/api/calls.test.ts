@@ -6,7 +6,7 @@ import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
 const { runtime } = makeRuntime({})
-const { mounts } = runtime
+const { filesystem, mounts } = runtime
 afterAll(() => runtime.dispose())
 
 const later: Record<string, () => unknown> = {
@@ -18,7 +18,7 @@ const later: Record<string, () => unknown> = {
   "network.getListenerSnapshot": async () => (await runtime.network()).getListenerSnapshot(),
   "network.subscribeListeners": async () => (await runtime.network()).subscribeListeners(() => {}),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
-  "mounts.list": () => mounts.list(),
+  "mounts.bind": async () => mounts.bind(await filesystem.root("/"), "/x", { readOnly: true }),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {

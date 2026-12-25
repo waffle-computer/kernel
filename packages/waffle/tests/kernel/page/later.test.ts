@@ -20,6 +20,7 @@ const LATE: Readonly<Record<string, string>> = {
   "names that come later": "class LateNames",
   "where those may be": "directoriesIn(",
   "what erases a volume": "This page has no OPFS volumes",
+  "what mounts other file systems": "class Mounts ",
   "directories that are held open": "class Directories ",
   "its end of connections": "class Outside ",
   "its services for programs": "class LocalService ",
