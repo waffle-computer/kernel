@@ -157,7 +157,9 @@ fn parent_of(
         0 => Ok(start),
         1 => Ok(Node::ROOT),
         // Without the slash before the name, which the walk puts there again.
-        _ => walk_all(quiet, area, looks, uid, gid, start, name - 1, true).unpack(),
+        _ => walk_all(quiet, area, looks, uid, gid, start, name - 1, true)
+            .unpack()
+            .map(Goal::node),
     };
     Packed::new(parent.and_then(|parent| match parent {
         Node::Stored(parent) => searched(parent, Who { uid, gid }),

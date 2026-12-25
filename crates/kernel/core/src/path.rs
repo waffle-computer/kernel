@@ -9,12 +9,12 @@ use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::host;
-use ground::ids::{EntryId, InodeId, Node, ProcId, Slot};
+use ground::ids::{EntryId, InodeId, Node, NodeWord, ProcId, Slot};
 use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, PATH_ROOM, Side, TRAIL};
 use ground::tables::processes::{Gid, Process, Uid};
-use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, entry_count};
+use ground::tables::store::{Entry, Inode, Mode, NamePiece, OpenedBy, bucket, entry_count};
 
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
@@ -240,6 +240,25 @@ impl Rule for Everywhere {
     }
 }
 
+/// Where a path has led, and by which name. A path can end in a directory without one, as with `..`, so there the name says nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Goal {
+    node: NodeWord,
+    pub name: OpenedBy,
+}
+impl Goal {
+    #[inline(always)]
+    pub fn new(node: Node, name: OpenedBy) -> Goal {
+        Goal {
+            node: node.into(),
+            name,
+        }
+    }
+    #[inline(always)]
+    pub fn node(self) -> Node {
+        self.node.node()
+    }
+}
 /// Where one text has led.
 #[derive(Clone, Copy)]
 enum Reached {
@@ -272,6 +291,8 @@ pub struct Walk<'held, R> {
     waiting: u32,
     /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
+    /// The last name that it has found, as in [`Goal`].
+    pub name: OpenedBy,
 }
 impl<'held, R: Rule> Walk<'held, R> {
     /// One that doesn't go into `/proc`.
@@ -285,6 +306,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             text: None,
             waiting: 0,
             ends_in_link: false,
+            name: OpenedBy::UNKNOWN,
         }
     }
     /// Follows the first `bytes` bytes from `start`, through the names of the store only.
@@ -350,7 +372,13 @@ impl<'held, R: Rule> Walk<'held, R> {
     }
     /// Goes on from name to name, to the end of this text or to a link.
     #[inline(always)]
-    fn go(&self, path: &Bytes, end: u32, mut place: u32, mut at: InodeId) -> Result<Reached, Miss> {
+    fn go(
+        &mut self,
+        path: &Bytes,
+        end: u32,
+        mut place: u32,
+        mut at: InodeId,
+    ) -> Result<Reached, Miss> {
         loop {
             let row = at.row();
             let mode = row.mode().get();
@@ -393,6 +421,7 @@ impl<'held, R: Rule> Walk<'held, R> {
             };
             let child = entry.row().child().get().ok_or(Miss::Torn)?;
             self.rule.enter(child)?;
+            self.name = entry.into();
             if child.row().mode().get().is(FileType::Link) {
                 return Ok(Reached::Link {
                     from: Node::Stored(at),
@@ -455,6 +484,7 @@ impl<'held, R: Rule> Walk<'held, R> {
                 let Looks { quiet, process } = self.looks.ok_or(Miss::UnderLock)?;
                 let lead = proc::lead(quiet, self.area, self.who.uid, process, link);
                 if let Lead::To(node) = lead.unpack()? {
+                    self.name = proc::opened_by(quiet, link);
                     return Ok((node, rest));
                 }
             }
@@ -512,14 +542,15 @@ pub fn walk_all(
     start: Node,
     bytes: u32,
     follow: bool,
-) -> Packed<Result<Node, Refusal>> {
+) -> Packed<Result<Goal, Refusal>> {
     let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
     walk.looks = Some(Looks {
         quiet,
         process: looks,
     });
     let walked = walk.follow(start, bytes, follow);
-    Packed::new(walked.map_err(|miss| match miss {
+    let goal = walked.map(|node| Goal::new(node, walk.name));
+    Packed::new(goal.map_err(|miss| match miss {
         Miss::Refused(refusal) => refusal,
         // Nobody changes anything now, so the tables are wrong. TypeScript says what it finds.
         Miss::Torn | Miss::UnderLock => Refusal::NotHere,
