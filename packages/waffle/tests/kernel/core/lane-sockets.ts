@@ -451,7 +451,7 @@ const cases: Cases = {
     }
   },
   async "a poll waits for a file, for so long, or for a signal that its mask lets in"(f) {
-    const { lanes, first, second, one, other, disturb, isOver } = two(f)
+    const { first, second, one, other, disturb, isOver } = two(f)
     const waiting = first.poll(toRead(one), inTime(Clock.MONOTONIC, 900))
     f.isTrue("it waits", isPending(waiting))
     disturb()

@@ -85,7 +85,7 @@ import {
   NAMES,
   counted,
   Lanes,
-  Behind,
+  type Behind,
   two,
   areOf,
   busyAt,
