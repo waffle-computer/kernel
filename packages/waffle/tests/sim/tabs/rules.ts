@@ -35,6 +35,8 @@ export interface Tabs {
   readonly locks: FakeLocks
   /** A tab was opening the volume when the site's data went. */
   readonly wasClearedOpening: boolean
+  /** A page has taken the volume's lock away from another tab. */
+  readonly hasRobbed: boolean
   /** In ms. */
   readonly now: number
   /** The tab whose page has led under this id. */
@@ -55,6 +57,8 @@ type Reasons = readonly (readonly [says: RegExp, isTrue: IsTrue])[]
 const CLEARED = /cleared.*([Rr]eload|loaded again)/
 const CRASHED = /has failed|has ended/
 const RIVAL = /Another page leads/
+/** What a page says that has the lock and doesn't get the file. */
+const STILL_OPEN = /no longer holds|still held by another handle/
 const waitFor = ({ isReady }: Tab): Wait | undefined => (isReady ? undefined : Wait.Leader)
 /** Its runtime is from before a clear of the site's data. */
 const isOld = ({ runtimeClears }: Tab): boolean => runtimeClears > 0
@@ -116,12 +120,16 @@ export class Rules {
       REASONS[what].some(([says, isTrue]) => says.test(message) && isTrue(tab, known))
     const isTold = isToldBy({ ...facts, isBroken: false })
     if (!isTold && isToldBy(facts)) return this.reach(Excuse.BROKEN_FILES)
+    if (!isTold && this.site.hasRobbed && STILL_OPEN.test(message))
+      return this.reach(Known.TAKES_FROM_THE_NEXT)
     this.check(Rule.TELLS_WHY, isTold, `a ${what} ends with "${message}"`, tab)
   }
   ended(tab: Tab): void {
     const { error } = tab.state
     if (!error) return this.check(Rule.TELLS_WHY, tab.hasLeft, "a presence ends by itself", tab)
     if (this.isBroken && RESTART.test(error.message)) return this.reach(Excuse.BROKEN_FILES)
+    if (this.site.hasRobbed && STILL_OPEN.test(error.message))
+      return this.reach(Known.TAKES_FROM_THE_NEXT)
     const isTold =
       (tab.hasClearBegun && CLEARED.test(error.message)) ||
       (tab.hasCrashed && CRASHED.test(error.message))
@@ -141,12 +149,12 @@ export class Rules {
   }
   /** Nobody else would hear that something was not saved. */
   reports(tab: Tab, error: unknown): void {
-    const isTrue = tab.runtimeClears > 0 || tab.hasCrashed || tab.changes > tab.savedChanges
+    const isTrue = tab.hasRuntimeClearBegun || tab.hasCrashed || tab.changes > tab.savedChanges
     this.check(Rule.SAVES_ALL, isTrue, `a page reports: ${String(error)}`, tab)
   }
   /** A tab has left. It had made `changes` before, and had the volume then. */
   saves(tab: Tab, changes: number): void {
-    const isExcused = tab.runtimeClears > 0 || tab.hasCrashed || tab.isClosed
+    const isExcused = tab.hasRuntimeClearBegun || tab.hasCrashed || tab.isClosed
     const isSaved = isExcused || tab.savedChanges >= changes
     this.check(Rule.SAVES_ALL, isSaved, "a tab has left, and not all of its changes are saved", tab)
   }
@@ -241,7 +249,7 @@ export class Rules {
   }
   /** Another tab has the volume, or had it just now. A tab with locks from before a clear also has a rival in one with the present ones. */
   private hasRival(tab: Tab): boolean {
-    const since = this.site.now - LAG_MS
+    const since = tab.knowsSince(this.site.now, LAG_MS, LOOK_MS)
     const { locks } = this.site
     return this.site.tabs.some(
       (other) =>

@@ -45,6 +45,8 @@ export class Site {
   private isCalm = false
   /** A tab was opening the volume when the site's data went. */
   wasClearedOpening = false
+  /** A page has taken the volume's lock away from another tab. */
+  hasRobbed = false
 
   constructor(
     private readonly world: World,
@@ -53,11 +55,11 @@ export class Site {
   ) {
     this.rules = new Rules(world, this)
     this.browser = new Browser(world, engine, {
-      opened: (client) => this.ownerOf(client).hasOpened(),
-      closed: (client) => void (this.ownerOf(client).isFileOpen = false),
+      opened: (client) => this.ownerOf(client).hearsOfFile(client, true),
+      closed: (client) => this.ownerOf(client).hearsOfFile(client, false),
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       steals: (client, lock) => {
-        for (const tab of this.open) tab.isRobbedBy(client, lock)
+        for (const tab of this.open) if (tab.isRobbedBy(client, lock)) this.hasRobbed = true
       },
     })
     this.look()
@@ -145,6 +147,8 @@ export class Site {
           this.rules.starts(tab)
           tab.isReady = tab.wasHidden = tab.hasCrashed = tab.wasRobbed = false
           tab.runtimeClears = 0
+          tab.hasFile = tab.isFileOpen = false
+          tab.hasRuntimeClearBegun = this.browser.isClearing
           tab.clearedOpening = false
           tab.isStarting = true
           tab.words = undefined
@@ -214,7 +218,7 @@ export class Site {
       isHidden,
       reportError: (error) => this.hearReport(tab, error),
     })
-    const tab: Tab = new Tab(page, kind, isHidden)
+    const tab: Tab = new Tab(page, kind, isHidden, this.now)
     tab.hasClearBegun = this.browser.isClearing
     this.tabs.push(tab)
     const setup = this.setupOf(tab)
@@ -316,7 +320,7 @@ export class Site {
   }
   clear(): void {
     if (this.browser.isClearing) return
-    for (const tab of this.open) tab.hasClearBegun = true
+    for (const tab of this.open) tab.hasClearBegun = tab.hasRuntimeClearBegun = true
     this.browser.clear(() => {
       this.world.note("the files are gone")
       for (const tab of this.open) tab.isCleared()

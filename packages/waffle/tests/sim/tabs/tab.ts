@@ -60,6 +60,8 @@ export class Tab {
   hasClearBegun = false
   /** The page of another tab took the volume's lock away from its disk Worker, which lives on. */
   wasRobbed = false
+  /** The same since it began its last runtime. */
+  hasRuntimeClearBegun = false
   /** Clears of the site's data that its page has lived through. */
   clears = 0
   /** The same since it began its last runtime. */
@@ -84,6 +86,8 @@ export class Tab {
   lineMs = 0
   lineAt = -Infinity
   private wasInLine = false
+  /** The last looks at which its page could do something, in ms. */
+  private readonly ranAt: number[]
   /** When the browser stopped it, its disk Worker was at work on a save. */
   stoppedSaving = false
   /** The site's data went while it was opening the volume's file, for the first time or once more. */
@@ -93,11 +97,18 @@ export class Tab {
     readonly page: Page<PageProgram>,
     readonly kind: TabKind,
     isHidden: boolean,
+    /** In ms. */
+    openedAt: number,
   ) {
     this.isSeen = !isHidden
+    this.ranAt = [openedAt]
   }
-  hasOpened(): void {
-    this.hasFile = this.isFileOpen = true
+  /** A Worker that the page has ended can still open the file, or close it. That says nothing about the runtime after it. */
+  hearsOfFile(client: string, isOpen: boolean): void {
+    const worker = this.page.workers.at(-1)
+    if (worker?.actor.name !== client || (isOpen && worker.isEnding)) return
+    this.isFileOpen = isOpen
+    this.hasFile ||= isOpen
   }
   /** The site's data is gone, and with it the files that its runtime has open. */
   isCleared(): void {
@@ -133,19 +144,27 @@ export class Tab {
   lookAtLock(now: number, passedMs: number): void {
     const { holder } = this
     this.lookAtLine(now, passedMs)
+    if (this.isRunning && passedMs > 0) this.ranAt.push(now)
     if (!holder) return
+    this.wasRobbed = false
     this.heldAt = now
     this.heldIn = holder.locks
   }
+  /** What the page knows can be from then, if it hears of everything within `lagMs` of its own time. */
+  knowsSince(now: number, lagMs: number, everyMs: number): number {
+    const looks = Math.ceil(lagMs / everyMs)
+    if (this.ranAt.length > looks) this.ranAt.splice(0, this.ranAt.length - looks)
+    return Math.min(now - lagMs, this.ranAt[0]!)
+  }
   /** It has given its volume up. How long it once waited for it says nothing about the way back. */
   hasParked(): void {
-    this.wasRobbed = false
     this.lineMs = 0
   }
   /** The page `client` takes this lock away. */
-  isRobbedBy(client: string, lock: string): void {
-    const isOther = client !== this.name && lock === LOCK
-    this.wasRobbed ||= isOther && this.holder?.isEnding === false
+  isRobbedBy(client: string, lock: string): boolean {
+    const isRobbed = client !== this.name && lock === LOCK && this.holder?.isEnding === false
+    this.wasRobbed ||= isRobbed
+    return isRobbed
   }
   private lookAtLine(now: number, passedMs: number): void {
     const isWaiting = this.isDiskInLine
