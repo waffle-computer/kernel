@@ -1610,10 +1610,17 @@ jobs:
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
   kernel-core:
-    name: Kernel core in Rust
+    name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
+    # Each half takes about as long as the other. The first one has all that `listed.ts` asks about, so nothing goes from one to the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { half: calls, name: calls }
+          - { half: programs, name: programs }
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 40
     if: (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.artifacts.outputs.kernel_core == 'true'
     env:
       LAB_CORE_MODULES: ${{ github.workspace }}/crates/kernel/target/modules
@@ -1641,12 +1648,14 @@ jobs:
       - uses: ./.github/actions/wafflify-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Format and lint the core
+        if: matrix.half == 'programs'
         working-directory: crates/kernel
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --workspace -- -D warnings
       # From the root, because the settings beside the core's crates are for WebAssembly.
       - name: Format and lint the tool that puts pauses into the tests' modules
+        if: matrix.half == 'programs'
         run: |
           cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
@@ -1656,20 +1665,24 @@ jobs:
       # browser has `contract` and `compare` too, for whoever changes the core. Each part leaves in a folder which lines of the
       # core it came to. The last script names every line that changes the tables and that none of them came to.
       - name: Try the core alone and beside the one in TypeScript, stop it at each store, and name the stores without a test
+        if: matrix.half == 'calls'
         env:
           LAB_REACHED: ${{ runner.temp }}/reached
         run: |
           mkdir "$LAB_REACHED"
-          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 45)
+          (cd packages/waffle && bun tests/kernel/run.ts contract,core-scripts,compare bun --side-by-side "$(nproc)" --minutes 30)
           bun packages/waffle/tests/kernel/core/listed.ts
       # The Core job has the same suites with the core in TypeScript.
       - name: Simulate the kernel's lock with the core in Rust
+        if: matrix.half == 'programs'
         run: bun run test:sim:rust
       - name: Get the programs that the kernel's tests start
+        if: matrix.half == 'programs'
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # The package's tests in the Core job are the same with the core in TypeScript. No page of an app gets the checked build, so
       # those of the page's API run on the other one alone.
       - name: Run the tests with real programs on both builds of the core
+        if: matrix.half == 'programs'
         working-directory: packages/waffle
         env:
           LAB_SCRATCH: ${{ runner.temp }}
