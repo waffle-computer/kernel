@@ -495,21 +495,16 @@ export abstract class Host implements Lifecycle {
    * An instance for `program` in process `p` with room for `pages`, or undefined when there is none. This Worker stops while
    * others make room for it, unless `mayWait` says that `p` can wait for that by itself.
    */
-  protected instance(
-    program: Program,
-    p: Task,
-    pages = 0,
-    mayWait = false,
-  ): Image | undefined {
+  protected instance(program: Program, p: Task, pages = 0, mayWait = false): Image | undefined {
+    program.runs++
     for (let tries = 0; ; tries++) {
       try {
-        const image = program.shared
-          ? this.sharedInstance(program, p, pages)
-          : this.ownInstance(program, pages)
-        program.runs++
-        return image
+        if (program.shared) return this.sharedInstance(program, p, pages)
+        return this.ownInstance(program, pages)
       } catch (error) {
         if (mayWait && error instanceof NoRoom) {
+          // This run is still to come.
+          program.runs--
           this.whyNoInstance = BLOCK
           return undefined
         }

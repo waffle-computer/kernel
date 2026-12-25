@@ -25,6 +25,8 @@ const RUNS = 30
 /** Room for one program of so many pages, but not for two, and some for small ones. */
 const LITTLE = { pages: 4096, spare: 512, small: 256 }
 const HALF = 2000
+/** They take much longer than the limit when each of them has to wait until one that asks has been refused. */
+const MANY_RUNS = 200
 /** What a large program could have alone. A shell beside it is too much. */
 const MOST = LITTLE.pages - LITTLE.spare
 const KILLED = 137
@@ -68,11 +70,12 @@ async function insists(
   await page.sh(
     `${NEW}; cp x long; ${print(ends(MOST))} >x; dd if=/dev/null of=long bs=1M seek=200 count=0 2>/dev/null`,
   )
-  const asks = page.sh(`echo $$ >pid; ${script}`)
-  const { out, err } = await page.sh(
-    `until [ -s said ]; do clear; done >/dev/null; for i in $(seq ${RUNS}); do clear; done >/dev/null; kill -9 $(cat pid); head -n 1 said`,
-  )
-  const { status } = await asks
+  const [{ status }, { out, err }] = await Promise.all([
+    page.sh(`echo $$ >pid; ${script}`),
+    page.sh(
+      `until [ -s said ]; do clear; done >/dev/null; for i in $(seq ${MANY_RUNS}); do clear; done >/dev/null; kill -9 $(cat pid); head -n 1 said`,
+    ),
+  ])
   const wrong = await page.call<readonly string[]>("pageAudit")
   await page.boot(WAYS[way])
   if (out === `${says}\n` && status === KILLED && wrong.length === 0) return undefined

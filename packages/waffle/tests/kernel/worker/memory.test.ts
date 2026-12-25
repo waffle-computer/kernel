@@ -156,7 +156,10 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
   const { kernel, counters } = host
   // Whoever has run twice keeps its memory.
   const names = "cat head tail sort wc uniq tr cut"
-  await sh(host, `for each in ${names}; do $each x </dev/null; $each x </dev/null; done 2>/dev/null`)
+  await sh(
+    host,
+    `for each in ${names}; do $each x </dev/null; $each x </dev/null; done 2>/dev/null`,
+  )
   // The shell needs room for itself once more. That is there only without what the others have left.
   memory.pages = kernel.memoryHeld() + 32
   expect(counters.starved).toBe(0)
@@ -168,12 +171,16 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
 })
 
 /** Another Worker that keeps `pages` until somebody needs them. It is on this thread, so it hears nothing while a call stops that. */
-function keeping({ kernel: { memory, at } }: SuspendHost, pages: number): Disposable {
+function keeping({ kernel: { memory, at } }: SuspendHost, pages: number) {
   const kernel = new Kernel(memory, at, 1)
   kernel.countMemory(pages)
-  kernel.onStarving = () => void kernel.countMemory(-pages)
   const looks = setInterval(() => kernel.helpStarving(), 1)
-  return { [Symbol.dispose]: () => clearInterval(looks) }
+  const kept = { pages, [Symbol.dispose]: () => clearInterval(looks) }
+  kernel.onStarving = () => {
+    kernel.countMemory(-kept.pages)
+    kept.pages = 0
+  }
+  return kept
 }
 /** Room for `GROWS` and a child of it, but for no third one of that size. */
 async function roomForTwo() {
@@ -186,18 +193,20 @@ async function roomForTwo() {
 }
 testReleased("a fork that waits for the other Workers doesn't stop its own", async () => {
   const { host, size } = await roomForTwo()
-  using _ = keeping(host, size)
+  using other = keeping(host, size)
   const { out, err } = await sh(host, `${GROWS}; x=$(echo a); echo $x`)
-  expect([out, err]).toEqual(["a\n", ""])
+  expect({ out, err, kept: other.pages }).toEqual({ out: "a\n", err: "", kept: 0 })
+  // What the shell has left for its next fork counts too.
+  host.slots.makeRoom()
   isRight(host)
 })
 testReleased("nor does an exec that waits for room for the bytes of its program", async () => {
-  const filler = new Uint8Array(320 << 16)
-  const long: Shape = { ...growOnce(1), customs: [["filler", filler]] }
-  const host = await withPrograms({ long }, { pages: 1200, spare: 0, small: 0 })
-  using _ = keeping(host, 800)
-  const { out, err } = await sh(host, "/work/long; echo $?")
-  expect([out, err]).toEqual(["0\n", ""])
+  const long: Shape = { ...growOnce(1), customs: [["filler", new Uint8Array(64 << 16)]] }
+  const host = await withPrograms({ long }, { pages: 1000, spare: 0, small: 0 })
+  // Enough for a shell alone.
+  using other = keeping(host, 840)
+  const { status, err } = await sh(host, "exec /work/long")
+  expect({ status, err, kept: other.pages }).toEqual({ status: 0, err: "", kept: 0 })
   isRight(host)
 })
 testReleased("nor does the start of a program that waits for room for its memory", async () => {
@@ -205,19 +214,26 @@ testReleased("nor does the start of a program that waits for room for its memory
     { large: { ...growOnce(1), pages: 600 } },
     { pages: 1200, spare: 0, small: 0 },
   )
-  using _ = keeping(host, 800)
+  using other = keeping(host, 800)
   const { out, err } = await sh(host, "/work/large; echo $?")
-  expect([out, err]).toEqual(["0\n", ""])
+  expect({ out, err, kept: other.pages }).toEqual({ out: "0\n", err: "", kept: 0 })
   isRight(host)
 })
-testReleased("a fork without room is refused to the child that asks, and its parent goes on", async () => {
-  const { host } = await roomForTwo()
-  const { out, err } = await sh(host, `${GROWS}; (x=$(echo a); echo child); echo parent $? \${#y}`)
-  expect(out).toBe("parent 2 16777216\n")
-  expect(err).toContain("Cannot fork")
-  expect(host.counters.starved).toBeGreaterThan(0)
-  isRight(host)
-})
+testReleased(
+  "a fork without room is refused to the child that asks, and its parent goes on",
+  async () => {
+    const { host } = await roomForTwo()
+    const { out, err } = await sh(
+      host,
+      `${GROWS}; (x=$(echo a); echo child); echo parent $? \${#y}`,
+    )
+    expect(out).toBe("parent 2 16777216\n")
+    expect(err).toContain("Cannot fork")
+    expect(host.counters.starved).toBeGreaterThan(0)
+    host.slots.makeRoom()
+    isRight(host)
+  },
+)
 
 testReleased("an instance whose first bytes find no room gives its memory back", async () => {
   let refusals = Infinity

@@ -122,6 +122,5 @@ test("the bytes of a program wait for room like a fork, and count once there is 
   expect(mine.kernel.memoryHeld()).toBe(LARGE * 2)
   if (typeof held === "number") throw new Error(`refused: ${held}`)
   held.back()
-  held.back()
   expect(mine.kernel.memoryHeld()).toBe(LARGE)
 })

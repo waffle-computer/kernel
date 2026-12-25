@@ -143,12 +143,7 @@ export class MemoryBudget {
    * 0 when `isRoom`, which hears how much all may have, or `-ENOMEM`. `BLOCK` while the other Workers give up what they only
    * keep. A call of `p` that is made again after that asks them once more, until they have nothing left to give.
    */
-  private room(
-    p: Task,
-    at: Waiting,
-    pages: number,
-    isRoom: (most: number) => boolean,
-  ): number {
+  private room(p: Task, at: Waiting, pages: number, isRoom: (most: number) => boolean): number {
     const { kernel } = this
     const { rounds } = at
     const most = this.mostFor(pages)
