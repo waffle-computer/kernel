@@ -3,7 +3,7 @@
  * no place still gets the others.
  */
 import type { PageFiles } from "../page-files.ts"
-import { unlessAborted } from "./aborts.ts"
+import { unlessAborted } from "../../late/aborts.ts"
 import type { AsRoot } from "./as-root.ts"
 import { nameMachine } from "./machine-id.ts"
 import { addNameFiles } from "./name-files.ts"

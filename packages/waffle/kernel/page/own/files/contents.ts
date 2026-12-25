@@ -15,10 +15,8 @@ const NEW_FILE = 0o644
 /** Somebody who changes a file all the time cannot keep the page busy forever. */
 const TRIES = 3
 
-/** Contents that are not in the store. `source` says which they are. */
-export interface Elsewhere {
-  readonly source: Int32Array
-}
+/** Contents that are not in the store. `source` says which they are, and `row` who awaits them. */
+export type Elsewhere = Pick<StoreStat, "row" | "source">
 export interface HowToWrite {
   readonly mode?: number
   /** Only if there is nothing with this name. */
@@ -82,7 +80,7 @@ export class Contents {
       const size = bytes?.length ?? before.size
       if (size > most) throw new FileSizeLimitError(fromStore(name), size, most)
       if (bytes) return bytes
-      if (before.aux !== 0) return { source: before.source }
+      if (before.aux !== 0) return before
       const all = await this.readAll(handle, name, size)
       if (tries === TRIES || isSame(before, await this.steps.statOpen(handle, name))) return all
     }

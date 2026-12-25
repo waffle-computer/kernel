@@ -8,6 +8,7 @@ import {
   type Question,
   type QuestionsInRust,
 } from "../core.ts"
+import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
 
@@ -56,9 +57,6 @@ interface Given {
   readonly bytes?: Uint8Array
   readonly download?: Download
 }
-/** It fails when nobody wants the file any more, also when the supplier does not listen. */
-const aborted = (signal: AbortSignal): Promise<never> =>
-  new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason as Error)))
 /** For longer than the longest pause before the page starts another Worker. */
 const FILL_TRIES = 240
 const NEXT_TRY_MS = 50
@@ -159,8 +157,11 @@ export class Pending {
     signal.throwIfAborted()
     if (!supplier.contents) throw new CannotBring(Errno.IO)
     const contents = supplier.contents(source, signal, handle)
-    const ways = [contents, aborted(signal)]
-    return Promise.race(download ? ways.concat(download.filled.promise) : ways)
+    // Nobody may want the file any more, and the supplier need not listen. The signal can live as long as the page.
+    return unlessAborted(
+      download ? Promise.race([contents, download.filled.promise]) : contents,
+      signal,
+    )
   }
   private async hasName(handle: number): Promise<boolean> {
     const { files } = this
