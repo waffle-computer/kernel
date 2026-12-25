@@ -167,16 +167,16 @@ test("a word that changes can be compared, and nothing else", () => {
 /** Another thread makes the memory one page larger right before the look at its end that `left` counts down to. */
 class GrowingGuest extends Guest {
   private left: number
-  private readonly pages = new Int32Array(new SharedArrayBuffer(4))
+  private readonly sizes = new Int32Array(new SharedArrayBuffer(4))
   constructor(left: number) {
     super()
     this.left = left
-    this.pages[0] = 1
+    this.sizes[0] = 1
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true })
-    this.bind(memory, { words: this.pages, at: 0 })
+    this.bind(memory, { words: this.sizes, at: 0 })
   }
   override holds(ptr: number, length: number): boolean {
-    if (this.left-- === 0) this.pages[0] = this.memory.grow(1) + 1
+    if (this.left-- === 0) this.sizes[0] = this.memory.grow(1) + 1
     return super.holds(ptr, length)
   }
 }
