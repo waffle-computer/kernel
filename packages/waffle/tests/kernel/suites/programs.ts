@@ -17,7 +17,8 @@ const LOOK_MS = 20
 const UNTESTED = "not tested: "
 
 async function programs(run: TestRun): Promise<void> {
-  const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
+  const mine = shareOf(run, await findCases(run.plan.wanted))
+  const chosen = run.choose(withoutChance(run, withThreads(run, mine)))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()
@@ -34,11 +35,22 @@ async function programs(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 
+/** Whether this is the new kernel with its core in TypeScript. */
+const isInTypeScript = ({ plan: { engine, kernel } }: TestRun): boolean =>
+  engine !== Engine.Linux && kernel === Kernel.New && !isInRust()
+/** Leaves out what the core in TypeScript does right only by chance, and says so. */
+function withoutChance(run: TestRun, all: readonly FoundCase[]): readonly FoundCase[] {
+  if (!isInTypeScript(run)) return all
+  const sure = all.filter(({ each }) => each.onlyInRust === undefined)
+  const left = all.length - sure.length
+  if (left > 0) run.note(`${left} not run: the core in TypeScript is right there only by chance`)
+  return sure
+}
 /** Why the kernel of this run is known to fail a case. */
-function noteOf({ plan: { engine, kernel } }: TestRun, { fails }: Case): string | undefined {
+function noteOf(run: TestRun, { fails }: Case): string | undefined {
+  const { engine, kernel } = run.plan
   if (engine === Engine.Linux) return fails?.linux
-  if (kernel === Kernel.Today || isInRust()) return fails?.[kernel]
-  return fails?.typescript ?? fails?.new
+  return isInTypeScript(run) ? (fails?.typescript ?? fails?.new) : fails?.[kernel]
 }
 interface Trial {
   readonly known?: string | undefined
