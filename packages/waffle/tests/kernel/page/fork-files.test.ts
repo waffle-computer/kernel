@@ -359,6 +359,18 @@ test("bytes that can't be got are told once, and the next one asks again", async
   bytesOf = async () => BYTES
   expect(await ask(PROGRAM).answer).toEqual({ bytes: BYTES })
 })
+test("a package that fails with a RangeError is no lack of memory, and the page hears of it", async () => {
+  const { ask, told } = scene()
+  bytesOf = () => Promise.reject(new RangeError("Program download exceeds 9 bytes"))
+  expect(await ask(PROGRAM).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([{ name: "Error", message: "Program download exceeds 9 bytes" }])
+})
+test("a Worker that asks for bytes that nobody needs any more gets none, and that is no failure", async () => {
+  const { ask, told } = scene()
+  bytesOf = async () => undefined
+  expect(await ask(PROGRAM).answer).toEqual({ errno: EIO })
+  expect(told).toEqual([])
+})
 test("bytes that never come are given up after the limit, also when whoever brings them doesn't listen", async () => {
   const { ask, told } = patientScene(LIMIT_MS)
   bytesOf = () => new Promise(() => {})

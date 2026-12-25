@@ -128,7 +128,9 @@ export class Payload {
     this.bytes = bytes
     // Every Worker has the system's own programs already.
     if (image.find(contents.source) !== NONE) return
-    if (prepared?.fork) this.offerBytes(parts, number!, contents)
+    // Once an uninstall has begun, nobody would end the offer.
+    const isStaying = !this.closing.signal.aborted
+    if (prepared?.fork && isStaying) this.offerBytes(parts, number!, contents)
     const errno = await bring(row, contents.source, this.closing.signal)
     if (errno < 0) throw new KernelError(-errno, path)
   }
@@ -138,7 +140,8 @@ export class Payload {
     const atHand = (): Promise<Uint8Array | undefined> => this.read(source)
     // Its files are left alone. Somebody may have changed them, and a program that runs needs what they had.
     const again = async (signal: AbortSignal): Promise<Uint8Array> => {
-      const bytes = await this.plan.load(signal)
+      // The app may use its own for something else, also while they are hashed.
+      const bytes = (await this.plan.load(signal)).slice()
       if (isSameSource(await sourceOf(bytes), source)) return bytes
       throw new Error(`Program ${this.plan.paths[0]} is another one now than when it was started`)
     }

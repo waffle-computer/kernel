@@ -882,8 +882,9 @@ export abstract class Host implements Lifecycle {
     })
   }
   protected noCompanion(program: Program, error: unknown): void {
-    this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
+    // Another Worker has made them meanwhile.
     if (program.isWhole) return
+    this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
     const errno = forkErrno(error)
     for (const slot of program.waiting) {
       const p = this.tasks.get(slot)

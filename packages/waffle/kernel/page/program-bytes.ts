@@ -49,23 +49,35 @@ export class ProgramBytes {
         this.kept.set(program, bytes)
     }
   }
-  async bytesOf(program: number, signal: AbortSignal): Promise<Uint8Array> {
+  /**
+   * Undefined when nobody needs them any more. A Worker that was busy can ask after another one has made all copies, and has
+   * those before it hears an answer.
+   */
+  async bytesOf(program: number, signal: AbortSignal): Promise<Uint8Array | undefined> {
+    if (!this.lacking.has(program)) return undefined
     const kept = this.kept.get(program)
     if (kept) return kept
-    const [source] = this.sourcesOf(program)
-    if (!source) throw new Error("the bytes of a program that wants to fork are gone")
-    return broughtBy(source, signal)
+    const sources = this.sourcesOf(program)
+    if (sources.length > 0) return broughtBy(sources, signal)
+    throw new Error("the bytes of a program that wants to fork are gone")
   }
   /** Nobody hears of a failure here. A fork that needs them later fails, and says why. */
   private async bytesFrom(
     source: ProgramSource,
     signal: AbortSignal,
   ): Promise<Uint8Array | undefined> {
-    const either = AbortSignal.any([signal, AbortSignal.timeout(this.limitMs)])
+    // No `AbortSignal.any`: WebKit keeps a page for good that listens to one.
+    const waiting = new AbortController()
+    const stop = (): void => waiting.abort(signal.reason)
+    const timer = setTimeout(stop, this.limitMs)
+    signal.addEventListener("abort", stop, { once: true })
     try {
-      return await unlessAborted(broughtBy(source, either), either)
+      return await unlessAborted(broughtBy([source], waiting.signal), waiting.signal)
     } catch {
       return undefined
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener("abort", stop)
     }
   }
   private withdraw(program: number, source: ProgramSource): void {
@@ -77,5 +89,24 @@ export class ProgramBytes {
     return this.sources.get(program) ?? []
   }
 }
-const broughtBy = async (source: ProgramSource, signal: AbortSignal): Promise<Uint8Array> =>
-  (await source.atHand()) ?? source.again(signal)
+/** From any file, or else from the first package that can. Fails with what the last one said. */
+async function broughtBy(
+  sources: readonly ProgramSource[],
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  for (const { atHand } of sources) {
+    // A package may still have what can't be read here.
+    const bytes = await atHand().catch(() => undefined)
+    if (bytes) return bytes
+  }
+  let failure: unknown
+  for (const { again } of sources) {
+    signal.throwIfAborted()
+    try {
+      return await again(signal)
+    } catch (error) {
+      failure = error
+    }
+  }
+  throw failure
+}

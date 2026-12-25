@@ -29,8 +29,8 @@ const NO_FILE: ForkFileAnswer = { errno: EIO }
 export interface ForkFilesOptions {
   /** Where the tool is. Read only when it is needed, because a test makes a system where there is no page. */
   readonly tool: () => URL
-  /** The bytes of a program that the system image doesn't have. */
-  readonly programBytes: (program: number, signal: AbortSignal) => Promise<Uint8Array>
+  /** The bytes of a program that the system image doesn't have. Undefined when its forks don't need them any more. */
+  readonly programBytes: (program: number, signal: AbortSignal) => Promise<Uint8Array | undefined>
   /**
    * Hears once why a file can't be used, before any `fork` fails or takes longer because of that. Also hears when a Worker
    * can't be sent any answer, because then its `fork` waits for ever.
@@ -86,9 +86,11 @@ export class ForkFiles {
   private bytesFor(program: number): SharedFile {
     const known = this.bytes.get(program)
     if (known) return known
-    const load = async (signal: AbortSignal): Promise<Found> => ({
-      bytes: cut(await unlessAborted(this.options.programBytes(program, signal), signal)),
-    })
+    const load = async (signal: AbortSignal): Promise<ForkFileAnswer> => {
+      const wanted = this.options.programBytes(program, signal).catch(notMemory)
+      const bytes = await unlessAborted(wanted, signal)
+      return bytes ? { bytes: cut(bytes) } : NO_FILE
+    }
     const made = new SharedFile(this.options, load, false)
     this.bytes.set(program, made)
     return made
@@ -138,7 +140,7 @@ interface Asker {
 }
 type IsGone = (asker: Asker) => boolean
 type Found = Exclude<ForkFileAnswer, { errno: number }>
-type LoadFile = (signal: AbortSignal, bypassCache: boolean) => Promise<Found>
+type LoadFile = (signal: AbortSignal, bypassCache: boolean) => Promise<ForkFileAnswer>
 const moduleIn = ({ module, url, status }: LoadedFile): Found => ({ module, url: url.href, status })
 function tell({ worker, number }: Asker, answer: ForkFileAnswer): void {
   const send = (what: ForkFileAnswer): void =>
@@ -167,11 +169,16 @@ function tellAll(
   if (failure) onError(new Error("A fork can't go on, because its Worker can't be told", failure))
 }
 
+/** A package or a limit on downloads can fail with a `RangeError` too. That is for `onError`, and no lack of memory. */
+function notMemory(error: unknown): never {
+  throw error instanceof RangeError ? new Error(error.message, { cause: error }) : error
+}
+
 /** One request for all who wait for a file. */
 class SharedFile {
   private waiting: readonly Asker[] = []
   private loading: AbortController | undefined
-  private file: Found | undefined
+  private file: ForkFileAnswer | undefined
   /** The browser may have kept an answer that was wrong. */
   private bypassCache = false
   constructor(

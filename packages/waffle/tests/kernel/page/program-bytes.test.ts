@@ -1,4 +1,5 @@
 /** Which programs' bytes the page keeps, because copies for `fork` may have to be made from them. */
+import { getEventListeners } from "node:events"
 import { expect, test } from "bun:test"
 import { ProgramBytes, type ProgramSource } from "../../../kernel/page/program-bytes.ts"
 
@@ -23,6 +24,37 @@ function sourceWith({ file, server }: { file?: Uint8Array; server?: Uint8Array }
 const has = (all: ProgramBytes): Promise<Uint8Array | undefined> =>
   all.bytesOf(PROGRAM, signal).catch(() => undefined)
 
+test("of several packages with one program, each is asked until one still has it", async () => {
+  const [gone, last] = [sourceWith(), sourceWith({ file: BYTES })]
+  const all = new ProgramBytes()
+  for (const { source } of [gone, last]) all.offer(PROGRAM, source)
+  all.heard(PROGRAM, true, undefined)
+  expect(await has(all)).toBe(BYTES)
+  // A file is nearer than any server.
+  expect([gone.asked, last.asked]).toEqual([["file"], ["file"]])
+  const others = new ProgramBytes()
+  for (const { source } of [sourceWith(), sourceWith({ server: BYTES })])
+    others.offer(PROGRAM, source)
+  others.heard(PROGRAM, true, undefined)
+  expect(await has(others)).toBe(BYTES)
+})
+test("a file that can't be read is not the end when the package has the bytes", async () => {
+  const all = new ProgramBytes()
+  const { source } = sourceWith({ server: BYTES })
+  all.offer(PROGRAM, { ...source, atHand: () => Promise.reject(new Error("EIO")) })
+  all.heard(PROGRAM, true, undefined)
+  expect(await has(all)).toBe(BYTES)
+})
+test("nobody is asked for the bytes of a program that has all copies, and that is no failure", async () => {
+  const all = new ProgramBytes()
+  all.heard(PROGRAM, true, BYTES)
+  all.heard(PROGRAM, false, undefined)
+  expect(await all.bytesOf(PROGRAM, signal)).toBeUndefined()
+  const { asked, source } = sourceWith({ file: BYTES })
+  all.offer(PROGRAM, source)
+  expect(await all.bytesOf(PROGRAM, signal)).toBeUndefined()
+  expect(asked).toEqual([])
+})
 test("the bytes of a program that nobody can bring stay until it has all copies", async () => {
   const all = new ProgramBytes()
   all.heard(PROGRAM, true, BYTES)
@@ -107,6 +139,18 @@ test("a source that never answers keeps nobody waiting for ever", async () => {
     await end(signal)
     expect(await has(all)).toBeUndefined()
   }
+})
+test("a package that has gone leaves nothing behind that listens to the page's end", async () => {
+  const all = new ProgramBytes()
+  const page = new AbortController()
+  const file = Promise.withResolvers<Uint8Array>()
+  const end = all.offer(PROGRAM, { atHand: () => file.promise, again: never })
+  all.heard(PROGRAM, true, undefined)
+  const ended = end(page.signal)
+  expect(getEventListeners(page.signal, "abort")).toHaveLength(1)
+  file.resolve(BYTES)
+  await ended
+  expect(getEventListeners(page.signal, "abort")).toHaveLength(0)
 })
 test("when the page ends nobody brings anything any more, and whoever waits for it goes on", async () => {
   const all = new ProgramBytes()
