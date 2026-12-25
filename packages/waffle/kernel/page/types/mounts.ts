@@ -31,6 +31,8 @@ export type MountSpec = { readonly createMountPoint?: boolean } & (
       readonly crossMounts?: boolean
       readonly owner?: { readonly uid: number; readonly gid: number }
     }
+  /** The files that `filesystem.name` keeps on the disk. They are always at `/`, and there is one such file system. */
+  | { readonly at: BytePath; readonly type: "diskfs" }
   | { readonly at: BytePath; readonly type: "procfs" }
   | { readonly at: BytePath; readonly type: "devfs" }
   | { readonly at: BytePath; readonly type: "zoneinfofs" }

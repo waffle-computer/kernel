@@ -158,6 +158,20 @@ test("a large message whose count has no place is not sent at all", async () => 
   expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, OUTSIDE + 1)).toBe(EFAULT)
   expect(askedOf(0)).toEqual(Array(ASKED_WORDS - 1).fill(0))
 })
+test("an empty piece and a list of none may be anywhere", async () => {
+  const wrote = (value: number): ScriptedAnswer => ({ result: 0, number: { argument: 3, value } })
+  const { guest, call } = await lane(wrote(0), wrote(0), wrote(1))
+  const far = guest.bytes.length + 8
+  guest.view.setUint32(IOVEC, far, true)
+  guest.view.setUint32(IOVEC + 4, 0, true)
+  guest.view.setUint32(IOVEC + 8, BUFFER, true)
+  guest.view.setUint32(IOVEC + 12, 1, true)
+  expect(call(WASI, "fd_write", FD, far, 0, MOVED)).toBe(0)
+  expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
+  expect(call(WASI, "fd_write", FD, IOVEC, 2, MOVED)).toBe(0)
+  expect(guest.view.getUint32(MOVED, true)).toBe(1)
+  expect(call(WASI, "fd_write", FD, far, 1, MOVED)).toBe(EFAULT)
+})
 test("an error after the first piece is for the next call", async () => {
   const { guest, call } = await lane(
     { result: 0, number: { argument: 4, value: PIECE_BYTES } },

@@ -2,6 +2,7 @@
 import type { AudioSession } from "../../../browser/audio/protocol.ts"
 import type { GraphicsSession } from "../../../browser/display/owner.ts"
 import type { MediaSession } from "../../../browser/media/owner.ts"
+import type { NetworkEgress } from "../../../browser/net/outbound.ts"
 import type { CommandLeaderExit, ProcessExit, ProcessSignal } from "../../../proc/types.ts"
 import type { RuntimeTerminal } from "./terminals.ts"
 
@@ -31,6 +32,11 @@ export interface CommandOptions {
    * pipes (`isatty` is false).
    */
   readonly terminal?: boolean | RuntimeTerminal
+  /**
+   * How the command and its descendants reach other computers. Without it they reach only each other, and names that
+   * `/etc/hosts` has.
+   */
+  readonly networkEgress?: NetworkEgress
   readonly args?: readonly string[]
   readonly cwd?: string
   readonly env?: Readonly<Record<string, string>>
