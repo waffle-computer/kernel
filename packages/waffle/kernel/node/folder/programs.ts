@@ -109,7 +109,6 @@ export function programsIn(calls: CombinedCalls): ProgramsElsewhere {
       const seen = computer.look(open.fileOf(row))
       if (typeof seen === "number") return seen
       const mark = open.markOf(row) || markFor(seen)
-      open.mark(row, mark)
       return new ProgramOfFolder(calls, open, ticket, directory, seen, mark)
     })
     return contents ?? -EBADF

@@ -88,14 +88,17 @@ const APPS: readonly AppCase[] = [
 ]
 const NOT_THERE = "open: No such file or directory"
 const NOT_OPEN = "read: Bad file descriptor"
+const NO_FILE = "read: Is a directory"
 const IN_MOUNTS = [
   "crossMounts: false",
   [NOT_THERE, NOT_OPEN, "open: Permission denied", NOT_OPEN, NOT_THERE, NOT_THERE, NOT_OPEN],
-  [NOT_THERE, NOT_OPEN, "open: 4", "read: a", "open: 5", "read: a", "open: 6", "dir: 0"],
+  [NOT_THERE, NOT_OPEN, "open: 4", "read: a", "open: 5", "read: a", "open: 6"],
+  [NO_FILE, `p${NO_FILE}`, "dir: 0"],
   ["names: ./ ../ ", "same: another, same disk", "same: another, another disk"],
   "crossMounts: true",
   ["open: 4", "read: other", "open: 5", "read: other", NOT_THERE, "open: 6", "read: tmp"],
-  ["open: 7", "read: a", "open: 8", "read: a", "open: 9", "read: a", "open: 10", "dir: 0"],
+  ["open: 7", "read: a", "open: 8", "read: a", "open: 9", "read: a", "open: 10"],
+  [NO_FILE, `p${NO_FILE}`, "dir: 0"],
   ["names: ./ ../ file ", "same: another, same disk", "same: another, another disk"],
   "ended with 0",
 ]

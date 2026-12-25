@@ -4,6 +4,7 @@
  */
 import * as fs from "node:fs"
 import { createServer } from "node:net"
+import { USER } from "../../../../core.ts"
 import type { PageCase } from "../../case.ts"
 import { asCase, type FolderCase } from "./mounted.ts"
 import type { Tree } from "./tree.ts"
@@ -24,6 +25,8 @@ const sumOf = (names: string): number =>
     (sum, number) => sum + number,
     0,
   )
+/** Whom no program is. */
+const STRANGER = 5
 const mode = (path: string, bits: number): void => fs.chmodSync(path, bits)
 const NOT_THERE = "No such file or directory"
 const READ_ONLY = "Read-only file system"
@@ -336,6 +339,7 @@ const CASES: readonly FolderCase[] = [
       `open: ${READ_ONLY}`,
       "open: File exists",
       "open: Is a directory",
+      "open: Is a directory",
       `mkdir: ${READ_ONLY}`,
       "mkdir: File exists",
       `mkdir: ${NOT_THERE}`,
@@ -357,7 +361,7 @@ const CASES: readonly FolderCase[] = [
     ],
     async got({ asks, tree }) {
       const said = await asks(
-        "open /host/new wc open /host/a/file w open /host/a/file t open /host/a/file bt open /host/a/file wcx open /host/a w mkdir /host/new mkdir /host/a mkdir /host/none/new rmdir /host/a unlink /host/file symlink x /host/new symlink x /host/file link /host/file /host/new rename /host/file /host/new chmod /host/file truncate /host/file times /host/file access /host/file w open /host/file . futimes ftruncate",
+        "open /host/new wc open /host/a/file w open /host/a/file t open /host/a/file bt open /host/a/file wcx open /host/a w open /host/a c mkdir /host/new mkdir /host/a mkdir /host/none/new rmdir /host/a unlink /host/file symlink x /host/new symlink x /host/file link /host/file /host/new rename /host/file /host/new chmod /host/file truncate /host/file times /host/file access /host/file w open /host/file . futimes ftruncate",
       )
       const names = fs.readdirSync(tree.top).toSorted().join(" ")
       return said.concat(names, fs.readFileSync(tree.at("file"), "utf8"))
@@ -427,6 +431,35 @@ const CASES: readonly FolderCase[] = [
         [() => mode(tree.top, 0o710)],
       )
       return lines.map((line) => line.replace(/^(stat: \S+ \S+ \S+).*/, "$1"))
+    },
+  },
+  {
+    name: "when only the group is the mount owner's, a program has the rights of the group",
+    right: ["open: 4", `open: ${DENIED}`],
+    options: { owner: { uid: STRANGER, gid: USER } },
+    prepare(tree) {
+      mode(tree.at("file"), 0o640)
+      mode(tree.at("a/file"), 0o604)
+    },
+    got: ({ asks }) => asks("open /host/file . open /host/a/file ."),
+  },
+  {
+    name: "when only the user is the mount's owner, a program has the rights of the owner",
+    right: ["open: 4", `open: ${DENIED}`],
+    options: { owner: { uid: USER, gid: STRANGER } },
+    prepare(tree) {
+      mode(tree.at("file"), 0o400)
+      mode(tree.at("a/file"), 0o044)
+    },
+    got: ({ asks }) => asks("open /host/file . open /host/a/file ."),
+  },
+  {
+    name: "the folder itself is seen as it is now",
+    right: ["stat: d 750", "wait: 1", "stat: d 711"],
+    prepare: ({ top }) => mode(top, 0o750),
+    async got({ asks, tree }) {
+      const lines = await asks("stat /host wait stat /host", [() => mode(tree.top, 0o711)])
+      return lines.map((line) => line.replace(/^(stat: \S+ \S+).*/, "$1"))
     },
   },
 ]

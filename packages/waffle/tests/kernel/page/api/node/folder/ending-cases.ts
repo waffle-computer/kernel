@@ -30,6 +30,22 @@ const threadWith = (path: string, work: string): string => `
   const from = () => openSync(${JSON.stringify(path)}, "r")
   ${work}`
 
+/** What the first file gets that is opened in a new table. */
+const FIRST_TICKET = 1
+/**
+ * Moves on by one until the end, and answers how often. Until the file is there it tries again. It is in the code of the thread too, so
+ * it may use nothing from here.
+ */
+function moves(open: OpenFiles, ticket: number): number {
+  const end = 200_000
+  let count = 0
+  for (let at: number | undefined = 0; at === undefined || at < end;) {
+    at = open.move(ticket, (_, position) => position + 1)
+    if (at !== undefined) count++
+  }
+  return count
+}
+
 class Scene {
   readonly table = new Table(new SharedArrayBuffer(TABLE_BYTES))
   readonly threads = new ForThreads(this.table, computer)
@@ -107,6 +123,35 @@ export const endingCases: readonly PageCase[] = [
       await scene.over()
       return [scene.table.left().length, openIn(tree)]
     }),
+  },
+  {
+    name: "ending: what a thread was about to close is closed with the thread",
+    right: [0, []],
+    got: withThread("open.closeLater(open.openOwn(from)); postMessage(0)", async (scene, tree) => {
+      await scene.over()
+      return [scene.table.left().length, openIn(tree)]
+    }),
+  },
+  {
+    name: "ending: threads that move on in one open file do so one after the other",
+    right: 0,
+    got: () =>
+      inTree(async (tree) => {
+        const path = tree.at("file")
+        const scene = new Scene(threadWith(path, `postMessage((${moves})(open, ${FIRST_TICKET}))`))
+        const { others } = scene
+        const ticket = others.open(
+          () => openSync(path, "r"),
+          false,
+          (ticket) => ticket,
+        )
+        const now = (): number => others.move(ticket, (_, position) => position)!
+        while (now() === 0) await sleep(1)
+        const own = moves(others, ticket)
+        const lost = now() - own - ((await scene.over()) as number)
+        others.close(ticket)
+        return lost
+      }),
   },
   {
     name: "ending: a thread that opens and closes files all the time leaves none behind",

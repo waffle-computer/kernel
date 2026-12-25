@@ -52,7 +52,7 @@ const MOUNTS = [
 ].join(" && ")
 /** Paths that lead into each of them, and out again. */
 const IN_MOUNTS =
-  "open /host/sub/file . read 9 open /host/bound . read 9 open /host/ram/file . open /host/tmp/file . read 9 open /host/a/again/file . read 9 open /host/a/again/../file . read 9 open /host/sub/../a/file . read 9 open /host/sub d dir names 9 same /host /host/sub same /host /host/tmp"
+  "open /host/sub/file . read 9 open /host/bound . read 9 open /host/ram/file . open /host/tmp/file . read 9 open /host/a/again/file . read 9 open /host/a/again/../file . read 9 open /host/sub/../a/file . read 9 open /host/sub d read 9 pread 9 0 dir names 9 same /host /host/sub same /host /host/tmp"
 
 export const apps = {
   /** Its program never looks for signals, so only the host can stop the thread. */
