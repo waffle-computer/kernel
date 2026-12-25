@@ -1,7 +1,6 @@
 /** What stands at a word of the kernel's memory, for traces that people read. */
 import {
   BLOCK_BYTES,
-  type KernelLayout,
   KernelRows as K,
   ModuleRows as M,
   SMALL_PIPE_BYTES,
@@ -52,15 +51,14 @@ function tableName(address: number): string {
   const isDescriptor = name === "process" && field >= K.P.Fds
   return `${row} ${isDescriptor ? `Fd ${field - K.P.Fds}` : (fields[field] ?? field)}`
 }
-export function nameIn(at: KernelLayout, address: number): string {
-  if (address < K.G.WORDS || address >= at.base) return nameInStore(address)
+export function nameOf(address: number): string {
+  if (address < K.G.WORDS || address >= AT.base) return nameInStore(address)
   const byte = address * WORD_BYTES
-  if (byte >= at.blockBytes) {
-    const inBlocks = byte - at.blockBytes
+  if (byte >= AT.blockBytes) {
+    const inBlocks = byte - AT.blockBytes
     return `block ${Math.floor(inBlocks / BLOCK_BYTES)} at ${inBlocks % BLOCK_BYTES}`
   }
-  const inRings = byte - at.ringBytes
+  const inRings = byte - AT.ringBytes
   if (inRings < 0) return tableName(address)
   return `small ring ${Math.floor(inRings / SMALL_PIPE_BYTES)} at ${inRings % SMALL_PIPE_BYTES}`
 }
-export const nameOf = (address: number): string => nameIn(AT, address)
