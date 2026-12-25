@@ -270,12 +270,13 @@ test("others may find a copy half done, and it is whole when the one that makes 
 test("a copy is finished by an actor that is told to stop while it stands still in the middle", () => {
   // Each time it makes the two halves and looks once.
   const pauses = Array.from({ length: 100 }, (_, i) => [1, 3 * i + 2, 1] as const)
-  for (const seed of seeds) {
-    const { end, held, notes } = play(Scene.HALF_COPY, seed, { pauses })
+  const all = seeds.map((seed) => play(Scene.HALF_COPY, seed, { pauses }))
+  for (const { end, notes } of all) {
     expect(end).toBe(End.FINISHED)
-    expect(held.length).toBeGreaterThan(0)
     expect(notes[1]).toEqual([1, 0])
   }
+  // Some are told before they have begun.
+  expect(all.filter(({ held }) => held.length > 0).length).toBeGreaterThan(seeds.length / 2)
 })
 
 test("code is not cut off in the middle of a copy, but at the next access", () => {

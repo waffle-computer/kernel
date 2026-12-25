@@ -3,13 +3,12 @@
  * one has taken them, so any number of writers and readers can be compared byte by byte.
  */
 import { Errno, NONE, PIPE_BUF } from "../../../kernel/core.ts"
-import { NOBODY } from "../../lock/owners.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, Queue, type Run, textOf } from "../runs.ts"
 import { Beginnings } from "./beginnings.ts"
-import { N, pageOf, type PipePlan, processesOf, Saw } from "./plan.ts"
+import { N, pageOf, type PipePlan, processesOf, Saw, undertakerOf } from "./plan.ts"
 import { EARLY, Waits, WAITS } from "./waits.ts"
 
 export const PipeProperty = {
@@ -55,7 +54,7 @@ const sum = (numbers: readonly number[]): number => numbers.reduce((all, one) =>
 
 class Story {
   readonly parts: PartRules
-  private readonly page: number
+  private readonly undertaker: number
   private readonly waits: Waits
   private readonly beginnings: Beginnings
   /** What stands in the pipe, in the order in which it went in. */
@@ -84,10 +83,10 @@ class Story {
     private readonly rules: Rules,
     private readonly plan: PipePlan,
   ) {
-    this.parts = new PartRules(rules, plan.ends === undefined ? NOBODY : pageOf(plan))
+    this.parts = new PartRules(rules, pageOf(plan))
     this.waits = new Waits(rules, plan)
     this.beginnings = new Beginnings(rules, PipeProperty.ORDER)
-    this.page = pageOf(plan)
+    this.undertaker = undertakerOf(plan)
     this.sent = plan.writes.map(() => 0)
   }
   add(note: Note): void {
@@ -97,7 +96,7 @@ class Story {
     this.waits.look(note, this.stream.held)
   }
   private hear(note: Note): void {
-    if (note.actor === this.page) return this.hearPage(note)
+    if (note.actor === this.undertaker) return this.hearPage(note)
     const { actor, kind, a, b, d } = note
     if (kind === N.RUN) return void this.got.get(actor)?.push({ writer: a, first: b, length: d })
     this.compare(actor)

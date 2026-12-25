@@ -4,9 +4,10 @@ import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Waited } from "../../../kernel/core/host-calls.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
-import { Errno, type Kernel } from "../../kernel/core.ts"
+import { Errno, type Kernel, type PageCore, PipesInRust } from "../../kernel/core.ts"
 import type { WasmContext } from "../threads.ts"
 
+const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The part beside programs. Nobody has a program here, so it is a module without anything in it. */
 const nothing = (): WebAssembly.Module =>
   new WebAssembly.Module(Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00))
@@ -75,6 +76,22 @@ export function useRustInPage(kernel: Kernel, wasm: WasmContext): void {
       return kernel.mutex.held() ? leave("a call of the page, which has the lock,") : core
     },
   }
+}
+
+/**
+ * How a process of the page reads and writes. It looks at the numbers of its core with a `DataView`, which the simulator doesn't
+ * have for shared memory.
+ */
+export function pipesOfPage(kernel: Kernel, { memory }: WasmContext, slot: number): PipesInRust {
+  const words = new Int32Array(memory.buffer)
+  const page = {
+    get ready() {
+      return kernel.pageCore!.ready
+    },
+    bytes: new Uint8Array(memory.buffer),
+    view: { getUint32: (place: number) => words[place / WORD_BYTES]! >>> 0 },
+  }
+  return new PipesInRust(page as unknown as PageCore, slot)
 }
 
 interface Checks {

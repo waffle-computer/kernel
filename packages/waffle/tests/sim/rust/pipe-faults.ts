@@ -156,6 +156,21 @@ export const pipeFaults = [
     row.wake().add_one();
 `,
   ),
+  // Only the page reads so, and only with this core.
+  fault(
+    "long-read-that-does-not-look-again",
+    ORDER,
+    PIPES,
+    "row.tail().is(tail) && count <= there",
+    "count <= there",
+  ),
+  fault(
+    "long-read-with-its-rest-from-the-wrong-place",
+    ORDER,
+    PIPES,
+    "    stage.put_word(shown::REST, rest.place());\n",
+    "    stage.put_word(shown::REST, first.place());\n",
+  ),
   // Only this core moves an empty pipe on to where its ring begins.
   fault(
     "begins-anew-with-bytes-in-it",

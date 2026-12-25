@@ -1,5 +1,6 @@
 /** One pipe between processes in Workers of their own. They write, read, wait and end. */
 import type { Checked } from "../../lock/changes.ts"
+import { NOBODY } from "../../lock/owners.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 import { LETTERS } from "../runs.ts"
 
@@ -16,14 +17,19 @@ export interface PipePlan extends Checked {
   readonly borrows: number
   /** This writer or reader ends somewhere, and the page undoes what it left half done and ends its process. */
   readonly ends?: number | undefined
+  /** The last reader is the page, which may not sleep. With the core in Rust it copies long pieces by itself, without the lock. */
+  readonly pageReads?: boolean | undefined
 }
 /** Writers come first, then readers, then the one that borrows. */
 export const readerOf = ({ writes }: PipePlan, reader: number): number => writes.length + reader
 export const borrowerOf = (plan: PipePlan): number => readerOf(plan, plan.reads.length)
 export const processesOf = ({ writes, reads, borrows }: PipePlan): number =>
   writes.length + reads.length + Number(borrows > 0)
-/** The page comes last. */
-export const pageOf = (plan: PipePlan): number => processesOf(plan)
+/** Who ends the process of the one that has ended. It comes last. */
+export const undertakerOf = (plan: PipePlan): number =>
+  plan.ends === undefined ? NOBODY : processesOf(plan)
+export const pageOf = (plan: PipePlan): number =>
+  plan.pageReads ? borrowerOf(plan) - 1 : undertakerOf(plan)
 export const actorsOf = (plan: PipePlan): number =>
   processesOf(plan) + Number(plan.ends !== undefined)
 

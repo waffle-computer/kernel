@@ -23,7 +23,8 @@ const writesOf = (dice: Dice): number[] =>
   list(dice.between(1, MOST_WRITES), () => dice.pick(WRITES))
 
 function* smaller(plan: PipePlan): Generator<PipePlan> {
-  const { writes, reads, free, borrows, leavesAfter, ends } = plan
+  const { writes, reads, free, borrows, leavesAfter, ends, pageReads } = plan
+  if (pageReads) yield { ...plan, pageReads: false }
   if (ends !== undefined) yield { ...plan, ends: undefined }
   if (leavesAfter !== undefined) yield { ...plan, leavesAfter: undefined }
   if (borrows > 0) yield { ...plan, borrows: 0 }
@@ -44,6 +45,7 @@ const withoutStrangers = (plan: PipePlan): PipePlan =>
 function planOf(dice: Dice): PipePlan {
   const writes = list(dice.between(1, MOST_WRITERS), () => writesOf(dice))
   const reads = list(dice.between(1, MOST_READERS), () => dice.pick(READS))
+  const ends = dice.chance(0.3) ? dice.below(writes.length + reads.length) : undefined
   return {
     isChecked: dice.chance(0.5),
     writes,
@@ -51,7 +53,8 @@ function planOf(dice: Dice): PipePlan {
     leavesAfter: dice.pick(LEAVES_AFTER),
     free: dice.pick(FREE),
     borrows: dice.pick([0, 0, 1, 5]),
-    ends: dice.chance(0.3) ? dice.below(writes.length + reads.length) : undefined,
+    ends,
+    pageReads: ends === undefined && dice.chance(0.3),
   }
 }
 

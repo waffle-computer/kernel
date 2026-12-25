@@ -7,6 +7,7 @@ import {
   NONE,
   P,
   PAGE_OWNER,
+  WOULD_BLOCK,
 } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { useRust, useRustInPage } from "../../rust/core.ts"
@@ -23,8 +24,18 @@ import {
   tablesForPage,
   usedRows,
 } from "../tables.ts"
-import { PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
-import { letterOf, N, pageOf, type PipePlan, processesOf, readerOf, Saw, slotOf } from "./plan.ts"
+import { pageReadFor, PIPE, type PipeCalls, pipeCallsFor, READ_FD, WRITE_FD } from "./calls.ts"
+import {
+  letterOf,
+  N,
+  pageOf,
+  type PipePlan,
+  processesOf,
+  readerOf,
+  Saw,
+  slotOf,
+  undertakerOf,
+} from "./plan.ts"
 import { check } from "./rules.ts"
 
 const ROW = K.PIPE_BASE + PIPE * K.I.WORDS
@@ -32,6 +43,8 @@ const ROW = K.PIPE_BASE + PIPE * K.I.WORDS
 const MINE = 255
 /** More than any reader can get from a pipe that works. */
 const MOST_RUNS = 100
+/** How long the page waits before it looks for bytes again. */
+const LOOK_MS = 0.5
 /** Longer than any process takes. */
 const LONG_MS = 1000
 
@@ -112,6 +125,39 @@ function borrow(context: Context<PipePlan>, kernel: Kernel): void {
   }
 }
 
+/** The page may not sleep. So it comes back after a while when the lock is taken or the pipe is empty, whether it was called or not. */
+async function readInPage(context: Context<PipePlan>): Promise<void> {
+  const { me, plan, note, memories, beMainThread, wasm } = context
+  beMainThread()
+  const { kernel } = tablesForPage(memories[0]!)
+  if (wasm) useRustInPage(kernel, wasm)
+  const slot = slotOf(me)
+  note(N.CLOSES)
+  await kernel.whenFree(() => kernel.close(slot, WRITE_FD))
+  const take = pageReadFor(kernel, slot, wasm)
+  await takeAll(context, () => kernel.whenFree(() => take(plan.reads.at(-1)!)))
+  note(N.LEAVES)
+  await kernel.whenFree(() => kernel.close(slot, READ_FD))
+  note(N.LEFT)
+  await kernel.whenFree(() => kernel.end(slot, 0))
+}
+async function takeAll(
+  context: Context<PipePlan>,
+  take: () => Promise<Uint8Array | number | undefined>,
+): Promise<void> {
+  for (let time = 0; time !== context.plan.leavesAfter;) {
+    const came = await take()
+    if (came === WOULD_BLOCK) {
+      await new Promise((resolve) => void setTimeout(resolve, LOOK_MS))
+      continue
+    }
+    if (typeof came === "number") return context.note(N.GOT, came)
+    context.note(N.GOT, came!.length)
+    tell(context, came!)
+    time++
+  }
+}
+
 async function bury(context: Context<PipePlan>, victim: number): Promise<void> {
   const { memories, note, terminate, gone, isGone, beMainThread, wasm } = context
   beMainThread()
@@ -151,13 +197,18 @@ export const subject: Subject<PipePlan> = {
     if (plan.free < AT.blocks) kernel.reserve(shell, (AT.blocks - plan.free) * BLOCK_BYTES)
     kernel.pipe(shell, false)
     for (let actor = 0; actor < processesOf(plan); actor++)
-      kernel.setProc(kernel.fork(shell), P.Worker, actor)
+      kernel.setProc(
+        kernel.fork(shell),
+        P.Worker,
+        plan.pageReads && actor === pageOf(plan) ? PAGES_WORKER : actor,
+      )
     kernel.close(shell, READ_FD)
     kernel.close(shell, WRITE_FD)
   },
   act(context) {
     const { me, plan, memories, wasm } = context
-    if (plan.ends !== undefined && me === pageOf(plan)) return bury(context, plan.ends)
+    if (me === undertakerOf(plan)) return bury(context, plan.ends!)
+    if (plan.pageReads && me === pageOf(plan)) return readInPage(context)
     const { kernel } = tablesFor(memories[0]!, me)
     if (wasm) useRust(kernel, wasm)
     const calls = pipeCallsFor(kernel, slotOf(me), wasm !== undefined)
