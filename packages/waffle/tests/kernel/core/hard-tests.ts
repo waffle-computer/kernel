@@ -36,7 +36,7 @@ const run = {
   shared: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, SHARED),
   files: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true, FILES),
   disk: async () => {
-    const { text, bad } = await together(a ?? 1, b ?? 4, c ?? 1000, choose, true, BESIDE_DISK)
+    const { text, bad } = await together(a ?? 1, b ?? 32, c ?? 1000, choose, true, BESIDE_DISK)
     const never = Object.entries(done).filter(([, times]) => times === 0)
     const missing = never.map(([what]) => `it never came to that: ${what}`)
     return { text: `beside a disk (${JSON.stringify(done)}) ${text}`, bad: bad.concat(missing) }

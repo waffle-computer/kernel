@@ -26,6 +26,7 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
   F,
+  FILE_BASE,
   FileKind,
   FOLLOW,
   Futex,
@@ -167,6 +168,8 @@ const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>([
 const WAKE_THEMSELVES: ReadonlySet<Name> = new Set<Name>(["flock", "open"])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
+/** Of a memory that differs. */
+const WORDS_TOLD = 8
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
 
@@ -220,6 +223,8 @@ interface Runner {
   /** Which that was, or the last one. */
   doing?: Name
   args: readonly number[]
+  /** What `needlessIn` found when it began. */
+  needless: readonly number[]
   /** How its last call ended. */
   said: string
   /** A call of its threw, and that ends a program. */
@@ -242,12 +247,72 @@ function takeHalfOpen(words: Int32Array, { task, place, busy, doing, said }: Run
   words[row + P.Fds + fd] = 0
 }
 
+const SLASH = 0x2f
+/** The paths of each call: which argument says where the path is, and which one where it starts. `chdir` has none for that. */
+const PATHS_OF: Readonly<
+  Partial<Record<Name, readonly (readonly [path: number, from?: number])[]>>
+> = {
+  open: [[2, 0]],
+  stat: [[2, 0]],
+  chdir: [[0]],
+  mkdir: [[1, 0]],
+  mkfifo: [[1, 0]],
+  rmdir: [[1, 0]],
+  unlink: [[1, 0]],
+  symlink: [[3, 2]],
+  link: [
+    [2, 0],
+    [5, 4],
+  ],
+  rename: [
+    [1, 0],
+    [4, 3],
+  ],
+  chmod: [[1, 0]],
+  utimensat: [[2, 0]],
+  access: [[1, 0]],
+  readlink: [[1, 0]],
+  truncate: [[1, 0]],
+}
+/** The open directories that a call is given and doesn't need, because its path starts at the root. As in the tables, one more than their rows. */
+function needlessIn(
+  { task, place, worker: { kernel } }: Runner,
+  name: Name,
+  args: readonly number[],
+): number[] {
+  const bytes = new Uint8Array(place.memory!.buffer)
+  return (PATHS_OF[name] ?? [])
+    .filter(([path]) => bytes[args[path]!] === SLASH)
+    .map(([, from]) =>
+      from === undefined || args[from] === AT_CWD
+        ? kernel.proc(task.home, P.Cwd)
+        : kernel.file(task.slot, args[from]!) + 1,
+    )
+}
+/** A call that waits may keep those too: Rust always does, and TypeScript only for an `open`. Both keep what the call needs. */
+function dropNeedless(words: Int32Array, { task, needless }: Runner): void {
+  const row = PROC_BASE + task.slot * P.WORDS
+  const kept = [words[row + P.Uses]!, words[row + P.UsesToo]!].filter((word) => word !== 0)
+  for (const word of needless) {
+    const at = kept.indexOf(word)
+    const refs = FILE_BASE + (word - 1) * F.WORDS + F.Refs
+    // When nobody else has it any more, only one of the two may have closed it, and that shows.
+    if (at < 0 || words[refs]! < 2) continue
+    kept.splice(at, 1)
+    words[refs]!--
+  }
+  words[row + P.Uses] = kept[0] ?? 0
+  words[row + P.UsesToo] = kept[1] ?? 0
+}
+
 /** Something beside the programs of a system that works on the same tables, such as a disk. */
 export interface Neighbour {
   /** Does what programs wait for. */
   readonly serve: () => void
   /** Leaves out of a copy of the tables what means nothing and may differ. */
   readonly clear: (tables: Tables) => void
+  /** Programs that wait for it, though it does not know. */
+  readonly forgotten: () => readonly number[]
 }
 /** One system. */
 export class Side {
@@ -333,6 +398,7 @@ export class Side {
       worker,
       busy: false,
       args: [],
+      needless: [],
       said: "",
       hasFailed: false,
       handled: [],
@@ -402,6 +468,7 @@ export class Side {
     runner.busy = true
     runner.doing = name
     runner.args = args
+    runner.needless = needlessIn(runner, name, args)
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
       type === "I" ? BigInt(args[i]!) : args[i]!,
@@ -437,7 +504,7 @@ export class Side {
       const slot = Array.from(this.waiting.keys())
         .filter((slot) => this.woken.has(slot))
         .toSorted((a, b) => a - b)[0]
-      if (slot === undefined && !this.bury()) return
+      if (slot === undefined && !this.bury()) return this.lookForForgotten()
       if (slot === undefined) continue
       const resume = this.waiting.get(slot)!
       this.waiting.delete(slot)
@@ -447,6 +514,9 @@ export class Side {
       await this.settle(this.runners.get(slot)!)
     }
     this.wrong.push("somebody is always woken")
+  }
+  private lookForForgotten(): void {
+    for (const slot of this.neighbour?.forgotten() ?? []) this.wrong.push(`${slot} waits for ever`)
   }
   /** End one process whose program has left or failed. */
   private bury(): boolean {
@@ -604,7 +674,10 @@ export class Side {
       if (words[row + P.Futex] !== Futex.Waiting) words[row + P.FutexAt] = 0
     }
     for (const worker of WORKERS) words[WORKER_BASE + worker * W.WORDS + W.Wake] = 0
-    for (const runner of this.runners.values()) takeHalfOpen(words, runner)
+    for (const runner of this.runners.values()) {
+      takeHalfOpen(words, runner)
+      if (this.waiting.has(runner.task.slot)) dropNeedless(words, runner)
+    }
     // It also drops the note of an open file that waits for a process, whose number is below 0. TypeScript has no such notes.
     dropOldNotes(words, PROCESSES)
     // The time of day.
@@ -1085,7 +1158,8 @@ const stopAt = (slot: number): Step => ({
   run: (at) => at.standStill(slot),
 })
 
-function isSame(one: Place, two: Place): boolean {
+/** Where the memories of two programs differ first, with what is there. */
+function differenceIn(one: Place, two: Place): string | undefined {
   const [a, b] = [one, two].map(({ memory }) => new Int32Array(memory!.buffer)) as [
     Int32Array,
     Int32Array,
@@ -1093,7 +1167,9 @@ function isSame(one: Place, two: Place): boolean {
   const opened = OPENED / Int32Array.BYTES_PER_ELEMENT
   const first = nextDifference(a, b, 0, a.length)
   const next = first === opened ? nextDifference(a, b, opened + 1, a.length) : first
-  return next === a.length
+  if (next === a.length) return undefined
+  const [here, there] = [a, b].map((words) => words.slice(next, next + WORDS_TOLD).join())
+  return `at ${next * Int32Array.BYTES_PER_ELEMENT}: ${here} and ${there}`
 }
 function compareSteps(
   sides: readonly [Side, Side],
@@ -1122,7 +1198,8 @@ function compareSteps(
   if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
   for (const [slot, { place }] of one.runners) {
     const other = two.runners.get(slot)?.place
-    if (other && !isSame(place, other)) wrong.push(`the memory of ${slot} differs`)
+    const difference = other && differenceIn(place, other)
+    if (difference) wrong.push(`the memory of ${slot} differs ${difference}`)
   }
   if (!tables) return wrong
   return wrong.concat(
@@ -1161,9 +1238,10 @@ async function run(
   const said: string[] = []
   /** The last step of each process. */
   const last = new Map<number, string>()
-  const waits = (): string =>
-    Array.from(typescript.waiting.keys(), (slot) => `${slot} waits since ${last.get(slot)}`).join(
-      "\n",
+  const waits = ({ name, waiting }: Side): string[] =>
+    Array.from(
+      waiting.keys(),
+      (slot) => `${name}: ${slot} waits, its last step was ${last.get(slot)}`,
     )
   const kinds: Record<string, number> = {}
   const result = (step: number, bad: readonly string[]): Result => {
@@ -1172,7 +1250,9 @@ async function run(
       steps: step,
       kinds,
       bad:
-        bad.length === 0 ? [] : [`seed ${seed}, step ${step}`].concat(said.slice(-8), waits(), bad),
+        bad.length === 0
+          ? []
+          : [`seed ${seed}, step ${step}`].concat(said.slice(-8), sides.flatMap(waits), bad),
       inRust: rust.workers
         .map(({ kernel }) => (kernel.core instanceof CheckedCore ? kernel.core.tally.report() : ""))
         .join("\n"),
