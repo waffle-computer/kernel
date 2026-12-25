@@ -1,5 +1,7 @@
-import { doubtFile } from "./disk-hold.ts"
-import { loseDisk, type Layout } from "../../kernel/core.ts"
+import { loseDisk, type Layout, SiteState } from "../../kernel/core.ts"
+import { answerOf } from "../database.ts"
+import { patiently } from "../patience.ts"
+import { tellSite } from "./disk-hold.ts"
 import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
@@ -59,28 +61,73 @@ export function watchDisk(
   )
 }
 
-/** An empty database. Only its connection is of use. */
-const SIGN = "volume-sign"
+/** A database of its own with a random text in it. After a clear there is none, or a new one with another text. */
+export const SITE_SIGN = "site-sign"
+/** A page whose databases always fail waits this long for its first look, and so does its first sync. */
+const FIRST_LOOK_MS = 1000
+interface Sign {
+  readonly database: IDBDatabase
+  readonly text: unknown
+}
+type Databases = Pick<IDBFactory, "open">
+async function findOrMakeSign(databases: Databases): Promise<Sign> {
+  const opening = databases.open(SITE_SIGN)
+  opening.onupgradeneeded = () =>
+    void opening.result.createObjectStore(SITE_SIGN).put(crypto.randomUUID(), SITE_SIGN)
+  const database = await answerOf(opening)
+  try {
+    const text = await answerOf(
+      database.transaction(SITE_SIGN).objectStore(SITE_SIGN).get(SITE_SIGN),
+    )
+    return { database, text }
+  } catch (error) {
+    database.close()
+    throw error
+  }
+}
 /**
  * For the page: no browser wakes the holder of an open file when the site's data is cleared, but all of them end the
- * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
- * next commit, and Firefox does not finish the clear before that. Ends with the signal.
+ * connections to databases, and tell their holders within milliseconds. They also do so when only their process for storage
+ * starts again. So look for the same database, which goes with the files, and tell the disk Worker what became of it.
+ *
+ * Nobody may ask for the site's folder instead. If somebody does after a clear, whoever it is, and the open file from before is
+ * closed only then, some versions of Chromium (159 is one) refuse the site's files to all pages until the browser is started
+ * again. Ends with the signal.
  */
 export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
-  databases: Pick<IDBFactory, "open"> = indexedDB,
+  databases: Databases = indexedDB,
+  firstLookMs = FIRST_LOOK_MS,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const opening = databases.open(SIGN)
-    opening.onerror = () => reject(opening.error ?? new Error("no database"))
-    opening.onsuccess = () => {
-      const database = opening.result
-      database.onclose = () => doubtFile(w)
-      // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
-      if (signal.aborted) database.close()
-      else signal.addEventListener("abort", () => database.close())
-      resolve()
+  const open = async (): Promise<unknown> => {
+    const { database, text } = await findOrMakeSign(databases)
+    const end = (): void => database.close()
+    database.onclose = () => {
+      signal.removeEventListener("abort", end)
+      // It fails only once the page has ended.
+      void lookAgain().catch(() => undefined)
     }
-  })
+    // An open one keeps all of `w` in memory, and the page can have ended while the browser was opening it.
+    if (signal.aborted) end()
+    else signal.addEventListener("abort", end)
+    return text
+  }
+  const openAgain = (limitMs: number): Promise<unknown> => {
+    tellSite(w, SiteState.UNSURE)
+    return patiently(open, { limitMs, isAnswer: () => signal.aborted })
+  }
+  const lookAgain = async (): Promise<void> => {
+    const text = await openAgain(Infinity)
+    tellSite(w, text === first ? SiteState.KEPT : SiteState.CLEARED)
+  }
+  /** A clear ends a look that is under way. Then this page has no text from before, and only the file itself can tell. */
+  const firstLookFailed = async (): Promise<unknown> => {
+    try {
+      return await openAgain(firstLookMs)
+    } finally {
+      tellSite(w, SiteState.KEPT)
+    }
+  }
+  const first = await open().catch(firstLookFailed)
 }
