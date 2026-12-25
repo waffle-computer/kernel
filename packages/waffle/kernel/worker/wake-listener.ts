@@ -14,7 +14,7 @@ export class WakeListener {
   private lookMs = FIRST_LOOK_MS
   private timer: ReturnType<typeof setTimeout> | undefined
   private stopped = false
-  /** `onWake` runs at the start of a turn and calls `changed` itself. */
+  /** `onWake` runs at the start of a turn and calls `changed` itself. When it throws, this goes on all the same. */
   constructor(
     private readonly kernel: Kernel,
     private readonly onWake: () => void,
@@ -54,8 +54,11 @@ export class WakeListener {
     const { words, workerWakeAt } = this.kernel
     const waiting = Atomics.waitAsync(words, workerWakeAt, this.seen)
     const again = (): void => {
-      this.onWake()
-      this.listen()
+      try {
+        this.onWake()
+      } finally {
+        this.listen()
+      }
     }
     if (waiting.async) void waiting.value.then(again)
     else setTimeout(again, 0)
@@ -65,8 +68,11 @@ export class WakeListener {
     this.timer = setTimeout(() => {
       this.timer = undefined
       this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
-      this.onWake()
-      this.lookLater()
+      try {
+        this.onWake()
+      } finally {
+        this.lookLater()
+      }
     }, this.lookMs)
   }
 }
