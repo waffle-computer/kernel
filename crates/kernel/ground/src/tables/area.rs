@@ -30,6 +30,8 @@ row! {
         /// Results that do not fit into one register, for the function in front of the call to load and return.
         out: Found = OUT;
         reply: [Own<i32>; 4] = OUT;
+        /// Behind the words of a reply: how long a child has run, in hundredths of a millisecond.
+        child_time: Own<u64> = CHILD_TIME;
         pair: [Own<u64>; 2] = OUT;
         times: [Own<Milliseconds>; 2] = OUT;
         /// See `settle_loads`.

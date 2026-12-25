@@ -84,9 +84,11 @@ import {
   WORKER_BASE,
   WorkerState,
   WOULD_BLOCK,
+  WORD_BYTES,
 } from "./layout.ts"
 import { beganIn, type KernelLayout } from "./memory.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
+import { LongTime, longTime, stepsOf } from "../../../core/long-times.ts"
 import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
@@ -119,6 +121,8 @@ function eachOf(mask: number, base: number, on: (index: number) => void): void {
   for (let left = mask; left !== 0; left &= left - 1) on(base + lowest(left))
 }
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
+/** The byte beside the word of one of its times. */
+const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
 const bitOf = (signal: number) => 1 << signal
 /** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
@@ -2289,6 +2293,10 @@ export class Kernel {
   /** How long a thread has run. No lock: only the thread's own Worker writes it, and not after it has handed the process over. */
   setTime(slot: number, units: number): void {
     this.words[rowOf(slot) + P.Cpu] = units
+    const at = byteOf(slot, LongTime.Cpu)
+    const before = this.bytes[at]!
+    const steps = stepsOf(units, before)
+    if (steps !== before) this.bytes[at] = steps
   }
   /** How large the memory of a process is, for `/proc`. No lock: whichever thread writes it last is right. */
   setPages(home: number, pages: number): void {
@@ -2296,11 +2304,18 @@ export class Kernel {
   }
   /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
   timeOf(slot: number, all: boolean): number {
-    if (!all) return this.proc(slot, P.Cpu)
+    if (!all) return this.longTime(slot, P.Cpu, LongTime.Cpu)
     const home = this.proc(slot, P.Home)
-    let sum = this.proc(home, P.CpuPast)
-    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.proc(at, P.Cpu)
+    let sum = this.longTime(home, P.CpuPast, LongTime.Past)
+    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.longTime(at, P.Cpu, LongTime.Cpu)
     return sum
+  }
+  /** The time of the children that the process of a thread has waited for, with that of their own children. */
+  childrenTime(slot: number): number {
+    return this.longTime(this.proc(slot, P.Home), P.CpuChildren, LongTime.Children)
+  }
+  private longTime(slot: number, field: P, which: LongTime): number {
+    return longTime(this.proc(slot, field), this.bytes[byteOf(slot, which)]!)
   }
   /** Programs have run here for so many more milliseconds. No lock: only this Worker writes it. */
   countRun(ms: number): void {

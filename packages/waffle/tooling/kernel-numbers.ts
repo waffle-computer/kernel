@@ -11,6 +11,7 @@
  */
 import { RebootCommand } from "../core/control/boot-types.ts"
 import { AREA, ASKED, KEPT, PROGRAM } from "../kernel/core/area.ts"
+import { LONG_TIME, LongTime } from "../kernel/core/long-times.ts"
 import {
   ActsAs,
   Answer,
@@ -198,6 +199,8 @@ const processes: readonly Numbers[] = [
   states("MaskChange", MaskChange),
   states("Disposition", Disposition),
   states("Over", Over),
+  states("LongTime", LongTime),
+  unsigned("long_time", LONG_TIME),
   unsigned("reboot_command", RebootCommand),
   states("FileKind", kindsOfFiles()),
   values("access", kernel.Access),

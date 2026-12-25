@@ -93,7 +93,7 @@ fn wait(kind: i32, id: i32, options: i32, out: u32) -> Here<u32> {
     if let Ok(pid) = waited {
         tell(out, pid, status);
         if has_usage {
-            out.put_long::<24>(u64::from(time) * NS_PER_UNIT);
+            out.put_long::<24>(time * NS_PER_UNIT);
         }
     }
     Some(waited.map(|_| 0))

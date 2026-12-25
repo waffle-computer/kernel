@@ -10,6 +10,8 @@ export const LONGEST_PATH = PATH_BYTES - 1
 const PATH_ROOM = PATH_BYTES + ALIGNED
 /** Results that go back in more than one register, and the word whose store orders loads. */
 const OUT = 0
+/** How long the child has run that `wait` tells of. It comes behind the four words of its answer. */
+const CHILD_TIME = OUT + 16
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
@@ -173,6 +175,7 @@ export const AREA = {
   LONGEST_PATH,
   PATH_ROOM,
   OUT,
+  CHILD_TIME,
   FENCE,
   PATHS,
   KEPT: KEPT_AT,

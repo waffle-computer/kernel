@@ -106,6 +106,8 @@ row! {
         /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
         turns: Word<u32> = TURNS;
+        /// How long this thread has run, the threads that are over, and the children that the process has waited for. Only
+        /// `long_times.rs` reads and writes these, and `exec_cpu` and `long_times` further down.
         cpu: Word<u32> = CPU;
         cpu_past: Word<u32> = CPU_PAST;
         cpu_children: Word<u32> = CPU_CHILDREN;
@@ -117,6 +119,7 @@ row! {
         closing: Word<OrZero<FileId>> = CLOSING;
         taken: Word<OrZero<Signal>> = TAKEN;
         exec_cpu: Word<u32> = EXEC_CPU;
+        long_times: Word<u32> = LONG_TIMES;
         /// The program that it goes on with.
         program: Word<OrZero<FileId>> = PROGRAM;
         /// The Worker that was told to stop and may still write here.

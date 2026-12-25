@@ -242,10 +242,12 @@ export enum P {
   Limits = 81,
   /** How long the thread had run that called `exec`, until its program goes on as the first thread. */
   ExecCpu = 82,
+  /** What the words of the four times above have no room for, a byte each in the order of `LongTime`, see `long-times.ts`. */
+  LongTimes = 85,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
    * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between
-   * `ExecCpu` and this is room for more fields. Word 88 is reserved for a thread that has a memory of its own, not that of its process.
+   * `LongTimes` and this is room for more fields. Word 88 is reserved for a thread that has a memory of its own, not that of its process.
    */
   Fds = 96,
   /** Soft and hard, 64 bits each, for what `Limits` has a bit of. Of the others they mean nothing. That of descriptors is above. */

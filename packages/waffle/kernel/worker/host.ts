@@ -960,7 +960,7 @@ export abstract class Host implements Lifecycle {
     const { kernel } = this
     const home = kernel.proc(slot, P.Home)
     const task = new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
-    task.ran = kernel.proc(slot, P.Cpu) / TIME_UNITS
+    task.ran = kernel.timeOf(slot, false) / TIME_UNITS
     task.alarm = alarmOf(kernel, slot)
     this.startClock(task)
     this.tasks.set(slot, task)

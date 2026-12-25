@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1225970947;
+pub const VERSION: i32 = -371484912;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -111,6 +111,7 @@ pub mod proc {
     pub const TAKEN: u32 = 320;
     pub const LIMITS: u32 = 324;
     pub const EXEC_CPU: u32 = 328;
+    pub const LONG_TIMES: u32 = 340;
     pub const FDS: u32 = 384;
     pub const LIMIT_PAIRS: u32 = 4480;
     pub const WORDS: u32 = 4736;
@@ -252,6 +253,17 @@ crate::numbered! { Over
     Halt = 3,
     Init = 4,
     Stopped = 5,
+}
+crate::numbered! { LongTime
+    Cpu = 0,
+    Past = 1,
+    Children = 2,
+    Exec = 3,
+}
+pub mod long_time {
+    pub const STEP: u32 = 2147483648;
+    pub const MARGIN: u32 = 1073741824;
+    pub const MOST_STEPS: u32 = 255;
 }
 pub mod reboot_command {
     pub const AUTOBOOT: u32 = 19088743;
@@ -1326,6 +1338,7 @@ pub mod area {
     pub const LONGEST_PATH: u32 = 4095;
     pub const PATH_ROOM: u32 = 4160;
     pub const OUT: u32 = 0;
+    pub const CHILD_TIME: u32 = 16;
     pub const FENCE: u32 = 56;
     pub const PATHS: u32 = 64;
     pub const KEPT: u32 = 8384;
