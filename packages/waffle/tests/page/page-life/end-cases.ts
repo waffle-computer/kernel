@@ -4,14 +4,13 @@ import { createRuntime, runtimeAvailability } from "../../../kernel/page/api/sta
 import type { RuntimeOptions } from "../../../runtime.ts"
 import { type PageCase, sleep, textOf } from "../../kernel/page/api/case.ts"
 import { prepared } from "../../kernel/page/api/catalog/cases.ts"
-import { codeOf, sh } from "../../kernel/page/api/life/in-page.ts"
+import { codeOf, ownVolume, sh } from "../../kernel/page/api/life/in-page.ts"
 import {
   encoder,
   fullDisk,
   inVolume,
   leftBy,
   MARK,
-  ownVolume,
   until,
   withRuntime,
 } from "../../kernel/page/api/life/tools.ts"
