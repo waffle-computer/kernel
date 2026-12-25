@@ -9,6 +9,7 @@ import { TestPage } from "../runner/page.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { answerTo } from "./page-answers.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
@@ -59,7 +60,8 @@ interface InPage {
 }
 
 async function pageCalls(run: TestRun): Promise<void> {
-  const tab = await TestPage.open(run, Site.Calls, { ready: READY })
+  const respond = (path: string): Promise<Response | undefined> => answerTo(path, () => tab.url)
+  const tab: TestPage = await TestPage.open(run, Site.Calls, { ready: READY, respond })
   const names = await tab.evaluate(
     () => (globalThis as unknown as InPage).pageCases.names(),
     undefined,

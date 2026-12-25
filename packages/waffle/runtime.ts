@@ -87,6 +87,9 @@ export interface Runtime {
    * `@waffle-os/runtime/adapter`. A program gets it when `registerProgram` names it, and each process loads the module in a
    * Worker of its own. Releasing the name removes only that. Programs that were registered with it keep it. With `connect` each
    * of them has a port to the page, see docs/guides/program-adapters.md.
+   *
+   * The server has to send a `Content-Security-Policy` with `/runner.js`. Without it the program's scripts can make
+   * requests as the page's user, through `import()`. The same guide has the header.
    */
   registerAdapter(name: string, module: string | URL, options?: AdapterOptions): () => void
   /** Localhost services, name lookups and the ways out, made on first use. */
