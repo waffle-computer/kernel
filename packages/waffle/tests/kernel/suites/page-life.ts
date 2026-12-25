@@ -94,6 +94,9 @@ const beginLongBeforeSign = (
   options: Parameters<LifeOfPage["begin"]>[0],
 ): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginLongBeforeSign(options)
+const hideAtTurn = (
+  given: Readonly<Parameters<LifeOfPage["hideAtTurn"]>>,
+): Promise<readonly string[]> => (globalThis as unknown as InPage).life.hideAtTurn(...given)
 const beginBeside = (options: Parameters<LifeOfPage["begin"]>[0]): Promise<string | undefined> =>
   (globalThis as unknown as InPage).life.beginBeside(options)
 const isLost = (): boolean => (globalThis as unknown as InPage).life.isLost()
@@ -368,7 +371,7 @@ async function clearWithOldFolder(bench: Bench): Promise<string | undefined> {
 const STEPS: Readonly<Record<string, Step>> = {
   "the look for the site's folder": { owner: "StorageManager", method: "getDirectory", time: 1 },
   "the disk Worker's first lock": { owner: "LockManager", method: "request", time: 1 },
-  "the volume's lock": { owner: "LockManager", method: "request", time: 3 },
+  "the volume's lock": { owner: "LockManager", method: "request", of: "volume:", time: 1 },
   "the second look for the folder": { owner: "StorageManager", method: "getDirectory", time: 2 },
   "the look for the volume's file": {
     owner: "FileSystemDirectoryHandle",
@@ -663,6 +666,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
       onlyIn: Engine.Firefox,
     },
     { name: "a volume without the site's sign", work: startWithoutSign },
+    {
+      name: "a page that is hidden just as its turn for the volume comes keeps nobody out",
+      work: async ({ tab }) =>
+        unlike(await tab.evaluate(hideAtTurn, [SAVED, SAVED.filesystem.name] as const), []),
+    },
     {
       name: "a start after a clear while the page was busy and a program saved",
       work: clearWhileBusy,
