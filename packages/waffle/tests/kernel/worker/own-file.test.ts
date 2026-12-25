@@ -1,7 +1,7 @@
 /** A program with threads that comes from outside starts all of them from the file that it began with, which it may change. */
 import { expect } from "bun:test"
 import { sh } from "../../../kernel/worker/driver.ts"
-import type { Program } from "../../../kernel/worker/program.ts"
+import { KnownPrograms } from "../../../kernel/worker/known-programs.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, WRITE } from "../foreign/code.ts"
@@ -12,11 +12,15 @@ import { goesOnAs, ITS, JOINED, joins, printsOnce, rewrites, takesPlace } from "
 
 const HANG_MS = 60_000
 const KILLED = 137
-/** A Worker that has none of these programs yet when it takes a thread. */
-class Elsewhere extends SuspendHost {
-  protected override settled(): Program | undefined {
+/** Nobody has compiled any program from a file yet. */
+class NoneFromFiles extends KnownPrograms {
+  override settledIn(): undefined {
     return undefined
   }
+}
+/** A Worker that has none of these programs yet when it takes a thread. */
+class Elsewhere extends SuspendHost {
+  override readonly programs = new NoneFromFiles(this.image)
 }
 /** The program is `c`, so that nobody has seen its file before. */
 const SCRIPT = "cd /work; cp a c; ./c 4<b 5<>c 2>/dev/null; echo $?"
