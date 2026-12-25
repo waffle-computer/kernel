@@ -21,7 +21,7 @@ export class Service {
 
   constructor(
     private readonly port: MessagePort,
-    private readonly onProgram: (client: Client, who: PeerCredentials) => unknown,
+    private readonly onProgram: (client: Client, who: PeerCredentials, image?: number) => unknown,
   ) {
     port.onmessage = ({ data }: MessageEvent<LocalSocketEvent>) => this.hear(data)
   }
@@ -38,8 +38,8 @@ export class Service {
     this.asked.get(event.id)!(event)
     this.asked.delete(event.id)
   }
-  private meet({ client, credentials }: Accepted): void {
-    this.onProgram(new Client(this, client), credentials)
+  private meet({ client, credentials, generation }: Accepted): void {
+    this.onProgram(new Client(this, client), credentials, generation)
   }
 }
 /** One program that has connected. */
