@@ -61,13 +61,18 @@ export type PreviewHostOpen =
     }
   | ({ type: "socket"; authorization: PreviewHostAuthorization } & PreviewSocketRequest)
 
-/** @public One pull acknowledges one HTTP body chunk. Socket data carries trailing upgrade bytes and later TCP bytes. */
+/**
+ * @public One pull acknowledges one HTTP body chunk of the output. Socket data carries trailing upgrade bytes and later TCP
+ * bytes.
+ */
 export type PreviewHostInput =
   | { type: typeof PreviewFrame.Pull }
   | { type: typeof PreviewFrame.Data; chunk: Uint8Array<ArrayBuffer> }
   | { type: typeof PreviewFrame.End }
 
+/** @public One pull acknowledges one data input of a socket, in their order: the server has room for the next one. */
 export type PreviewHostOutput =
+  | { type: typeof PreviewFrame.Pull }
   | { type: typeof PreviewFrame.Accepted }
   | {
       type: typeof PreviewFrame.Head
@@ -315,7 +320,7 @@ function writeUpgradeHead(
   head: Uint8Array,
 ): PreviewConnection | null {
   try {
-    connection?.write(head)
+    void connection?.write(head)
     return connection
   } catch (error) {
     closeConnection(connection)
@@ -379,11 +384,15 @@ export function createPreviewHostRelay(
     const item: ActiveConnection = { connection: null, sink, closed: false }
     active.add(item)
     try {
-      item.connection = server.connect(authorization.port, {
-        data: (bytes) => (item.closed ? undefined : sink.data(bytes)),
-        end: () => finish(item),
-        error: (message) => finish(item, message),
-      })
+      item.connection = server.connect(
+        authorization.port,
+        {
+          data: (bytes) => (item.closed ? undefined : sink.data(bytes)),
+          end: () => finish(item),
+          error: (message) => finish(item, message),
+        },
+        { signal: lifetime.signal },
+      )
     } catch (error) {
       finish(item, String(error))
       throw error
@@ -395,7 +404,8 @@ export function createPreviewHostRelay(
     if (item.closed) item.connection.close()
     return {
       write(bytes) {
-        if (!item.closed) item.connection?.write(bytes)
+        if (item.closed || !item.connection) return Promise.resolve()
+        return item.connection.write(bytes)
       },
       close: () => finish(item),
     }
@@ -760,6 +770,9 @@ function dispatchSocket(
     if (ready) settleResolve()
   }
   const abort = () => finish({ type: PreviewFrame.Error, message: "Preview host relay closed" })
+  const pull = () => {
+    if (!ended) send({ type: PreviewFrame.Pull })
+  }
   exchange.onmessage = (message) => {
     if (ended) return
     if (!message || typeof message !== "object") {
@@ -768,7 +781,7 @@ function dispatchSocket(
     }
     if (message.type === PreviewFrame.End) finish({ type: PreviewFrame.End })
     else if (message.type === PreviewFrame.Data && message.chunk instanceof Uint8Array)
-      connection?.write(message.chunk)
+      void connection?.write(message.chunk).then(pull, pull)
     else finish({ type: PreviewFrame.Error, message: "Invalid preview socket input" })
   }
   lifetime.addEventListener("abort", abort, { once: true })
