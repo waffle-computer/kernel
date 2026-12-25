@@ -1,0 +1,309 @@
+/** The site's tabs, and all that people and the browser do to them. */
+import { PresenceRole as Role, type PresenceState } from "../../../kernel/page/types/tabs.ts"
+import {
+  type Actor,
+  ActorKilledError,
+  type Program,
+  TICKS_PER_MS,
+  type World,
+} from "../engine.ts"
+import { Browser, type Engine, type Page, type Worker } from "./browser/browser.ts"
+import type * as diskProgram from "./disk-program.ts"
+import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
+import type { PageSetup } from "./protocol.ts"
+import { LOOK_MS, Rules } from "./rules.ts"
+import { type PageProgram, Tab, type TabKind } from "./tab.ts"
+
+export type DiskProgram = typeof diskProgram
+export interface Programs {
+  readonly page: Program<PageProgram>
+  /** The same with a later version of the messages. */
+  readonly newerPage: Program<PageProgram>
+  readonly disk: Program<DiskProgram>
+}
+
+/** How long the device takes for one piece of work, and a runtime for its first programs. */
+const WORK_MS = [1, 1, 5, 120, 400] as const
+const INSTALL_MS = [0, 30, 700] as const
+/** So long the browser takes to stop a page that nobody looks at. */
+const STOP_MS = [100, 500, 3000] as const
+/** Leaving can wait for a disk Worker that was ended, for its lock and for one more look. */
+const LEAVE_MS = 15_000
+/** What a page that has left still does: it waits for the locks of its last Worker, to count its memory. */
+const REST_MS = 4000
+
+export class Site {
+  readonly browser: Browser
+  readonly tabs: Tab[] = []
+  readonly rules: Rules
+  /** Who has written the last record in the workspace's file. */
+  private writer: Tab | undefined
+  private lastState = 0
+  private isLooking = true
+  private isCalm = false
+
+  constructor(
+    private readonly world: World,
+    private readonly programs: Programs,
+    engine: Engine,
+  ) {
+    this.rules = new Rules(world, this)
+    this.browser = new Browser(world, engine, (client, bytes, before) =>
+      this.wrote(client, bytes, before),
+    )
+    this.look()
+  }
+  get open(): readonly Tab[] {
+    return this.tabs.filter(({ isOpen }) => isOpen)
+  }
+  tabOf(id: string | undefined): Tab | undefined {
+    return this.tabs.find((tab) => id !== undefined && tab.id === id)
+  }
+  pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      this.world.schedule("pause", ms * TICKS_PER_MS, resolve)
+    })
+  }
+  private one(name: string, values: readonly number[]): number {
+    return values[this.world.pick(name, values.length)]!
+  }
+  private look(): void {
+    if (!this.isLooking) return
+    this.rules.look()
+    this.world.schedule("look", LOOK_MS * TICKS_PER_MS, () => this.look())
+  }
+  stopLooking(): void {
+    this.isLooking = false
+  }
+
+  // What the pages do
+
+  private wrote(client: string, bytes: Uint8Array, before: Uint8Array): void {
+    const wordsOf = ({ buffer, byteOffset, byteLength }: Uint8Array): Int32Array =>
+      new Int32Array(buffer.slice(byteOffset, byteOffset + byteLength))
+    const [, builds = 0] = wordsOf(bytes)
+    const [last = 0] = wordsOf(before)
+    const tab = this.tabs.find(({ page }) =>
+      page.workers.some(({ actor }) => actor.name === client),
+    )!
+    this.rules.writes(tab, client, builds, last)
+    if (this.writer && this.writer !== tab) this.world.sometimes(Witness.HANDED_OVER)
+    this.writer = tab
+  }
+  /** Runs in the page's own turn. */
+  private changed(tab: Tab, state: PresenceState): void {
+    const { role, wait, leaderId } = state
+    const before = tab.state.role
+    this.world.note({ tab: tab.name, role, wait, leaderId })
+    tab.state = state
+    if (role === Role.Leader || role === Role.Parked) tab.id = leaderId
+    if (before === Role.Parked && role === Role.Leader) this.world.sometimes(Witness.CAME_BACK)
+    if (before === Role.Parked && role === Role.Joining) this.world.sometimes(Witness.SUPERSEDED)
+    if (wait === "retirement") this.world.sometimes(Witness.RETIREMENT)
+    if (role === Role.Ended) this.rules.ended(tab)
+  }
+  private setupOf(tab: Tab): PageSetup {
+    return {
+      parks: tab.kind.parks,
+      installMs: this.one("install", INSTALL_MS),
+      startDisk: () => this.startDisk(tab),
+      hears: {
+        changed: (state) => this.changed(tab, state),
+        starts: () => {
+          this.rules.starts(tab)
+          tab.isReady = tab.wasHidden = false
+          tab.runtimeClears = 0
+        },
+        ready: () => {
+          tab.isReady = true
+        },
+        opens: (words) => {
+          tab.words = words
+        },
+        over: (what, reason) => {
+          this.rules.over(tab, what, reason)
+          tab.published = undefined
+          if (/hid before/.test(String(reason))) this.world.sometimes(Witness.PUT_OFF)
+        },
+      },
+    }
+  }
+  /** What `new Worker` gives the page. */
+  private startDisk(tab: Tab): globalThis.Worker {
+    const { world, browser, programs } = this
+    const worker = browser.startWorker(tab.page, `${tab.kind.name}-disk`, programs.disk)
+    const [near, far] = world.channels.connect(tab.page.actor, worker.actor)
+    const workMs = (): number => this.one("work", WORK_MS)
+    this.run(worker.actor, "serve", (program) => program.serve(far as unknown as MessagePort, { workMs }))
+    return Object.assign(near, {
+      terminate: () => {
+        near.close()
+        browser.endWorker(worker)
+      },
+    }) as unknown as globalThis.Worker
+  }
+
+  // What is done to them
+
+  /** In a turn of the actor. One that is gone does nothing. */
+  private run<Exports>(
+    actor: Actor<Exports>,
+    label: string,
+    task: (program: Exports) => unknown,
+  ): Promise<void> {
+    return this.world.call(actor, label, task).then(
+      () => {},
+      (error: unknown) => {
+        if (!(error instanceof ActorKilledError)) throw error
+      },
+    )
+  }
+  private runPage(tab: Tab, label: string, task: (program: PageProgram) => unknown): Promise<void> {
+    return this.run(tab.page.actor, label, task)
+  }
+
+  openTab(kind: TabKind, isHidden: boolean): Tab {
+    const program = kind.isNewer ? this.programs.newerPage : this.programs.page
+    const page = this.browser.openPage(kind.name, program, {
+      isHidden,
+      reportError: (error) => this.rules.reports(tab, error),
+    })
+    const tab: Tab = new Tab(page, kind, isHidden)
+    this.tabs.push(tab)
+    const setup = this.setupOf(tab)
+    void this.runPage(tab, "join", (program) => {
+      tab.listened = tab.page.window.listening
+      program.join(setup)
+    })
+    return tab
+  }
+  hide(tab: Tab): Promise<void> {
+    tab.isSeen = false
+    tab.hiding = this.runPage(tab, "hide", () => {
+      tab.wasHidden = true
+      tab.page.window.see(true)
+    })
+    return tab.hiding
+  }
+  async show(tab: Tab): Promise<void> {
+    const { page } = tab
+    const wasStopped = page.isStopped
+    this.browser.goOn(page)
+    if (tab.isSeen) return
+    tab.isSeen = true
+    await this.runPage(tab, "show", () => {
+      // Whoever reads this word before the page does sees what the page is about to see.
+      tab.hurriedBack = tab.isSavingLast
+      page.window.see(false)
+      if (wasStopped && tab.isKept) page.window.restore()
+      tab.isKept = false
+    })
+  }
+  /** The browser stops the page some time after it was hidden, unless somebody looks at it again. */
+  async suspend(tab: Tab): Promise<void> {
+    // A page that is busy hears of it later.
+    await (tab.isSeen ? this.hide(tab) : tab.hiding)
+    await this.pause(this.one("stop", STOP_MS))
+    if (!tab.isSeen) this.stop(tab)
+  }
+  private stop(tab: Tab): void {
+    if (this.isCalm || !tab.isOpen || tab.page.isStopped) return
+    tab.stoppedSaving = tab.isSavingLast
+    tab.stoppedInLine = tab.isInLine
+    if (tab.stoppedSaving) this.world.sometimes(Witness.LEFT_TOO_SOON)
+    this.browser.stop(tab.page)
+  }
+  /** Somebody goes to another site in this tab. `isKept`: the browser keeps the page for the way back. */
+  private async leavePage(tab: Tab, isKept: boolean): Promise<void> {
+    tab.isSeen = false
+    const { window } = tab.page
+    await this.runPage(tab, "leave the page", () => {
+      tab.wasHidden = true
+      window.leave(isKept)
+      window.see(true)
+    })
+    await this.browser.letStand(tab.page)
+  }
+  async keep(tab: Tab): Promise<void> {
+    if (!tab.isSeen || !tab.isRunning) return
+    tab.isKept = true
+    await this.leavePage(tab, true)
+    await this.pause(this.one("stop", STOP_MS))
+    if (!tab.isSeen) this.stop(tab)
+  }
+  async close(tab: Tab): Promise<void> {
+    if (tab.isRunning) await this.leavePage(tab, false)
+    this.crash(tab)
+  }
+  /** Without a word to the page. */
+  crash(tab: Tab): void {
+    if (tab.isClosed) return
+    tab.isClosed = true
+    this.browser.killPage(tab.page)
+  }
+  crashDisk(tab: Tab): void {
+    const worker = tab.page.workers.find(({ actor, isEnding }) => actor.alive && !isEnding)
+    if (!worker) return
+    tab.hasCrashed = true
+    this.browser.killWorker(worker)
+  }
+  async stall(tab: Tab, ms: number): Promise<void> {
+    if (!tab.isRunning) return
+    this.browser.setBusy(tab.page, true)
+    await this.pause(ms)
+    if (tab.isOpen) this.browser.setBusy(tab.page, false)
+  }
+  clear(): void {
+    this.browser.clear()
+    for (const tab of this.open) {
+      tab.clears++
+      if (tab.words) tab.runtimeClears++
+      void this.runPage(tab, "a database ends", (program) => program.databaseEnded())
+    }
+  }
+  publish(tab: Tab): void {
+    void this.runPage(tab, "publish", (program) => {
+      if (!tab.leads) return
+      tab.published = ++this.lastState
+      program.publish(tab.published)
+    })
+  }
+  write(tab: Tab): void {
+    void this.runPage(tab, "write", (program) => program.write())
+  }
+
+  async leave(tab: Tab): Promise<void> {
+    if (tab.hasLeft) return
+    tab.hasLeft = true
+    const leaving = this.runPage(tab, "leave", (program) => program.leave())
+    await this.world.within(`${tab.kind.name} leaves`, LEAVE_MS, leaving)
+  }
+  /** Goes on with everything that was stopped. */
+  calmDown(): void {
+    this.isCalm = true
+    for (const tab of this.open) {
+      this.browser.setBusy(tab.page, false)
+      this.browser.goOn(tab.page)
+    }
+  }
+  /** Each tab leaves, and then has nothing left. */
+  async end(): Promise<void> {
+    const tabs = this.open
+    await Promise.all(tabs.map((tab) => this.leave(tab)))
+    await this.pause(REST_MS)
+    for (const tab of tabs) this.checkLeft(tab)
+  }
+  private checkLeft({ page, name, listened }: Tab): void {
+    const { timers, ports } = this.world.resources(page.actor as Actor)
+    const left = Object.entries({
+      channels: this.browser.channelsOf(page),
+      locks: page.locks.entries(name),
+      listeners: page.window.listening - listened,
+      workers: page.workers.filter(({ actor }: Worker) => actor.alive).length,
+      timers,
+      ports,
+    }).filter(([, count]) => count > 0)
+    const cause = `a page that has left still has ${left.map(([what]) => what).join(", ")}`
+    this.world.always(Rule.LEAVES_CLEAN, left.length === 0, cause, name)
+  }
+}

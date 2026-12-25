@@ -1,0 +1,48 @@
+/** What a simulated page and its disk Worker have in common, and what they tell the suite. */
+import type { WorkspacePresence } from "../../../kernel/page/types/tabs.ts"
+import type { KernelLayout } from "../../../kernel/core.ts"
+import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+
+export const WORKSPACE = "shared"
+
+/** The words that a page and its disk Worker talk through. Nothing here has any tables behind them. */
+const WORDS = Head.LOADS
+/** So many pages that no save is ever hurried because too many of them have changed. */
+const PAGES = 1 << 20
+export const AT = {
+  base: 0,
+  undo: WORDS,
+  pages: PAGES,
+  bytes: WORDS * Int32Array.BYTES_PER_ELEMENT,
+} as unknown as KernelLayout
+
+type State = WorkspacePresence["state"]
+
+/** What the suite hears of a page. It runs in the page's own turn. */
+export interface PageHears {
+  /** `lease`: whether the page has one now. */
+  changed(state: State, hasLease: boolean): void
+  /** The app's start is called. */
+  starts(): void
+  /** It has answered. */
+  ready(): void
+  /** The runtime has its files, and talks to its disk Worker through these words. */
+  opens(words: Int32Array): void
+  /** A lease has ended, or nobody waits for a start any more. */
+  over(what: Over, reason: unknown): void
+}
+export const Over = { Lease: "lease", Start: "start" } as const
+export type Over = (typeof Over)[keyof typeof Over]
+
+export interface PageSetup {
+  /** The page gives its volume up when it is hidden, as on a phone. */
+  readonly parks: boolean
+  /** So long the runtime needs once it has its files. */
+  readonly installMs: number
+  startDisk(): Worker
+  readonly hears: PageHears
+}
+export interface DiskSetup {
+  /** So long the device takes for the next piece of work. */
+  workMs(): number
+}

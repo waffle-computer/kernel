@@ -2,7 +2,8 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import { diskParts } from "./disk/long.ts"
 import { endOnSignals, parseJobs, parseSeed, type Seed } from "./engine.ts"
-import { type Part, runParts } from "./long-run.ts"
+import { type Part, runParts, seedsOf } from "./long-run.ts"
+import { tabsSuite } from "./tabs/suite.ts"
 
 const USAGE = `Usage: bun run sim:long [options]
 
@@ -13,7 +14,9 @@ const USAGE = `Usage: bun run sim:long [options]
   --list            print the names of all parts
   --out DIR         where the traces of failures go`
 
-const parts: readonly Part[] = diskParts
+/** The time of a whole night's rest for four processes would be ten times as many. */
+const TABS_SEEDS = 20_000
+const parts: readonly Part[] = [seedsOf(tabsSuite, TABS_SEEDS)].concat(diskParts)
 /** A whole name is that part alone. */
 function partsFor(word: string): readonly Part[] {
   const named = parts.filter(({ name }) => name === word)

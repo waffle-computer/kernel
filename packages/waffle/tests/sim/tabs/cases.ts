@@ -1,0 +1,28 @@
+/** Short histories of what is known to be wrong, and of what a person would try first. */
+import { Act, type Step, type TabsInput } from "./acts.ts"
+import { Engine } from "./browser/browser.ts"
+import { Known } from "./known.ts"
+
+const PHONE = { parks: true, isNewer: false, startsHidden: false } as const
+const step = (act: Act, tab: number, waitMs = 0, detail = 0): Step => ({ act, tab, detail, waitMs })
+/** Long enough for everything that is under way. */
+const REST_MS = 6000
+
+const phone = (...steps: readonly Step[]): TabsInput => ({
+  engine: Engine.WebKit,
+  tabs: [PHONE, PHONE],
+  steps: [step(Act.WRITE, 0, REST_MS)].concat(steps),
+})
+
+/** How each of the known faults comes about. */
+export const knownCases: Readonly<Record<Known, TabsInput>> = {
+  // The first tab leads and the second one waits in line. Its last save is still under way when it is seen again.
+  [Known.TWO_LEAD]: phone(step(Act.WRITE, 0, 3), step(Act.HIDE, 0, 30), step(Act.SHOW, 0, REST_MS)),
+  // The first tab has given its volume to the second one. It asks for it, and is hidden and stopped before it has it.
+  [Known.STOPPED_IN_LINE]: phone(
+    step(Act.HIDE, 0, 1500),
+    step(Act.SHOW, 0, 150),
+    step(Act.SUSPEND, 0, 600),
+    step(Act.CLOSE, 1, REST_MS),
+  ),
+}

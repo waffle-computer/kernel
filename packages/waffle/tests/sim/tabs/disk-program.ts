@@ -1,0 +1,125 @@
+/**
+ * A page's disk Worker. How it takes the volume's lock and its file, when it saves, and how it lets go and comes back are the
+ * kernel's own. What it saves is one record, which says who has written it and on which record it builds.
+ */
+import type { FromDisk, GoAhead, OwnDiskSetup, TellStage } from "../../../kernel/page/disk-messages.ts"
+import { openOwn, takeAgain } from "../../../kernel/page/disk-open.ts"
+import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
+import { troubleOf } from "../../../kernel/page/disk-trouble.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { type DiskFile, HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
+import { type DiskSleep, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
+import { holdLife } from "../../../store/disk/disk-watch.ts"
+import { isTaken } from "../../../store/disk/web-locks.ts"
+import { Head } from "../../../kernel/core.ts"
+import { saved } from "./light-tables.ts"
+import type { DiskSetup } from "./protocol.ts"
+
+/** Its own number, and that of the record before it. */
+const RECORD_WORDS = 2
+const NOTHING = 0
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+const newNumber = (): number => crypto.getRandomValues(new Int32Array(1))[0]! | 1
+
+/** In place of a volume. */
+class OneRecord {
+  /** The number of the record that this Worker has read or written last. */
+  private last: number
+  constructor(
+    private readonly w: Int32Array,
+    private readonly file: DiskFile,
+    private readonly workMs: () => number,
+  ) {
+    this.last = this.read()
+  }
+  private read(): number {
+    const record = new Int32Array(RECORD_WORDS)
+    this.file.read(new Uint8Array(record.buffer), { at: 0 })
+    return record[0] ?? NOTHING
+  }
+  isStillMine(): boolean {
+    return this.read() === this.last
+  }
+  async save(): Promise<void> {
+    if (Atomics.load(this.w, Head.DIRTY_INODES) === -1) return
+    saved(this.w)
+    await pause(this.workMs())
+    const record = Int32Array.of(newNumber(), this.last)
+    this.file.write(new Uint8Array(record.buffer), { at: 0 })
+    this.file.flush()
+    this.last = record[0]!
+  }
+  answer(want: number): void {
+    Atomics.store(this.w, Head.SYNC_DONE, want)
+    Atomics.notify(this.w, Head.SYNC_DONE)
+  }
+  // Nothing of this ever has to be done for a volume of one record.
+  readonly at = { pages: 1 << 20 }
+  readonly space = { isMostOutdated: false }
+  readonly retries = { waitsForNews: false, hasNews: false, at: Infinity, restUntil: 0 }
+  readonly isTight = false
+  readonly isGathering = false
+  readonly isRefusing = false
+  readonly isShortOfFree = false
+  readonly canSaveNow = true
+  step = (): boolean => false
+  serveLoads(): void {}
+  learnRoom(): void {}
+}
+
+export function serve(port: MessagePort, { workMs }: DiskSetup): void {
+  const going = Promise.withResolvers<void>()
+  const post = (message: FromDisk): void => port.postMessage(message)
+  port.onmessage = ({ data }: MessageEvent<OwnDiskSetup | GoAhead>) => {
+    if ("goAhead" in data) going.resolve()
+    else void work(data, { post, workMs, going: going.promise })
+  }
+}
+interface Around extends DiskSetup {
+  readonly post: (message: FromDisk) => void
+  readonly going: Promise<void>
+}
+/** As `disk-worker.ts` does it. */
+async function work(setup: OwnDiskSetup, { post, workMs, going }: Around): Promise<void> {
+  const { memory, at, name, life, pageLock, patience } = setup
+  const tellStage: TellStage = (stage, detail) => post({ stage, detail })
+  const w = new Int32Array(memory)
+  try {
+    if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
+    await holdLife(life)
+    post({ here: true })
+    let { file, giveBack } = await openOwn(name, patience, tellStage)
+    await going
+    await pause(workMs())
+    const disk = await mount(file, () => new OneRecord(w, file, workMs))
+    post({ ready: 0, lostSince: undefined })
+    await runDisk({
+      w,
+      at,
+      owner: STORE_OWNER,
+      disk: disk as unknown as SharedDisk,
+      file,
+      sleep: rest(w) as unknown as DiskSleep,
+      takeLock: async () => void (giveBack = await takeAgain(name)),
+      giveLockBack: () => giveBack(),
+    })
+  } catch (error) {
+    post({ trouble: troubleOf(error) })
+  }
+}
+/** The browser can end the open file meanwhile. As `openWithRetries` does it. */
+async function mount(file: OpenFile, open: () => OneRecord): Promise<OneRecord> {
+  try {
+    return open()
+  } catch (error) {
+    if (!(error instanceof HandleLost)) throw error
+  }
+  if (!(await file.reopen())) throw new SiteCleared()
+  return mount(file, open)
+}
+/** The Worker's sleep, which gives its turn away. See `AWAITS` in `suite.ts`. */
+const rest =
+  (w: Int32Array) =>
+  async (wake: number, limitMs: number): Promise<void> =>
+    void (await Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value)
