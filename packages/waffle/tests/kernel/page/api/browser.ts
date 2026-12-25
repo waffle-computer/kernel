@@ -15,6 +15,8 @@ import { observeCases } from "./observe/cases.ts"
 import { pageFilesCases } from "./page-files/cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
+// For the suite `page-tabs`.
+import "./tabs/in-page.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   boot: bootCases.concat(bootEndCases),
