@@ -56,7 +56,7 @@ const WITHOUT_LOCK: Reasons = {
   "loads::file_over": "the question for the disk Worker, which is the thread's own",
   "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
-  "needs::wait_for": "the question for the disk Worker, once it is answered",
+  "needs::outcome_of": "the question for the disk Worker, once it is answered",
   "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",
   "memories::set_memory_pages":

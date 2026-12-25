@@ -1,7 +1,15 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { type Files, FileType, OpenFlag, StoreErrno, type StoreStat } from "../../../core.ts"
+import {
+  type Files,
+  FileType,
+  NO_PROGRAM,
+  OpenFlag,
+  StoreErrno,
+  type StoreStat,
+} from "../../../core.ts"
+import type { PageFiles } from "../../page-files.ts"
 import type { Saving } from "../files/saving.ts"
 import { failure, type Steps } from "../files/steps.ts"
 import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
@@ -94,7 +102,7 @@ export interface OpenedParts {
 }
 /** What all duplicates share. The last one that is closed closes it. */
 export class OpenedFile {
-  private readonly files: Files
+  private readonly files: PageFiles
   private readonly steps: Steps
   private holders = 1
   private finish = (): Promise<unknown> => this.step(() => this.files.close(this.handle))
@@ -207,12 +215,19 @@ export class OpenedFile {
   }
   /** Before a part of a file changes, all of it has to be in the store. */
   private async bringContents(): Promise<void> {
+    let first = 0
+    do first = await this.step(() => this.bringStep(first))
+    while (first > 0)
+  }
+  /** Answers the page where the next step begins, or 0 when there is none. */
+  private bringStep(first: number): number {
     const { files, handle } = this
-    await this.step(() => {
-      const row = files.inoOf(handle)
-      const source = files.sourceOf(row)
-      return source ? files.fillContents(row, source, this.parts.imageBytes(source)) : 0
-    })
+    const row = files.inoOf(handle)
+    const source = files.sourceOf(row)
+    if (!source) return 0
+    const bytes = this.parts.imageBytes(source)
+    const filling = { row, file: files.identityOf(row), program: NO_PROGRAM, first }
+    return files.inRust?.fill(filling, { bytes, source }) ?? files.fillContents(row, source, bytes)
   }
 
   seek(offset: bigint, whence: number): Promise<bigint> {

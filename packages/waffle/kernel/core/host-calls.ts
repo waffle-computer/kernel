@@ -22,7 +22,7 @@ import {
   TakenOver,
 } from "./shared-numbers.ts"
 import { keyOf, type ProgramFacts } from "../core-ts/combined/program-files.ts"
-import type { Filling, Unfinished } from "../core-ts/combined/unfinished.ts"
+import { type Filling, NO_THREAD, Unfinished } from "../core-ts/combined/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -158,6 +158,7 @@ export interface KernelExports {
   read_program(caller: number, handle: number, position: number, bytes: number): number
   take_to_fill(caller: number, row: number, file: number, program: number, first: number): number
   fill(caller: number, row: number, file: number, program: number, first: number): number
+  keep_waiting(caller: number, row: number): number
   keep_program(caller: number, handle: number): number
   forget_program(caller: number, handle: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
@@ -210,6 +211,7 @@ export interface KernelExports {
 }
 /** These need no lock, so they always do what they are asked for. */
 export interface WithoutLock {
+  is_brought_alone(caller: number, what: bigint): number
   abandon(caller: number): undefined
   count_memory(caller: number, pages: number): number
   reserve_memory(caller: number, pages: number, most: number): number
@@ -243,6 +245,7 @@ interface InSteps {
   truncate(...given: Cut): bigint
   /** One number: for what to wait with `is_brought`, or an errno below zero. */
   ask_disk(caller: number, asked: number): bigint
+  ask_disk_alone(caller: number, asked: number): bigint
   is_brought(caller: number, what: bigint): bigint
   /** The second number is 0, or the program of the image that has to be copied into the file which `asked_file` tells. */
   ask(caller: number): bigint
@@ -354,7 +357,12 @@ export abstract class HostCalls {
     return isForTypescript(answer) ? undefined : answer
   }
   private askDisk(by: Unfinished): void {
-    by.what = this.steps.ask_disk(this.caller(by.waiter), by.asked++)
+    const ask = by.waiter === NO_THREAD ? "ask_disk_alone" : "ask_disk"
+    by.what = this.steps[ask](this.callerOf(by), by.asked++)
+  }
+  /** For what is done for no process, it makes no difference which one that says. */
+  private callerOf({ waiter }: Unfinished): number {
+    return this.caller(waiter === NO_THREAD ? 0 : waiter)
   }
   /** For what the last call has missed. `BLOCK` until there is an answer. The call itself finds it then. */
   private askPage(by: Unfinished): number {
@@ -375,13 +383,47 @@ export abstract class HostCalls {
     return why === 0 && by.filling ? this.fillOn(by, by.filling) : why
   }
   private fromDisk(by: Unfinished, what: bigint): number {
-    const waiter = this.caller(by.waiter)
-    const answer =
-      what < 0n ? Number(what) : this.parks(this.replied(() => this.steps.is_brought(waiter, what)))
+    const answer = what < 0n ? Number(what) : this.whetherBrought(by, what)
     if (answer !== BLOCK) by.what = undefined
     if (answer < 0 && answer !== BLOCK) by.filling = undefined
     return answer
   }
+  private whetherBrought(by: Unfinished, what: bigint): number {
+    const caller = this.callerOf(by)
+    if (by.waiter !== NO_THREAD)
+      return this.parks(this.replied(() => this.steps.is_brought(caller, what)))
+    const answer = this.withoutLock("is_brought_alone", caller, what)!
+    if (answer < 0) return answer
+    return answer === 0 ? BLOCK : 0
+  }
+  /**
+   * Puts `contents` into a file that waits for them, for no process. `BLOCK` when the disk has to make room first, and then the same
+   * call goes on where it was. 0 when the file has them, or waits for them no longer.
+   */
+  bring(by: Unfinished, contents: Contents): number {
+    return this.handing(contents, () => this.brought(by))
+  }
+  /**
+   * One step of that for the page, which may not wait and has a process for its calls. Answers the page where the next step begins,
+   * 0 after the last one, `Answer.NEEDS` while the disk makes room, or an errno.
+   */
+  bringStep(slot: number, filling: Filling, contents: Contents): number {
+    const by = new Unfinished(slot)
+    const next = this.handing(contents, () => this.fillStep(by, filling))
+    if (next !== Answer.NEEDS) return next
+    this.askDisk(by)
+    return by.what! < 0n ? Number(by.what) : next
+  }
+  /** Copies come from there meanwhile, when they are of no program. */
+  private handing<T>(contents: Contents, work: () => T): T {
+    this.given = contents
+    try {
+      return work()
+    } finally {
+      this.given = undefined
+    }
+  }
+  protected given: Contents | undefined
   /** Goes on with the copy. 0 when the file has its contents, or no longer waits for these. */
   private fillOn(by: Unfinished, filling: Filling): number {
     for (;;) {
@@ -400,7 +442,7 @@ export abstract class HostCalls {
     }
   }
   private fillStep(by: Unfinished, { row, file, program, first }: Filling): number {
-    const words = [this.caller(by.waiter), row, file, program, first] as const
+    const words = [this.callerOf(by), row, file, program, first] as const
     const bytes = this.locked("take_to_fill", ...words)
     return bytes <= 0 ? bytes : this.locked("fill", ...words)
   }
@@ -458,7 +500,7 @@ export abstract class HostCalls {
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {
     const calls = this.kernel as unknown as WithoutLock
-    const call: (...given: number[]) => number | undefined = calls[name]
+    const call = calls[name] as (...given: readonly (number | bigint)[]) => number | undefined
     return call(...given)
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */

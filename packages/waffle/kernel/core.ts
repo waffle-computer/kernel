@@ -102,7 +102,7 @@ export {
   ProgramFiles,
   versionOf,
 } from "./core-ts/combined/program-files.ts"
-export { Unfinished } from "./core-ts/combined/unfinished.ts"
+export { NO_PROGRAM, NO_THREAD, Unfinished } from "./core-ts/combined/unfinished.ts"
 export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
 export { checksum } from "./core-ts/files/src/shared/checksum.ts"
 export {

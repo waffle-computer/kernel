@@ -146,7 +146,7 @@ import {
 } from "./programs.ts"
 import { dropNotedEnds, withOwnEnd } from "../how-it-ends.ts"
 import { eventStops, followed, watchAll } from "./event-stops.ts"
-import { Image, programOf } from "./image.ts"
+import { Image, programOf, standsFor } from "./image.ts"
 import { TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
@@ -1175,6 +1175,13 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
     quiet: true,
   },
+  "keep a file that waits for the page": {
+    prepare: installs(0),
+    call: (h) => {
+      const core = h.world.kernel.core as RustCore
+      core.keepWaiting(h.task.slot, h.look(TOOL).ino, standsFor(0))
+    },
+  },
   "take pages for a program that somebody changes": {
     prepare: installs(0),
     call: copies("take_to_fill"),
@@ -2172,6 +2179,7 @@ const READS_PROC = [
 const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
 /** In TypeScript the page makes several calls for it, or these calls are none of their own. */
 const ONLY_IN_RUST = new Set([
+  "keep a file that waits for the page",
   "the page's process begins in the root directory",
   "take pages for a program that somebody changes",
   "copy a program into its file",

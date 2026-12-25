@@ -260,7 +260,8 @@ impl Opening {
                 let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
                 let closes = wanted.has(open::CLOEXEC);
                 let kept = wanted.for_store(question.follow);
-                open_computed(edit, me.process, fd, file, node, kept, flags, closes)?;
+                let node = Node::Computed(node);
+                open_known(edit, me.process, fd, file, node, kept, flags, closes)?;
                 return Ok(Opened::At(fd.index()));
             }
         };
@@ -356,16 +357,16 @@ pub fn fill(
     marked.fill(file.field(File::aux), aux);
     marked.fill(file.field(File::mark), 0);
 }
-/// Opens a file of `/proc`. It has fewer rows to change than one of the store. The free handle has no room in a register, so this
-/// finds it once more.
+/// Opens what isn't found by a path of the store: a file of `/proc`, or one that the page keeps by its row. The free handle has no room
+/// in a register, so this finds it once more.
 #[inline(never)]
 #[expect(clippy::too_many_arguments, reason = "each of them is one register")]
-fn open_computed(
+fn open_known(
     edit: Edit,
     process: &'static Process,
     fd: Fd,
     file: Fresh<FileId>,
-    node: ProcId,
+    node: Node,
     kept: i32,
     flags: FileFlags,
     closes_with_exec: bool,
@@ -373,14 +374,18 @@ fn open_computed(
     const NO_DEVICE: i32 = 0;
     let handle = Free::<HandleId>::find(edit.quiet()).ok_or(Errno::ENFILE)?;
     let to = file.id();
-    let kind = if proc::is_directory(node) {
-        FileKind::Directory
-    } else {
-        FileKind::Computed
+    let kind = match node {
+        Node::Computed(file) if proc::is_directory(file) => FileKind::Directory,
+        Node::Computed(_) => FileKind::Computed,
+        Node::Stored(_) => FileKind::Regular,
     };
     let mut notes = edit.notes();
     let taking = handle.note(&mut notes);
     let opened = notes.note(handle.id.row().node());
+    let opens = match node {
+        Node::Stored(inode) => Some(notes.note(inode.row().opens())),
+        Node::Computed(_) => None,
+    };
     let file_kind = notes.note(to.row().kind());
     let descriptor = notes.note(process.fds().at(fd.index()));
     let high = notes.note(process.fd_high());
@@ -388,7 +393,10 @@ fn open_computed(
     taking.take(marked);
     let name = OpenedBy::UNKNOWN;
     fill(marked, file, handle, name, flags, kept, NO_DEVICE);
-    marked.put(opened, Some(Node::Computed(node)));
+    marked.put(opened, Some(node));
+    if let Some(opens) = opens {
+        marked.put(opens, opens.get() + 1);
+    }
     marked.put(file_kind, kind);
     marked.put(descriptor, Some(Descriptor::new(to, closes_with_exec)));
     if fd.index() >= high.get() {
@@ -396,6 +404,17 @@ fn open_computed(
     }
     marked.fill(global::file_hint(), to.next());
     Ok(())
+}
+/// The page keeps this file, which it knows by its row, as if it had opened its name with `O_PATH`.
+#[inline(always)]
+pub fn open_row(edit: Edit, me: Caller, inode: InodeId) -> Result<Fd, Errno> {
+    let quiet = edit.quiet();
+    let fd = free_descriptor(quiet, me, 0).ok_or(Errno::EMFILE)?;
+    let file = free_file(quiet, me).ok_or(Errno::ENFILE)?;
+    let flags = FileFlags::new(0, 0, true);
+    let node = Node::Stored(inode);
+    open_known(edit, me.process, fd, file, node, flag::PATH, flags, false)?;
+    Ok(fd)
 }
 /// A path that has led to the link of an open pipe or terminal means that open file itself, and TypeScript opens it.
 #[inline(always)]

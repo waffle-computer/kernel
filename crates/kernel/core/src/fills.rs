@@ -12,9 +12,13 @@
 //! Each step looks whether it is still the same file, and still waits for the same contents. It can be gone by now, or be another one in
 //! the same row, or somebody has emptied it. That is no error: whoever wanted the contents looks again.
 //!
+//! What the page has brought goes the same way. JavaScript has these bytes, and [`keep_waiting`] lets the page keep the file while they
+//! are on their way.
+//!
 //! No program can call this. The part beside it does, or JavaScript for the page.
 use crate::asks::{identity, is_same, source_of};
 use crate::calls::{Caller, begin};
+use crate::files::open_row;
 use crate::inodes::{dirty_inode, lacks_room, no_room};
 use crate::long_writes::{Hanging, Part, Stopped, free_all, give_back, most_pages, take_empty};
 use crate::needs::Need;
@@ -41,6 +45,23 @@ impl Small for Count {
     fn small(self) -> u32 {
         self.0
     }
+}
+
+/// The page keeps the file in this row, if it waits for the contents that are in the caller's area. Nobody else gets the row then.
+/// Answers a descriptor and one, or 0 when the file waits for others by now, or for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn keep_waiting(caller: u32, row: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let source = me.area().wanted().source();
+    edit(&mut outside, me.worker, |edit| {
+        let waiting = InodeId::from_word(row)
+            .filter(|&inode| source_of(inode).is_some_and(|it| is_same(it, source)));
+        let Some(inode) = waiting else {
+            return Ok::<_, Refusal>(OVER);
+        };
+        Ok(Count(open_row(edit, me, inode)?.index() + 1))
+    })
+    .into()
 }
 
 /// Which file, and what its contents are.

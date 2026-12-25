@@ -8,7 +8,8 @@ import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
 import { type Question, Questions } from "../core-ts/late/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
-import { AREA } from "./area.ts"
+import { NO_PROGRAM } from "../core-ts/combined/unfinished.ts"
+import { AREA, WANTED_NAME } from "./area.ts"
 import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { Answer } from "./shared-numbers.ts"
 import { addressesOf, areaOf, HeldPages } from "./tables.ts"
@@ -131,6 +132,8 @@ export class RustCore extends HostCalls {
   protected readonly words: Int32Array
   /** Where the bytes of a long write go. */
   readonly held: HeldPages
+  /** What the last call has missed, in the places of `WANTED_NAME`. */
+  private readonly wanted: Int32Array
   /** Whether this Worker looks after terminals, and whether there was one more note since it began to. */
   private isServing = false
   private isNoted = false
@@ -152,6 +155,7 @@ export class RustCore extends HostCalls {
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.held = new HeldPages(area, at)
+    this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
       now: () => this.now(),
       moment: () => this.moment(),
@@ -257,7 +261,15 @@ export class RustCore extends HostCalls {
     this.contents = programs
   }
   private contentsOf(program: number): Contents {
+    if (program < 0) return this.given!
     return { bytes: this.contents.bytesOf(program), source: this.contents.sourceOf(program) }
+  }
+  /** As `Files.hold`, with a descriptor of this process and one more in the place of the handle. */
+  keepWaiting(slot: number, row: number, source: Int32Array): number {
+    // What an earlier call has found out was about other contents.
+    this.wanted[WANTED_NAME.PROGRAM] = NO_PROGRAM
+    this.wanted.set(source, WANTED_NAME.SOURCE)
+    return this.locked("keep_waiting", this.caller(slot), row)
   }
   /** What stands for the contents of a file, at this place in the memory. */
   private sourceAt(address: number): Int32Array {
