@@ -19,7 +19,7 @@ import { BUFFER } from "./program.ts"
 import { net, netWith } from "./programs.ts"
 import { inet, RESULT, VALUE } from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
-import { Talker } from "./talker.ts"
+import { onWakes, Talker } from "./talker.ts"
 
 const PORT = 5000
 const GATEWAY = 7
@@ -43,11 +43,12 @@ function here<T>(answer: T | undefined): T {
 /** Bytes that are different at each place of a step. */
 const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: bytes }, (_, at) => (at * 7 + (at >> 8)) & 0xff)
-/** The number of the server that this descriptor of the program is. */
-function serverOf({ world: { kernel }, task }: Hand, fd: number): number {
+/** The number of the server that this descriptor is. For a service it is the one of its file. */
+function serverAt({ world: { kernel } }: Hand, slot: number, fd: number): number {
   const sockets = socketsOf(kernel)
-  return sockets.get(sockets.socketOf(kernel.file(task.slot, fd)), Socket.Inode)
+  return sockets.get(sockets.socketOf(kernel.file(slot, fd)), Socket.Inode)
 }
+const serverOf = (h: Hand, fd: number): number => serverAt(h, h.task.slot, fd)
 const isSame = (one: unknown, other: Uint8Array): boolean =>
   one instanceof Uint8Array && Buffer.compare(one, other) === 0
 
@@ -308,7 +309,7 @@ export const PAGE_SOCKET_CASES: Cases = {
   "a gateway takes a connection to another computer, and says what became of it"(f) {
     for (const errno of [0, NetErrno.CONNREFUSED]) {
       const meeting = new Meeting(f)
-      const { h, page, program } = meeting
+      const { h, page, slot, program } = meeting
       const { kernel } = h.world
       const gateway = meeting.open(STREAM, true)
       const number = here(page.openGateway(gateway))
@@ -322,8 +323,42 @@ export const PAGE_SOCKET_CASES: Cases = {
       f.equal("the page's word", page.settle(fd, errno), 0)
       const heard = program.option(own, SocketOption.ERROR)
       f.equal("what the program hears", heard, errno)
+      if (errno === 0) {
+        f.equal("its next connect", program.connect(own, FAR), 0)
+        f.equal("the one after that", program.connect(own, FAR), NetErrno.ISCONN)
+      }
+      f.equal("the gateway's close", kernel.close(slot, fd), 0)
+      // These get the row that the gateway's end had.
+      const [one, other] = program.pair()
+      meeting.closes(own)
+      meeting.sends(one, pattern(1))
+      f.equal("what comes to the other", meeting.takes(other, 1).length, 1)
       f.isWhole(h)
     }
+  },
+  "the page's word wakes a program that waits for its connection to another computer"(f) {
+    for (const errno of [0, NetErrno.CONNREFUSED]) {
+      const meeting = new Meeting(f)
+      const { h, page, program } = meeting
+      const gateway = meeting.open(STREAM, true)
+      h.world.kernel.setProc(h.task.slot, P.Gateway, here(page.openGateway(gateway)))
+      onWakes(program, () => void page.settle(here(page.accept(gateway)), errno))
+      f.equal("the program's connect", program.connect(program.socket(), FAR), errno)
+      f.isWhole(h)
+    }
+  },
+  "a service has the name of one file"(f) {
+    const meeting = new Meeting(f)
+    const { h, page } = meeting
+    const name = new TextEncoder().encode("service")
+    const service = meeting.open({ domain: Domain.UNIX, type: SocketType.STREAM }, true)
+    f.equal("its name", page.bindToFile(service, name, 77), 0)
+    f.equal("another one", page.bindToFile(service, name, 78), -Errno.INVAL)
+    f.equal("the number of its file", serverAt(h, meeting.slot, service), 77)
+    f.equal("listen", page.listen(service, 1), 0)
+    const other = meeting.open(STREAM, true)
+    f.equal("one of the internet", page.bindToFile(other, name, 78), -Errno.INVAL)
+    f.isWhole(h)
   },
   "a descriptor that is none, and one that is no socket"(f) {
     const meeting = new Meeting(f)

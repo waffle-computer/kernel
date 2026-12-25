@@ -15,6 +15,7 @@ import {
   Errno,
   Domain,
   NetErrno,
+  Option,
   Socket,
   newAddress,
   SocketType,
@@ -22,6 +23,7 @@ import {
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT } from "../../../kernel/sockets/names.ts"
 import { IpFamily } from "../../../browser/net/net-constants.ts"
+import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
 import { Outside, type Server } from "../../../kernel/sockets/outside.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
@@ -335,6 +337,26 @@ test("a write whose bytes the page sends away while it waits for room is over", 
   structuredClone(bytes, { transfer: [bytes.buffer] })
   expect(read(program)).toBe(CHUNK)
   await writing
+  await outside.stop()
+})
+test("the next connection says nothing of the reset of the one before it", async () => {
+  const { one, outside, listener, program, dial } = await serving()
+  const { sockets } = addedTo(one)
+  const send = (fd: number, bytes: number): number =>
+    sockets.write(program, one.file(program, fd), false, new Uint8Array(bytes))
+  const reset = dial()
+  const first = await outside.accept(listener)
+  // With the core in Rust, the page asks once more after so many, and hears of the reset then.
+  expect(send(reset, BYTES_AT_ONCE)).toBe(BYTES_AT_ONCE)
+  sockets.setOption(one.file(program, reset), Option.RESET, true)
+  one.close(program, reset)
+  expect((await first.read())?.length).toBe(BYTES_AT_ONCE)
+  await first.close()
+  const whole = dial()
+  const next = await outside.accept(listener)
+  expect(next.fd).toBe(first.fd)
+  expect(send(whole, 1)).toBe(1)
+  expect((await next.read())?.length).toBe(1)
   await outside.stop()
 })
 test("whoever waits for room in a connection hears at once that the page has closed it", async () => {
