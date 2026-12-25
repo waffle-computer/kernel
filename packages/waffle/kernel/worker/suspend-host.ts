@@ -87,7 +87,7 @@ export class SuspendHost extends Host {
   private heldBack = false
   /** The same for those that have waited for something or have just begun, and found no time left. */
   private readonly turnedAway: (() => void)[] = []
-  /** So many slices of this turn are for them. */
+  /** So many slices of this turn are for some who gave way, and have not begun yet. */
   private reserved = 0
   /** A turn for them is on its way. */
   private isTurnComing = false
@@ -295,6 +295,7 @@ export class SuspendHost extends Host {
       // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
       const hasTime = time - this.turnStart < (MOST_SLICES - this.reserved) * this.sliceMs
       if (!hasTime && p.owed === 0) return this.giveTurn(p)
+      if (p.owed === OWED_CHECKPOINTS && this.reserved > 0) this.reserved--
       p.owed = Math.max(0, p.owed - 1)
       this.beginTurn(p, time)
       return 0
