@@ -170,10 +170,11 @@ first. The programs of `/programs/manifest.json` name their files in their rows,
 }
 ```
 
-The program has the SHA-256 of each of its files, and a page runs no file with any other content. A new list also changes
-the program, so publish the files of one build together. The page adds the hash to the address:
-`app.fork.wasm?sha256=<hash>`. A server may ignore the query, and a service worker that keeps the files for offline use has
-to. If a file is missing or has another content, the page asks once more, past the browser's cache.
+The program has the size and the SHA-256 of each of its files. A page runs no file with any other content, and stops
+reading one that is longer. A new list also changes the program, so publish the files of one build together. The page adds
+the hash to the address: `app.fork.wasm?sha256=<hash>`. A server may ignore the query, and a service worker that keeps the
+files for offline use has to. If a file is missing or has another content, the page asks once more, past the browser's
+cache.
 
 Two packages can have the same program, each with files of its own. The page then takes them from the package that it
 loaded first.
