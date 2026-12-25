@@ -966,7 +966,10 @@ export abstract class Host implements Lifecycle {
     this.counters.forks++
     const slot = this.kernel.fork(parent.slot)
     parent.forkResult = slot < 0 ? slot : -ENOMEM
-    if (slot < 0) return undefined
+    if (slot < 0) {
+      this.room.drop(parent)
+      return undefined
+    }
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
     const { program } = image
