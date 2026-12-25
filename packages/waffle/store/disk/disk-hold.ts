@@ -1,5 +1,6 @@
 import { msAt } from "../time.ts"
 import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
+import { Flag } from "./head-values.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -30,6 +31,10 @@ function tell(w: Int32Array, hold: number): void {
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
   wake(w)
+}
+/** Somebody looks at the page. From now on the disk Worker makes the flushes ahead that the first save needs. */
+export function tellSeen(w: Int32Array): void {
+  if (Atomics.exchange(w, Head.SEEN, Flag.UP) === Flag.DOWN) wake(w)
 }
 /** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
 export function lostSince(w: Int32Array): number | undefined {

@@ -25,7 +25,7 @@ import { isLog, Recorder } from "../recorder.ts"
 
 const SIZES = { inodes: 512, dentries: 1024, handles: 32, pages: 512 }
 const AT = layoutOf(SIZES)
-const [PROGRAMS, DISK] = [1, 9]
+const [PROGRAMS, NEIGHBOUR, DISK] = [1, 2, 9]
 const MODE = 0o1777
 const EMPTIED = { name: "tmp", mode: MODE, owner: USER }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE
@@ -582,6 +582,30 @@ test.each([false, true])(
     isRight(next)
   },
 )
+
+test("whoever writes while the room of the old files is on its way waits for it, and is not refused", () => {
+  const file = fullAtStart(false)
+  const system = open(file)
+  // As in a page where nobody has written for a while: from then on nothing is on its way.
+  while (system.disk.step());
+  const other = new SharedStore(system.head.buffer as SharedArrayBuffer, AT, NEIGHBOUR)
+  // It would have to wait for the disk Worker.
+  const waits = -StoreErrno.AGAIN
+  other.onSync = () => waits
+  other.loader = system.disk.loader
+  const answers: number[] = []
+  const { flush } = MemoryFile.prototype
+  file.flush = () => {
+    flush.call(file)
+    answers.push(other.mkdir(ROOT_INO, `/other${answers.length}`, 0o755))
+  }
+  put(system.store, "/new")
+  expect(answers).toContain(waits)
+  expect(answers.filter((answer) => answer !== waits && answer !== 0)).toEqual([])
+  expect(system.head[Head.FULL]).toBe(0)
+  rest(system)
+  isRight(system)
+})
 
 // ---- Damage ----
 
