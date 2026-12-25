@@ -205,6 +205,8 @@ export interface DescriptorLocks {
   descriptorClosed(slot: number, file: number, inode: number): void
   /** The last descriptor is closed. */
   closed(file: number, inode: number): void
+  /** The thread waits for no lock any more. */
+  stopWaiting(slot: number): void
 }
 export interface JobRequest {
   readonly kind: Job
@@ -490,10 +492,12 @@ export class Kernel {
   /**
    * Undoes an update that threw, or finishes it if it was over but for what follows it. If the throw came after the unlock, somebody else may hold the lock
    * already, and there is nothing left to undo. This may run out of stack too: then the lock stays
-   * ours, and the next call finishes the job.
+   * ours, and the next call finishes the job. A fast call does not catch what cuts it off, so the host comes here for it.
    */
-  private abandon(): void {
+  abandon(): void {
     if (this.mutex.held()) {
+      // It may have been cut short before it noted its work.
+      this.mutex.noteWork(this.mutex.owner)
       this.mend()
       this.mutex.drop()
     }
@@ -1895,6 +1899,8 @@ export class Kernel {
     const home = words[row + P.Home]!
     const process = rowOf(home)
     this.releaseLocked(row)
+    // Its call never came back to say so, and its process may go on with another program.
+    this.locks?.stopWaiting(slot)
     this.onAway?.(slot)
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     const isOver = slot === home && words[row + P.Threads] === 0 && words[row + P.After] === Job.None
