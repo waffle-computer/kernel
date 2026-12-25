@@ -1591,9 +1591,10 @@ export abstract class Host implements Lifecycle {
     }
     // It runs at once, on the stack of its parent, which computes nothing meanwhile.
     this.stopClock(p)
-    // Nothing else can fail before the child runs. Until here the end of `p` would have ended it too.
+    const image = this.started(child)
+    // From here on it ends by itself. Until then the end of `p`, when this call breaks down, ends it too.
     p.preparing = undefined
-    this.started(child)
+    if (image) this.enter(image)
     this.startClock(p)
     return child.pid
   }
@@ -1659,10 +1660,11 @@ export abstract class Host implements Lifecycle {
     if (kernel.proc(child.slot, P.Worker) !== kernel.worker) return this.forgetTask(child)
     child.over = exited(CANNOT_START + 1)
     kernel.forgetChild(child.slot)
-    this.finish(child)
+    if (child.image) this.vacate(child.image)
+    else this.finish(child)
   }
-  /** Start the program of a spawned child while its parent's call is still running. */
-  protected abstract started(child: Task): void
+  /** The instance in which the program of `child` can run at once, or undefined when there is none and `child` has ended. */
+  protected abstract started(child: Task): Image | undefined
   /** Bring and compile the program that `request` means. `BLOCK` while that is under way. `exec` finds out again why there is none. */
   private loaded(p: Task, request: SpawnRequest, names: readonly string[]): number {
     const start = this.startOf(p, request, names)

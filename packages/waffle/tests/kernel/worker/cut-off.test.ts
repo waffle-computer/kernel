@@ -23,7 +23,9 @@ import {
   ProcState,
   ROOT_INO,
   STEP_PAGES,
+  W,
   Waiter,
+  WORKER_BASE,
 } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased } from "../program-tests.ts"
@@ -86,10 +88,10 @@ async function put(host: SuspendHost, round: Round): Promise<void> {
   await host.files.put(QUIET, quiet(), 0o755)
 }
 const ENTER = new Uint8Array([13])
-/** Runs the program, or a `script` with it, and calls `onReady` while it waits before its first round. */
+/** Runs the program, or a `script` with it, and calls `onReady` while it waits before its first round. That begins after it. */
 function runIt(
   host: SuspendHost,
-  onReady: () => void,
+  onReady: (terminal: Terminal) => void | Promise<void>,
   script = `exec ${PROGRAM}`,
 ): ReturnType<typeof run> {
   let waiting: Terminal | undefined
@@ -98,12 +100,12 @@ function runIt(
     env: ENV,
     cwd: "/work",
     terminal: { rows: 24, columns: 80, onReady: (terminal) => void (waiting = terminal) },
-    stdout: () => {
+    stdout: async () => {
       const terminal = waiting
       // The terminal shows what is typed too.
       if (!terminal) return
       waiting = undefined
-      onReady()
+      await onReady(terminal)
       terminal.type(ENTER)
     },
     stderr: () => {},
@@ -127,6 +129,9 @@ const processes = ({ kernel }: SuspendHost): number =>
 /** Those that a program had started before still run when it ends. */
 async function untilLeft(host: SuspendHost, count: number): Promise<void> {
   while (processes(host) > count) await Bun.sleep(1)
+}
+async function untilAllWait({ kernel: { words, worker } }: SuspendHost): Promise<void> {
+  while (words[WORKER_BASE + worker * W.WORDS + W.Active]! > 0) await Bun.sleep(1)
 }
 
 interface Around {
@@ -185,7 +190,7 @@ testInRust(
 )
 
 /** More steps than the first write takes, in which the program behind the pipe is woken. */
-const WAKING = 64
+const WAKING = 96
 testInRust(
   "a program that waits goes on, also when the one that wakes it ends by an error in the middle of that",
   async () => {
@@ -193,17 +198,55 @@ testInRust(
     const { kernel } = host
     await put(host, WRITES)
     const count = processes(host)
-    // When it is `cat` that is cut off, the other one ends because nobody reads any more.
-    const script = `${PROGRAM} | (cat; true)`
     for (let step = 0; step < WAKING; step++) {
+      // Only one is cut off. So that this can't be `cat`, all of them wait when it begins.
       const cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () =>
         whenStepped(undefined),
       )
-      const ended = await runIt(host, () => whenStepped(cut), script)
+      const onReady = async (): Promise<void> => {
+        await untilAllWait(host)
+        whenStepped(cut)
+      }
+      const ended = await runIt(host, onReady, `${PROGRAM} | cat`)
       whenStepped(undefined)
       expect([step, ended]).toEqual([step, { code: 0, signal: 0 }])
       await untilLeft(host, count)
     }
+    expect(kernel.audit()).toEqual([])
+  },
+)
+
+/** How many programs and children of programs this Worker knows. */
+const known = ({ kernel: { words, worker } }: SuspendHost): number =>
+  words[WORKER_BASE + worker * W.WORDS + W.Load]!
+/** Ctrl-C. */
+const INTERRUPT = new Uint8Array([3])
+/** More steps than there are from when a Worker knows a child to its start. */
+const STARTING = 128
+testInRust(
+  "a program that ends by an error before its child has begun takes that along",
+  async () => {
+    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const { kernel } = host
+    await put(host, STARTS)
+    const count = processes(host)
+    let broke = 0
+    for (let step = 0; step < STARTING; step++) {
+      const ended = await runIt(host, (terminal) => {
+        const others = known(host)
+        const cut = afterSteps(step, Mishap.ERROR, kernel.words, kernel.worker, () => {
+          whenStepped(undefined)
+          // When it was the child that was cut off, the program would go on for ever.
+          setImmediate(() => terminal.type(INTERRUPT))
+        })
+        // Before its Worker knows the child, nobody could take that along.
+        whenStepped(() => void (known(host) > others && cut()))
+      })
+      whenStepped(undefined)
+      broke += Number(ended.signal === 0)
+      await untilLeft(host, count)
+    }
+    expect(broke).toBeGreaterThan(0)
     expect(kernel.audit()).toEqual([])
   },
 )

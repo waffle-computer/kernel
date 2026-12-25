@@ -716,7 +716,7 @@ export class SuspendHost extends Host {
     this.kernel.prepareExec(slot)
     this.kernel.runs(slot, { path, args: argv.bytes, name: path })
     this.beginTime()
-    this.started(p)
+    this.go(this.started(p))
   }
   protected enter(first: Image): void {
     let image: Image | undefined = first
@@ -897,11 +897,10 @@ export class SuspendHost extends Host {
       return image.start()
     }
   }
-  protected started(child: Task): void {
+  protected started(child: Task): Image | undefined {
     const image = this.launch(child)
-    if (!image) return
-    this.resumed()
-    this.enter(image)
+    if (image) this.resumed()
+    return image
   }
 
   /** The borrowing child has to wait, or has run long, so its parent moves to an instance of its own. */
