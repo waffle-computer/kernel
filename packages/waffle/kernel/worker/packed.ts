@@ -4,6 +4,7 @@
  */
 import { type PreparedIdentity, WAFFLIFY_REVISION } from "../../core/wasi/prepared-receipt.ts"
 import { type FirstMemory, MEMORY_IMPORT, type OutsideMemory } from "./first-memory.ts"
+import { isPacked, PACKED_END } from "./packed-end.ts"
 import type { ForkParts } from "./program.ts"
 import { Cursor, HAS_MAXIMUM, Kind, limits, Section, sections } from "./wasm-code.ts"
 
@@ -32,20 +33,18 @@ export interface Packed {
   readonly fork: PackedFork | undefined
 }
 const SECTION = "waffle.start"
-const LAST = `"waffle":"prepared"}`
 /** A small second module is part of the packed program. A large one is a file of its own. */
 export const FORK_SECTION = "waffle.fork"
 
 const textOf = (bytes: AllowSharedBufferSource | undefined): string =>
   new TextDecoder().decode(bytes)
 
-export const isPacked = (source: Uint8Array): boolean => textOf(source.slice(-LAST.length)) === LAST
 /** The name and the content of that section. */
 export const sectionOf = (
   about: Omit<Packed, "version" | "tool">,
 ): readonly [name: string, content: string] => {
   const packed: Packed = { version: PACK_VERSION, tool: WAFFLIFY_REVISION, ...about }
-  return [SECTION, `${JSON.stringify(packed).slice(0, -1)},${LAST}`]
+  return [SECTION, `${JSON.stringify(packed).slice(0, -1)},${PACKED_END}`]
 }
 export const isPackedModule = (module: WebAssembly.Module): boolean =>
   WebAssembly.Module.customSections(module, SECTION).length > 0

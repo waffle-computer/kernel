@@ -12,7 +12,6 @@ import { type Admit, admitted } from "./admission/admitted.ts"
 import { MAIN, type Prepared } from "./first-memory.ts"
 import { NONE } from "../core.ts"
 import {
-  isPacked,
   memoryIn,
   OtherVersion,
   type PackedFork,
@@ -20,6 +19,7 @@ import {
   packedOf,
   versionProblem,
 } from "./packed.ts"
+import { isPacked } from "./packed-end.ts"
 import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import type { Compiled, ForkParts } from "./program.ts"
 import { wantedBy } from "./wanted.ts"

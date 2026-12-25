@@ -358,8 +358,10 @@ export interface DefaultLauncherAbiOptions {
    * adds: `__waffle_fatal`, and for a threaded image the supervised waits.
    */
   readonly rewritten: boolean
-  /** Refuses what only the kernel has. A packed program may import the private memory that its host makes. */
+  /** Refuses what only the kernel has. */
   readonly privateCommand?: boolean
+  /** The host makes the private memory that a packed program imports. Without it, only a shared one may be imported. */
+  readonly hostMemory?: boolean
 }
 
 /** What one pass over the sections found; the module's shape is judged once it ends. */
@@ -592,7 +594,7 @@ export function wasmSignatureMatches(
 function validateImportSection(
   reader: SectionReader,
   scan: AbiScan,
-  { rewritten, privateCommand = false }: DefaultLauncherAbiOptions,
+  { rewritten, hostMemory = false }: DefaultLauncherAbiOptions,
 ): string | undefined {
   const count = reader.u32()
   for (let i = 0; i < count; i++) {
@@ -601,7 +603,7 @@ function validateImportSection(
     const kind = reader.byte()
     const err =
       kind === WASM_IMPORT_KIND.Memory
-        ? validateMemoryImport(reader, scan, { mod, name, privateCommand })
+        ? validateMemoryImport(reader, scan, { mod, name, hostMemory })
         : validateFunctionImport(reader, scan, { mod, name, kind, rewritten })
     if (err !== undefined) return err
   }
@@ -611,12 +613,12 @@ function validateImportSection(
 function validateMemoryImport(
   reader: SectionReader,
   scan: AbiScan,
-  { mod, name, privateCommand }: { mod: string; name: string; privateCommand: boolean },
+  { mod, name, hostMemory }: { mod: string; name: string; hostMemory: boolean },
 ): string | undefined {
   if (mod !== WasmImportModule.Env || name !== WASM_MEMORY_NAME)
     return `unsupported memory import ${mod}.${name}`
   const flags = reader.byte()
-  if (privateCommand && flags <= WASM_LIMITS_WITH_MAXIMUM) {
+  if (hostMemory && flags <= WASM_LIMITS_WITH_MAXIMUM) {
     reader.u32()
     if (flags === WASM_LIMITS_WITH_MAXIMUM) reader.u32()
     return undefined

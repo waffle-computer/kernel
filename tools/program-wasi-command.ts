@@ -603,7 +603,12 @@ export class StockHostUnavailableError extends Error {
 }
 
 export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): number {
-  const abi = inspectDefaultLauncherAbi(bytes, { rewritten: true, privateCommand: true })
+  const own = memoryForProgram(bytes)
+  const abi = inspectDefaultLauncherAbi(bytes, {
+    rewritten: true,
+    privateCommand: true,
+    hostMemory: own !== undefined,
+  })
   if (!abi.valid) throw new TypeError(abi.reason)
   if (process.versions.bun !== undefined) throw new StockHostUnavailableError()
   const module = new WebAssembly.Module(bytes as Uint8Array<ArrayBuffer>)
@@ -619,7 +624,6 @@ export function runWasiCommand(bytes: Uint8Array, options: WasiCommandOptions): 
   const locks = options.locks(() => preview1, guestMemory)
   const fs = stockRuntimeFs(() => preview1, guestMemory, cwd)
   const clock = commandClock(preview1, guestMemory, options.realtime)
-  const own = memoryForProgram(bytes)
   const instance = instantiateCommand(
     module,
     {

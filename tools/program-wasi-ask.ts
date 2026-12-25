@@ -1,6 +1,7 @@
 // What a packed program needs from its host: the memory that it imports, and the answers to what it
 // asks through its own table. The runtime's names for this are in `kernel/worker/first-memory.ts`,
 // which Node can't load without a build because it has enums.
+import { isPacked } from "../packages/waffle/kernel/worker/packed-end.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 import { wasmImports, type WasmLimits } from "./wasm-function-imports.ts"
 
@@ -28,10 +29,10 @@ const inTable = (answer: (count: number) => number): unknown =>
 
 /**
  * The memory that a host has to give a packed program as `env.memory`, as large as the program says.
- * Undefined for a program that defines its memory, and for one with a memory that threads share.
+ * Undefined for one with a memory that threads share, and for every program that is not packed.
  */
 export function memoryForProgram(bytes: Uint8Array): WebAssembly.Memory | undefined {
-  const limits = memoryLimits(bytes)
+  const limits = isPacked(bytes) ? memoryLimits(bytes) : undefined
   if (!limits || limits.isShared) return undefined
   const { initial, maximum } = limits
   return new WebAssembly.Memory(maximum === undefined ? { initial } : { initial, maximum })
