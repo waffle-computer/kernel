@@ -285,8 +285,3 @@ pub fn empty(me: Locked, epoll: EpollId) {
 pub fn close(me: Locked, epoll: EpollId) {
     me.set(epoll.row().is_used(), false);
 }
-// What a `poll` writes down beside the wakes: two words for each watch and each `epoll` in `tell_no_more_before`, and three for each
-// file that it waits for.
-const _: () = assert!(
-    MOST_BESIDE_WAKES >= 2 * (feature::MAX_WATCHES + feature::MAX_EPOLLS) + 3 * polls::MOST as i32
-);

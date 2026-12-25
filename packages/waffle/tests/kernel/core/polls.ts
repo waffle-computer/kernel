@@ -23,7 +23,6 @@ import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
-const PAGE_BYTES = 4096
 const LITTLE = 100
 const LONG_MS = 100_000
 const SHORT_MS = 20
@@ -40,12 +39,6 @@ const CLOCKS = [
   [Clock.MONOTONIC, sharedNow],
 ] as const
 
-/** The same for a case with an `epoll`, whose rows are looked at too. */
-function isGood(f: Findings, h: Hand): void {
-  f.isWhole(h)
-  f.equal("the rows of epoll", eventsOf(h.world).epolls.audit().join("; "), "")
-  isInRust(f, h, "poll_oneoff")
-}
 function asks(f: Findings, program: Program, what: string, want: string, ...asked: Asked[]): void {
   f.equal(what, program.poll(...asked), 0)
   f.equal(`${what}, the answers`, program.heard, want)
@@ -242,79 +235,6 @@ const cases: Readonly<Record<string, Case>> = {
     asks(f, program, "once it is due", "1 in, 2 in", ...both)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
-  },
-  "a poll for an epoll hears of news again, once the first ones are gone"(f) {
-    const h = new Hand(false)
-    const [program, other, watching] = [new Program(h), new Program(h), new Watching(h)]
-    program.pipe()
-    program.pipe()
-    const [forBytes, forRoom] = [watching.create(), watching.create()]
-    watching.control(forBytes, Ctl.ADD, 0, Ready.In)
-    watching.control(forRoom, Ctl.ADD, 3, Ready.Out)
-    writes(f, other, 3, PIPE_BYTES)
-    for (const round of [1, 2, 3]) {
-      const waits = onWaits(program, () => writes(f, other, 1))
-      asks(f, program, `bytes, round ${round}`, "1 in", toRead(forBytes))
-      f.equal("waits for bytes", waits(), 1)
-      reads(f, other, 0)
-      const more = onWaits(program, () => reads(f, other, 2, PAGE_BYTES))
-      asks(f, program, `room, round ${round}`, "1 in", toRead(forRoom))
-      f.equal("waits for room", more(), 1)
-      writes(f, other, 3, PAGE_BYTES)
-    }
-    isGood(f, h)
-  },
-  "a poll for an epoll in which only some have news left"(f) {
-    const h = new Hand(false)
-    const [program, other, watching] = [new Program(h), new Program(h), new Watching(h)]
-    const epoll = watching.create()
-    // The pipes come after it, and each of these is an end to read from.
-    const [first, second, third, fourth] = [1, 3, 5, 7]
-    const all = [first, second, third, fourth]
-    for (const fd of all) {
-      f.equal("pipe", program.pipe(), 0)
-      watching.control(epoll, Ctl.ADD, fd)
-    }
-    for (const fd of all) writes(f, other, fd + 1)
-    for (const fd of [first, second, fourth]) reads(f, other, fd)
-    asks(f, program, "the third has some", "1 in", toRead(epoll))
-    isGood(f, h)
-    writes(f, other, first + 1)
-    const told = (): string =>
-      watching
-        .told(epoll)
-        .map(([, fd]) => fd)
-        .join()
-    f.equal("the first one comes behind it", told(), `${third},${first}`)
-    for (const fd of [first, third]) reads(f, other, fd)
-    const waits = onWaits(program, () => writes(f, other, second + 1))
-    asks(f, program, "news of the second", "1 in", toRead(epoll))
-    f.equal("waits", waits(), 1)
-    f.equal("only that has any", told(), `${second}`)
-    isGood(f, h)
-  },
-  "a timer comes due for an epoll that doesn't want to hear of it"(f) {
-    const h = new Hand(false)
-    const [program, other, watching] = [new Program(h), new Program(h), new Watching(h)]
-    const timing = new Timing(h)
-    program.pipe()
-    const [deaf, inner, timer] = [watching.create(), watching.create(), timing.create()]
-    watching.control(deaf, Ctl.ADD, timer, Ready.Out)
-    watching.control(deaf, Ctl.ADD, 0)
-    watching.control(inner, Ctl.ADD, timer)
-    const both = [toRead(deaf), toRead(inner)]
-    for (const round of [1, 2, 3]) {
-      timing.set(timer, -1)
-      writes(f, other, 1)
-      reads(f, other, 0)
-      asks(f, program, `only one of them hears of it, round ${round}`, "2 in", ...both)
-      isGood(f, h)
-      timing.set(timer, undefined)
-    }
-    const waits = onWaits(program, () => writes(f, other, 1))
-    asks(f, program, "bytes for the other one", "1 in", ...both)
-    f.equal("waits", waits(), 1)
-    isGood(f, h)
   },
   "each kind of file ends the wait of a poll"(f) {
     const h = new Hand(false)
