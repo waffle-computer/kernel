@@ -1,5 +1,5 @@
 /** Ports between a page and its programs, in a real browser. The other ends are in the hands of the programs' scripts. */
-import type { ConnectedProgram } from "../../../../../kernel/lane/adapters.ts"
+import type { ConnectedProgram } from "../../../../../kernel/page/types/programs.ts"
 import { ADAPTERS } from "../../../adapters/folder.ts"
 import { ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { until, withOptions } from "../catalog/cases.ts"

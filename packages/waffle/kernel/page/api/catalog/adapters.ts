@@ -1,5 +1,6 @@
 /** `runtime.registerAdapter`: names for the JavaScript that programs bring along. */
-import type { AdapterOptions, PageAdapter } from "../../../lane/adapters.ts"
+import type { PageAdapter } from "../../../lane/adapters.ts"
+import type { AdapterOptions } from "../../types/programs.ts"
 import type { Page } from "../page.ts"
 
 type Connect = NonNullable<AdapterOptions["connect"]>

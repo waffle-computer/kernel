@@ -1,5 +1,6 @@
 /** What a program brings along to run JavaScript beside its Wasm module. The page names the module that has it. */
 import type { GuestMemory } from "../abi/wire.ts"
+import type { AdapterOptions } from "../page/types/programs.ts"
 import type { LaneCalls } from "./caller.ts"
 
 export interface Adapter {
@@ -13,28 +14,6 @@ export interface Adapter {
   after?(instance: WebAssembly.Instance): Promise<number>
 }
 export type MakeAdapter = (guest: GuestMemory, lane: LaneCalls) => Adapter
-/** A program that starts with an adapter, as its page sees it. */
-export interface ConnectedProgram {
-  readonly pid: number
-  /** As `getppid` says it. The page has a process of its own, which is the parent of what it starts. */
-  readonly parentPid: number
-  /** `lane.port` of the adapter is its other end. The scripts of the program can use that too, so check whatever comes. */
-  readonly port: MessagePort
-  /** Aborted when nothing of the program runs any more, however it ended. So it writes to no memory that it shares from then on. */
-  readonly ended: AbortSignal
-  /**
-   * Ends the process as SIGKILL does, and its Worker in the same step. The `kill` of a command needs more turns of the page's event
-   * loop, which a program that sends without end may never leave it.
-   */
-  kill(): void
-}
-export interface AdapterOptions {
-  /**
-   * Gives each program that starts with the adapter a port to the page. It is called before the first instruction of the program,
-   * and again when an `exec` starts another one in the same process, whose `pid` stays. When it throws, the program doesn't start.
-   */
-  readonly connect?: ((program: ConnectedProgram) => void) | undefined
-}
 /** What a page has registered under a name. */
 export interface PageAdapter extends AdapterOptions {
   readonly name: string

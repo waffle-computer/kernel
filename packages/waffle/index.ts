@@ -114,7 +114,6 @@ export type {
   WatchChange,
 } from "./kernel/page/types/rooted.js"
 
-export type { AdapterOptions, ConnectedProgram } from "./kernel/lane/adapters.js"
 export type { BootedSystem, BootOptions, BootOutcome } from "./kernel/page/types/boot.js"
 export type {
   CommandOutput,
@@ -125,6 +124,8 @@ export type {
 } from "./kernel/page/types/commands.js"
 export type { CommandLeaderExit } from "./proc/types.js"
 export type {
+  AdapterOptions,
+  ConnectedProgram,
   ProgramHandle,
   ProgramLoadState,
   ProgramMode,

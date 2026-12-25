@@ -1,10 +1,10 @@
 /** Programs that bring JavaScript along: which files get their adapter, and when. A Worker would ask the table in `image`. */
 import { afterEach, expect, test } from "bun:test"
-import type { ConnectedProgram } from "../../../../../kernel/lane/adapters.ts"
 import { NO_ADAPTER } from "../../../../../kernel/late/adapted.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
+  type ConnectedProgram,
   ProgramConflictError,
   type ProgramDefinition,
 } from "../../../../../kernel/page/types/programs.ts"

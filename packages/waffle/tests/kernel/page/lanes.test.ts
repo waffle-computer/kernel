@@ -1,6 +1,7 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import type { ConnectedProgram, PageAdapter } from "../../../kernel/lane/adapters.ts"
+import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
+import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
 import type { Connection, FromLaneWorker, ToLaneWorker } from "../../../kernel/lane/messages.ts"
 import { LANES } from "../../../kernel/core.ts"

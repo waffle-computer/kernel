@@ -5,7 +5,6 @@ import type { RuntimeMedia } from "./browser/media/owner.js"
 import type { WorkerSource } from "./browser/worker/source.js"
 import type { PreparedReceipt } from "./core/wasi/prepared-receipt.js"
 import type { MemoryGroupPolicyOptions } from "./group/state.js"
-import type { AdapterOptions } from "./kernel/lane/adapters.js"
 import type { BootedSystem, BootOptions } from "./kernel/page/types/boot.js"
 import type {
   CommandResult,
@@ -20,6 +19,7 @@ import type {
 import type { FilesystemRuntimeOptions, MountManager } from "./kernel/page/types/mounts.js"
 import type { RuntimeNetwork } from "./kernel/page/types/network.js"
 import type {
+  AdapterOptions,
   ProgramDefinition,
   ProgramsOptions,
   RuntimePrograms,

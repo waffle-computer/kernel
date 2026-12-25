@@ -1,9 +1,11 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
+import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import type { BellOf } from "../core.ts"
 import type { CountedMemory } from "../page/counted-memory.ts"
+import type { AdapterOptions } from "../page/types/programs.ts"
 import { tellClock } from "../worker/page-clock.ts"
-import { type AdapterOptions, textOf } from "./adapters.ts"
+import { textOf } from "./adapters.ts"
 import { Bell, L } from "./layout.ts"
 import type { Connection, RunnerInit, Starting } from "./messages.ts"
 
@@ -79,7 +81,7 @@ export class Runners {
     const ended = new AbortController()
     running.connected = { pid, lock, ended }
     // The page's end never moves: Firefox loses messages of a port that came from elsewhere.
-    const { port1, port2 } = new MessageChannel()
+    const { port1, port2 } = new MessageChannelConstructor()
     const kill = (): void => {
       if (this.running.get(runner) !== running) return
       this.end(runner)
