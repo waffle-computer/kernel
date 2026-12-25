@@ -1,6 +1,8 @@
 // The kernel's tables, at the start of the shared memory. Offsets are in 32-bit words. The lock and the undo log
 // are the store's, which follows, because one change may be in both.
 export const WORD_BYTES = 4
+/** Units of a millisecond in which the tables count the time of programs. */
+export const TIME_UNITS = 100
 export const BLOCK_BYTES = 65536
 /**
  * The most that a page may choose when it starts, see `Sizes` in `memory.ts`. The rows of processes come last, so only

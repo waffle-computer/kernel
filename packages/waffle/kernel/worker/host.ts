@@ -38,6 +38,7 @@ import {
   Signal,
   signaled,
   THREAD_OVER,
+  TIME_UNITS,
   Waiter,
   wasSignaled,
   hasBegun,
@@ -98,8 +99,6 @@ const FAULT_STATUS = 1
 const CANNOT_START = 126
 /** How long to wait for other Workers to give up memories when there is no room. */
 const ROOM_WAIT_MS = 25
-/** The tables count a program's time in units of 0.01 ms. */
-const TIME_UNITS = 100
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 

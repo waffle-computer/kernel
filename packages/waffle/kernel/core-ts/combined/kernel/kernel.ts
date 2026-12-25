@@ -1422,7 +1422,7 @@ export class Kernel {
     if (to === 0 && count > 0) this.set(G.Blocks, words[G.Blocks]! - count)
   }
 
-  /** Collects a child: writes [pid, status] into `out`, or zeros when there is none yet. */
+  /** Collects a child: writes [pid, status, time] into `out`, or zeros when there is none yet. The time is that of `timeWithChildren`. */
   wait(slot: number, which: WaitFor, id: number, hang: boolean, out: Int32Array, keep = false, events: number = WaitEvent.Ended): number {
     return this.change(this, this.waitLocked, slot, which, id, hang, out, keep, events)
   }
@@ -1439,32 +1439,34 @@ export class Kernel {
       if (which === WaitFor.Group && words[row + P.Group] !== group) continue
       children++
       if (state !== ProcState.Zombie) {
-        if (this.tellNews(row, events, out, keep)) return 0
+        if (this.tellNews(other, events, out, keep)) return 0
         continue
       }
       if (!(events & WaitEvent.Ended)) continue
       out[0] = words[row + P.Pid]!
       out[1] = words[row + P.Status]!
+      const time = this.timeWithChildren(other)
+      out[2] = time
       if (keep) return 0
-      const time = this.timeOf(other, true) + words[row + P.CpuChildren]!
       this.set(rowOf(home) + P.CpuChildren, words[rowOf(home) + P.CpuChildren]! + time)
       this.vacate(other)
       return 0
     }
     if (children === 0) return -Errno.CHILD
-    out[0] = 0
-    out[1] = 0
+    out.fill(0)
     if (!hang) return 0
     return this.block(slot)
   }
 
   /** Whether a child has stopped or gone on since its parent was last told. */
-  private tellNews(row: number, events: number, out: Int32Array, keep: boolean): boolean {
+  private tellNews(slot: number, events: number, out: Int32Array, keep: boolean): boolean {
     const { words } = this
+    const row = rowOf(slot)
     const news: ChildNews = words[row + P.News]!
     if (news === ChildNews.NONE || news === ChildNews.STOPPING || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
     out[0] = words[row + P.Pid]!
     out[1] = news === ChildNews.STOPPED ? stoppedBy(words[row + P.NewsSignal]!) : CONTINUED
+    out[2] = this.timeWithChildren(slot)
     if (!keep) this.set(row + P.News, ChildNews.NONE)
     return true
   }
@@ -2158,6 +2160,10 @@ export class Kernel {
     let sum = this.proc(home, P.CpuPast)
     for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.proc(at, P.Cpu)
     return sum
+  }
+  /** The time of a process, and of the children that it has waited for. */
+  private timeWithChildren(home: number): number {
+    return this.timeOf(home, true) + this.proc(home, P.CpuChildren)
   }
   /** Programs have run here for so many more milliseconds. No lock: only this Worker writes it. */
   countRun(ms: number): void {

@@ -47,6 +47,8 @@ export class ChildEvent {
   pid = 0
   code = 0
   status = 0
+  /** Milliseconds that the child has computed, with the children that it has waited for. */
+  time = 0
 }
 /** Filled in by `fdstat`. */
 export class FdStat {
