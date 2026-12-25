@@ -9,14 +9,26 @@ export const Scene = {
   PAGE: "page",
   SILENT_CHANGE: "silent change",
   TOLD_CHANGE: "told change",
+  FORMS: "forms",
   BULK: "bulk",
+  LOST_ERROR: "lost error",
   CHANCE: "chance",
   QUIET: "quiet",
   SETUP: "setup",
 } as const
 export type Scene = (typeof Scene)[keyof typeof Scene]
+/** Where an error can come up that nobody waits for. */
+export const Place = {
+  TIMER: "a timer",
+  MESSAGE: "a message",
+  CHANNEL: "a channel",
+  MICROTASK: "a microtask",
+  AFTER_AN_END: "what follows the end of another actor",
+} as const
+export type Place = (typeof Place)[keyof typeof Place]
 export interface ScenePlan {
   readonly scene: Scene
+  readonly place?: Place
 }
 type Play = (context: Context<ScenePlan>, words: Int32Array) => void | Promise<void>
 
@@ -25,6 +37,8 @@ const LONG_MS = 1000
 const SIZE = 64
 /** Plain accesses to this word are no steps. */
 const QUIET = SIZE - 1
+/** Each of the forms touches this word once. */
+export const TOUCHED = 5
 const later = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
 function changeAfterAWhile(words: Int32Array, isTold: boolean): void {
@@ -33,6 +47,24 @@ function changeAfterAWhile(words: Int32Array, isTold: boolean): void {
   Atomics.store(words, 0, 1)
   if (isTold) Atomics.notify(words, 0)
 }
+interface Holder {
+  readonly words?: Int32Array
+  readonly read?: number
+  readonly write?: () => void
+}
+export const forms: readonly ((words: Int32Array, holder: Holder) => unknown)[] = [
+  (words) => words[TOUCHED],
+  (words) => (words[TOUCHED] = 1),
+  (_, holder) => holder.words?.[TOUCHED],
+  (words, holder) => {
+    const { read = words[TOUCHED] } = holder
+    return read
+  },
+  (words, holder) => {
+    const { write = () => void (words[TOUCHED] = 2) } = holder
+    write()
+  },
+]
 function bulk(words: Int32Array): readonly (() => unknown)[] {
   const shared = words.buffer
   return [
@@ -46,6 +78,15 @@ function bulk(words: Int32Array): readonly (() => unknown)[] {
     () => words.copyWithin(1, 0),
     () => words.indexOf(1),
     () => words.subarray(1).fill(1),
+    () => shared.slice(0),
+    () => JSON.stringify({ words }),
+    () => new TextDecoder().decode(words),
+    () => Object.values(words),
+    () => Object.entries(words),
+    () => Object.assign({}, words),
+    () => Reflect.get(words, 1),
+    () => Reflect.set(words, 1, 1),
+    () => Reflect.apply(Math.max, undefined, words),
   ]
 }
 function isRefused(use: () => unknown): boolean {
@@ -55,6 +96,21 @@ function isRefused(use: () => unknown): boolean {
   } catch {
     return true
   }
+}
+
+const errors: Readonly<Record<Place, (context: Context<ScenePlan>, fail: () => never) => void>> = {
+  [Place.TIMER]: (_context, fail) => void setTimeout(fail, 1),
+  [Place.MESSAGE]: ({ receive }, fail) => receive(fail),
+  [Place.CHANNEL](_context, fail) {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = fail
+    port2.postMessage(1)
+  },
+  [Place.MICROTASK]: (_context, fail) => queueMicrotask(fail),
+  [Place.AFTER_AN_END]({ terminate, gone }, fail) {
+    terminate(1)
+    void gone(1).then(fail)
+  },
 }
 
 const first: Readonly<Record<Scene, Play>> = {
@@ -96,6 +152,17 @@ const first: Readonly<Record<Scene, Play>> = {
   [Scene.TOLD_CHANGE]({ note }, words) {
     note(Number(Atomics.wait(words, 0, 0, LONG_MS) === "timed-out"))
   },
+  [Scene.FORMS](_context, words) {
+    for (const use of forms) use(words, { words })
+  },
+  async [Scene.LOST_ERROR](context) {
+    const { place } = context.plan
+    if (place === undefined) return
+    errors[place](context, () => {
+      throw new Error(`lost in ${place}`)
+    })
+    await later(LONG_MS)
+  },
   [Scene.BULK]({ note }, words) {
     for (const use of bulk(words)) note(Number(isRefused(use)))
   },
@@ -116,6 +183,7 @@ const second: Partial<Record<Scene, Play>> = {
   async [Scene.MESSAGES]({ post }) {
     for (const data of [1, 2, 3]) post(0, data)
   },
+  [Scene.LOST_ERROR]: ({ post }) => post(0, 1),
   [Scene.TERMINATE](_context, words) {
     for (;;) Atomics.add(words, 0, 1)
   },

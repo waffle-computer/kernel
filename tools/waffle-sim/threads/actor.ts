@@ -7,6 +7,7 @@ import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./co
 import { globalsFor } from "./globals.ts"
 import { live, turn } from "./loop.ts"
 import { Mail } from "./mail.ts"
+import { guardNatives } from "./natives.ts"
 import { enter, Realm } from "./realm.ts"
 import { rest } from "./rest.ts"
 import type { Context, Subject } from "./subject.ts"
@@ -117,6 +118,7 @@ process.on("unhandledRejection", (error) => {
 })
 self.onmessage = async ({ data }: MessageEvent<ActorSetup>) => {
   refuseCopies()
+  guardNatives()
   const { code, added, ...rest } = data
   const { names, boot } = await loadCode(code)
   const outsider = outsiderOf({ names, boot }, added)

@@ -46,13 +46,16 @@ function asidesOf(dice: Dice, actors: number, holdups: Holdups): Asides | undefi
   }
 }
 
-/** `one` with another plan, and all that follows from it. */
+/** `one` with another plan, and all that follows from it. Nobody ends who may not end by itself any more. */
 export function withPlan<Plan>(
-  { actorsOf, globals }: ThreadSuite<Plan>,
+  suite: ThreadSuite<Plan>,
   one: Omit<Case<Plan>, "plan" | "actors" | "globals">,
   plan: Plan,
 ): Case<Plan> {
-  return { ...one, plan, actors: actorsOf(plan), globals: globals?.valuesFor(plan) ?? {} }
+  const mortals = suite.mortals?.(plan) ?? []
+  const deaths = one.deaths.filter(([actor]) => mortals.includes(actor))
+  const globals = suite.globals?.valuesFor(plan) ?? {}
+  return { ...one, plan, deaths, actors: suite.actorsOf(plan), globals }
 }
 /** The case of a seed is the same on every machine, and does not depend on other seeds. */
 export function caseOf<Plan>(suite: ThreadSuite<Plan>, seed: Seed): Case<Plan> {

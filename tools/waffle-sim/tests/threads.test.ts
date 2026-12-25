@@ -5,16 +5,16 @@ import { join } from "node:path"
 import { type CampaignOptions, runCampaign } from "../campaign.ts"
 import { parseSeed } from "../random.ts"
 import { JobKind } from "../shard.ts"
-import { caseOf } from "../threads/cases.ts"
+import { caseOf, withPlan } from "../threads/cases.ts"
 import { End } from "../threads/control.ts"
 import type { Case, Lab } from "../threads/lab.ts"
-import { openLab } from "../threads/runner.ts"
+import { openLab, ThreadRunner } from "../threads/runner.ts"
 import { Happened } from "../threads/subject.ts"
 import type { ThreadSuite } from "../threads/suite.ts"
 import { parseTrace } from "../trace.ts"
 import { runInWorker } from "../worker-process.ts"
 import type { GatePlan } from "./programs/gate.ts"
-import { Scene, type ScenePlan } from "./programs/scenes.ts"
+import { forms, Place, Scene, type ScenePlan, TOUCHED } from "./programs/scenes.ts"
 import { gate } from "./suites/gate.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
@@ -50,9 +50,9 @@ afterAll(async () => {
 })
 
 /** One scene with no pauses, so that only the order of the two actors is left to the seed. */
-function play(scene: Scene, seed = 1n) {
-  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan: { scene }, pauses: [] }
-  const { end, message, notes: all, hash } = lab.run(one)
+function play(scene: Scene, seed = 1n, place?: Place) {
+  const one: Case<ScenePlan> = { ...caseOf(scenes, seed), plan: { scene, place }, pauses: [] }
+  const { end, message, notes: all, hash } = lab.run(one, true)
   const said = all.filter(({ kind }) => kind >= 0)
   const notes = said.map(({ kind, a }) => [kind, a] as const)
   const missed = all.filter(({ kind }) => kind === Happened.MISSED)
@@ -170,8 +170,40 @@ test("a sleeper that only its time limit has helped is named, unless somebody wo
     expect(play(Scene.TOLD_CHANGE, seed)).toMatchObject({ kinds: [0], missed: [] })
 })
 
+test("every way to name one element is a step", () => {
+  expect(play(Scene.FORMS).end).toBe(End.FINISHED)
+  const touched = Array.from(lab.accesses()).filter(({ address }) => address === TOUCHED)
+  expect(touched).toHaveLength(forms.length)
+})
+
 test("whatever would go past the scheduler is refused", () => {
   const { kinds } = play(Scene.BULK)
-  expect(kinds).toHaveLength(10)
+  expect(kinds).toHaveLength(19)
   expect(kinds).not.toContain(0)
+})
+
+test.each(Object.values(Place))(
+  "an error in %s ends the run, although nobody waits for it",
+  (place) => {
+    for (const seed of seeds)
+      expect(play(Scene.LOST_ERROR, seed, place)).toMatchObject({
+        end: End.THREW,
+        message: `Error: lost in ${place}`,
+      })
+  },
+)
+
+test("nobody ends in a smaller plan that lets nobody end", async () => {
+  const runner = await ThreadRunner.open(gate)
+  try {
+    const cases = Array.from({ length: SEEDS }, (_, seed) => caseOf(gate, BigInt(seed)))
+    const mortal = cases.filter(({ deaths }) => deaths.length > 0)
+    expect(mortal.length).toBeGreaterThan(0)
+    for (const one of mortal) {
+      const smaller = withPlan(gate, one, { ...one.plan, isMortal: false })
+      expect(runner.runCase(0n, smaller).violation).toBeUndefined()
+    }
+  } finally {
+    runner.close()
+  }
 })

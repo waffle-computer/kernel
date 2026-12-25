@@ -1,6 +1,6 @@
 /**
  * Typed arrays and `Atomics` as code under test finds them. Every access to shared memory asks the scheduler first. The
- * rewritten code calls `$get`, `$set`, `$default`, `$change` and `$step` for every `a[i]`.
+ * rewritten code calls `$get`, `$set`, `$maybe`, `$default`, `$change` and `$step` for every `a[i]`.
  */
 import { C, WaiterState } from "./control.ts"
 import { Op, OWN_MEMORY, realm, Wake } from "./realm.ts"
@@ -57,6 +57,9 @@ function set(target: Elements, index: number, value: number): number {
 export const accesses = {
   $get: get,
   $set: set,
+  /** `a?.[i]`. */
+  $maybe: (target: Elements | null | undefined, index: () => number) =>
+    target ? get(target, index()) : undefined,
   /** `a[i] ??= b`. */
   $default: (target: Elements, index: number, make: () => number) =>
     get(target, index) ?? set(target, index, make()),
@@ -75,6 +78,7 @@ export const ACCESS_NAMES: readonly string[] = Object.keys(accesses)
 export const plainAccesses: Readonly<Record<string, unknown>> = {
   $get: (target: Elements, index: number) => target[index],
   $set: (target: Elements, index: number, value: number) => (target[index] = value),
+  $maybe: (target: Elements | null | undefined, index: () => number) => target?.[index()],
   $default: (target: Elements, index: number, make: () => number) => (target[index] ??= make()),
   $change: (target: Elements, index: number, change: (old: number) => number) =>
     (target[index] = change(target[index]!)),
@@ -113,16 +117,18 @@ const REFUSED = [
   "slice",
   "some",
   "sort",
+  // Of the whole array, also when it is somewhere inside what `JSON.stringify` gets.
+  "toJSON",
   "toReversed",
   "toSorted",
   "values",
   "with",
   Symbol.iterator,
 ] as const
-const refuse = (name: string): never => {
+export const refuse = (name: string): never => {
   throw new Error(`The simulator has no ${name} for shared memory`)
 }
-const isShared = (value: unknown): boolean =>
+export const isShared = (value: unknown): boolean =>
   typeof value === "object" && value !== null && (value as Partial<Mark>).$id !== undefined
 
 function marked(Base: Constructor): Constructor {

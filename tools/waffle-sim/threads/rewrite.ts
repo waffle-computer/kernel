@@ -32,31 +32,61 @@ function elementOf(node: unknown): Element | undefined {
     : (node as unknown as Element)
 }
 
-export function rewriteAccesses(text: string): string {
-  /** `a[i](…)` needs its `this`, and `a?.[i]` may not go on to `i`. */
-  const kept = new Set<Any>()
-
-  const keepSpine = (chain: Any): void => {
-    for (
-      let at = chain.expression as Any | undefined;
-      at;
-      at = (at.object ?? at.callee) as Any | undefined
-    )
-      kept.add(at)
+interface Link {
+  readonly node: Any
+  readonly isCalled: boolean
+}
+/** From the last link of `a.b(c)?.[d]` to the first one. */
+function spineOf(last: Any): readonly Link[] {
+  const links: Link[] = []
+  let isCalled = false
+  for (
+    let node: Any | undefined = last;
+    node;
+    node = (node.object ?? node.callee) as Any | undefined
+  ) {
+    links.push({ node, isCalled })
+    isCalled = node.type === "CallExpression"
   }
-  const keepTargets = (pattern: Any): void => {
-    for (const child of childrenOf(pattern)) {
-      if (elementOf(child))
-        throw new Error(`Cannot rewrite ${text.slice(pattern.start, pattern.end)}`)
+  return links
+}
+
+export function rewriteAccesses(text: string): string {
+  /** `a[i](…)` needs its `this`. */
+  const kept = new Set<Any>()
+  /** `a?.[i]`, which may not go on to `i`. */
+  const optional = new Set<Any>()
+
+  const cannot = (node: Any): never => {
+    throw new Error(`Cannot rewrite ${text.slice(node.start, node.end)}`)
+  }
+  /** What stands before the first `?.` is reached in any case. After that only the last one can be an element. */
+  const prepareChain = (chain: Any): void => {
+    let isReached = true
+    for (const { node, isCalled } of spineOf(chain.expression as Any).toReversed()) {
+      isReached &&= node.optional !== true
+      if (isReached || isCalled || !elementOf(node)) continue
+      if (node !== chain.expression || node.optional !== true) cannot(chain)
+      optional.add(node)
     }
   }
+  /** `{ [i]: x }` and `{ 5: x }` read an element too. */
+  const isElementKey = ({ type, computed, key }: Any): boolean => {
+    if (type !== "Property") return false
+    const { type: kind, value } = key as Any
+    return kind === "Literal" ? typeof value !== "string" : computed === true
+  }
+  const checkPattern = (pattern: Any): void => {
+    for (const child of childrenOf(pattern))
+      if (elementOf(child) || isElementKey(child)) cannot(pattern)
+  }
   const prepare = (node: Any): void => {
-    if (node.type === "ChainExpression") keepSpine(node)
+    if (node.type === "ChainExpression") prepareChain(node)
     if (node.type === "CallExpression") kept.add(node.callee as Any)
     if (node.type === "TaggedTemplateExpression") kept.add(node.tag as Any)
     if (node.type === "UnaryExpression" && node.operator === "delete")
       kept.add(node.argument as Any)
-    if (PATTERNS.has(node.type)) keepTargets(node)
+    if (PATTERNS.has(node.type)) checkPattern(node)
     if ((node.type === "ForOfStatement" || node.type === "ForInStatement") && elementOf(node.left))
       throw new Error("Cannot rewrite a loop into an element")
   }
@@ -70,7 +100,7 @@ export function rewriteAccesses(text: string): string {
     const right = render(node.right as Any)
     if (operator === "=") return `$set(${pair(target)}, (${right}))`
     if (operator === "??=") return `$default(${pair(target)}, () => (${right}))`
-    if (LOGICAL.has(operator)) throw new Error(`Cannot rewrite ${text.slice(node.start, node.end)}`)
+    if (LOGICAL.has(operator)) cannot(node)
     return `$change(${pair(target)}, ($old) => $old ${operator.slice(0, -1)} (${right}))`
   }
   const special = (node: Any): string | undefined => {
@@ -83,6 +113,8 @@ export function rewriteAccesses(text: string): string {
       )
     }
     const element = kept.has(node) ? undefined : elementOf(node)
+    if (element && optional.has(node))
+      return `$maybe((${render(element.object)}), () => (${render(element.property)}))`
     return element && `$get(${pair(element)})`
   }
   const render = (node: Any): string => {
@@ -91,9 +123,8 @@ export function rewriteAccesses(text: string): string {
     if (changed !== undefined) return changed
     let out = ""
     let at = node.start
-    for (const child of childrenOf(node)) {
-      // `{ a }` names one place twice.
-      if (child.start < at) continue
+    // `{ a }` and `{ a = b }` have the name twice, at the same place.
+    for (const child of node.shorthand === true ? [node.value as Any] : childrenOf(node)) {
       out += text.slice(at, child.start) + render(child)
       at = child.end
     }
