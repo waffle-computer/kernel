@@ -1,6 +1,6 @@
 //! The bytes of a connection. They go through its pipes, and this knows what else there is to say: an error of the connection, a
 //! side that has shut down, and the time limits of a socket.
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::held::{Step, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, held, parts, put_in, take_out};
 use crate::sockets::{told, wait};
@@ -104,7 +104,14 @@ fn look_at(me: Locked, pipe: PipeId, there: u32, bytes: u32, from: u32) -> u32 {
 /// The same for `recv`, which may leave everything where it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn peek(caller: u32, fd: i32, bytes: u32, how: u32, from: u32) -> Reply {
-    let (_, mut outside) = begin(caller);
+    let (me, mut outside) = begin(caller);
+    match opened(me, fd, Step(how)) {
+        Err(refusal) => return Err::<u32, Refusal>(refusal).into(),
+        Ok(file) if !file.row().kind().is(FileKind::Socket) => {
+            return Err::<u32, Refusal>(Errno::ENOTSOCK.into()).into();
+        }
+        Ok(_) => {}
+    }
     read(&mut outside, caller, fd, bytes, Step(how), from)
         .unpack()
         .into()
@@ -198,12 +205,12 @@ fn lose(me: Locked, socket: &Socket, bytes: u32) {
     }
 }
 
-/// The socket behind an open file, if it has a connection or could get one.
+/// The socket behind an open file, if it has a connection or could get one. Whoever comes here has seen a socket at the descriptor.
 #[inline(always)]
 fn stream(file: FileId) -> Result<&'static Socket, Refusal> {
     let row = file.row();
     if !row.kind().is(FileKind::Socket) {
-        return Err(Refusal::NotHere);
+        return Err(ANOTHER_BY_NOW);
     }
     let socket = row.socket().get().row();
     if socket.kind().is(SocketType::Stream) {

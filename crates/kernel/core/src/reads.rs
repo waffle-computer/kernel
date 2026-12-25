@@ -117,7 +117,7 @@ fn read_stored(
         return Err(Errno::EBADF.into());
     }
     if row.kind().is(FileKind::Device) {
-        return Ok(read_device(me, row.aux().get(), bytes)?);
+        return Ok(step_of_device(outside, me, file, fd, bytes, step)?);
     }
     read_file(outside, me, fd, bytes, step)
 }
@@ -138,17 +138,24 @@ pub extern "C" fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: 
     if kind == Some(FileKind::Computed) {
         return proc::read(caller, fd, position, bytes, step);
     }
-    read_at_no_place(me, file, bytes).into()
+    read_at_no_place(&mut outside, me, file, fd, bytes, step).into()
 }
 /// What has no places in it.
 #[inline(always)]
-fn read_at_no_place(me: Caller, file: FileId, bytes: u32) -> Result<u32, Refusal> {
+fn read_at_no_place(
+    outside: &mut Outside,
+    me: Caller,
+    file: FileId,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Refusal> {
     let row = file.row();
     if !row.flags().get().may_read() {
         return Err(Errno::EBADF.into());
     }
     match row.kind().get() {
-        Some(FileKind::Device) => read_device(me, row.aux().get(), bytes),
+        Some(FileKind::Device) => step_of_device(outside, me, file, fd, bytes, step),
         Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
         kind => {
             Behind::of(kind).stored_or(Errno::ESPIPE)?;
@@ -229,6 +236,32 @@ pub fn read_behind(
             }
         }
     }
+}
+/// A device doesn't change, so nobody needs the lock to read it. But between two steps another thread may put a file at the
+/// descriptor, so the first of several keeps the device.
+#[inline(always)]
+fn step_of_device(
+    outside: &mut Outside,
+    me: Caller,
+    file: FileId,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Refusal> {
+    let count = read_device(me, file.row().aux().get(), bytes)?;
+    let is_last = count == 0 || !step.has_more();
+    if is_last || !me.has_threads() || !me.thread.uses().is(None) {
+        return Ok(count);
+    }
+    lock::with(outside, me.worker, |locked| {
+        let file = opened(me, fd, step)?;
+        let row = file.row();
+        if !row.kind().is(FileKind::Device) || !row.flags().get().may_read() {
+            return Err(ANOTHER_BY_NOW);
+        }
+        keep(locked, me, file, step);
+        Ok(count)
+    })
 }
 /// One that has nothing, or only zeros. JavaScript has the random ones.
 #[inline(always)]

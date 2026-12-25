@@ -1,10 +1,13 @@
 /**
  * A file that somebody else changes each time that a reader looks at it. A reader without the lock never sees it at rest, so after
- * some looks it has to take the lock, where nobody changes any file. In a process of its own:
+ * some looks it has to take the lock, where nobody changes any file. And a descriptor that another thread changes between two
+ * steps of a long read. In a process of its own:
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/unsettled.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
+import { Open, RIGHT_READ } from "../../../kernel/abi/wire.ts"
+import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import type { Runs } from "../../../kernel/core-ts/late/commands.ts"
 import { Unfinished } from "../../../kernel/core-ts/combined/unfinished.ts"
@@ -15,6 +18,8 @@ import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, runCases } from "./findings.ts"
 import { bytesOf, chmod, fillAt, open, read, readAt, stat } from "./programs.ts"
+import { BUFFER, Program } from "./program.ts"
+import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const PATH = "/open/busy"
@@ -56,6 +61,37 @@ function meets(f: Findings, prepare: (h: Hand) => Reads): void {
   for (const name of ["fd_read", "fd_pread"])
     f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
   f.isWhole(owner)
+}
+/** `/dev/zero` is read in several steps, and in the turn that others have between two of them it gets another file. */
+function swapped(f: Findings, what: string, make: (program: Program, fd: number) => unknown): void {
+  const [LENGTH, OTHERS] = [100_000, 7]
+  const h = new Hand(false)
+  const { files, calls } = h.world
+  files.device("/dev/zero", Device.ZERO)
+  files.putNow(PATH, new Uint8Array(LENGTH).fill(OTHERS), 0o666)
+  const [program, other] = [new Program(h), new Program(h)]
+  other.by = secondThread(h)
+  f.equal("open", program.open("/dev/zero", RIGHT_READ), 0)
+  const fd = program.opened!
+  const file = open(h, PATH)
+  let turns = 0
+  calls.tick = () => {
+    if (turns++ === 0) f.equal("dup2", other.dup(file, fd, DupFlag.EXACT), 0)
+    return 0
+  }
+  program.bytes.fill(1, BUFFER, BUFFER + LENGTH)
+  program.list([BUFFER, LENGTH])
+  program.budget.value = 2
+  f.equal(what, make(program, fd), 0)
+  f.equal(`${what}: others had their turn`, turns, 1)
+  f.equal(`${what}: how much`, program.moved, LENGTH)
+  const isZero = program.bytes.subarray(BUFFER, BUFFER + LENGTH).every((byte) => byte === 0)
+  f.isTrue(`${what}: only zeros`, isZero)
+  program.list([BUFFER, 1])
+  f.equal("the next read", program.read(fd), 0)
+  f.equal("is of the other file", program.bytes[BUFFER], OTHERS)
+  isInRust(f, h, "fd_read", "fd_pread")
+  f.isWhole(h)
 }
 const [NOTHING, LINKED] = ["/", "/homel/file"].map((path) => ({
   path,
@@ -100,6 +136,9 @@ const cases: Cases = {
         return into.slice(0, count ?? 0)
       }
     }),
+  "a device whose descriptor stands for another file": (f) =>
+    swapped(f, "read", (program, fd) => program.read(fd)),
+  "the same at a place": (f) => swapped(f, "pread", (program, fd) => program.readAt(fd, 0)),
   // A process needs no lock to say what it runs. The path goes on behind the link, and by then there may be nothing any more.
   "the path of a program that becomes shorter"(f) {
     const owner = new Hand(false)

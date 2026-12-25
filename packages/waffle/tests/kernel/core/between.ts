@@ -1,15 +1,18 @@
 /**
  * Somebody else changes a file, or reads on in it, at every step of a read, and reads it at every step of a write. The bytes must
- * come from one state of the file, and of two processes with one position no two may get the same bytes. The number of a socket
- * that another thread gives to a second one always stands for a socket. It takes the build that pauses before loads too. The
- * TypeScript has no such pauses.
+ * come from one state of the file, and of two processes with one position no two may get the same bytes. A number that another
+ * thread gives to a second file always stands for one of the two. It takes the build that pauses before loads too. The TypeScript has
+ * no such pauses.
  */
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Device } from "../../../kernel/core-ts/combined/devices.ts"
 import { HandleField, InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { F, Head, P, Task } from "../core.ts"
+import { Errno, F, Head, P, Task } from "../core.ts"
 import {
   copyOf,
   newProgramMemory,
@@ -20,10 +23,12 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { BUFFER, Program } from "./program.ts"
+import { BUFFER, OUT, Program } from "./program.ts"
 import { bytesOf, fstat, read, seek, setTimes, toldOf, truncate, write } from "./programs.ts"
 import { RESULT } from "./socket-steps.ts"
 import { secondThread } from "./talker.ts"
+import { tallies } from "./version.ts"
+import "./with-terminals.ts"
 
 const PATH = "/open/read"
 const [OWN, SPARE] = [0, 1] as const
@@ -33,6 +38,7 @@ const WANTED = 5000
 const LONG = 20_000
 const STEP = 8192
 const SHORT = 100
+const WORD = Uint32Array.BYTES_PER_ELEMENT
 const THEIRS = 3000
 const MOST_STEPS = 100_000
 /** The memory of a program that has a place for each answer about a socket. */
@@ -221,6 +227,75 @@ function sendWhileReplaced(bad: string[]): string {
   })
 }
 
+/** What a descriptor stands for first. Each makes it, with `SHORT` bytes to read, and answers its number. */
+const firsts: Readonly<Record<string, (program: Program, isRead: boolean) => number>> = {
+  "a pipe": (program, isRead) => {
+    program.pipe()
+    const { view } = program
+    const [from, to] = [view.getUint32(OUT, true), view.getUint32(OUT + WORD, true)]
+    program.write(to)
+    return isRead ? from : to
+  },
+  "a connection": (program) => {
+    program.net("socketpair", Domain.UNIX, SocketType.STREAM, 0, RESULT)
+    program.write(program.view.getUint32(RESULT + WORD, true))
+    return program.view.getUint32(RESULT, true)
+  },
+  "a terminal": (program, isRead) => {
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    program.write(slave)
+    return isRead ? master : slave
+  },
+  "a device": (program) => {
+    program.h.world.files.device("/dev/zero", Device.ZERO)
+    return program.h.open("/dev/zero", { write: true })
+  },
+}
+/** What the program does with the number, and what of it is wrong. */
+const uses: Readonly<Record<string, (program: Program, fd: number) => string | undefined>> = {
+  read: (program, fd) => {
+    const errno = program.read(fd)
+    if (errno !== 0) return `errno ${errno}`
+    const got = program.bytes.slice(BUFFER, BUFFER + program.moved!)
+    const isWhole = got.length === SHORT && got.every((byte) => byte === got[0])
+    return isWhole ? undefined : `bytes ${got.join()}`
+  },
+  write: (program, fd) => {
+    const errno = program.write(fd)
+    return errno === 0 && program.moved === SHORT ? undefined : `errno ${errno}`
+  },
+  recv: (program, fd) => {
+    const errno = program.net("recv", fd, BUFFER, SHORT, Message.PEEK, RESULT)
+    return errno === 0 || errno === Errno.NOTSOCK ? undefined : `errno ${errno}`
+  },
+}
+/** From some step on the number stands for a file. The call is for what was there or for the file, and Rust answers both. */
+function useWhileReplaced(use: string, first: string, bad: string[]): string {
+  const h = new Hand(false)
+  fill(h, PATH, new Uint8Array(SHORT).fill(Kind.New))
+  h.chmod(PATH, 0o666)
+  const theirs = h.open(PATH, { write: true })
+  const newProgram = (): Program => {
+    const program = new Program(h, SOCKET_PAGES)
+    program.fill(Kind.Old)
+    program.list([BUFFER, SHORT])
+    return program
+  }
+  const own = firsts[first]!(newProgram(), use !== "write")
+  const helper = secondThread(h)
+  const act = (other: Hand): void => {
+    if (other.world.calls.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
+  }
+  const name = `${use} of ${first} while another thread puts a file there`
+  const isMissed = (): boolean =>
+    tallies.at(-1)?.calls[use === "recv" ? use : `fd_${use}`]?.missed !== 0
+  return atEachStep(name, h, OWN, act, (step) => {
+    const wrong = uses[use]!(newProgram(), own)
+    if (wrong !== undefined) bad.push(`${name}, at step ${step}: ${wrong}`)
+    if (isMissed()) bad.push(`${name}, at step ${step}: it goes on to TypeScript`)
+  })
+}
+
 /** All that is told of a file was true at one moment. */
 function lookWhileChanged(bad: string[]): string {
   const h = new Hand(false)
@@ -274,5 +349,8 @@ export function between(): PartResult {
   const said = Object.entries(acts).map(([name, act]) => tryAct(name, act, bad))
   said.push(readWhileWritten(bad), sendWhileReplaced(bad))
   said.push(lookWhileChanged(bad), seekTogether(bad))
+  for (const first of Object.keys(firsts))
+    said.push(useWhileReplaced("read", first, bad), useWhileReplaced("write", first, bad))
+  said.push(useWhileReplaced("recv", "a connection", bad))
   return { text: said.join("\n"), bad }
 }

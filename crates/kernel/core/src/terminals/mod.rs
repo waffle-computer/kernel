@@ -26,7 +26,7 @@ pub use open::{close_slave, open_named};
 pub use sessions::{control, for_new_session, hang_up as close_master, leader_ends, leads};
 pub use slave::{can_print, can_read, end_call, is_hung_up, wait_to_print};
 
-use crate::calls::{Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::ends::can_all_end;
 use crate::held::{Step, opened};
 use abi::layout::{Errno, FileKind};
@@ -46,7 +46,7 @@ fn side_of(file: FileId) -> Result<Side, Refusal> {
     match file.row().kind().get() {
         Some(FileKind::Tty) => Ok(Side::Slave),
         Some(FileKind::Master) => Ok(Side::Master),
-        _ => Err(Refusal::NotHere),
+        _ => Err(ANOTHER_BY_NOW),
     }
 }
 /// Keys that nobody has looked at yet may send a signal, and so may `is_more`, what else the call does. `NOT_HERE` when that could
