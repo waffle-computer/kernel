@@ -64,6 +64,8 @@ export enum A {
   UNFINISHED = 6,
   /** Set while it sleeps and has been told to stop. */
   DYING = 7,
+  /** So many accesses its code may make once it was cut off by its end. With 0 it is gone at once. */
+  GOES_ON = 8,
   WORDS = 16,
 }
 /** What stands in `A.TURN`. */

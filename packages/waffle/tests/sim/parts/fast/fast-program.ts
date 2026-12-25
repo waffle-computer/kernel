@@ -4,8 +4,16 @@
  * one that stops has to leave it alone.
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { Condemned, KernelRows, P, PAGE_OWNER, ProcState } from "../../../kernel/core.ts"
+import {
+  Condemned,
+  type Kernel,
+  KernelRows,
+  P,
+  PAGE_OWNER,
+  ProcState,
+} from "../../../kernel/core.ts"
 import type { Context, Subject } from "../../threads.ts"
+import { tidy } from "../../lock/tidy.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -13,6 +21,7 @@ import {
   fastCallsOf,
   formatTables,
   PAGES_WORKER,
+  type Tables,
   TABLES_BYTES,
   tablesFor,
   tablesForPage,
@@ -23,28 +32,79 @@ import { check, type Process } from "./rules.ts"
 /** The first row belongs to the page's own process, the next ones to the Workers' in turn. */
 const FIRST = 1
 
-function work({ me, plan, memories: [memory], note, atRisk }: Context<FastPlan>): void {
-  const tables = tablesFor(memory!, me)
+/** As in `System`. */
+const LAST_LOCK_MS = 1_000
+
+/** The calls of one round, which break down somewhere. Then the program closes the copy, if there is one, and makes them again. */
+function cutRound(
+  kernel: Kernel,
+  round: () => void,
+  close: () => void,
+  context: Context<FastPlan>,
+): void {
+  const { cutOff, wasCutOff, wasEnded, plan } = context
+  const { steps, again } = plan.cut!
+  cutOff(steps)
+  try {
+    round()
+  } catch (error) {
+    if (!wasCutOff(error) || wasEnded(error)) throw error
+    if (again !== undefined) cutOff(again)
+    // If this breaks down too, the next call finds the lock still taken by this very Worker.
+    tidy(kernel, context)
+  } finally {
+    cutOff(Infinity)
+  }
+  close()
+  round()
+}
+function work(context: Context<FastPlan>): void {
+  const { me, plan, memories, note, atRisk, wasEnded } = context
+  const tables = tablesFor(memories[0]!, me)
   const { kernel, files } = tables
   kernel.mutex.chaos = files.lock.chaos = atRisk
   const { dup, close } = fastCallsOf(tables)
+  const closeCopy = (): number => close(FIRST + me, COPY)
+  const round = (): void => {
+    note(N.COPIED, dup(FIRST + me, PIPE, COPY, 0))
+    note(N.CLOSED, closeCopy())
+    if (plan.isMixed) kernel.awaitLock()
+  }
   try {
     for (let time = 0; time < plan.times; time++) {
-      note(N.COPIED, dup(FIRST + me, PIPE, COPY, 0))
-      note(N.CLOSED, close(FIRST + me, COPY))
+      if (plan.cut?.worker === me && plan.cut.round === time)
+        cutRound(kernel, round, closeCopy, context)
+      else round()
     }
   } catch (error) {
-    if (!(error instanceof Condemned)) throw error
-    note(N.STOPPED)
+    const isTold = error instanceof Condemned
+    if (!isTold && !wasEnded(error)) throw error
+    if (isTold) note(N.STOPPED)
+    // The host does so after every error, also after the one that tells this Worker to stop.
+    tidy(kernel, context)
   }
 }
-async function endFirst(context: Context<FastPlan>): Promise<void> {
+/** As `System.stop` does it. The Workers may still be there when the page takes the lock once more. */
+async function giveUp({ kernel, files }: Tables, context: Context<FastPlan>): Promise<void> {
+  const { plan, note, terminate } = context
+  const dismiss = (): true => {
+    kernel.dismissAll()
+    note(N.GIVEN_UP)
+    return true
+  }
+  const isWhole = await kernel.whenTaken(dismiss, LAST_LOCK_MS)
+  for (let worker = 0; worker < plan.workers; worker++) terminate(worker, plan.goesOn)
+  if (isWhole) await files.reapLater()
+}
+async function endThem(context: Context<FastPlan>): Promise<void> {
   const { plan, memories, note, terminate, gone, beMainThread, pause, atRisk } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(memories[0]!)
-  kernel.mutex.chaos = atRisk
+  const tables = tablesForPage(memories[0]!)
+  const { kernel, files } = tables
+  kernel.mutex.chaos = files.lock.chaos = atRisk
   for (let step = 0; step < plan.after; step++) pause()
-  const worker = { terminate: () => terminate(VICTIM) } as unknown as Worker
+  if (plan.givesUp) return giveUp(tables, context)
+  const worker = { terminate: () => terminate(VICTIM, plan.goesOn) } as unknown as Worker
   const target = { worker, number: VICTIM, gone: gone(VICTIM) }
   const { undone } = await new Undertaker(kernel, files).condemn(target)
   note(N.BURIED, undone)
@@ -62,7 +122,7 @@ export const subject: Subject<FastPlan> = {
       kernel.setProc(kernel.fork(host), P.Worker, worker)
     }
   },
-  act: (context) => (context.me === pageOf(context.plan) ? endFirst(context) : work(context)),
+  act: (context) => (context.me === pageOf(context.plan) ? endThem(context) : work(context)),
   watch: (watching) => new CallWatch(watching),
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)

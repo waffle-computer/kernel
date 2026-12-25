@@ -17,18 +17,28 @@ function cutOf(dice: Dice, times: number): Cut {
   const cut = { change: dice.below(times), steps: dice.below(CHANGE_STEPS) }
   return dice.chance(0.3) ? { ...cut, again: dice.below(12) } : cut
 }
+/** Accesses for what tidies up in a Worker that was ended. It may be gone in the middle of that. */
+const goesOnOf = (dice: Dice): number | undefined =>
+  dice.chance(0.4) ? dice.pick([4, 12, 100]) : undefined
 /** Some of their calls break down. */
 function withCuts(dice: Dice, lives: LivesPlan["lives"]): LivesPlan["lives"] {
   return lives.map((own) =>
     own.map((life) => (dice.chance(0.4) ? { ...life, cut: cutOf(dice, life.times) } : life)),
   )
 }
+/** Some let go of files, and bring a program from a file meanwhile. */
+const filesOf = (dice: Dice): Pick<Life, "frees" | "loads"> =>
+  dice.chance(0.3)
+    ? { frees: dice.chance(0.8), loads: dice.chance(0.8) ? dice.pick([2, 6, 20]) : undefined }
+    : {}
 const lifeOf = (dice: Dice, isLast: boolean): Life => ({
   times: dice.between(1, 8),
   restMs: dice.pick(RESTS_MS),
   end: isLast ? End.NEVER : dice.pick([End.MARKED, End.MARKED, End.UNMARKED, End.ALONE]),
   afterMs: dice.pick([0, 1, 1, 2, 4]),
   afterSteps: dice.between(1, 200),
+  goesOn: goesOnOf(dice),
+  ...filesOf(dice),
 })
 function anyLives(dice: Dice): readonly (readonly Life[])[] {
   const lives = Array.from({ length: dice.between(FEWEST_NUMBERS, MOST_NUMBERS) }, () => [
@@ -45,6 +55,8 @@ const busyLife = (dice: Dice, isLast: boolean): Life => ({
   end: isLast ? End.NEVER : End.MARKED,
   afterMs: dice.pick([0, 1, 1, 2]),
   afterSteps: 0,
+  goesOn: goesOnOf(dice),
+  ...filesOf(dice),
 })
 /**
  * Everybody wants the lock all the time, and the page marks one Worker after the other. Only so it happens often enough that
@@ -80,6 +92,9 @@ function* smallerLives(life: Life): Generator<Life> {
   if (life.times > 1) yield { ...life, times: life.times - 1 }
   if (life.restMs > 0) yield { ...life, restMs: 0 }
   if (life.cut) yield { ...life, cut: undefined }
+  if (life.goesOn !== undefined) yield { ...life, goesOn: undefined }
+  if (life.frees) yield { ...life, frees: undefined }
+  if (life.loads !== undefined) yield { ...life, loads: undefined }
 }
 /** Plans with one life, one change or one kind of trouble less. */
 function* smaller(plan: LivesPlan): Generator<LivesPlan> {

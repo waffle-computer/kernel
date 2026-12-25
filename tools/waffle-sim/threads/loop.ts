@@ -17,7 +17,8 @@ export async function live(realm: Realm, program: () => void | Promise<void>): P
     await turn()
     if (realm.failure) throw realm.failure.error
     if (baton.over) throw baton.over
-    if (isOver) return
+    // No event comes after its end.
+    if (isOver || baton.isEnded) return
     const due = dueNow(realm)
     if (due.length > 0) handle(realm, anyOf(due, baton))
     else baton.idle(nextLimit(realm))

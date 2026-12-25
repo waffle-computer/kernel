@@ -29,7 +29,13 @@ export interface Life {
   readonly afterMs: number
   /** Only for one that ends by itself. */
   readonly afterSteps: number
+  /** The browser stops its code with an error, and what tidies up after a broken call may make so many accesses more. */
+  readonly goesOn?: number | undefined
   readonly cut?: Cut | undefined
+  /** Each of its changes closes two files that have no name any more. They are freed one after the other, each in a change. */
+  readonly frees?: boolean | undefined
+  /** Meanwhile it brings a program from a file, in so many steps that take no lock. */
+  readonly loads?: number | undefined
 }
 export interface DiskPlan {
   readonly times: number
@@ -84,4 +90,10 @@ export enum N {
   TIDIED = 11,
   /** The page has begun a change, and throws. */
   THROWS = 12,
+  /** It has changed the word `a` of the tables that the lock guards. */
+  STORED = 13,
+  /** Whatever it did beside its changes is over, or was told to stop. */
+  LOADED = 14,
+  /** It has closed files, and frees them after this change. */
+  FREES = 15,
 }

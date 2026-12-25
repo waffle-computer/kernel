@@ -39,8 +39,8 @@ export const faults = [
     "system-given-up-without-the-lock",
     ALONE,
     LIVES,
-    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
-    "    dismiss()\n",
+    "    const isWhole = await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
+    "    const isWhole = dismiss()\n",
   ),
   fault(
     "given-up-while-one-is-gone-with-the-lock",
@@ -61,8 +61,8 @@ export const faults = [
     "page-gives-up-and-keeps-the-lock",
     FREE,
     LIVES,
-    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n",
-    "    await kernel.whenTaken(dismiss, LAST_LOCK_MS)\n    kernel.mutex.tryTake()\n",
+    "    if (isWhole) await this.closeVolume()\n",
+    "    if (isWhole) await this.closeVolume()\n    kernel.mutex.tryTake()\n",
   ),
   fault(
     "half-a-change-left",

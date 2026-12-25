@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /** The thread of one actor. It stays from run to run, and starts the code under test anew for each. */
 import type { ProgramGlobals } from "../program.ts"
-import { Baton, CutOff, Over, type Timing } from "./baton.ts"
+import { Baton, CutOff, Ended, Over, type Timing } from "./baton.ts"
 import { type Loaded, loadCode, outsiderOf } from "./code.ts"
 import { A, ACTORS_AT, C, type ControlMemory, End, readText, Status } from "./control.ts"
 import { globalsFor } from "./globals.ts"
@@ -48,9 +48,9 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
     pause: () => baton.step(C.ATOMIC_ODDS),
     busy: (ms) => baton.busy(ms),
     beMainThread: () => realm.beMainThread(),
-    terminate: (actor) => {
+    terminate: (actor, goesOn) => {
       baton.step(C.ATOMIC_ODDS)
-      baton.terminate(actor)
+      baton.terminate(actor, goesOn)
     },
     doom: (actor, steps) => {
       baton.step(C.ATOMIC_ODDS)
@@ -58,6 +58,7 @@ function contextOf({ me, memories }: Actor, realm: Realm, plan: unknown): Contex
     },
     cutOff: (steps) => baton.cutOff(steps),
     wasCutOff: (error) => error instanceof CutOff,
+    wasEnded: (error) => error instanceof Ended,
     atRisk: () => void (baton.isAtRisk = true),
     isGone: (actor) => baton.statusOf(actor) === Status.DEAD,
     gone: (actor) =>
@@ -82,13 +83,18 @@ async function run(actor: Actor): Promise<void> {
     baton.awaitTurn()
     // An error of its loading counts as one of its first step.
     const { subject } = boot(globalsFor(names, true, globals))
-    await live(realm, () => subject.act(contextOf(actor, realm, plan)))
+    await live(realm, () => subject.act(contextOf(actor, realm, plan))).catch(unlessEnded)
+    if (baton.isEnded) baton.die()
     baton.end()
   } catch (error) {
     fail(baton, error)
   }
   // What the code left waiting may still run a little. It reaches nothing any more.
   await turn()
+}
+/** Its program need not catch that. */
+function unlessEnded(error: unknown): void {
+  if (!(error instanceof Ended)) throw error
 }
 function fail(baton: Baton, error: unknown): void {
   // Whoever is over does not have the turn any more, whatever its own code made of that.

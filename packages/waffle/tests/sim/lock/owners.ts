@@ -35,6 +35,11 @@ export class Owners {
   isGone(actor: number): boolean {
     return this.gone.has(actor)
   }
+  /** Whether whoever took the lock with this word, without its other bits, is gone. */
+  isNameOfGone(name: number): boolean {
+    const actor = this.names.get(name)
+    return actor !== undefined && this.isGone(actor)
+  }
   private mark(number: number, isTold: number): void {
     if (isTold === IS_RETIRED) this.told.add(number)
     else this.told.delete(number)

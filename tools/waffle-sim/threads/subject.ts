@@ -12,7 +12,7 @@ export enum Happened {
   MISSED = -2,
   /** The system took the processor away from `actor` for `a` microseconds, or it did something else, see `Context.busy`. */
   HELD = -3,
-  /** The code of `actor` was cut off by an error, see `Context.cutOff`. The actor goes on. */
+  /** The code of `actor` was cut off by an error, see `Context.cutOff`. The actor goes on, but only to tidy up when `a` is 1: it was ended. */
   CUT_OFF = -4,
 }
 /** Something that the scheduler, a program or a `Watch` has written down. */
@@ -42,8 +42,11 @@ export interface Context<Plan> {
   busy(ms: number): void
   /** This actor is a page, so `Atomics.wait` throws from now on. */
   beMainThread(): void
-  /** `terminate()` on another actor, and when it is proven gone. */
-  terminate(actor: number): void
+  /**
+   * `terminate()` on another actor, and when it is proven gone. Its code stops at one of its next accesses. With `goesOn` that access
+   * throws, the code can catch it, and is gone only after so many accesses more or once it is done with its present event.
+   */
+  terminate(actor: number, goesOn?: number): void
   gone(actor: number): Promise<void>
   isGone(actor: number): boolean
   /** Another actor ends by itself after so many more accesses, and nobody is told but whoever waits for its end. */
@@ -53,8 +56,10 @@ export interface Context<Plan> {
    * catch that. `Infinity` takes it back.
    */
   cutOff(steps: number): void
-  /** Whether that has thrown this. */
+  /** Whether that has thrown this, or the end of this actor. */
   wasCutOff(error: unknown): boolean
+  /** Only the latter. */
+  wasEnded(error: unknown): boolean
   /** The code has looked at something and acts on it with its next access. A good moment to put this actor aside. */
   atRisk(): void
 }
