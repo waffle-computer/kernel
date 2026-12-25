@@ -60,7 +60,7 @@ import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
-import { chooseCore } from "./version.ts"
+import { chooseCore, watch } from "./version.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
@@ -76,6 +76,8 @@ const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, WRITTEN] = [0x4f, 0x4e, 0x57]
 const chosen = coreNamed(process.env.LAB_CORE)
+/** As `P.Cpu` counts. */
+const UNITS_PER_MS = 100
 /**
  * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
  * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
@@ -91,6 +93,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
   "a write with O_SYNC to a file in memory does not wait",
   "a FIFO that a handler finds isn't open",
+  // TypeScript takes the marks of all of them away before it wakes the first.
+  "a full stack that cuts short what one woken program does leaves the others",
   "other threads don't see a FIFO that is being opened",
   "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
   "another thread takes the last descriptor while an open of a FIFO waits",
@@ -627,6 +631,61 @@ const cases: Readonly<Record<string, Case>> = {
       Array.from({ length: 4 }, nextToGoOn).join("; "),
       "1,30,33; 30,33,1; 33,1,30; 1,30,33",
     )
+  },
+  "a full stack that cuts short what one woken program does leaves the others"(f) {
+    const { kernel } = new Hand(false).world
+    const row = WORKER_BASE + kernel.worker * W.WORDS + W.Woken
+    kernel.words[row] = (1 << 1) | (1 << 30)
+    kernel.words[row + 1] = 1 << 1
+    let isCut = false
+    try {
+      kernel.takeWoken(() => {
+        throw new RangeError("the stack is full")
+      })
+    } catch {
+      isCut = true
+    }
+    f.isTrue("it says so", isCut)
+    const told: number[] = []
+    kernel.takeWoken((slot) => void told.push(slot))
+    f.equal("those that are left", told.join(), "30,33")
+  },
+  "a Worker has an end of its woken programs while another one keeps waking them"(f) {
+    const { kernel } = new Hand(false).world
+    const row = WORKER_BASE + kernel.worker * W.WORDS + W.Woken
+    kernel.words[row] = 1 << 1
+    let told = 0
+    kernel.takeWoken(() => {
+      kernel.words[row]! |= 1 << 1
+      told++
+    })
+    // The search comes back to where it began, so it finds that one again.
+    f.isTrue(`it was told ${told} times`, told > 1 && told <= kernel.at.maskWords * 32)
+    f.isTrue("and what came last is still there", kernel.words[row] !== 0)
+  },
+  "at no moment has a program run for longer than all Workers"(f) {
+    const { stores } = watch
+    let look = (): void => {}
+    watch.stores = (...given) => {
+      const next = stores?.(...given)
+      return (index, address) => {
+        look()
+        next?.(index, address)
+      }
+    }
+    const h = new Hand(false)
+    watch.stores = stores
+    const { kernel } = h.world
+    const { slot } = h.task
+    const looks: boolean[] = []
+    look = () => {
+      const ranMs = kernel.timeOf(slot, true) / UNITS_PER_MS
+      looks.push(ranMs <= kernel.ranIn(kernel.worker))
+    }
+    for (const ms of [1, 2, 3]) kernel.ran(slot, ms * UNITS_PER_MS, 1)
+    look()
+    f.isTrue(`it was so all ${looks.length} times`, !looks.includes(false))
+    if (chosen === Core.CHECKED) f.isTrue("there are looks in between", looks.length > 3)
   },
   "a read gets the bytes that it was woken for, before a handler that reads the same pipe"(f) {
     const h = new Hand(false)

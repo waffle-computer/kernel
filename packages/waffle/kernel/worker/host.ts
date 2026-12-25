@@ -582,8 +582,7 @@ export abstract class Host implements Lifecycle {
   protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    if (kernel.mustHold(p.home)) kernel.tellHolder(p.slot)
-    kernel.stoodStill(p.home)
+    kernel.stoodStill(p.slot)
     kernel.parkedAt = seen
   }
   /**
@@ -622,9 +621,8 @@ export abstract class Host implements Lifecycle {
     const more = now - p.since
     p.ran += more
     p.since = now
-    this.kernel.countRun(more)
-    this.kernel.setTime(p.slot, Math.floor(p.ran * TIME_UNITS))
-    if (p.image) this.kernel.setPages(p.home, pagesOf(p.image))
+    const pages = p.image ? pagesOf(p.image) : NONE
+    this.kernel.ran(p.slot, Math.floor(p.ran * TIME_UNITS), more, pages)
   }
   private startThread(
     p: Task,

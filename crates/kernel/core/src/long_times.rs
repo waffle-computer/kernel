@@ -16,13 +16,40 @@ pub fn time_of(row: &Process, which: LongTime) -> u64 {
 #[inline(always)]
 pub fn set_time(me: Locked, row: &Process, which: LongTime, time: u64) {
     me.set(word_of(row, which), time as u32);
-    let before = steps_of(row, which);
-    if (least_of(before)..least_of(before + 1) + MARGIN).contains(&time) {
-        return;
+    if let Some(steps) = steps_after(steps_of(row, which), time) {
+        let all = row.long_times();
+        me.set(all, with_steps(all.get(), which, steps));
     }
-    let steps = (time.saturating_sub(MARGIN) / STEP).min(MOST_STEPS) as u32;
-    let others = row.long_times().get() & !(BYTE << shift_of(which));
-    me.set(row.long_times(), others | steps << shift_of(which));
+}
+/// How long a thread has run. Nobody takes the lock for this: only the Worker where the thread runs says so, and not after it has
+/// handed the process over. Whoever has the lock may change a byte beside this one, so this changes no other.
+#[inline(always)]
+pub fn count_time(row: &Process, time: u64) {
+    const OWN: LongTime = LongTime::Cpu;
+    word_of(row, OWN).without_lock().put(time as u32);
+    let Some(steps) = steps_after(steps_of(row, OWN), time) else {
+        return;
+    };
+    let all = row.long_times();
+    loop {
+        let before = all.load();
+        let after = with_steps(before, OWN, steps);
+        if all.without_lock().replace(before, after) {
+            return;
+        }
+    }
+}
+/// What the byte says of a time when it said `before` until now, or nothing when that is still right.
+#[inline(always)]
+fn steps_after(before: u32, time: u64) -> Option<u32> {
+    if (least_of(before)..least_of(before + 1) + MARGIN).contains(&time) {
+        return None;
+    }
+    Some((time.saturating_sub(MARGIN) / STEP).min(MOST_STEPS) as u32)
+}
+#[inline(always)]
+fn with_steps(all: u32, which: LongTime, steps: u32) -> u32 {
+    all & !(BYTE << shift_of(which)) | steps << shift_of(which)
 }
 #[inline(always)]
 pub fn add_time(me: Locked, row: &Process, which: LongTime, more: u64) {

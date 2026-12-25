@@ -47,6 +47,7 @@ import {
   I as Pipe,
   IS_RETIRED,
   Job,
+  LEAVING,
   LibcOpen,
   MaskChange,
   NONE,
@@ -58,13 +59,14 @@ import {
   readAlarm,
   setAlarm,
   Signal,
+  signaled,
   Task,
   THREAD_OVER,
   Unfinished,
   WaitResult,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, GONE, idle, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -848,6 +850,29 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("when that has ended", heardOf(), child.pid)
     f.equal("once more", heardOf(), 0)
     f.isWhole(h)
+  },
+  "a Worker is lost after its thread stood still, and before it says so"(f) {
+    for (const what of ["the program was told to stop", "another thread holds the others"]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const [parent, child] = [new Program(h), childOf(h, h.task)]
+      const second = thread(h, child, true)
+      kernel.setProc(second, P.Worker, GONE)
+      kernel.setRunning(second, true)
+      const isHolding = what !== "the program was told to stop"
+      if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
+      else kernel.kill(child.pid, Signal.STOP)
+      kernel.setRunning(second, false)
+      const before = kernel.proc(child.slot, P.Wake)
+      kernel.condemn(GONE)
+      f.isTrue(`${what}: the first thread wakes`, kernel.proc(child.slot, P.Wake) !== before)
+      f.equal(`${what}: and has to leave`, kernel.proc(child.slot, P.Kill), LEAVING)
+      f.equal(`${what}: how all end`, kernel.exitOf(child.slot), signaled(Signal.KILL))
+      kernel.end(child.slot, kernel.exitOf(child.slot))
+      f.equal(`${what}: waitid`, parent.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
+      f.equal(`${what}: who has ended`, parent.moved, child.pid)
+      f.isWhole(h)
+    }
   },
   "a thread that is missing in the list of its process ends"(f) {
     const h = new Hand(false)

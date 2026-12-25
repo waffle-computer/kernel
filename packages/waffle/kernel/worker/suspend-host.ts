@@ -42,6 +42,7 @@ import { WakeListener } from "./wake-listener.ts"
 const TIMER_TURN_MS = 50
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
+const BREATH_BYTES = 1024
 /** `setTimeout` fires at once for more. A longer wait looks at its deadline again after this time. */
 const LONGEST_TIMER_MS = 2 ** 31 - 1
 /** Programs up to this size are compiled while their Worker waits. */
@@ -111,6 +112,7 @@ export class SuspendHost extends Host {
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
   private checkpoints = 0
+  protected breath: ArrayBuffer | undefined
 
   constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions) {
     super(kernel, files, image, options)
@@ -289,7 +291,8 @@ export class SuspendHost extends Host {
     // A call that is over may ask twice before it waits, and has to hear the same.
     if (p.yielding) return BLOCK
     if (p.threaded) p.alarm = alarmOf(this.kernel, p.slot)
-    if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
+    // For a program that computes: at a small allocation JavaScriptCore stops for a collection that waits for this Worker.
+    if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.breath = new ArrayBuffer(BREATH_BYTES)
     const time = performance.now()
     if (this.current !== p) {
       // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
