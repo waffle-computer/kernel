@@ -6,7 +6,7 @@ import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
 import type { apps } from "../page/api/node/apps.ts"
-import type { Answer, HostSetup, Question } from "../page/api/node/host.ts"
+import type { Answer, HostSetup, Named, Question } from "../page/api/node/host.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { type Guest, guestOf } from "../runner/guests.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
@@ -218,26 +218,34 @@ async function hostCalls(run: TestRun): Promise<void> {
     host = new HostProcess(run, command)
     await host.ready
   }
-  const names = (await host.ask<string[]>("names")).filter((name) => !ONLY_IN_PAGE.includes(name))
-  const calls = names.map((name) => ({
+  const names = (await host.ask<Named[]>("names")).filter(([name]) => !ONLY_IN_PAGE.includes(name))
+  const calls = names.map(([name, fails]) => ({
     name,
+    known: fails ?? undefined,
     work: () => host.ask<string | undefined>("run", name),
   }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,
+    known: undefined,
     work: () => checkOutput(program, (path) => host.ask<string>("start", path)),
   }))
   const alone = APPS.map((app) => ({
     name: `app: ${app.name}`,
+    known: undefined,
     work: () => runApp(run, commandFor(Script.Apps), app),
   }))
   const cases = calls.concat(programs, alone)
-  const last = { name: "the process ends by itself after all runtimes", work: () => host.leave() }
+  const last = {
+    name: "the process ends by itself after all runtimes",
+    known: undefined,
+    work: () => host.leave(),
+  }
   const describe = () => answerOf(host.ask<string>("describe"))
-  for (const { name, work } of run.choose(cases.concat(last)))
-    if (!(await run.test(name, work, { limitMs: HANG_MS, describe })))
-      // It may still have its runtime.
-      await again()
+  for (const { name, work, known } of run.choose(cases.concat(last))) {
+    const isRight = await run.test(name, work, { limitMs: HANG_MS, known, describe })
+    // It may still have its runtime.
+    if (!isRight) await again()
+  }
 }
 const suite: Suite = {
   about: "`createRuntime()` in Node and Bun, without a page",
