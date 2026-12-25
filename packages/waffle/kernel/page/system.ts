@@ -24,7 +24,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
-import { Runners } from "../lane/runners.ts"
+import { Runners } from "./runners.ts"
 import {
   type FromLaneWorker,
   isRunnerNews,
@@ -58,7 +58,7 @@ import { fetchBytes, type Load, loading } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
-import { WorkerStarts } from "./worker-starts.ts"
+import { WorkerStarts } from "../worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
