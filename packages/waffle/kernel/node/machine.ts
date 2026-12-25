@@ -1,0 +1,69 @@
+/** Starts the system for a runtime under Node or Bun. Its Workers are threads, and what a page gets from its server is on the disk here. */
+import { readFile } from "node:fs/promises"
+import { fileURLToPath } from "node:url"
+import type { RuntimeOptions } from "../../runtime.ts"
+import { StorageUnavailableError } from "../../vfs/runtime-error.ts"
+import { type ImageData, loadImage } from "../late/system-image.ts"
+import type { Life, StartMachine } from "../page/api/page.ts"
+import { startSystem } from "../page/own/machine.ts"
+import { LockTable, locksFrom } from "./locks.ts"
+import { DISK, FORK_TOOL, PROGRAM } from "./places.ts"
+import { Threads } from "./threads.ts"
+
+/** Whoever makes a runtime installs what it is to run. */
+const noPrograms = (): Promise<ImageData> => loadImage([], nothing)
+const nothing = (): Promise<never> => Promise.reject(new Error("there is no program"))
+
+const stillThere = (threads: number): string =>
+  `${threads} threads of the runtime still run. If the process doesn't end by itself, call process.exit()`
+
+/** With these programs from the start. `nextModule` names the module of the next thread that runs programs. */
+export const startWithPrograms =
+  (firstPrograms: () => Promise<ImageData>, nextModule = (): URL => PROGRAM): StartMachine =>
+  async (options, onError, life, supplies) => {
+    mustBePossible(options, life)
+    const { ask } = new LockTable()
+    const threads = new Threads(ask)
+    const whenEnded = async (): Promise<void> => {
+      const left = await threads.ended()
+      if (left > 0) onError(new Error(stillThere(left)))
+    }
+    const around = {
+      sources: { program: () => threads.start(nextModule()), disk: () => threads.start(DISK) },
+      locks: locksFrom(ask),
+      firstPrograms,
+      forkTool: FORK_TOOL,
+    }
+    try {
+      const machine = await startSystem(around, onError, life, supplies)
+      const stop = async (): Promise<boolean> => {
+        try {
+          return await machine.stop()
+        } finally {
+          await whenEnded()
+        }
+      }
+      return { ...machine, stop }
+    } catch (error) {
+      await whenEnded()
+      throw error
+    }
+  }
+export const startMachine = startWithPrograms(noPrograms)
+
+function mustBePossible({ workers }: RuntimeOptions, { plan }: Life): void {
+  // Programs wait in WebAssembly for what JavaScript brings.
+  if (!("Suspending" in WebAssembly))
+    throw new Error("A runtime needs WebAssembly.Suspending, which Node has from version 25 on")
+  if (workers)
+    throw new TypeError("The option workers is for pages. Node and Bun start their own threads")
+  if (plan.volume !== undefined)
+    throw new StorageUnavailableError('Only a page can keep files with storage: "opfs"')
+}
+
+/**
+ * `fetch` for a file of this computer, whose address Node's own does not take. It reads the whole file at once: Node keeps a file
+ * open that it gives out in pieces as a `Blob`, until its garbage is collected.
+ */
+export const fetchFile = async (href: string): Promise<Response> =>
+  new Response(await readFile(fileURLToPath(href)))

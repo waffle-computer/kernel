@@ -1,6 +1,14 @@
-/** Several tabs with one workspace: one has the files and runs the programs, the others look on. `kernel/tabs/` has what is built. */
-import type { JoinWorkspace, ShareTerminal } from "../types/tabs.ts"
-import { notBuilt } from "./not-built.ts"
+import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
+import type { JoinWorkspace } from "../types/tabs.ts"
+import { fileNameOf } from "./life/options.ts"
+import { Presence } from "./tabs/presence.ts"
+import { surroundingsOf } from "./tabs/surroundings.ts"
 
-export const joinWorkspace: JoinWorkspace = notBuilt("joinWorkspace")
-export const shareTerminal: ShareTerminal = notBuilt("shareTerminal")
+export { shareTerminal } from "./tabs/terminals/shared.ts"
+
+/** A workspace has the name of its volume, `filesystem.name`. Throws at once when no volume can have it. */
+export const joinWorkspace: JoinWorkspace = (workspace, options) => {
+  if (typeof workspace !== "string" || workspace === "")
+    throw new VfsErrnoError(Errno.EINVAL, "A workspace id is required to join its presence")
+  return new Presence(options, surroundingsOf(fileNameOf(workspace)))
+}

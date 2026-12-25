@@ -28,7 +28,7 @@ async function fixture() {
     connect(port) {
       ports.push(port)
       return {
-        write(bytes) {
+        async write(bytes) {
           writes.push(decoder.decode(bytes))
         },
         close() {},

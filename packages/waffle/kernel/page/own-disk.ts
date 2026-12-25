@@ -1,8 +1,9 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { fileState, isAway, isComingBack, letGo } from "../../store/disk/disk-hold.ts"
+import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
-import { FileState, Head, isSaved } from "../core.ts"
+import { FileState, Head } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
 import { reasonOf } from "../worker/script-error.ts"
@@ -11,11 +12,12 @@ import type {
   EraseSetup,
   FromDisk,
   GoAhead,
+  MemorySetup,
   OwnDiskSetup,
   TellStage,
 } from "./disk-messages.ts"
 import { type StartLimit, within } from "./start-limit.ts"
-import { answerOr, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
+import { answerOr, NEVER_STUCK, type StuckVolume, stuckVolume } from "./stuck-volume.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
@@ -27,6 +29,8 @@ export interface DiskHooks {
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
   readonly signal: AbortSignal | undefined
+  /** From now on the Worker may touch the store. Before that, whatever ends it changes nothing there. */
+  readonly onGoAhead?: (() => void) | undefined
   /** For its first word. The volume may be taken for much longer. */
   readonly startLimit?: StartLimit
   /** Settled when the Worker is gone. It has said that it is there before. The signal ends the wait. */
@@ -48,6 +52,7 @@ export class OwnDisk {
   private ending: Promise<void> | undefined
   private readonly here = Promise.withResolvers<void>()
   private readonly opened = Promise.withResolvers<void>()
+  private readonly lost = Promise.withResolvers<void>()
 
   private constructor(
     readonly worker: Worker,
@@ -59,14 +64,14 @@ export class OwnDisk {
       this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
   }
   /** Settled when the volume is mounted, or erased. Rejects with why it can't be, or with `OTHER_LOCKS`, once the Worker is ended. */
-  static async start(setup: OwnDiskSetup | EraseSetup, hooks: DiskHooks): Promise<OwnDisk> {
+  static async start(
+    setup: OwnDiskSetup | MemorySetup | EraseSetup,
+    hooks: DiskHooks,
+  ): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
-    const disk = new OwnDisk(
-      createModuleWorker(hooks.source),
-      hooks,
-      hooks.stuck ?? stuckVolume(setup),
-    )
+    const { stuck = setup.name === undefined ? NEVER_STUCK : stuckVolume(setup) } = hooks
+    const disk = new OwnDisk(createModuleWorker(hooks.source), hooks, stuck)
     const over = new AbortController()
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
@@ -74,6 +79,7 @@ export class OwnDisk {
       disk.worker.postMessage(setup)
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)
+      hooks.onGoAhead?.()
       disk.worker.postMessage({ goAhead: true } satisfies GoAhead)
       void disk.watch(over.signal)
       await disk.opened.promise
@@ -108,11 +114,18 @@ export class OwnDisk {
     if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
     this.opened.resolve()
   }
-  /** Its Web Lock is free only when it is gone, and that is what everybody is told by. */
+  /**
+   * Settled when the Worker has said that it saves nothing any more, and others can have the volume. That says it also when the
+   * browser never frees the Worker's Web Lock.
+   */
+  get whenLost(): Promise<void> {
+    return this.lost.promise
+  }
+  /** Whoever hears of it may open the files again at once, so the Worker is ended before. */
   private fail(trouble: DiskTrouble): void {
     this.trouble = trouble
     this.opened.reject(errorOf(trouble))
-    void this.end()
+    void this.end().then(this.lost.resolve)
   }
   /** Ends the Worker at once. Resolves when others can have the volume, and never rejects. */
   end(): Promise<void> {
@@ -126,23 +139,24 @@ export class OwnDisk {
   /**
    * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
    * whether all is saved: a file that takes long only to close has its last save behind it. A page that has given its file to
-   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and what the disk refused before
-   * is not saved.
+   * others doesn't take it back for that: what its programs wrote since is lost as in a crash, and like what the disk refused
+   * before, it is not saved.
    */
-  async close(w: Int32Array, limitMs: number): Promise<boolean> {
-    const isKept = await this.saveLast(w, limitMs)
-    this.hasLetGo = isAway(w)
+  async close(store: StoreWords, limitMs: number): Promise<boolean> {
+    const isKept = await this.saveLast(store, limitMs)
+    this.hasLetGo = isAway(store.w)
     return isKept
   }
-  private async saveLast(w: Int32Array, limitMs: number): Promise<boolean> {
+  private async saveLast(store: StoreWords, limitMs: number): Promise<boolean> {
+    const { w } = store
     const wasClosed = hadLastSave(w)
-    // The file closes also when the disk has refused its last save.
+    // The file closes also when the disk has refused its last save. A volume that doesn't come back puts an error of its own there.
     const wasSaved = Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR
     await this.whileIn(w, isComingBack, limitMs)
-    if (wasClosed && !isOpen(w)) return wasSaved
+    if (wasClosed && !isOpen(w)) return wasSaved && !hasUnsaved(store)
     letGo(w)
     await this.whileIn(w, isOpen, limitMs)
-    const isSavedNow = isAllSaved(w)
+    const isSavedNow = isAllSaved(store)
     if (this.trouble || fileState(w) !== FileState.CLOSING) return isSavedNow
     // A file that never finishes closing may be gone, with all that was saved.
     return isSavedNow && (await answerOr(this.stuck.isThere(), false))
@@ -161,7 +175,7 @@ export class OwnDisk {
   }
 }
 /** The disk Worker has done its last save, and nothing was refused or came later. */
-export const isAllSaved = (w: Int32Array): boolean => hadLastSave(w) && isSaved(w)
+export const isAllSaved = (store: StoreWords): boolean => hadLastSave(store.w) && isAllKept(store)
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
 /** The disk Worker says that it closes the file only once its last save is done. */
