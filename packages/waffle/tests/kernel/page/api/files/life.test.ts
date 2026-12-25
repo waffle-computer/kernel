@@ -243,6 +243,13 @@ test("once the volume is lost every call says so, also one that needs no disk, a
   await runtime.dispose().catch(() => {})
   expect(seen).toEqual(["failed", "told when failed", "disposed"])
 })
+test("files that were only in memory are no volume, so without their Worker the disk has failed", async () => {
+  const { runtime, filesystem, files } = await fileRuntime()
+  await filesystem.writeFile("/work/file", "x")
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
+  expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
+  await runtime.dispose().catch(() => {})
+})
 test("a volume that is lost while its start goes on is never told as ready for good", async () => {
   const { runtime, life, resolve } = startLater(PERSISTENT)
   const { filesystem } = runtime
