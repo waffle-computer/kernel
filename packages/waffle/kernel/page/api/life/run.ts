@@ -111,7 +111,7 @@ async function begin(
     rest.catch(() => {})
     if (life.plan.volume !== undefined) tellOfVolume({ fate: Fate.Starting, life: life.name })
     const machine = await start(options, onError, life, supplies)
-    parking?.opened(machine.files.w)
+    parking?.opened(machine)
     const started = await orStopped(machine, ending, async () => {
       vouchForAll(machine, life.plan.receipts)
       // The browser doesn't say which file it waits for, so the error names this one, which has asked.
@@ -121,6 +121,7 @@ async function begin(
       })
       return furnished(machine, life, onError)
     })
+    machine.lostChanges?.started()
     life.tellStage(Stage.Ready)
     return started
   } catch (error) {

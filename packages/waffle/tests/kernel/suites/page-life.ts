@@ -1,5 +1,6 @@
 /** How a page starts and ends when the server or the browser's storage fails it. Cases that a page can't play by itself. */
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
+import type { LosingPage, Times, Told } from "../page/api/life/losing.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
@@ -25,6 +26,7 @@ const RESTART = "STORAGE_RESTART_REQUIRED"
 type Answer = () => Response | Promise<Response>
 interface InPage {
   readonly life: LifeOfPage
+  readonly losing: LosingPage
   kept?: string
 }
 
@@ -87,6 +89,12 @@ const lateFileBesideOther = ([path, options]: readonly [
   Parameters<LifeOfPage["begin"]>[0],
 ]): ReturnType<LifeOfPage["lateFileBesideOther"]> =>
   (globalThis as unknown as InPage).life.lateFileBesideOther(path, options)
+const change = (volume: string): Promise<Times> =>
+  (globalThis as unknown as InPage).losing.change(volume, "hanging")
+const changeInWindow = (volume: string): Promise<Times> =>
+  (globalThis as unknown as InPage).losing.changeInWindow(volume)
+const told = ([volume, times]: readonly [string, Times]): Promise<Told> =>
+  (globalThis as unknown as InPage).losing.told(volume, times)
 
 const unlike = (got: unknown, right: unknown): string | undefined =>
   JSON.stringify(got) === JSON.stringify(right)
@@ -297,6 +305,26 @@ async function lateFileOfOldPage({ run, tab }: Bench): Promise<string | undefine
     return unlike([started, ended, again], [undefined, "OWNER_LOST", undefined])
   return unlike([started, ended, again, found], [undefined, undefined, undefined, "new\n"])
 }
+/** The page's last change isn't on the disk when it goes. */
+const lossIsTold =
+  (volume: string, go: (tab: TestPage) => Promise<Times>) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    const times = await go(tab)
+    const all = [
+      await tab.evaluate(told, [volume, times]),
+      await tab.evaluate(told, [volume, times]),
+    ]
+    const found = "saved\n"
+    return unlike(all, [
+      { heard: [`lost the last change of ${volume}`], found },
+      { heard: [], found },
+    ])
+  }
+async function changeAndLoadAgain(tab: TestPage): Promise<Times> {
+  const times = await tab.evaluate(change, "loaded-again")
+  await tab.reload()
+  return times
+}
 
 interface LifeCase {
   readonly name: string
@@ -336,6 +364,15 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     {
       name: "a page from before a clear uses its old folder beside a new one",
       work: lateFileOfOldPage,
+    },
+    {
+      name: "a page that is loaded again before its last change was saved says that it is lost",
+      work: lossIsTold("loaded-again", changeAndLoadAgain),
+    },
+    {
+      // WebKit gives a window that is closed like this no `localStorage` at its end, unless it has asked before.
+      name: "a window that a script closes before its last change was saved leaves word of it",
+      work: lossIsTold("window", (tab) => tab.evaluate(changeInWindow, "window")),
     },
   )
 

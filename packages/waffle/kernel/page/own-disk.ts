@@ -12,6 +12,7 @@ import type { MakeWorker } from "./first-workers.ts"
 import type {
   DiskTrouble,
   EraseSetup,
+  FoundVolume,
   FromDisk,
   GoAhead,
   MemorySetup,
@@ -47,6 +48,8 @@ export const OTHER_LOCKS = Symbol("other locks")
 export class OwnDisk {
   /** What the Worker has said about its end. */
   trouble: DiskTrouble | undefined
+  /** The volume as it was before this page has changed anything. Undefined until it is open, and for files in memory. */
+  found: FoundVolume | undefined
   /** When the device has last finished something. */
   private movedAt = -Infinity
   /** It has given its file and its lock back, and won't take them again. */
@@ -110,9 +113,10 @@ export class OwnDisk {
     else if ("otherLocks" in data) this.opened.reject(OTHER_LOCKS)
     else if ("trouble" in data) this.fail(data.trouble)
     else if ("erased" in data) this.opened.resolve()
-    else this.open(data.lostSince)
+    else this.open(data)
   }
-  private open(lostSince: number | undefined): void {
+  private open({ lostSince, found }: Extract<FromDisk, { ready: number }>): void {
+    this.found = found
     if (lostSince !== undefined) this.hooks.onError(new SavesLost(lostSince))
     this.opened.resolve()
   }

@@ -44,6 +44,7 @@ export async function ownVolume(name: string): Promise<() => void> {
 }
 
 interface Beside {
+  readonly window: Window
   readonly life: LifeOfPage
   /** One that this makes ends with that page. */
   readonly Worker: typeof Worker
@@ -55,8 +56,9 @@ export async function openBeside(): Promise<Beside> {
   frame.src = location.href
   document.body.append(frame)
   await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }))
-  const { life, Worker } = frame.contentWindow as unknown as Omit<Beside, "close">
-  return { life, Worker, close: () => frame.remove() }
+  const window = frame.contentWindow!
+  const { life, Worker } = window as unknown as Pick<Beside, "life" | "Worker">
+  return { window, life, Worker, close: () => frame.remove() }
 }
 /** Doesn't keep it. */
 let left: WeakRef<LifeOfPage> | undefined

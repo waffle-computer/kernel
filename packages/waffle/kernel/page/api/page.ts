@@ -7,6 +7,7 @@ import type { MakeWorker } from "../first-workers.ts"
 import type { Directories } from "../own/directories.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
+import type { LostChanges } from "../own/lost-changes.ts"
 import type { Mounts } from "../own/mounts/mounts.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess } from "../own/process.ts"
@@ -34,6 +35,8 @@ export interface Machine {
     program: Uint8Array,
     addresses: readonly string[] | undefined,
   ) => string | undefined
+  /** For the page after this one. Only a machine with a saved volume has it. */
+  readonly lostChanges?: Omit<LostChanges, "end"> | undefined
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
