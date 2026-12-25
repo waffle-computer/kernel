@@ -86,8 +86,9 @@ const asks = (first = 0): Shape => ({
     },
   ],
 })
-const LARGE: Shape = {
-  pages: 30,
+/** Writes behind the first end of the others. */
+const marks = (pages: number): Shape => ({
+  pages,
   functions: [
     {
       export: "_start",
@@ -96,7 +97,9 @@ const LARGE: Shape = {
       ),
     },
   ],
-}
+})
+/** The second one has fewer pages than that. In the memory of the first one, its write does not trap. */
+const [LARGE, STRAY] = [marks(30), marks(FIRST_PAGES)]
 
 /** So many memories are made before one is handed on. */
 const SEVEN = 7
@@ -119,6 +122,14 @@ testReleased("a program in the memory of a larger one ends where it says", async
   const { passedOn } = host.slots.counts
   expect(await sh(host, "/work/asks")).toMatchObject({ status: ALL_RIGHT, err: "" })
   expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 1, wrong: [] })
+})
+testReleased("what a program wrote behind its end is gone when the next one begins", async () => {
+  const host = await boot({ large: LARGE, stray: STRAY, asks: asks() }, 0)
+  await sh(host, "/work/large")
+  const { passedOn } = host.slots.counts
+  expect(await sh(host, "/work/stray")).toMatchObject({ status: 0, err: "" })
+  expect(await sh(host, "/work/asks")).toMatchObject({ status: ALL_RIGHT, err: "" })
+  expect(host.slots.counts).toMatchObject({ passedOn: passedOn + 2, wrong: [] })
 })
 testReleased("one that was larger in an earlier run does too", async () => {
   const host = await boot({ asks: asks() })

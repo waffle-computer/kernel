@@ -142,7 +142,7 @@ test("there are none for programs that make their memories themselves", () => {
     asked.push(maximum)
     return new WebAssembly.Memory({ initial: 1, maximum })
   }
-  const slots = new Slots({ empty, gone: () => {}, memories: 0 })
+  const slots = new Slots({ empty, count: () => {}, gone: () => {}, memories: 0 })
   const program = { runs: 1, first: { pages: 2 } }
   const takeFor = (outside: Program["outside"]) =>
     slots.takeMemory({ ...program, outside } as Program)
