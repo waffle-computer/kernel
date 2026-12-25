@@ -300,8 +300,8 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     core.lookAfter()
     f.isTrue("the file waits for whoever has the lock", files.w[Head.DYING] !== 0)
     mutex.drop()
-    // Every call looks for notes once it has given the lock back.
-    h.other.kernel.pipe(h.task.slot, false)
+    // Every call of the module looks for notes once it has given the lock back.
+    h.other.kernel.core?.fork(h.task.slot)
     f.equal("notes that are left", kernel.words[G.Notes], 0)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
     f.isWhole(h)

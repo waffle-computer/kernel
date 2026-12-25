@@ -178,15 +178,21 @@ const ENDS: Cases = {
     prepare: awaited,
     call: (p) => close(p, 1),
   },
-  // The disk Worker may take its row back then, and hears of it.
+  // The disk Worker may take its row back then, and hears of it. A name leaves memory only while nobody has the file open, so it was
+  // opened by another one, which is gone since.
   "close the last of a file whose name is only on the disk": {
     isInPieces: true,
     prepare: (p) => {
       const { files } = p.world
       p.call("path_create_directory", CWD, "/open/place")
-      open(p, "/open/place/file", CREATE)
+      open(p, "/open/new", CREATE)
+      close(p, 0)
+      p.call("path_link", CWD, 0, "/open/new", CWD, "/open/place/other")
       allSaved(p)
       if (files.w[Head.DURABLE] !== Durable.NO) forgetName(p.world, "/open/place")
+      open(p, "/open/new")
+      unlink(p, "/open/new")
+      allSaved(p)
     },
     call: (p) => close(p, 0),
   },
