@@ -169,7 +169,7 @@ describe.each(HANDOFFS)("$built.name", (handoff) => {
       )
       if (installRoot !== -1) expect(index, name).toBeLessThan(installRoot)
     }
-    expect(found).toEqual(consumers)
+    expect<readonly string[]>(found).toEqual(consumers)
   })
 
   test("is what CI has checked in a release, which never builds it anew", () => {
