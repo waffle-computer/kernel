@@ -35,8 +35,10 @@ import { WatchProgram } from "./watching-program.ts"
 
 const OPEN = "path_open_mode"
 const [USER, GROUP, OTHERS] = [1000, 100, 1001]
-/** More than one step of a read brings, how many bytes of its end count, and how many kinds of them are too few to be random. */
-const [MANY, LAST, FEW] = [20_000, 1000, 200]
+/** What one step of a read brings, and more than two of them. */
+const [STEP, MANY] = [8192, 20_000]
+/** So many bytes at the end of each step count, and so few kinds of them are not random. */
+const [LAST, FEW] = [1000, 200]
 const nameOf = (fd: number, pid: number | string = "self"): string => `/proc/${pid}/fd/${fd}`
 
 /** A process with a pipe. */
@@ -195,8 +197,10 @@ const cases: Readonly<Record<string, Case>> = {
     const { h, reads } = all
     const { kernel } = h.world
     const same = all.open(nameOf(reads), 0, Open.PATH)
+    const closing = all.open(nameOf(reads), 0, Open.PATH | Open.CLOEXEC)
+    f.equal("closes with exec", [same, closing].map((fd) => closesAtExec(h, fd)).join(), "0,1")
     f.equal("its open file", kernel.file(h.task.slot, same), kernel.file(h.task.slot, reads))
-    f.equal("how many have it", all.word(reads, F.Refs), 2)
+    f.equal("how many have it", all.word(reads, F.Refs), 3)
     isInRust(f, h, OPEN)
     f.isWhole(h)
   },
@@ -282,10 +286,12 @@ const cases: Readonly<Record<string, Case>> = {
       ] as const) {
         f.equal(`${how} of ${path}`, reads(), 0)
         f.equal("how many", moved(h), MANY)
-        const last = bytesOf(h).subarray(-LAST)
-        f.isTrue(`${how} of ${path} fills the end`, new Set(last).size > FEW)
-        f.isTrue("with others than before", !ends.has(last.join()))
-        ends.add(last.join())
+        for (const end of [STEP, 2 * STEP, MANY]) {
+          const last = bytesOf(h).subarray(end - LAST, end)
+          f.isTrue(`${how} of ${path} fills all until ${end}`, new Set(last).size > FEW)
+          f.isTrue("with others than before", !ends.has(last.join()))
+          ends.add(last.join())
+        }
       }
     }
     isInRust(f, h, "fd_read", "fd_pread")

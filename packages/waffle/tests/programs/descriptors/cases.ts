@@ -500,6 +500,7 @@ const without: readonly Case[] = [
     name: "nobody listens at a name in /proc, and whoever may not write there hears that first",
     script: "itself connects",
     out: lines("EACCES", "ECONNREFUSED", "ECONNREFUSED", "ECONNREFUSED"),
+    fails: { typescript: "it asks for the rights of a link, and not of what that leads to" },
   },
   {
     name: "a terminal gets another mode by the name of its descriptor, and its other side doesn't",
