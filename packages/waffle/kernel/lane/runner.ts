@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker for one program that runs JavaScript in its realm. It has a lane and nothing else of the kernel. */
-import { wrapped } from "../abi/gate.ts"
+import { newBroken, wrapped } from "../abi/gate.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
@@ -67,6 +67,7 @@ async function run(
   guest: Guest,
   { name, module, outside, adapter: url, argv, environ }: RunnerStart,
 ): Promise<void> {
+  const broken = newBroken()
   try {
     const adapter = (await adapterOf(name, url))?.(guest, caller)
     const imports = joined(
@@ -86,11 +87,15 @@ async function run(
     // Nobody else waits for this Worker.
     __waffle_ask.set(
       Ask.PAUSE,
-      wrapped("i", () => 0),
+      wrapped("i", () => 0, broken),
     )
     __waffle_ask.set(
       Ask.GROW,
-      wrapped("i", ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue),
+      wrapped(
+        "i",
+        ((missing: number) => larger(memory, missing)) as WebAssembly.ImportValue,
+        broken,
+      ),
     )
     caller.dispatch =
       adapter?.dispatch ?? __waffle_signal_dispatch ?? ((): number => Handled.NOBODY)
@@ -98,8 +103,9 @@ async function run(
     _start()
     const exit = imports.wasi_snapshot_preview1!.proc_exit as (status: number) => never
     exit((await adapter?.after?.(instance)) ?? 0)
-  } catch (error) {
-    if (error === LEAVE) return
+  } catch (thrown) {
+    if (thrown === LEAVE) return
+    const error: unknown = broken.value ?? thrown
     report(`${name}: ${String(error)}`)
     leave(() => caller.end(isOverflow(error) ? SIGSEGV : 0, FAULT, lastWordsOf(error)))
   }
