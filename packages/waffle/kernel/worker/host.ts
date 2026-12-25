@@ -1582,8 +1582,14 @@ export abstract class Host implements Lifecycle {
       return result
     }
     p.preparing = undefined
-    if (child.moved) this.forgetTask(child)
-    else this.started(child)
+    if (child.moved) {
+      this.forgetTask(child)
+      return child.pid
+    }
+    // It runs at once, on the stack of its parent, which computes nothing meanwhile.
+    this.stopClock(p)
+    this.started(child)
+    this.startClock(p)
     return child.pid
   }
   private beginSpawn(p: Task, request: SpawnRequest): number {
