@@ -456,8 +456,10 @@ export class Space {
     const wantsWhole = this.whole > this.reserve + ASIDE + RESERVE
     const segment = this.emptyNow > reserve ? this.pickEmpty(isForTree, wantsWhole) : undefined
     if (segment !== undefined) return segment
-    if (this.isDeviceFull) throw new NotWritten(this.refusal, "the device is full")
-    return this.grow()
+    if (!this.isDeviceFull) return this.grow()
+    // Nobody else asks in the last save, and that one is tried until the device has room again.
+    this.probe()
+    return this.takeEmpty(reserve, isForTree)
   }
 
   /**
