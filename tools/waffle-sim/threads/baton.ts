@@ -136,7 +136,9 @@ export class Baton {
     throw new CutOff("cut off")
   }
   /** Set by code that has looked at something and acts on it with its next access. */
-  isAtRisk = false
+  private isAtRisk = false
+  /** See `Context.atRisk`. */
+  readonly atRisk = (): void => void (this.isAtRisk = true)
   /** Before an access. Somebody else may go on first, and this actor may die here. `isTold` when the access tells others something. */
   step(odds: C.PLAIN_ODDS | C.ATOMIC_ODDS, isTold = false): void {
     const { c, t, row } = this

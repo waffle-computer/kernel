@@ -111,7 +111,7 @@ async function codeIn(folder: string, name: string): Promise<WasmCode> {
 const numberOf = ({ name }: Mutant): number =>
   RUST_FAULTS.findIndex((fault) => fault.name === name) + 1
 /** The crates with these changes, and which planted fault counts, from 1. Without one, none is in the text. */
-export function changed(changes: readonly Mutant[]): readonly [all: Sources, planted: number] {
+function changed(changes: readonly Mutant[]): readonly [all: Sources, planted: number] {
   const all = sources()
   const faults = changes.filter((change) => numberOf(change) > 0)
   for (const { name, file, find, replace } of changes.filter((change) => numberOf(change) === 0))

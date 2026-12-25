@@ -74,7 +74,7 @@ function contextOf(actor: Actor, realm: Realm, plan: unknown): Context<unknown> 
     cutOff: (steps) => baton.cutOff(steps),
     wasCutOff: (error) => error instanceof CutOff,
     wasEnded: (error) => error instanceof Ended,
-    atRisk: () => void (baton.isAtRisk = true),
+    atRisk: baton.atRisk,
     isGone: (actor) => baton.statusOf(actor) === Status.DEAD,
     gone: (actor) =>
       new Promise((resolve) => {
@@ -94,7 +94,7 @@ async function run(actor: Actor): Promise<void> {
   running = realm
   realm.watch = outsider.watch?.({
     note: (kind, a, b, d) => realm.note(kind, a, b, d),
-    atRisk: () => void (baton.isAtRisk = true),
+    atRisk: baton.atRisk,
     peek: (address) => baton.peek(FIRST_MEMORY, address),
   })
   tell(words, C.READY)

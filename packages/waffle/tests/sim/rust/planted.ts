@@ -1,17 +1,16 @@
 /** What is different in the kernel's core in Rust when the simulator runs it. */
 import { join } from "node:path"
 import type { Mutant, SuiteMutant } from "../engine.ts"
+import { fault } from "../lock/changes.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
 
 export const CRATES = join(import.meta.dir, "../../../../../crates/kernel")
-export const RustSource = {
-  LOCK: join(CRATES, "ground/src/lock.rs"),
-  BURIAL: join(CRATES, "core/src/burial.rs"),
-} as const
+const LOCK = join(CRATES, "ground/src/lock.rs")
+const BURIAL = join(CRATES, "core/src/burial.rs")
 const { ALONE, WHOLE, WOKEN } = LockProperty
-const { LOCK, BURIAL } = RustSource
+const { COUNTED, EARNED } = TurnProperty
 
 /** As `few-spins` in `lock/changes.ts`. */
 export const RUST_CHANGES: readonly Mutant[] = [
@@ -22,14 +21,6 @@ export const RUST_CHANGES: readonly Mutant[] = [
     replace: "const SPINS: u32 = 3;\n",
   },
 ]
-const fault = (
-  name: string,
-  caughtBy: string,
-  file: string,
-  find: string,
-  replace: string,
-): SuiteMutant => ({ name, caughtBy, file, find, replace })
-const { COUNTED, EARNED } = TurnProperty
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
  * there instead. One module has all of them, and is told with its start which one counts. The same fault in the TypeScript core

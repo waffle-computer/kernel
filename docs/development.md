@@ -186,6 +186,36 @@ unnoticed. These are known, and there may be more:
 - `f.apply(null, a)`, and a method of some other array that is called on `a`
 - `a.toLocaleString()`, `new Blob([a])`, `new Response(a)` and `new TextEncoder().encodeInto(text, a)`
 
+### Simulate threads with the core in Rust
+
+`lock-lives-in-rust` and `lock-turns-in-rust` are the two suites of the lock once more, with the same plans
+and the same rules. There the Workers make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md),
+and so does the page as long as it does not have the lock itself. The lists of orders are there too, with
+`-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run by name
+only:
+
+```sh
+bun run sim --suite lock-lives-in-rust --seed 0x40
+bun packages/waffle/tests/sim/try-orders.ts last-win-in-rust
+bun run test:sim:rust                       # what the CI job of the core runs
+bun run sim:long --only in-rust --jobs 4    # many more seeds, and all lists
+```
+
+`crates/kernel/pauses` puts a call before each access in the finished module, and `threads/wasm.ts` in the
+simulator makes a step of it. The planted faults are in `tests/sim/rust/planted.ts`. One build has all of
+them, and is told with its start which one counts.
+
+A run that finds nothing says less there than the words "the core passes" would:
+
+- Nobody comes in between in the middle of `memory.copy` or `memory.fill`, and whoever ends there has done
+  all of it or nothing.
+- The only change of a Worker is one of two words, made by a function that is there for tests. Besides that
+  the page tells Workers to stop, clears away what they leave, and gives up the system. No other call of the
+  core runs in these suites, so they test the lock and the undo log, and not what the kernel does with them.
+- Nobody has a program, so the part of the core that stands beside programs is not there.
+- Some of it is still TypeScript: the change that frees files, those of the disk Worker, those that the page
+  makes with the lock in hand, waiting for the lock, and writers that step aside.
+
 ### Run the simulator for hours
 
 `bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
