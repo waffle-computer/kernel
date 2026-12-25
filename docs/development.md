@@ -120,22 +120,25 @@ through all of them to the end.
 
 The suites in `packages/waffle/tests/sim/parts/` have one part of the kernel each, on its real tables:
 
-- `mask` sends signals to a thread while it holds them back and lets them in again. `mask/orders.ts` lets each
-  of the two go on in the middle of the other one's calls.
+- `mask` sends signals to a thread while it holds them back and lets them in again. `mask/orders.ts` lets
+  each of the two go on in the middle of the other one's calls.
 - `fast-calls` has Workers that copy and close descriptors, while the page ends one of them.
-  `fast/orders.ts` lets a Worker go on after it was told to stop, while another one takes the lock over
-  from it.
-- `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from
-  the scheduler where each call has put its bytes, so they can say what every reader has to get.
-  `pipe/orders.ts` has one writer and one reader, and lets each go on in the middle of the other one's calls.
-- `epoll` changes one of the files that an epoll watches, and ends the program in the middle. Its parent
-  has to hear of the files as they were, or as they are after the change. `epoll/orders.ts` ends the
-  program before each access of every change.
+  `fast/orders.ts` ends that one before each access of a call, or lets it go on after it was told to stop,
+  while another one takes the lock over from it.
+- `pipe` has writers, readers, and a process that takes the blocks of empty pipes. Its checks know from the
+  scheduler where each call has put its bytes, so they can say what every reader has to get. In
+  `pipe/orders.ts` one goes on in the middle of the other one's calls: a reader and a writer, or a writer
+  and whoever takes the pipe's block. In one more list the pipe gets a block while a writer waits for room.
+- `epoll` changes one of the files that an epoll watches, and ends the program in the middle. Its parent has
+  to hear of the files as they were, or as they are after the change. `epoll/orders.ts` ends the program
+  before each access of every change.
 - `file-locks` has programs that lock files and bytes of them, wait for each other, and end with what they
-  have. `file-locks/orders.ts` ends one of them before each access of every change.
+  have. In `file-locks/orders.ts` two of them want each other's bytes, or one ends before each access of its
+  calls while another one waits.
 
 They all use the kernel's lock too, and its checks hold there as well. In the end the rules in
-`lab/isolation/rules.ts` look at all tables.
+`lab/isolation/rules.ts` look at all tables. `test:sim` goes through the lists that take a few seconds, and
+`sim:long` through all of them.
 
 The commands above run these suites too, for example `bun run sim --suite lock-turns --seed 0x40`.
 
@@ -156,8 +159,8 @@ engines and processors that move plain reads and writes, and nothing about bugs 
 
 The simulator rewrites a program so that `a[i]` is a step when `a` is shared memory, also in `a?.[i]`,
 `a[i] += 1` or a default. Some forms can't be rewritten, such as `a[i] ||= 1` and `const { 5: x } = a`, and
-are refused when the program is built. `set`, `fill`, `slice` and `copyWithin` copy in two steps, so others
-may find a copy half done. Other functions that go through a whole array, such as `indexOf` and
+are refused when the program is built. `set`, `fill`, `slice` and `copyWithin` take two steps, so others may
+find them half done. Other functions that go through a whole array, such as `indexOf` and
 `Object.values`, are refused when they run. Other ways to reach shared memory go past the scheduler
 unnoticed. These are known, and there may be more:
 
@@ -169,11 +172,11 @@ unnoticed. These are known, and there may be more:
 
 ### Run the simulator for hours
 
-`bun run sim:long` is for a new version of the volume, of its lock or of the kernel's lock. It runs many
-more seeds than `test:sim`, the lists of orders of the kernel's lock and its parts, pairs of torn root
-records, and the fixed cases of the disk again with one more crash or failure at each of the first 100 steps. `--list` prints
-the parts. That is about six hours of work for one process. It stops at the first failure and prints the seed
-or the case, and the command that repeats it.
+`bun run sim:long` is for a new version of the volume, of its lock, of the kernel's lock or of a part of the
+kernel that has a suite. It runs many more seeds than `test:sim`, all lists of orders, pairs of torn root
+records, and the fixed cases of the disk again with one more crash or failure at each of the first 100
+steps. `--list` prints the parts. That is about seven hours of work for one process. It stops at the first
+failure and prints the seed or the case, and the command that repeats it.
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`

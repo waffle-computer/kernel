@@ -37,7 +37,7 @@ export const faults = [
   ),
   fault(
     "wait-remembered-after-it-is-over",
-    LEFT,
+    REFUSED,
     FILE_LOCKS,
     "      for (let mask = kernel.words[list + part]!; mask !== 0; mask &= mask - 1) this.stopWaiting(part * 32 + 31 - Math.clz32(mask & -mask))\n",
     "",

@@ -71,7 +71,7 @@ export const faults = [
     "    const undone = heldLock ? this.mend() : 0\n",
     "    const undone = 0\n    this.words[this.count] = 0\n",
   ),
-  // As before the change "End a program when one of its calls breaks down, and give the kernel's lock back at once".
+  // A call that breaks down has to undo its change and give the lock back at once.
   fault(
     "broken-call-keeps-the-lock",
     FREE,

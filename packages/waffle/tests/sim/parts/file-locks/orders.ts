@@ -1,8 +1,9 @@
-/** A program that ends before each access of its calls, while another one sleeps until it can have some of the bytes. */
+/** Two programs that want each other's bytes. One goes on in the middle of the other one's calls, or that one ends there. */
 import { LockKind, LockMode } from "../../../kernel/core.ts"
 import type { Case } from "../../engine.ts"
 import { LockOrders, type Script } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"
+import { everyTurnOf } from "../every-turn.ts"
 import { type FileLocksPlan, LAST_BYTE, N, type Request, VICTIM } from "./plan.ts"
 import { FileLocksMoment } from "./rules.ts"
 import { fileLocks } from "./suite.ts"
@@ -44,7 +45,24 @@ class EveryEnd extends LockOrders<FileLocksPlan> {
   }
 }
 
+/** Each has one byte and wants the other one. The first program gives its own up before it asks, or does not. */
+const turnsFor = (gives: readonly Request[]): FileLocksPlan => ({
+  isChecked: false,
+  kind: LockKind.PROCESS,
+  programs: [
+    [request(LockMode.WRITE, 0, 0)].concat(gives, request(LockMode.WRITE, 1, 1)),
+    [request(LockMode.WRITE, 1, 1), request(LockMode.WRITE, 0, 0)],
+  ],
+  ends: false,
+})
+
 export const fileLockSearches = {
+  "every-turn-of-two-file-locks": everyTurnOf(fileLocks, {
+    plans: [turnsFor([request(LockMode.NONE, 0, 0)]), turnsFor([])],
+    first: VICTIM,
+    other: WAITER,
+    reaches: [FileLocksMoment.WAITED, FileLocksMoment.CIRCLE],
+  }),
   "every-end-of-a-lock-change": searchOf(
     fileLocks,
     [FileLocksMoment.WAITED, FileLocksMoment.FREED],

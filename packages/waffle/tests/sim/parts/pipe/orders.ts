@@ -6,7 +6,7 @@ import { searchOf } from "../../lock/scripted.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { borrowerOf, N, type PipePlan, readerOf } from "./plan.ts"
-import { PipeMoment } from "./rules.ts"
+import { GROWN, PipeMoment } from "./rules.ts"
 import { pipe } from "./suite.ts"
 
 const planFor = (writes: readonly number[]): PipePlan => ({
@@ -74,7 +74,7 @@ export const pipeSearches = {
     other: LONG,
     reaches: [PipeMoment.LENT],
   }),
-  "a-pipe-that-grows": searchOf(pipe, [PipeMoment.GROWN], (runner) =>
+  "a-pipe-that-grows": searchOf(pipe, [GROWN], (runner) =>
     new Growing(runner, pipe, lending, BORROWER).all(),
   ),
 }

@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { parseArgs } from "node:util"
 import type { RunReport } from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
-import { searches as lockSearches } from "./lock/searches.ts"
+import { lockSearches } from "./lock/searches.ts"
 import { partSearches } from "./parts/searches.ts"
 
 const searches: Readonly<Record<string, Search>> = { ...lockSearches, ...partSearches }

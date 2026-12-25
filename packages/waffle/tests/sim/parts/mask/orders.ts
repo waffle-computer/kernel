@@ -1,6 +1,8 @@
 /** Somebody sends a signal while a thread changes what it holds back: each goes on in the middle of the other one's call. */
-import { everyTwoTurnsOf } from "../every-turn.ts"
-import { type MaskPlan, Role } from "./plan.ts"
+import type { Case } from "../../engine.ts"
+import { searchOf } from "../../lock/scripted.ts"
+import { EveryTurn, everyTwoTurnsOf } from "../every-turn.ts"
+import { type MaskPlan, N, Role } from "./plan.ts"
 import { MaskMoment } from "./rules.ts"
 import { mask } from "./suite.ts"
 
@@ -14,12 +16,35 @@ const planFor = (isSecond: boolean, isCaught: boolean): MaskPlan => ({
   after: 0,
 })
 
+/**
+ * The sending begins in the middle of the call that holds the signal back, and that call ends in the middle of the sending. Then
+ * the signal goes on, while the thread holds it back.
+ */
+class WhileHeld extends EveryTurn<MaskPlan> {
+  *all(plan: MaskPlan): Generator<Case<MaskPlan>> {
+    for (const script of this.twoTurnsOf(plan, Role.HOLDER, Role.SENDER)) {
+      const { notes } = this.run(this.caseWith(script, { plan }))
+      const holds = notes.find(({ kind }) => kind === N.HOLDS)!
+      const next = Array.from(this.accesses()).find(
+        ({ actor, step }) => actor === Role.HOLDER && step > holds.step,
+      )!
+      // From here on the call was over before the sending began.
+      if (script[0]![1] >= next.own) return
+      yield this.caseWith(script.concat([[Role.HOLDER, next.own, Role.SENDER]]), { plan })
+    }
+  }
+}
+const alone = planFor(false, false)
+
 /** The thread goes first, so its calls are over before the signal comes, unless the other one is let in between. */
 export const maskSearches = {
   "every-turn-of-a-mask-change": everyTwoTurnsOf(mask, {
-    plans: [planFor(false, false), planFor(true, false), planFor(false, true), planFor(true, true)],
+    plans: [alone, planFor(true, false), planFor(false, true), planFor(true, true)],
     first: Role.HOLDER,
     other: Role.SENDER,
     reaches: [MaskMoment.WAITED, MaskMoment.AT_ONCE],
   }),
+  "sent-while-it-is-held-back": searchOf(mask, [MaskMoment.WAITED], (runner) =>
+    new WhileHeld(runner, mask, alone, Role.HOLDER).all(alone),
+  ),
 }

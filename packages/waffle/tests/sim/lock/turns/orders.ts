@@ -247,9 +247,9 @@ function* numbered(cases: Iterable<Turns>): Generator<Turns> {
   let seed = 0
   for (const one of cases) yield { ...one, seed: ++seed }
 }
-export const turnSearches: Readonly<Record<string, Search>> = Object.fromEntries(
+export const turnSearches = Object.fromEntries(
   Object.entries<Asked>(asked).map(([name, one]) => [
     name,
     searchOf(lockTurns, one.reaches, (runner) => numbered(new Orders(runner, one).all())),
   ]),
-)
+) as Readonly<Record<keyof typeof asked, Search>>

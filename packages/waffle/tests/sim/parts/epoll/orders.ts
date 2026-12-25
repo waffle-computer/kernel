@@ -2,7 +2,7 @@
 import { Ctl } from "../../../kernel/core.ts"
 import { everyEndOf } from "../every-end.ts"
 import { type EpollPlan, PARENT, PROGRAM, Trigger, WATCHES } from "./plan.ts"
-import { EpollMoment } from "./rules.ts"
+import { EpollMoment, KEPT } from "./rules.ts"
 import { epoll } from "./suite.ts"
 
 const WHICH = Array.from({ length: WATCHES }, (_, which) => which)
@@ -24,7 +24,7 @@ const [plan, ...plans]: readonly EpollPlan[] = CHANGES.flatMap((change) =>
 
 /** Here an undone change has to bring news back of which the parent has heard already. */
 const shortest = plans.find(({ how, isHeard }) => how === Ctl.MOD && isHeard)!
-const reaches = [EpollMoment.UNDONE, EpollMoment.KEPT, EpollMoment.WOKEN] as const
+const reaches = [EpollMoment.UNDONE, KEPT, EpollMoment.WOKEN] as const
 
 /** The parent goes first, so it sleeps when there is no news. */
 export const epollSearches = {
