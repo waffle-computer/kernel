@@ -624,9 +624,12 @@ export class Space {
     if (this.countWritten(block, count) === 0) return false
     const segment = segmentOf(block)
     if (this.useOf(segment) === SegmentUse.EMPTY && this.written.isWhole(segment)) this.whole--
-    for (let i = block; i < block + count; i++) this.written.delete(i)
-    this.written.keepOnly(this.used, segment)
     this.marked.delete(segment)
+    // A log goes through its segment from the start, so everything before these was written.
+    const isLog = this.useOf(segment) === SegmentUse.LOG
+    const end = isLog ? (segment + 1) * SEGMENT_BLOCKS : block + count
+    for (let i = block; i < end; i++) this.written.delete(i)
+    if (!isLog) this.written.keepOnly(this.used, segment)
     return true
   }
   private countWritten(block: number, count: number): number {

@@ -84,13 +84,21 @@ export class Aside {
   private fill(segment: number): void {
     const { space } = this
     const first = segment * SEGMENT_BLOCKS
-    let from = first
+    let from = first + this.savedIn(segment)
     while (space.written.has(from)) from++
     let to = from
     while (to < Math.min(from + PIECE, first + SEGMENT_BLOCKS) && !space.written.has(to)) to++
     // A refusal says nothing to programs, who may never need as much. The next save finds out by itself how the device is.
     writeAll(space.file, new Uint8Array((to - from) * PAGE), from * PAGE)
-    space.wrote(from, to - from)
+    space.wrote(first, to - first)
+  }
+  /**
+   * So many blocks from the start of a segment hold what was saved. Only the log knows that. `written` is about room, and a
+   * write that the device refuses changes it, so it never says where zeros may go.
+   */
+  private savedIn(segment: number): number {
+    const { place } = this.log
+    return segment === place.segment ? place.at / PAGE : 0
   }
 
   /**
