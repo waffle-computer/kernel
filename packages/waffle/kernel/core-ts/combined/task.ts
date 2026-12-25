@@ -1,5 +1,6 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
 import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
+import type { Unfinished } from "./unfinished.ts"
 import { MAIN_THREAD } from "./kernel/layout.ts"
 import type { Callers } from "./fork-stack.ts"
 import type { Image, Program, Starting } from "./program.ts"
@@ -14,6 +15,8 @@ export interface Preparing {
   readonly pid: number
   /** How many of the file actions are done. */
   done: number
+  /** What the call of the next one remembers while the parent waits. */
+  readonly unfinished: Unfinished
 }
 
 export interface ThreadEntry {
@@ -68,8 +71,6 @@ export class Task {
   forChild = false
   /** Signal handlers that are running on stacks of their own. */
   handlers = 0
-  /** The signal of its process that it has taken last, until the handler begins. */
-  taken = 0
   /** The signal of the handler that runs, or 0 before it is taken, see `CombinedCalls.handling`. */
   handled = 0
   /** The process of the code around the kernel, which runs no program. */

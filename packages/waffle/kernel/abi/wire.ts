@@ -9,7 +9,8 @@ export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-f
 /** What `uname` and `/proc/sys/kernel/osrelease` say. The calls follow this version of Linux. */
 export const KERNEL_RELEASE = "6.18.0-waffle"
 
-/** Preview 1's file type `symbolic_link`. */
+/** Preview 1's file types `socket_stream` and `symbolic_link`. */
+export const FT_SOCKET = 6
 export const FT_SYMLINK = 7
 
 /** `path_open_mode` oflags: Preview 1's four, then the private ones. */
@@ -46,13 +47,15 @@ export enum Whence {
   CUR = 1,
   END = 2,
 }
+/** `clock_nanosleep` gets a time of the clock, and not how long to sleep. */
+export const TIMER_ABSTIME = 1
 /** The two rights bits that carry an access mode, in the low word of `rights_base`. */
 export const RIGHT_READ = 0x2
 export const RIGHT_WRITE = 0x40
-const RIGHT_READDIR = 0x4000
+export const RIGHT_READDIR = 0x4000
 /** `fd_seek` and `fd_tell`. */
-const RIGHTS_OF_POSITION = 0x24
-const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
+export const RIGHTS_OF_POSITION = 0x24
+export const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
 
 export const accessOfRights = (rights: bigint): number => accessOf(Number(rights & 0xffffffffn))
 /** The low half of the rights says it all. */
@@ -97,6 +100,11 @@ export enum SignalMode {
   ABORT = 9,
   MASK = 0xff,
 }
+/** What `setrlimit` can limit. These two limits hold, and all others are only remembered. */
+export enum Resource {
+  PROCESSES = 6,
+  DESCRIPTORS = 7,
+}
 export enum WaitOption {
   NOHANG = 1,
   STOPPED = 2,
@@ -129,7 +137,7 @@ export function writeNs(view: LentView, ptr: number, ms: number): void {
   view.setUint32(ptr, sum % 0x100000000, true)
   view.setUint32(ptr + 4, Math.floor(scaledHigh / 0x1000) + Math.floor(sum / 0x100000000), true)
 }
-/** The clocks of Preview 1. */
+/** The clocks of Preview 1. A program can sleep by the first two. */
 export enum Clock {
   REALTIME = 0,
   MONOTONIC = 1,
@@ -147,6 +155,14 @@ export enum SetTime {
   ATIME_NOW = 2,
   MTIME = 4,
   MTIME_NOW = 8,
+}
+/** The bits of a mode besides who may read, write and run. */
+export enum ModeBit {
+  SET_USER = 0o4000,
+  /** What is made in a directory with this bit gets the directory's group. */
+  SET_GROUP = 0o2000,
+  /** In a directory with this bit, only who owns a file or the directory takes the file's name away. */
+  STICKY = 0o1000,
 }
 const EITHER_ATIME = SetTime.ATIME | SetTime.ATIME_NOW
 const EITHER_MTIME = SetTime.MTIME | SetTime.MTIME_NOW

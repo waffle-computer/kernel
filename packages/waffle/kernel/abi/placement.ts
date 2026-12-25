@@ -72,7 +72,7 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
   broken: newBroken(),
 })
 /** Why the program of this seat came back with `error`. That is a mere trap when a call broke down, see `gate.ts`. */
-export function causeOf<P>({ broken }: Seat<P>, error: unknown): unknown {
+export function causeOf({ broken }: Pick<Seat<unknown>, "broken">, error: unknown): unknown {
   const cause: unknown = broken.value
   broken.value = undefined
   return cause ?? error
@@ -399,12 +399,16 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (seat.isLeft || !calls.deliverable(seat.proc)) await wait(seat.proc)
-        if (calls.gone(seat.proc)) throw LEAVE
-        const isUp = calls.deliverable(seat.proc)
-        const ran = isUp ? await handlers(seat) : 0
-        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
-        // Made again before that wait, because what it waits for may have come meanwhile.
+        if (seat.isLeft || !calls.deliverable(seat.proc)) {
+          await rest(seat.proc)
+          seat.isLeft = false
+          // A call that was woken looks again before any handler runs, as on Linux. So it gets what it was woken for.
+          result = spec.call(a, b, c, d, e)
+          continue
+        }
+        const ran = await handlers(seat)
+        seat.isLeft = !(ran & RAN) && calls.deliverable(seat.proc)
+        // Made again before it waits, because what it waits for may have come meanwhile.
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
           : spec.interrupted(a, b, c, d, e)
@@ -444,11 +448,16 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) await wait(proc)
-    if (calls.gone(proc)) throw LEAVE
-    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat))
-      ? endSeldom(seat, waits)
-      : BLOCK
+    if (isFutile(seat, waits) || !calls.deliverable(proc)) {
+      await rest(proc)
+      // As above, it looks again first.
+      return BLOCK
+    }
+    try {
+      return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   return { rest, finish, whole, again }
 }
@@ -584,6 +593,11 @@ export function jspiPlacement<P>(
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
+  /** Wait, and leave when the process has ended meanwhile. */
+  function sleep(p: P): void {
+    park(p)
+    if (calls.gone(p)) throw LEAVE
+  }
   /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
   function rest(p: P): void {
     calls.spent(p)
@@ -651,17 +665,20 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     try {
       let result = first === NOT_MADE ? afterHandlers(seat, spec, a, b, c, d, e) : first
       while (result === BLOCK) {
-        // As above.
+        // All as above.
         if (calls.gone(seat.proc)) throw LEAVE
         if (isCut(calls, seat, spec)) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        if (seat.isLeft || !calls.deliverable(seat.proc)) park(seat.proc)
-        if (calls.gone(seat.proc)) throw LEAVE
-        const isUp = calls.deliverable(seat.proc)
-        const ran = isUp ? handlers(seat) : 0
-        seat.isLeft = isUp && !(ran & RAN) && calls.deliverable(seat.proc)
+        if (seat.isLeft || !calls.deliverable(seat.proc)) {
+          sleep(seat.proc)
+          seat.isLeft = false
+          result = spec.call(a, b, c, d, e)
+          continue
+        }
+        const ran = handlers(seat)
+        seat.isLeft = !(ran & RAN) && calls.deliverable(seat.proc)
         result = repeats(spec.restart, ran)
           ? spec.call(a, b, c, d, e)
           : spec.interrupted(a, b, c, d, e)
@@ -682,10 +699,15 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (isFutile(seat, waits) || !calls.deliverable(proc)) park(proc)
-    if (calls.gone(proc)) throw LEAVE
-    const isOver = calls.deliverable(proc) && !repeats(waits.restart, handlers(seat))
-    return isOver ? endSeldom(seat, waits) : BLOCK
+    if (isFutile(seat, waits) || !calls.deliverable(proc)) {
+      sleep(proc)
+      return BLOCK
+    }
+    try {
+      return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
+    } catch (error) {
+      return endThrown(seat, error)
+    }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
@@ -704,6 +726,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       wrapped(
         "i",
         (() => {
+          budget.value = ENDLESS
           const turn = calls.tick(seat.proc)
           if (turn === GONE) throw LEAVE
           if (turn === BLOCK) park(seat.proc)
