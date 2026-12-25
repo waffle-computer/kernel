@@ -25,6 +25,7 @@ import {
   OUT,
   PAGE,
   PROCESSES_AND_PIPES,
+  Repairs,
   type Side,
   type Step,
   type Subject,
@@ -128,9 +129,34 @@ function settingsFrom(dice: Dice): Uint8Array {
   if (dice.rarely(12)) bytes[CC_BYTE + dice.of([Cc.INTR, Cc.ERASE, Cc.STOP, Cc.EOF])] = 0
   return bytes
 }
-function textFrom(dice: Dice): Uint8Array {
+/** The keys that send a signal to the programs in front. */
+const SIGNAL_KEYS: ReadonlyMap<number, Signal> = new Map([
+  [0x03, Signal.INT],
+  [0x1c, Signal.QUIT],
+  [0x1a, Signal.TSTP],
+])
+/**
+ * In Rust, as on Linux, a signal waits while its program is stopped, and in TypeScript it doesn't. So nobody types a key for one that
+ * is stopped, or that a key before it may stop.
+ */
+function withoutRepaired(side: Side, slot: number, text: Uint8Array): Uint8Array {
+  const { kernel } = side.runners.get(slot)!.worker
+  const repairs = new Repairs(side)
+  const inFront = Array.from({ length: MAX_TERMINALS }, (_, terminal) =>
+    terminalsOf(kernel).get(terminal, T.Foreground),
+  ).filter((group) => group > 0)
+  const stop = text.findIndex((byte) => SIGNAL_KEYS.get(byte) === Signal.TSTP)
+  return text.filter((byte, i) => {
+    const signal = SIGNAL_KEYS.get(byte)
+    if (signal === undefined) return true
+    const isBehindStop = stop >= 0 && i > stop
+    return !isBehindStop && !inFront.some((group) => repairs.isAtKill(P.Group, group, signal))
+  })
+}
+function textFrom(dice: Dice, side: Side, slot: number): Uint8Array {
   const parts = Array.from({ length: 1 + dice.below(6) }, () => dice.of(TEXTS))
-  return Uint8Array.from(parts.join(""), (letter) => letter.charCodeAt(0)).subarray(0, 8192)
+  const text = Uint8Array.from(parts.join(""), (letter) => letter.charCodeAt(0))
+  return withoutRepaired(side, slot, text.subarray(0, 8192))
 }
 const told = (bytes: Uint8Array): string =>
   JSON.stringify(String.fromCharCode(...bytes.subarray(0, 60))) + ` (${bytes.length})`
@@ -169,7 +195,7 @@ function makeForPage(kernel: Kernel, slot: number): number {
 }
 
 /** The terminals of the page. */
-function pageStep(dice: Dice, slot: number): Step {
+function pageStep(dice: Dice, from: Side, slot: number): Step {
   const through = (text: string, act: (side: Side) => number): Step => ({ text, run: act })
   const kernelOf = (side: Side) => side.runners.get(slot)!.worker.kernel
   const pick = dice.below(1000)
@@ -215,7 +241,7 @@ function pageStep(dice: Dice, slot: number): Step {
       )
     }
     default: {
-      const text = textFrom(dice)
+      const text = textFrom(dice, from, slot)
       return through(`the page types ${told(text)}`, (side) =>
         onOne(side, (terminal) => pageSide(kernelOf(side)).type(terminal, text)),
       )
@@ -225,7 +251,7 @@ function pageStep(dice: Dice, slot: number): Step {
 
 const stepOf: Choose = (dice, side, slot, index) => {
   if (dice.rarely(3)) return PROCESSES_AND_PIPES.choose(dice, side, slot, index)
-  if (dice.rarely(6)) return pageStep(dice, slot)
+  if (dice.rarely(6)) return pageStep(dice, side, slot)
   const [masters, slaves] = [side.filesOf(slot, Kind.MASTER), side.filesOf(slot, Kind.TERMINAL)]
   const call = (
     name: "ioctl" | "openMaster" | "openPeer" | "read" | "write",
@@ -289,7 +315,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
     case 10:
     case 11:
     case 12: {
-      const text = textFrom(dice)
+      const text = textFrom(dice, side, slot)
       return call("write", [fd, IOVS, 1, OUT], `${fd}, ${told(text)}`, (bytes, view) => {
         bytes.set(text, BUFFER)
         view.setUint32(IOVS, BUFFER, true)

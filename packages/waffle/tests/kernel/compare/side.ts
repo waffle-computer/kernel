@@ -167,19 +167,22 @@ export class Side {
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
     const { files, kernel } = this.judge
+    if (this.tried.isLost) await kernel.recover(WORKER)
+    else this.takeOver()
+    if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
+    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
+    for (const handle of files.orphansOf(WORKER)) files.close(handle)
+  }
+  /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
+  private takeOver(): void {
+    const { files, kernel } = this.judge
     const { lock } = files
-    if (this.tried.isLost) {
-      await kernel.recover(WORKER)
-    } else if (lock.takeOver(WORKER + 1)) {
+    if (lock.takeOver(WORKER + 1)) {
       files.mend()
       // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
       kernel.onRecovered?.()
     } else lock.take()
-    // Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that.
     lock.drop()
-    if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
-    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
-    for (const handle of files.orphansOf(WORKER)) files.close(handle)
   }
   /** The check takes the lock, and whoever gives it back looks after the terminals with a note. That is for the calls to do. */
   broken(): readonly string[] {

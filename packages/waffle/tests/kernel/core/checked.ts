@@ -73,12 +73,12 @@ export const CALLS = [
   "sigtimedwait",
   "claim_signal",
   "prlimit",
-  "poll_oneoff",
-  "tty_ioctl",
-  "tty_openpt",
   "fd_flock",
   "fd_lock",
   "path_mkfifo",
+  "poll_oneoff",
+  "tty_ioctl",
+  "tty_openpt",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

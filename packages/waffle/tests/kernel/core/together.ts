@@ -812,7 +812,7 @@ type Call = (name: Name, ...args: number[]) => Step
  * Rust follows Linux in some places where TypeScript did not, and `repaired.ts` has a case for each. The two have nothing in common
  * any more once a step has come to such a place. So this knows the places, and whoever chooses a step takes a harmless one there.
  */
-class Repairs {
+export class Repairs {
   private readonly kernel: World["kernel"]
   constructor(private readonly side: Side) {
     this.kernel = side.workers[0]!.kernel

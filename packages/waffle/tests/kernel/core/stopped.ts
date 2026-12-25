@@ -1812,8 +1812,13 @@ const SPAWNS_FIRST = [
 ]
 /** TypeScript opens a file for a call that names it, in a change of its own. */
 const OPENS_FIRST = ["utimensat", "truncate"]
+/** It takes the output for the page, and then hangs up or lets somebody else print. */
+const TAKES_OUTPUT_FIRST = [
+  "the page takes the last output, and hangs up",
+  "the page takes a part of the last output",
+]
 const IN_TWO_CHANGES = new Set(
-  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST),
+  KEEPS_FIRST.concat(FREES_LATER, SETS_BOTH, SPAWNS_FIRST, OPENS_FIRST, TAKES_OUTPUT_FIRST),
 )
 /** TypeScript stores where a list goes on in no step. */
 const IN_NO_STEP = new Set(["list"])
