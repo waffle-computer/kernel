@@ -1,4 +1,4 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { createRequire } from "node:module"
 import { resolve } from "node:path"
 import { stripVTControlCharacters } from "node:util"
@@ -9,10 +9,8 @@ import {
   storageNavigationResponse,
   type NavigationServerEvent,
 } from "../testing/storage-navigation-diagnostics.ts"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
+import { CHILD_LIMIT_MS } from "./subprocess-caps.ts"
 import { hostileErrorField } from "./fixtures/hostile-error.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 test("the browser log forwarder hands Playwright's pw:browser lines to its sink until restored", () => {
   const { debug } = createRequire(import.meta.resolve("playwright"))(

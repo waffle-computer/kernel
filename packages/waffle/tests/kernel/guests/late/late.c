@@ -62,14 +62,16 @@ static void ring(int signal) {
 // asked for `path`. With `now`, `open` has to go on after the handler, and `path` comes when somebody looks for that name.
 static int rings(const char *path, const char *begun, const char *now) {
   struct sigaction action = {.sa_handler = ring, .sa_flags = now ? SA_RESTART : 0};
-  sigaction(SIGUSR1, &action, 0);
+  // Of these two, only SIGINT can end a wait for the page.
+  int signal = now ? SIGUSR1 : SIGINT;
+  sigaction(signal, &action, 0);
   if (pipe(heard)) return result(1);
   pid_t parent = getpid();
   pid_t child = fork();
   if (!child) {
     char byte;
     access(begun, F_OK);
-    kill(parent, SIGUSR1);
+    kill(parent, signal);
     if (now && read(heard[0], &byte, 1) == 1) access(now, F_OK);
     _exit(0);
   }

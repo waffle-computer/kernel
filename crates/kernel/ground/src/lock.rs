@@ -4,6 +4,7 @@
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
 use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Refusal, Stop};
+use crate::edit::tell_disk;
 use crate::host;
 use crate::ids::{Owner, Slot, WorkerId};
 use crate::layout::store;
@@ -115,6 +116,7 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     // Whoever had the lock may have said that it is at work. It is gone, so it doesn't say that this is over.
     head().at_work().put(0);
     let settled = settle();
+    tell_disk();
     held.savepoint();
     count_recovered(held.changes(), settled);
     held.finish();
@@ -143,6 +145,8 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
+        // The change may have been over, and only the disk not told yet.
+        tell_disk();
         unlock();
     } else {
         // The page doesn't wait for the lock, but breaks off its call. Whoever never had the lock has had no turn.

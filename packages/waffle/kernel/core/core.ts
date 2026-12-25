@@ -94,6 +94,8 @@ export interface Around {
    * to stop. Whoever calls it takes the lock by itself then.
    */
   awaitLock(): void
+  /** The file store, which notes things about a change that it is making. */
+  readonly handles?: { forgetChange(): void } | undefined
 }
 /** What the module offers that takes no lock, so it always has an answer. */
 interface AtOnce {

@@ -423,6 +423,32 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "programs-take-no-names-from-others",
   },
   {
+    // Whoever has tried to write its record, and finds none of it there, is still the only one.
+    name: "refused-record-counts-as-a-strange-one",
+    file: ROOT,
+    find: "    const known = hasLanded ? this.there.with(tried, attempt!) : this.there\n",
+    replace: `    if (attempt && !hasLanded) return false
+    const known = hasLanded ? this.there.with(tried, attempt!) : this.there
+`,
+    caughtBy: DiskCheck.GOES_ON,
+    foundIn: "own-root-record-is-refused",
+  },
+  {
+    // Without a record, a file of whole segments counts as a volume that has lost its first commits.
+    name: "record-that-cannot-be-read-counts-as-none",
+    file: ROOT,
+    find: "    file.read(new Uint8Array(words.buffer), { at })\n    return words\n",
+    replace: `    try {
+      file.read(new Uint8Array(words.buffer), { at })
+    } catch {
+      words.fill(0)
+    }
+    return words
+`,
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "no-root-record-can-be-read",
+  },
+  {
     // An old piece in one of the two places is nobody's sign.
     name: "old-piece-counts-as-a-strange-record",
     file: ROOT,
