@@ -15,7 +15,6 @@ import { check } from "./programs.ts"
 
 /** Enough to start all programs of the case. */
 const CUT_MS = 3000
-const HANG_MS = 90_000
 const LOOK_MS = 20
 /** A signal to hang up ends neither of them, and the second one never waits. */
 const STAY = "trap '' HUP INT TERM; sleep 1000 & while :; do :; done &"
@@ -51,6 +50,8 @@ const found = (each: Case): FoundCase => ({
   needsThreads: false,
 })
 
+const nothing = (): void => {}
+
 interface Place {
   readonly machine: Machine
   workers(): readonly Worker[]
@@ -69,9 +70,12 @@ async function cutOff(run: TestRun): Promise<void> {
     await run.test(each.name, async () => {
       const before = workers()
       const time = new CaseTime(CUT_MS)
-      const problem = await check(machine, found(each), HANG_MS, time)
+      const problem = await check(machine, found(each), { note: nothing, time })
       if (problem === undefined || !time.isCut) return `it was not cut off: ${problem}`
-      const after = await check(machine, found(next), HANG_MS, new CaseTime())
+      const after = await check(machine, found(next), {
+        note: nothing,
+        time: new CaseTime(),
+      })
       return after ?? (await stillThere(before, workers))
     })
   await machine.dispose()
