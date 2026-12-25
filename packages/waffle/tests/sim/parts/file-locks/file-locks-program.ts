@@ -18,8 +18,10 @@ import { fileSceneOf } from "../file-scene.ts"
 import { runsIn } from "../scene.ts"
 import {
   AT,
+  fileOf,
   formatTables,
   PAGES_WORKER,
+  processWord,
   TABLES_BYTES,
   type Tables,
   tablesFor,
@@ -51,8 +53,8 @@ function run(context: Context<FileLocksPlan>, tables: Tables): void {
   if (wasm) useRust(kernel, wasm)
   const calls = lockCallsFor(tables, slot, kind, wasm !== undefined)
   for (let fd = 0; fd < FILES; fd++) {
-    const file = kernel.file(slot, fd)
-    const owner = kind === LockKind.PROCESS ? kernel.proc(slot, P.Pid) : file
+    const file = fileOf(kernel, slot, fd)
+    const owner = kind === LockKind.PROCESS ? processWord(kernel, slot, P.Pid) : file
     note(N.OWNS, fd, owner, inodeBehind(tables, file))
   }
   let held = new Held(kind)

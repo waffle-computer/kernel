@@ -22,8 +22,10 @@ import { nameOf } from "../names.ts"
 import { runsIn, sceneOf } from "../scene.ts"
 import {
   AT,
+  fileOf,
   formatTables,
   PAGES_WORKER,
+  processWord,
   rowOf,
   type Tables,
   TABLES_BYTES,
@@ -162,14 +164,14 @@ export const subject: Subject<FastPlan> = {
   check(rules, { plan, memories: [memory], notes }) {
     const { kernel } = tablesFor(memory!, PAGE_OWNER)
     const processes = Array.from({ length: plan.workers }, (_, worker): Process => {
-      const at = (field: number): number => kernel.proc(rowOfWorker(worker), field)
+      const at = (field: number): number => processWord(kernel, rowOfWorker(worker), field)
       const fds = Array.from({ length: KernelRows.MAX_FDS }, (_word, fd) => fd)
       return {
         isRunning: at(P.State) === ProcState.Running,
         open: fds.filter((fd) => at(P.Fds + fd) !== 0),
       }
     })
-    check(rules, notes, { plan, memory: memory!, processes, file: kernel.file(PAGES_ROW, PIPE) })
+    check(rules, notes, { plan, memory: memory!, processes, file: fileOf(kernel, PAGES_ROW, PIPE) })
   },
   nameOf: (_memory, address) => nameOf(address),
   noteOf: (kind) => N[kind] ?? Saw[kind] ?? Called[kind] ?? Seen[kind]!,

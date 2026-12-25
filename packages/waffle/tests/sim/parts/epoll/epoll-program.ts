@@ -22,9 +22,10 @@ import {
   type Tables,
   tablesFor,
   tablesForPage,
+  targetOf,
   usedRows,
 } from "../tables.ts"
-import { type EpollCalls, epollCallsFor, pipeBehind } from "./calls.ts"
+import { type EpollCalls, epollCallsFor } from "./calls.ts"
 import {
   type EpollPlan,
   N,
@@ -57,7 +58,7 @@ const LONG_MS = 1000
 
 const byte = new Uint8Array(1)
 const write = (kernel: Kernel): number =>
-  kernel.writePipe(PARENT_SLOT, pipeBehind(kernel, PARENT_SLOT, TO), false, byte)
+  kernel.writePipe(PARENT_SLOT, targetOf(kernel, PARENT_SLOT, TO), false, byte)
 /** Answers 0 when it got what was there. */
 function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))

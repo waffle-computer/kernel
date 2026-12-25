@@ -12,7 +12,7 @@ import {
 import { ProgramInRust } from "../../rust/program.ts"
 import type { Run } from "../runs.ts"
 import type { Context } from "../../threads.ts"
-import { untilWoken } from "../tables.ts"
+import { processWord, untilWoken } from "../tables.ts"
 import { terminalCallsFor } from "./calls.ts"
 import { callsOf, isTypedLetter, lettersTyped, runsIn } from "./letters.ts"
 import {
@@ -143,7 +143,7 @@ function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
 /** What a program does in its Worker, until it is through or a signal ends it. */
 function live({ note }: Context<TerminalPlan>, kernel: Kernel, slot: number, run: () => void) {
   kernel.begin()
-  note(N.BEGINS, kernel.proc(slot, P.Group))
+  note(N.BEGINS, processWord(kernel, slot, P.Group))
   try {
     run()
     kernel.end(slot, 0)
@@ -171,7 +171,7 @@ function lead({ plan, note }: Context<TerminalPlan>, tables: Tables): void {
   const { kernel } = tables
   const calls = terminalCallsFor(tables, LEADER, () => note(N.AGAIN))
   const groups = Array.from(new Set(plan.groups))
-  const pidOf = (group: number): number => kernel.proc(leaderOf(plan, group), P.Pid)
+  const pidOf = (group: number): number => processWord(kernel, leaderOf(plan, group), P.Pid)
   const pids = new Map([SHELLS_GROUP].concat(groups).map((group) => [group, pidOf(group)]))
   const toldWith = (what: Asks, value: number): Int32Array | undefined => {
     if (what === Asks.GROUP) return Int32Array.of(pids.get(value)!)
@@ -227,7 +227,7 @@ export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tab
   const inRust = kernel.core && new ProgramInRust(kernel, PAGES_OWN)
   const kill = (pid: number, signal: number): number =>
     inRust ? inRust.kill(pid, signal) : kernel.kill(pid, signal)
-  const pids = plan.groups.map((_, program) => kernel.proc(slotOf(program), P.Pid))
+  const pids = plan.groups.map((_, program) => processWord(kernel, slotOf(program), P.Pid))
   for (const { to, afterMs, signal } of plan.sends) {
     for (const end = performance.now() + afterMs; performance.now() < end;)
       kernel.sleep(kernel.workerWake, end - performance.now())

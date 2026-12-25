@@ -15,7 +15,15 @@ import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
 import { runsIn, sceneOf } from "../scene.ts"
-import { AT, formatTables, PAGES_WORKER, rowOf, TABLES_BYTES, tablesFor } from "../tables.ts"
+import {
+  AT,
+  formatTables,
+  PAGES_WORKER,
+  processWord,
+  rowOf,
+  TABLES_BYTES,
+  tablesFor,
+} from "../tables.ts"
 import { Seen } from "../../lock/watch.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "./calls.ts"
 import { type MaskPlan, N, Role, Saw } from "./plan.ts"
@@ -30,12 +38,16 @@ const MODULE = 0
 /** The row of the thread that holds the signal back. */
 function holderOf(kernel: Kernel): number {
   for (let slot = 0; slot < AT.processes; slot++)
-    if (slot !== FIRST && kernel.proc(slot, P.Home) === FIRST && kernel.proc(slot, P.Thread) > 1)
+    if (
+      slot !== FIRST &&
+      processWord(kernel, slot, P.Home) === FIRST &&
+      processWord(kernel, slot, P.Thread) > 1
+    )
       return slot
   return FIRST
 }
 /** What a program that computes asks from time to time. */
-const isOver = (kernel: Kernel, slot: number): boolean => kernel.proc(slot, P.Kill) !== 0
+const isOver = (kernel: Kernel, slot: number): boolean => processWord(kernel, slot, P.Kill) !== 0
 
 interface Program {
   readonly kernel: Kernel
@@ -51,7 +63,7 @@ function programOf(
   const { kernel } = tables
   const slot = slotIn(kernel)
   if (wasm) useRust(kernel, wasm)
-  const calls = signalCallsFor(tables, slot, kernel.proc(slot, P.Home), wasm !== undefined)
+  const calls = signalCallsFor(tables, slot, processWord(kernel, slot, P.Home), wasm !== undefined)
   return { kernel, calls, slot }
 }
 function hold(context: Context<MaskPlan>): void {
@@ -83,7 +95,7 @@ function send(context: Context<MaskPlan>): void {
   const { plan, note, pause } = context
   const { kernel, calls } = programOf(context, () => OTHER)
   for (let step = 0; step < plan.after; step++) pause()
-  note(N.SENT, calls.kill(kernel.proc(FIRST, P.Pid), SIGNAL))
+  note(N.SENT, calls.kill(processWord(kernel, FIRST, P.Pid), SIGNAL))
 }
 
 class MaskWatch extends CallWatch {

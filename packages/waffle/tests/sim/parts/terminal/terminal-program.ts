@@ -2,7 +2,7 @@
 import { PAGE_BYTES } from "../../../../memory/wasm-pages.ts"
 import {
   Head,
-  KernelRows,
+  KernelRows as K,
   LineWord as L,
   P,
   PAGE_OWNER,
@@ -13,7 +13,7 @@ import { useRust } from "../../rust/core.ts"
 import type { Subject, WasmAlone } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
-import { AT, rowOf, TABLES_BYTES } from "../tables.ts"
+import { AT, rowOf, TABLES_BYTES, usedRows } from "../tables.ts"
 import { Page } from "./page.ts"
 import { FIRST_PROGRAM, N, PAGE, Saw, senderOf, shellOf, type TerminalPlan } from "./plan.ts"
 import { runProgram, runSender, runShell } from "./programs.ts"
@@ -21,7 +21,7 @@ import { check } from "./rules.ts"
 import { furnish } from "./scene.ts"
 import { ROW, tablesOf } from "./tables.ts"
 
-const { G, T } = KernelRows
+const { G, T } = K
 /** How many words the running change has noted. At 0 all of it counts, or was undone. */
 const NOTED = AT.base + Head.UNDO
 const FIELDS: ReadonlyMap<number, Saw> = new Map([
@@ -78,12 +78,16 @@ export const subject: Subject<TerminalPlan> = {
   watch: (watching) => new TerminalWatch(watching),
   check(rules, { plan, memories: [memory], notes }, alone) {
     const { kernel, terminals } = tablesOf(memory!, PAGE_OWNER)
+    const { words } = kernel
     check(rules, notes, plan, memory!, {
       front: firstFront(plan, alone),
       left: {
-        ...kernel.counts(),
-        notes: kernel.words[G.Notes]!,
-        terminals: kernel.words[ROW + T.State]!,
+        processes: usedRows(words, K.PROC_BASE, AT.processes, P.WORDS, P.State),
+        files: usedRows(words, K.FILE_BASE, K.MAX_FILES, K.F.WORDS, K.F.Kind),
+        pipes: usedRows(words, K.PIPE_BASE, AT.pipes, K.I.WORDS, K.I.State),
+        blocks: usedRows(words, K.BLOCK_BASE, AT.blocks, 1, 0),
+        notes: words[G.Notes]!,
+        terminals: words[ROW + T.State]!,
       },
       wrong: terminals.audit(),
     })

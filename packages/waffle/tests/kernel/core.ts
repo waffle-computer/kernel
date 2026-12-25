@@ -22,6 +22,7 @@ export {
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
+  FD_FILE,
   FILE_BASE,
   Futex,
   KEPT_BLOCKS,
