@@ -1,6 +1,7 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
 use crate::calls::{begin, worker_of};
+use crate::memory_groups::{group_of, leave_group};
 use abi::layout::MemoryState;
 use abi::{Answer, Refusal};
 use ground::Cut;
@@ -75,8 +76,12 @@ pub fn put_bit<const WORDS: usize>(me: Locked, words: &[Word<u32>; WORDS], numbe
 pub fn has_memory(worker: WorkerId, memory: Option<MemoryId>) -> bool {
     memory.is_none_or(|memory| has_bit(memory.row().known(), worker.index()))
 }
-/// The program of a process no longer runs in its memory.
-pub fn free_memory(me: Locked, process: &Process) {
+/// The program of a process no longer runs in its memory. One that it shares is free when all others have left it too.
+pub fn free_memory(me: Locked, home: Slot) {
+    let process = home.row();
+    if group_of(process).is_some() {
+        return leave_group(me, home);
+    }
     if let Some(memory) = process.memory().get() {
         me.set(memory.row().state(), MemoryState::Free);
         me.set(process.memory(), None);
@@ -104,7 +109,7 @@ pub fn forget_memories(me: Locked, gone: WorkerId) {
 pub extern "C" fn release_memory(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        free_memory(locked, me.process);
+        free_memory(locked, me.thread.home().get());
         Ok::<_, Refusal>(())
     })
     .into()

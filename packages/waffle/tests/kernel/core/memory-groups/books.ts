@@ -25,10 +25,22 @@ interface Group {
   /** Those that are over and may still write, and to which places. */
   readonly lost: Map<number, Range[]>
 }
+/** A process, until another one can have its row. */
+export interface Life {
+  /** The Worker that makes its calls. */
+  readonly worker: number
+  /** Its program is over, and somebody may still write for it. */
+  readonly isOver: boolean
+  /** Its Worker was told to stop, and may not have done that yet. */
+  readonly isHeld: boolean
+  /** The Worker where it goes on with another program, once nobody can write for this one any more. */
+  readonly next: number | undefined
+}
 const overlaps = (one: Range, other: Range): boolean =>
   one.at < other.at + other.bytes && other.at < one.at + one.bytes
 
 export class Books {
+  readonly lives = new Map<number, Life>()
   readonly groups = new Map<number, Group>()
   readonly memoryOf = new Map<number, number>()
   readonly pages = new Map<number, Range[]>()
@@ -46,6 +58,12 @@ export class Books {
   }
   isLost(slot: number): boolean {
     return this.memoryOf.has(slot) && !this.isMember(slot)
+  }
+  begins(slot: number, worker: number): void {
+    this.lives.set(slot, { worker, isOver: false, isHeld: false, next: undefined })
+  }
+  change(slot: number, change: Partial<Life>): void {
+    this.lives.set(slot, { ...this.lives.get(slot)!, ...change })
   }
   enter(slot: number, memory: number): void {
     const group = this.groups.get(memory) ?? { living: new Set(), lost: new Map() }

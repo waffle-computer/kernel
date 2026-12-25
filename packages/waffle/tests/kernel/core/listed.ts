@@ -15,9 +15,15 @@ import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
-  condemn: ["tell another Worker to stop, and be lost"],
+  condemn: ["tell another Worker to stop, and be lost", "tell the Worker of a member to stop"],
   take_over: ["bury another Worker, and be lost"],
-  bury: ["bury another Worker, and be lost", "bury a Worker that was told to stop, and be lost"],
+  bury: [
+    "bury another Worker, and be lost",
+    "bury a Worker that was told to stop, and be lost",
+    "the Worker of a member is gone that nobody told to stop",
+    "the last who can write for a member is gone",
+    "the Worker of a member is gone, whose process goes on with another program",
+  ],
   revive: ["give the number of a Worker to a new one, and be lost"],
   end_disk_waits: ["say that the disk Worker is gone, and be lost"],
   open: [
@@ -44,6 +50,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   spawn_child: [
     "spawn a child with a session",
     "spawn a child with a group, a mask and no handlers",
+    "start a process in a memory group",
   ],
   pipe: ["pipe"],
   pipes: ["several pipes of the page"],
@@ -144,6 +151,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "exit while an open of a FIFO waits",
     "end of a thread that was waiting for bytes",
     "leave with a signal whose handler has not begun",
+    "the program of a member ends",
+    "the program of the last member ends",
+    "a program ends when the numbers of losses are used up",
+    "a member goes on with another program",
+    "a member without a runner goes on with another program",
   ],
   kill: [
     "kill",
@@ -182,7 +194,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   release_threads: ["let the other threads go on"],
   forget_child: ["forget a child"],
   add_memory: ["a memory that this Worker has made"],
-  release_memory: ["give a memory back"],
+  release_memory: ["give a memory back", "leave a group for a memory of one's own"],
   take_memory: ["take a free memory"],
   learn_memory: ["learn a memory"],
   pass_memory: ["lend a memory to a child"],
@@ -212,7 +224,6 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   force_stop: ["stop a system"],
   end_everybody: ["end all programs"],
   open_group: ["begin a memory group"],
-  join_group: ["join a memory group"],
   new_runner: ["a number for a runner"],
   place_pages: ["the first pages of a program"],
   grow_pages: [
@@ -233,13 +244,11 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   open_publication: ["open a publication"],
   open_publication_into: ["open a publication"],
   withdraw_area: ["withdraw a publication"],
-  leave_group: [
-    "leave a memory group",
-    "leave a memory group as the last one",
-    "leave when the numbers of losses are used up",
+  runner_gone: [
+    "the runner of a program is gone that is over",
+    "the runner of a program is gone that is not over",
+    "the runner of a program is gone whose process waits for the next one",
   ],
-  runner_gone: ["a runner is gone"],
-  holder_gone: ["the last who can write is gone"],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {

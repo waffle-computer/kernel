@@ -1,4 +1,4 @@
-/** Many calls in any order, each compared with the books of `Play`. Now and then a Worker is lost in the middle of one. */
+/** Many calls in any order, each compared with the books of `Play`. Now and then a program or a Worker ends without a warning. */
 import {
   GROUP_ROW_BITS,
   GroupRow,
@@ -9,8 +9,8 @@ import {
 } from "../../../../kernel/core/memory-groups.ts"
 import { MAX_MEMORIES } from "../../core.ts"
 import { Play } from "./play.ts"
-import { PROCESSES, rowWord } from "./table.ts"
-import { ROWS, Workers } from "./workers.ts"
+import { PROCESSES, rowWord, slots } from "./table.ts"
+import { BOTH, ROWS, Workers } from "./workers.ts"
 
 /** A small generator of numbers, so that a seed always gives the same run. */
 function numbersFrom(seed: number): (below: number) => number {
@@ -40,18 +40,30 @@ const token = (play: Play, any: (below: number) => number): number => {
   const known = Array.from(play.books.publications.keys())
   return known[any(known.length || 1)] ?? handle(play, any)
 }
+/** In some row, or in this one. A child of a member shares its memory. */
 function start(play: Play, slot: number, any: (below: number) => number): void {
-  if (play.books.memoryOf.has(slot)) return
-  const others = Array.from(play.books.memoryOf.keys()).filter((one) => play.books.isMember(one))
-  if (others.length === 0 || any(6) === 0) return void play.begin(slot)
-  play.join(others[any(others.length)]!, slot)
+  const { books, workers } = play
+  const wanted = any(2) === 0 ? slot : undefined
+  if (books.lives.size === PROCESSES || BOTH.every((worker) => workers.isDead(worker))) return
+  if (wanted !== undefined && books.lives.has(wanted)) return
+  const parents = slots.filter((one) => play.canCall(one) && books.isMember(one))
+  if (parents.length > 0 && any(5) > 0) return void play.join(parents[any(parents.length)]!, wanted)
+  begin(play, play.start(wanted))
+}
+function begin(play: Play, slot: number): void {
+  if (!play.books.memoryOf.has(slot)) play.begin(slot)
 }
 function settle(play: Play, slot: number, any: (below: number) => number): void {
   if (play.books.isMember(slot) && !play.books.runners.has(slot)) play.settle(slot, 1 + any(20))
 }
-const ACTS: readonly (readonly [number, Act])[] = [
-  [6, start],
+function leave(play: Play, slot: number): void {
+  if (play.books.isMember(slot) && !play.books.runners.has(slot)) play.leaves(slot)
+}
+/** What programs do that can make a call. */
+const CALLS: readonly (readonly [number, Act])[] = [
+  [3, begin],
   [6, settle],
+  [1, leave],
   [4, (play, slot, any) => play.grow(slot, 1 + any(LARGEST_PAGES))],
   [
     8,
@@ -69,12 +81,48 @@ const ACTS: readonly (readonly [number, Act])[] = [
   [5, (play, slot, any) => play.publish(slot, handle(play, any), 1 + any(2), any(9))],
   [5, (play, slot, any) => play.open(slot, token(play, any), 1 + any(2))],
   [5, (play, slot, any) => play.withdraw(slot, token(play, any))],
-  [1, (play, slot) => play.books.isMember(slot) && play.holdRow(slot)],
-  [2, (play, slot, any) => play.books.memoryOf.has(slot) && play.over(slot, any(PROCESSES))],
-  [4, (play, slot, any) => play.books.isLost(slot) && play.runnerGone(slot, any(PROCESSES))],
-  [4, (play, slot, any) => play.books.isLost(slot) && play.holderGone(slot, any(PROCESSES))],
+  [1, (play, slot) => play.over(slot)],
+  [1, (play, slot, any) => play.asksForNext(slot, BOTH[any(2)])],
 ]
-const DECK = ACTS.flatMap(([times, act]) => Array.from({ length: times }, () => act))
+/** Whether its Worker is there, so that it can end its program. */
+function isServed({ books, workers }: Play, slot: number): boolean {
+  const life = books.lives.get(slot)
+  return life !== undefined && !life.isOver && !workers.isDead(life.worker)
+}
+function leaves(play: Play, slot: number): void {
+  if (isServed(play, slot) && play.books.lives.get(slot)!.next !== undefined) play.over(slot)
+}
+function kill(play: Play, slot: number): void {
+  const life = play.books.lives.get(slot)
+  const isWaiting = life?.isOver === true && life.next !== undefined
+  if (isWaiting || isServed(play, slot)) play.kill(slot)
+}
+/** Seldom that of a program that isn't over. */
+function runnerGone(play: Play, slot: number, any: (below: number) => number): void {
+  const { runners, lives } = play.books
+  if (!runners.has(slot)) return
+  if (lives.get(slot)!.isOver || any(8) === 0) play.runnerGone(slot)
+}
+function endWorker(play: Play, _: number, any: (below: number) => number): void {
+  const worker = BOTH[any(2)]!
+  if (play.workers.isDead(worker) || any(6) === 0) return play.bury(worker)
+  if (any(4) === 0) play.condemn(worker)
+}
+/** And what happens to them. */
+const EVENTS: readonly (readonly [number, Act])[] = [
+  [6, start],
+  [4, leaves],
+  [1, kill],
+  [5, runnerGone],
+  [1, endWorker],
+]
+const whenItCan =
+  (act: Act): Act =>
+  (play, slot, any) =>
+    play.canCall(slot) && act(play, slot, any)
+const DECK = CALLS.map(([times, act]) => [times, whenItCan(act)] as const)
+  .concat(EVENTS)
+  .flatMap(([times, act]) => Array.from({ length: times }, () => act))
 
 export function randomRun(
   code: WebAssembly.Module,
@@ -91,6 +139,6 @@ export function randomRun(
     if (any(3) === 0) words[rowWord(words, row, GroupRow.Times)] = MOST_TIMES - any(FEW_LEFT)
   for (let step = 0; step < steps && play.wrong.length === 0; step++)
     DECK[any(DECK.length)]!(play, any(PROCESSES), any)
-  if (play.wrong.length === 0) play.endAll(0)
+  if (play.wrong.length === 0) play.endAll()
   return play.wrong.map((line) => `seed ${seed}: ${line}`)
 }

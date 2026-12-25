@@ -1,6 +1,6 @@
 /**
- * A Worker that ends in the middle of each call, before every one of its stores. The other Worker takes its change back, ends its
- * processes and hears that nobody can write for them. The table must be right after each of these, and nothing may be left over.
+ * A Worker that ends in the middle of each call, before every one of its stores. The page takes its change back, ends its processes
+ * and hears that nobody can write for them. The table must be right after each of these, and nothing may be left over.
  */
 import {
   GroupRow,
@@ -9,11 +9,12 @@ import {
   MOST_LOSSES,
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { P } from "../../core.ts"
+import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
+import { P, ProcState } from "../../core.ts"
 import { FAR, group, ONE, TWO } from "./cases.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
-import { brokenTable, memberAt, PROCESSES, rowsOf, rowWord } from "./table.ts"
-import { FIRST, type GroupCalls, workerOf, Workers } from "./workers.ts"
+import { brokenTable, memberAt, rowsOf, rowWord, slots } from "./table.ts"
+import { BOTH, FIRST, type GroupCalls, NOW, SECOND, Workers } from "./workers.ts"
 
 /** What a case has made before the call. */
 interface Made {
@@ -49,17 +50,20 @@ function crowded(play: Play): Partial<Made> {
   return made
 }
 const several = true
+const runnerGone = (calls: GroupCalls, caller: number, { runner }: Made): number =>
+  calls.runner_gone(caller, runner, NOW)
 export const STOPS: Readonly<Record<string, Stop>> = {
   "begin a memory group": {
-    prepare({ workers }) {
-      const [calls, caller] = workers.by(ONE)
+    prepare(play) {
+      play.start(ONE)
+      const [calls, caller] = play.workers.by(ONE)
       calls.add_memory(caller, MEMORY_PAGES)
     },
     call: (calls, caller) => calls.open_group(caller),
   },
-  "join a memory group": {
+  "start a process in a memory group": {
     prepare: (play) => group(play, ONE),
-    call: (calls, caller) => calls.join_group(caller, TWO),
+    call: (calls, caller) => calls.spawn_child(caller, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0),
   },
   "a number for a runner": {
     prepare: (play) => group(play, ONE),
@@ -149,44 +153,98 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     call: (calls, caller, { area }) => calls.detach_area(caller, area),
     several,
   },
-  "leave a memory group": {
+  "leave a group for a memory of one's own": {
+    prepare: (play) => (group(play, ONE), play.join(ONE, TWO), undefined),
+    by: TWO,
+    call: (calls, caller) => calls.release_memory(caller),
+    several,
+  },
+  "the program of a member ends": {
     prepare: crowded,
-    call: (calls, caller) => calls.leave_group(caller, ONE),
+    call: (calls, caller) => calls.end(caller, 0, NOW),
     several,
   },
-  "leave a memory group as the last one": {
+  "the program of the last member ends": {
     prepare: (play) => (group(play, ONE), play.create(ONE, 8), undefined),
-    call: (calls, caller) => calls.leave_group(caller, ONE),
+    call: (calls, caller) => calls.end(caller, 0, NOW),
     several,
   },
-  "leave when the numbers of losses are used up": {
+  "a program ends when the numbers of losses are used up": {
     prepare(play) {
       const made = crowded(play)
       play.over(TWO)
       play.workers.words[GroupsHead.Losses] = MOST_LOSSES
       return made
     },
-    call: (calls, caller) => calls.leave_group(caller, ONE),
+    call: (calls, caller) => calls.end(caller, 0, NOW),
     several,
   },
-  "a runner is gone": {
+  "a member goes on with another program": {
+    prepare: (play) => (crowded(play), play.asksForNext(ONE, SECOND)),
+    call: (calls, caller) => calls.end(caller, 0, NOW),
+    several,
+  },
+  "a member without a runner goes on with another program": {
+    prepare(play) {
+      group(play, ONE)
+      play.join(ONE, TWO)
+      play.asksForNext(TWO, SECOND)
+    },
+    by: TWO,
+    call: (calls, caller) => calls.end(caller, 0, NOW),
+    several,
+  },
+  "the runner of a program is gone that is over": {
     prepare(play) {
       const made = crowded(play)
       play.over(FAR)
       return { ...made, runner: play.books.runners.get(FAR)! }
     },
-    call: (calls, caller, { runner }) => calls.runner_gone(caller, runner),
+    call: runnerGone,
     several,
   },
-  "the last who can write is gone": {
+  "the runner of a program is gone that is not over": {
+    prepare: (play) => ({ ...crowded(play), runner: play.books.runners.get(FAR)! }),
+    call: runnerGone,
+  },
+  "the runner of a program is gone whose process waits for the next one": {
     prepare(play) {
-      group(play, FAR)
-      play.create(FAR, 8)
-      play.holdRow(FAR)
-      play.over(FAR)
-      play.runnerGone(FAR)
+      const made = crowded(play)
+      play.exec(FAR, SECOND)
+      return { ...made, runner: play.books.runners.get(FAR)! }
     },
-    call: (calls, caller) => calls.holder_gone(caller, FAR),
+    call: runnerGone,
+    several,
+  },
+  "tell the Worker of a member to stop": {
+    prepare: crowded,
+    call: (calls, caller) => calls.condemn(caller, SECOND, NOW),
+    several,
+  },
+  "the Worker of a member is gone that nobody told to stop": {
+    prepare: crowded,
+    call: (calls, caller) => calls.bury(caller, SECOND, NOW),
+    several,
+  },
+  "the last who can write for a member is gone": {
+    prepare(play) {
+      const made = crowded(play)
+      play.condemn(SECOND)
+      play.runnerGone(FAR)
+      return made
+    },
+    call: (calls, caller) => calls.bury(caller, SECOND, NOW),
+    several,
+  },
+  "the Worker of a member is gone, whose process goes on with another program": {
+    prepare(play) {
+      const made = crowded(play)
+      play.asksForNext(FAR, SECOND)
+      play.condemn(SECOND)
+      play.runnerGone(FAR)
+      return made
+    },
+    call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
   },
   "pages for a member while others are lost": {
@@ -200,40 +258,53 @@ interface Tried {
   readonly undone: number
   readonly wrong: readonly string[]
 }
-/** The first Worker is lost: its processes end one after the other, and at last nobody can write for them. */
-function bury(workers: Workers, look: (when: string, ending: ReadonlySet<number>) => void): void {
-  const [calls, caller] = workers.by(FAR)
-  const all = Array.from({ length: PROCESSES }, (_, slot) => memberAt(workers.words, slot))
-  const lost = all.filter(({ slot, memory }) => memory >= 0 && workerOf(slot) === FIRST)
-  const ending = new Set(lost.map(({ slot }) => slot))
-  look("after the repair", ending)
-  for (const { slot } of lost) workers.put(slot, P.HeldBy, FIRST + 1)
-  for (const { slot } of lost) {
-    calls.leave_group(caller, slot)
-    workers.endAlone(slot)
-    ending.delete(slot)
-    look(`${slot} is over`, ending)
-  }
-  for (const { slot, runner } of lost) {
-    calls.holder_gone(caller, slot)
-    look(`the Worker of ${slot} is gone`, ending)
-    if (runner !== 0) calls.runner_gone(caller, runner)
-    look(`the runner of ${slot} is gone`, ending)
+const everybody: ReadonlySet<number> = new Set(slots)
+/** Tells the page that the runners of all programs are gone that are over, and `look` hears of each. */
+function endRunners({ words, page: [page, caller] }: Workers, look: (when: string) => void): void {
+  for (const slot of slots) {
+    const { runner, lostAt } = memberAt(words, slot)
+    if (runner === 0 || lostAt === 0) continue
+    page.runner_gone(caller, runner, NOW)
+    look(`the runner of ${slot} is gone`)
   }
 }
-/** The others end too, and then nothing is left. */
-function endOthers(workers: Workers): readonly string[] {
-  const [calls, caller] = workers.by(FAR)
-  for (let slot = 0; slot < PROCESSES; slot++) {
-    const { runner } = memberAt(workers.words, slot)
-    calls.leave_group(caller, slot)
-    workers.endAlone(slot)
-    calls.holder_gone(caller, slot)
-    if (runner !== 0) calls.runner_gone(caller, runner)
+/** The first Worker is lost, whether or not the page tells it to stop before that. */
+function loseFirst(
+  workers: Workers,
+  isTold: boolean,
+  look: (when: string, ending?: ReadonlySet<number>) => void,
+): void {
+  look("after the repair", everybody)
+  if (isTold) {
+    const [page, caller] = workers.page
+    page.condemn(caller, FIRST, NOW)
+    look("it is told to stop")
   }
+  workers.bury(FIRST)
+  look("it is gone")
+  endRunners(workers, look)
+}
+/** The others end by themselves if they can. Then the page ends whoever is left, and some of them may have gone on until then. */
+function endOthers(workers: Workers): readonly string[] {
+  const { words } = workers
+  const [page, caller] = workers.page
+  for (const slot of slots) {
+    if (workers.of(slot, P.State) !== ProcState.Running) continue
+    if (workers.of(slot, P.Worker) !== SECOND || workers.isDead(SECOND)) continue
+    const [calls, own] = workers.by(slot)
+    calls.end(own, 0, NOW)
+  }
+  const nobodyLooks = (): void => {}
+  for (const worker of BOTH.concat(BOTH)) {
+    endRunners(workers, nobodyLooks)
+    page.condemn(caller, worker, NOW)
+    workers.repair(worker)
+    workers.bury(worker)
+  }
+  endRunners(workers, nobodyLooks)
   const play = new Play(workers)
   play.nothingLeft()
-  return play.wrong.concat(brokenTable(workers.words))
+  return play.wrong.concat(brokenTable(words))
 }
 function tryStop(code: WebAssembly.Module, name: string, stop: Stop): Tried {
   const workers = new Workers(code)
@@ -247,16 +318,20 @@ function tryStop(code: WebAssembly.Module, name: string, stop: Stop): Tried {
   if (workers.isAs(before)) wrong.push("it changes nothing")
   let [steps, undone] = [0, 0]
   for (let isOver = false; !isOver; steps++) {
-    workers.restore(before)
-    isOver = !workers.stopAt(steps, act)
     const say = (when: string, lines: readonly string[]): void =>
       void wrong.push(...lines.map((line) => `stopped at ${steps}, ${when}: ${line}`))
-    workers.repair()
-    const isUndone = workers.isAs(before)
-    if (isUndone) undone++
-    if (!isUndone && !stop.several && !workers.isAs(after)) say("then", ["it is half done"])
-    bury(workers, (when, ending) => say(when, brokenTable(workers.words, ending)))
-    say("in the end", endOthers(workers))
+    const look = (when: string, ending?: ReadonlySet<number>): void =>
+      say(when, brokenTable(workers.words, ending))
+    for (const isTold of [false, true]) {
+      workers.restore(before)
+      isOver = !workers.stopAt(steps, act)
+      workers.repair(FIRST)
+      const isUndone = workers.isAs(before)
+      if (isUndone && !isTold) undone++
+      if (!isUndone && !stop.several && !workers.isAs(after)) say("then", ["it is half done"])
+      loseFirst(workers, isTold, look)
+      say("in the end", endOthers(workers))
+    }
   }
   return { steps, undone, wrong: wrong.map((line) => `${name}: ${line}`) }
 }

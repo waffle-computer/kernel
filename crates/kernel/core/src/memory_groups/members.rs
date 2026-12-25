@@ -1,14 +1,17 @@
 //! Who is in a group, and what becomes of its things when somebody ends.
 use super::rows::{give, parts, rows};
 use super::{group_of, is_over, kind_in, member};
-use crate::calls::begin;
-use abi::layout::{Errno, GroupRowKind, MemoryState, Pinned};
+use crate::calls::{Caller, begin};
+use crate::ends::{can_leave, finish_or_go_on};
+use crate::signals::kill;
+use abi::layout::{Errno, GroupRowKind, Job, MemoryState, Pinned};
+use abi::times::Moment;
 use abi::{Answer, Refusal, Reply};
 use ground::ids::{GroupRowId, MemoryId, Slot};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
 use ground::tables::memory_groups::{GroupRow, Loss, RunnerId, UsedFor};
-use ground::tables::processes::Process;
+use ground::tables::processes::{Process, Signal};
 use ground::word::Named;
 
 // Beginning
@@ -30,22 +33,18 @@ pub extern "C" fn open_group(caller: u32) -> Answer {
     })
     .into()
 }
-/// The process in the row `child` becomes a member of the caller's group. Only tests call this, until `spawn` does it in the
-/// change that makes the row.
-#[unsafe(no_mangle)]
-pub extern "C" fn join_group(caller: u32, child: u32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
-        let (_, memory) = member(me)?;
-        let members = memory.group().row().members();
-        if members.get() >= global::most_members().get() {
-            return Err(Refusal::from(Errno::EAGAIN));
-        }
-        locked.set(Slot::at(child).row().memory(), Some(memory));
-        locked.add(members, 1);
-        Ok(())
-    })
-    .into()
+/// A new process becomes a member of the group of its parent, in the change that makes it. So the group stays also when the parent
+/// ends first.
+#[inline(always)]
+pub fn join_group(me: Locked, parent: Caller, child: Slot) -> Result<(), Errno> {
+    let (_, memory) = member(parent).or(Err(Errno::EINVAL))?;
+    let members = memory.group().row().members();
+    if members.get() >= global::most_members().get() {
+        return Err(Errno::EAGAIN);
+    }
+    me.set(child.row().memory(), Some(memory));
+    me.add(members, 1);
+    Ok(())
 }
 /// A number for a Worker that is to run a program.
 #[unsafe(no_mangle)]
@@ -71,16 +70,19 @@ pub enum Writer {
 }
 /// Whether somebody may write for the process, beside the one that is `proven` gone just now.
 #[inline(always)]
-fn has_writer(process: &Process, proven: Option<Writer>) -> bool {
+pub fn has_writer(process: &Process, proven: Option<Writer>) -> bool {
     let by_worker = proven != Some(Writer::Worker) && !process.held_by().is(None);
     let by_runner = proven != Some(Writer::Runner) && !process.runner().is(None);
     by_worker || by_runner
 }
-/// The program of a process is over. If somebody may still write for it, this is called again when that one is `proven` gone.
+/// The program of a process is over, or needs a memory of its own.
 ///
 /// It can be cut short after each savepoint. Whoever goes on calls it once more: each part leaves less to do, and with the last one
-/// the process has nothing here any more.
-pub fn leave(me: Locked, slot: Slot, proven: Option<Writer>) {
+/// the process has nothing here any more. If somebody may still write for it, that is so only after [`writer_gone`].
+pub fn leave_group(me: Locked, slot: Slot) {
+    leave(me, slot, None);
+}
+fn leave(me: Locked, slot: Slot, proven: Option<Writer>) {
     let process = slot.row();
     let Some(memory) = group_of(process) else {
         return;
@@ -236,47 +238,43 @@ fn forget(me: Locked, slot: Slot, memory: MemoryId) {
     }
 }
 
-/// The Worker with this number has provably stopped, or it never had the memory.
+/// The Worker with this number has provably stopped, or it never had the memory. If its program was not over, the process ends as
+/// one whose Worker is lost. If the next one waited for this, it begins. `NotHere` when something in that is for TypeScript.
 #[unsafe(no_mangle)]
-pub extern "C" fn runner_gone(caller: u32, runner: u32) -> Answer {
+pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let runner = RunnerId::from_word(runner as i32);
-        let is_its = |slot: &Slot| slot.row().runner().is(runner);
-        let found = runner.and_then(|_| Slot::first(Slot::count()).find(is_its));
-        if let Some(slot) = found {
-            writer_gone(locked, slot, Writer::Runner);
-            locked.set(slot.row().runner(), None);
+        let Some(slot) = whose(locked.quiet(), RunnerId::from_word(runner as i32)) else {
+            return Ok(());
+        };
+        let row = slot.row();
+        let was_over = is_over(row);
+        let is_replaced = !row.after().is(Job::None);
+        if is_replaced && !can_leave(locked.quiet(), slot) {
+            return Err(Refusal::NotHere);
         }
-        Ok::<_, Refusal>(())
+        writer_gone(locked, slot, Writer::Runner);
+        locked.set(row.runner(), None);
+        if is_replaced {
+            finish_or_go_on(locked, slot, now);
+        } else if !was_over {
+            // Nobody spares process number 1 this, as when its Worker is lost.
+            kill(locked, slot, Signal::KILL);
+            locked.wake(slot);
+        }
+        Ok(())
     })
     .into()
 }
+/// Also a row behind `proc_high` may wait for its runner.
+#[inline(always)]
+fn whose(_: Quiet, runner: Option<RunnerId>) -> Option<Slot> {
+    runner?;
+    Slot::first(Slot::count()).find(|slot| slot.row().runner().is(runner))
+}
 /// Whoever calls this forgets that writer in the same change. A process whose program goes on keeps what it has.
-fn writer_gone(me: Locked, slot: Slot, writer: Writer) {
+pub fn writer_gone(me: Locked, slot: Slot, writer: Writer) {
     if is_over(slot.row()) {
         leave(me, slot, Some(writer));
     }
-}
-/// The program of the process in the row `slot` is over. Only tests call this, until the end of a process does it.
-#[unsafe(no_mangle)]
-pub extern "C" fn leave_group(caller: u32, slot: u32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
-        leave(locked, Slot::at(slot), None);
-        Ok::<_, Refusal>(())
-    })
-    .into()
-}
-/// The Worker that had this process has provably stopped. Only tests call this, until the burial of a Worker does it.
-#[unsafe(no_mangle)]
-pub extern "C" fn holder_gone(caller: u32, slot: u32) -> Answer {
-    let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| {
-        let slot = Slot::at(slot);
-        writer_gone(locked, slot, Writer::Worker);
-        locked.set(slot.row().held_by(), None);
-        Ok::<_, Refusal>(())
-    })
-    .into()
 }

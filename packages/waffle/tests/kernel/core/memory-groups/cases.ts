@@ -7,11 +7,12 @@ import {
   MOST_LOSSES,
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { Errno } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { M, MAX_MEMORIES, P } from "../../core.ts"
+import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
+import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import { G, Job, M, MAX_MEMORIES, P, Signal } from "../../core.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
-import { memoryWord, rowAt, rowsOf, rowWord } from "./table.ts"
-import { halvesOf, MEMBERS, ROWS, Workers } from "./workers.ts"
+import { HOST, memoryWord, rowAt, rowsOf, rowWord } from "./table.ts"
+import { FIRST, halvesOf, MEMBERS, NOW, ROWS, SECOND, Workers } from "./workers.ts"
 
 type Equal = (what: string, got: unknown, want: unknown) => void
 type Case = (play: Play, equal: Equal, code: WebAssembly.Module) => void
@@ -31,15 +32,23 @@ const kept = (play: Play): number =>
 
 export const CASES: Readonly<Record<string, Case>> = {
   "a page without groups"(_, equal, code) {
-    const play = new Play(new Workers(code, { rows: 0, members: 0 }))
-    const [calls, caller] = play.workers.by(ONE)
-    calls.add_memory(caller, MEMORY_PAGES)
+    const workers = new Workers(code, { rows: 0, members: 0 })
+    const [host, agent] = workers.by(HOST)
+    equal("a process", host.spawn_child(agent, NOW, 0, 0, 0, 0), ONE)
+    workers.put(ONE, P.Worker, FIRST)
+    const [calls, caller] = workers.by(ONE)
+    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
     equal("open_group", calls.open_group(caller), -NOSYS)
     equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
     equal("attach_area", calls.attach_area(caller, 40), -SRCH)
-    equal("leave_group", calls.leave_group(caller, ONE), 0)
+    const shares = calls.spawn_child(caller, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
+    equal("a child in its memory", shares, -INVAL)
+    equal("runner_gone", calls.runner_gone(caller, 1, NOW), 0)
+    equal("its end", calls.end(caller, 0, NOW), 0)
+    equal("its memory", workers.stateOf(memory), MemoryState.Free)
   },
   "a process without a memory, and one that begins twice"(play, equal) {
+    play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
     equal("without a memory", calls.open_group(caller), -INVAL)
     play.begin(ONE)
@@ -47,21 +56,20 @@ export const CASES: Readonly<Record<string, Case>> = {
   },
   /** It has a memory with threads, and an end that is none of a group. */
   "a program with threads is in no group"(play, equal) {
+    play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
-    const memory = calls.add_memory(caller, MEMORY_PAGES)
+    const memory = calls.add_memory(caller, MEMORY_PAGES) - 1
     equal("grow_pages", calls.grow_pages(caller, 1), -SRCH)
-    equal("join_group", calls.join_group(caller, TWO), -SRCH)
-    calls.leave_group(caller, ONE)
-    equal("its memory", play.workers.of(ONE, P.Memory), memory)
-    equal("lost", play.workers.of(ONE, MemberField.LostAt), 0)
-    play.workers.endAlone(ONE)
+    play.join(ONE, TWO)
+    play.over(ONE)
+    equal("its memory", play.workers.stateOf(memory), MemoryState.Free)
   },
   "so many members and no more"(play, equal) {
     play.begin(ONE)
-    for (let child = 1; child < MEMBERS; child++) equal("joins", play.join(ONE, child), 0)
+    for (let child = 1; child < MEMBERS; child++) equal("joins", play.join(ONE, child), child)
     equal("one too many", play.join(ONE, MEMBERS), -AGAIN)
     play.over(TWO)
-    equal("in the place of another", play.join(ONE, MEMBERS), 0)
+    equal("in the place of another", play.join(ONE, MEMBERS), MEMBERS)
   },
   "a runner has a number, and there is one at a time"(play, equal) {
     play.begin(ONE)
@@ -72,8 +80,8 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("nobody has it then", play.workers.of(ONE, MemberField.Runner), 0)
     play.settle(ONE, 1)
     equal("a second one", calls.place_pages(caller, 77, 1), -BUSY)
-    equal("one that nobody has", calls.runner_gone(caller, 77), 0)
-    equal("no number at all", calls.runner_gone(caller, 0), 0)
+    equal("one that nobody has", calls.runner_gone(caller, 77, NOW), 0)
+    equal("no number at all", calls.runner_gone(caller, 0, NOW), 0)
   },
   "the numbers of runners begin again"(play, equal) {
     play.workers.words[GroupsHead.Runners] = -2
@@ -222,16 +230,30 @@ export const CASES: Readonly<Record<string, Case>> = {
   },
   /** The runner of the first may write until it is gone, so what it knows is not for others. */
   "pages of a member are free when nobody can write for it"(play, equal) {
-    group(play, ONE, TWO)
-    const before = play.placesOf(TWO)
+    group(play, ONE, FAR)
+    const before = play.placesOf(FAR)
     play.over(ONE)
-    equal("while its runner is there", play.placesOf(TWO), before)
+    equal("while its runner is there", play.placesOf(FAR), before)
     equal("it asks for nothing more", play.grow(ONE, 1), -SRCH)
-    play.holdRow(ONE)
+    equal("nor for a child", play.join(ONE), -INVAL)
     play.runnerGone(ONE)
-    equal("while its Worker is there", play.placesOf(TWO), before)
-    play.holderGone(ONE)
-    equal("then", play.placesOf(TWO), `Pages ${2 * STRIDE_PAGES} 1`)
+    equal("then", play.placesOf(FAR), `Pages ${2 * STRIDE_PAGES} 1`)
+  },
+  "and so are those of one whose Worker was told to stop"(play, equal) {
+    for (const isRunnerFirst of [true, false]) {
+      group(play, ONE, FAR)
+      const before = play.placesOf(FAR)
+      play.condemn(FIRST)
+      equal("while both are there", play.placesOf(FAR), before)
+      if (isRunnerFirst) play.runnerGone(ONE)
+      else play.bury(FIRST)
+      equal("while one is there", play.placesOf(FAR), before)
+      if (isRunnerFirst) play.bury(FIRST)
+      else play.runnerGone(ONE)
+      equal("then", play.placesOf(FAR), `Pages ${2 * STRIDE_PAGES} 1`)
+      play.over(FAR)
+      play.runnerGone(FAR)
+    }
   },
   "what a lost member knows is kept, and what came later is not"(play, equal) {
     group(play, ONE, TWO)
@@ -283,6 +305,102 @@ export const CASES: Readonly<Record<string, Case>> = {
     play.begin(THREE)
     equal("a group after them", play.books.memoryOf.get(THREE), memory)
   },
+  "a group outlives whoever began it"(play, equal) {
+    group(play, ONE)
+    play.join(ONE, TWO)
+    play.over(ONE)
+    play.runnerGone(ONE)
+    equal("another member", play.join(TWO, ONE), ONE)
+    equal("its pages", play.settle(TWO, 1) >= 0, true)
+  },
+  "a program that needs a memory of its own leaves the group"(play, equal) {
+    group(play, ONE)
+    play.join(ONE, TWO)
+    const memory = play.books.memoryOf.get(TWO)
+    play.leaves(TWO)
+    play.begin(TWO)
+    equal("the same memory", play.books.memoryOf.get(TWO) === memory, false)
+    play.over(ONE)
+    equal("it goes on", play.settle(TWO, 1) >= 0, true)
+  },
+  "a member can't be copied"(play, equal) {
+    group(play, ONE)
+    const [calls, caller] = play.workers.by(ONE)
+    equal("fork", calls.fork(caller, NOW), -NOSYS)
+  },
+  /** Nobody has said a number of a runner yet, so nobody has to hear of its end. */
+  "a member that is killed before it has pages is gone at once"(play, equal) {
+    group(play, ONE)
+    play.join(ONE, TWO)
+    play.kill(TWO)
+    equal("the next process", play.start(), TWO)
+  },
+  "nobody gets the row of a process while its runner is there"(play, equal) {
+    group(play, ONE, TWO)
+    play.over(TWO)
+    equal("meanwhile", play.start(), THREE)
+    play.runnerGone(TWO)
+    equal("then", play.start(), TWO)
+  },
+  "the next program waits until the runner of the one before is gone"(play, equal) {
+    group(play, ONE, TWO)
+    const memory = play.books.memoryOf.get(TWO)
+    play.exec(TWO, SECOND)
+    equal("meanwhile", play.workers.of(TWO, P.Job), Job.None)
+    play.runnerGone(TWO)
+    equal("then it calls from there", play.workers.whereIs(TWO), SECOND)
+    play.begin(TWO)
+    equal("in the memory of before", play.books.memoryOf.get(TWO) === memory, false)
+  },
+  "and until the Worker of the one before is gone"(play, equal) {
+    group(play, ONE, TWO)
+    play.asksForNext(TWO, SECOND)
+    play.condemn(FIRST)
+    play.runnerGone(TWO)
+    equal("meanwhile", play.workers.of(TWO, P.Job), Job.None)
+    play.bury(FIRST)
+    equal("then it calls from there", play.canCall(TWO), true)
+  },
+  "a member without a runner goes on at once"(play, equal) {
+    group(play, ONE)
+    play.join(ONE, TWO)
+    play.exec(TWO, SECOND)
+    equal("from there", play.workers.whereIs(TWO), SECOND)
+    equal("in no group", play.grow(TWO, 1), -SRCH)
+  },
+  "a process that waits for its next program can be killed"(play, equal) {
+    group(play, ONE, TWO)
+    play.exec(TWO)
+    play.kill(TWO)
+    equal("its row meanwhile", play.start(), THREE)
+    play.runnerGone(TWO)
+    equal("its row then", play.start(), TWO)
+  },
+  "a process ends when the runner of its program is lost"(play, equal) {
+    group(play, ONE, TWO)
+    play.runnerGone(TWO)
+    equal("its row", play.start(), TWO)
+  },
+  /** The last call of the program was for the next one, so that one begins. */
+  "a runner is lost after its program has asked for the next one"(play, equal) {
+    group(play, ONE, TWO)
+    play.asksForNext(TWO, SECOND)
+    play.runnerGone(TWO)
+    play.over(TWO)
+    equal("it goes on", play.canCall(TWO), true)
+  },
+  /** No signal ends that one, not even SIGKILL. */
+  "a runner is lost whose program is process number 1"(play, equal) {
+    group(play, ONE)
+    const { words, page } = play.workers
+    const [calls, caller] = page
+    words[G.First] = ONE + 1
+    calls.runner_gone(caller, play.books.runners.get(ONE)!, NOW)
+    equal("it is told to end", play.workers.of(ONE, P.Kill), Signal.KILL)
+    words[G.First] = 0
+    play.books.runners.delete(ONE)
+    play.over(ONE)
+  },
   "a row whose numbers are used up"(play, equal) {
     group(play, ONE)
     const { words } = play.workers
@@ -309,15 +427,16 @@ export const CASES: Readonly<Record<string, Case>> = {
     equal("kept", kept(play), 2)
   },
   "how much of a memory there can be"(play, equal) {
+    play.start(ONE)
     const [calls, caller] = play.workers.by(ONE)
     const memory = calls.add_memory(caller, 65536) - 1
     calls.open_group(caller)
+    play.books.enter(ONE, memory)
     equal("nearly all", calls.place_pages(caller, 1, 65535), KIB)
+    play.books.runners.set(ONE, 1)
     equal("no more", calls.grow_pages(caller, 1), -NOMEM)
     equal("its length", rowAt(play.workers.words, MAX_MEMORIES).bytes, 65535 * 65536)
     equal("the end", play.workers.words[memoryWord(memory, M.Maximum)], 65536)
-    calls.leave_group(caller, ONE)
-    calls.runner_gone(caller, 1)
   },
 }
 /** Answers what is wrong. */
@@ -329,7 +448,7 @@ export function fixedCases(code: WebAssembly.Module): string[] {
       if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
     }
     act(play, equal, code)
-    play.endAll(ONE)
+    play.endAll()
     return wrong.concat(play.wrong).map((line) => `${name}: ${line}`)
   })
 }

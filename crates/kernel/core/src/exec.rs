@@ -127,7 +127,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     if row.after().is(Job::None) {
         return end_process(me, home, row.exit().get().unwrap_or(Status::NONE));
     }
-    free_memory(me, row);
+    free_memory(me, home);
     count_as_first(me, row);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);

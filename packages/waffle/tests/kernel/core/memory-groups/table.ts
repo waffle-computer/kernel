@@ -13,7 +13,7 @@ import {
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { M, MAX_MEMORIES, MEMORY_BASE, P, PROC_BASE, WORD_BYTES } from "../../core.ts"
+import { M, MAX_MEMORIES, MEMORY_BASE, P, PROC_BASE, ProcState, WORD_BYTES } from "../../core.ts"
 
 const Kind = GroupRowKind
 export interface Row {
@@ -40,11 +40,12 @@ export interface Member {
   readonly hasWriter: boolean
 }
 const NONE = -1
-/** So many of the processes take part in these tests. */
+/** So many of the processes take part in these tests. The page's agent, which starts them, has the row behind them. */
 export const PROCESSES = 8
+export const HOST = PROCESSES
 const PARTS: ReadonlySet<GroupRowKind> = new Set([Kind.Pages, Kind.Area, Kind.Kept])
 const USES: ReadonlySet<GroupRowKind> = new Set([Kind.Hold, Kind.Publication])
-const slots = Array.from({ length: PROCESSES }, (_, slot) => slot)
+export const slots: readonly number[] = Array.from({ length: PROCESSES }, (_, slot) => slot)
 export const processWord = (slot: number, field: P | MemberField): number =>
   PROC_BASE + slot * P.WORDS + field
 export const memoryWord = (memory: number, field: M): number =>
@@ -84,6 +85,9 @@ export function memberAt(words: Int32Array, slot: number): Member {
     hasWriter: of(P.HeldBy) !== 0 || of(MemberField.Runner) !== 0,
   }
 }
+/** Whether a new process can have this row. */
+export const isRowFree = (words: Int32Array, slot: number): boolean =>
+  words[processWord(slot, P.State)] === ProcState.Free && !memberAt(words, slot).hasWriter
 /** Where a part ends for the next one, which begins at a whole unit. */
 export const endOf = ({ at, bytes }: Pick<Row, "at" | "bytes">): number =>
   at + Math.ceil(bytes / UNIT_BYTES) * UNIT_BYTES

@@ -8,6 +8,8 @@ mod members;
 mod places;
 mod rows;
 
+pub use members::{Writer, has_writer, join_group, leave_group, writer_gone};
+
 use crate::calls::Caller;
 use abi::layout::{Errno, GroupRowKind};
 use ground::ids::{GroupRowId, MemoryId, Slot};
@@ -22,7 +24,7 @@ fn kind_in(memory: MemoryId, row: GroupRowId) -> Option<GroupRowKind> {
 }
 /// The memory that a process shares with others, also when it is over and somebody may still write for it. A program with
 /// threads has a memory too, and no group.
-fn group_of(process: &Process) -> Option<MemoryId> {
+pub fn group_of(process: &Process) -> Option<MemoryId> {
     if GroupRowId::count() == 0 {
         return None;
     }

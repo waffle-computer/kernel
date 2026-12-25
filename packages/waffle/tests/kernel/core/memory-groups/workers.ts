@@ -1,8 +1,14 @@
-/** Two Workers with the module on one set of small tables. Each can be stopped before any of its stores. */
+/** Two Workers and the page with the module on one set of small tables. Each can be stopped before any of its stores. */
+import type { KernelExports } from "../../../../kernel/core/host-calls.ts"
 import { Answer, Caller } from "../../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables } from "../../../../kernel/core/tables.ts"
-import { GroupRow, GroupsHead, type GroupTable } from "../../../../kernel/core/memory-groups.ts"
-import { MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  GroupRow,
+  GroupsHead,
+  type GroupTable,
+  MemberField,
+} from "../../../../kernel/core/memory-groups.ts"
+import { MemoryState, PAGE_OWNER } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
   G,
   Head,
@@ -14,24 +20,41 @@ import {
   P,
   PROC_BASE,
   ProcState,
+  W,
+  WORKER_BASE,
+  WorkerState,
 } from "../../core.ts"
 import { transparent } from "../sim.ts"
 import { watch } from "../version.ts"
-import { memberAt, memoryWord, PROCESSES, processWord, rowAt, rowWord } from "./table.ts"
+import { HOST, isRowFree, memoryWord, PROCESSES, processWord, rowWord, slots } from "./table.ts"
 
+/** What starts and ends processes, and gives them memories. */
+type ProcessCalls = Pick<
+  KernelExports,
+  | "create_host"
+  | "fork"
+  | "spawn_child"
+  | "replace"
+  | "finish_job"
+  | "end"
+  | "add_memory"
+  | "take_memory"
+  | "learn_memory"
+  | "release_memory"
+  | "condemn"
+  | "take_over"
+  | "bury"
+  | "revive"
+>
 /** What the module offers for groups, and what else these tests need. */
-export interface GroupCalls {
-  add_memory(caller: number, maximum: number): number
-  take_memory(caller: number, preferred: number): number
-  take_over(caller: number, gone: number): number
+export interface GroupCalls extends ProcessCalls {
+  kill(caller: number, pid: number, signal: number): number
+  be_ready(caller: number): void
   open_group(caller: number): number
-  join_group(caller: number, child: number): number
   new_runner(caller: number): bigint
   place_pages(caller: number, runner: number, pages: number): number
   grow_pages(caller: number, pages: number): number
-  leave_group(caller: number, slot: number): number
-  holder_gone(caller: number, slot: number): number
-  runner_gone(caller: number, runner: number): number
+  runner_gone(caller: number, runner: number, now: number): number
   create_area(caller: number, bytes: number, align: number): bigint
   attach_area(caller: number, handle: number): number
   detach_area(caller: number, handle: number): number
@@ -42,12 +65,16 @@ export interface GroupCalls {
   withdraw_area(caller: number, token: number): number
 }
 export class Stopped extends Error {}
-/** Half of the processes are in the first Worker, and the others in the second one. */
 export const [FIRST, SECOND] = [1, 2] as const
+/** The two that run programs. */
+export const BOTH: readonly number[] = [FIRST, SECOND]
+/** Half of the processes begin in the first Worker, and the others in the second one. */
 export const workerOf = (slot: number): number => (slot < PROCESSES / 2 ? FIRST : SECOND)
 /** Few, so that they run out. The first `MAX_MEMORIES` are for the memories. */
 export const ROWS = 64
 export const MEMBERS = 4
+/** Nothing here looks at the time. */
+export const NOW = 0
 
 export class Workers {
   readonly at: KernelLayout = kernelLayout({
@@ -58,7 +85,7 @@ export class Workers {
     rows: 64,
   })
   readonly words: Int32Array
-  readonly calls: ReadonlyMap<number, GroupCalls>
+  private readonly calls: ReadonlyMap<number, GroupCalls>
   /** How many more stores the Worker makes before it stops. */
   left = Infinity
   private readonly parts: readonly Int32Array[]
@@ -66,22 +93,22 @@ export class Workers {
     const tables = newTables(this.at, groups.rows > 0 ? groups : undefined)
     this.words = new Int32Array(tables.buffer)
     this.calls = new Map(
-      [FIRST, SECOND].map((worker) => [worker, this.start(module, tables, worker)]),
+      BOTH.concat(PAGE_OWNER).map((worker) => [worker, this.start(module, tables, worker)]),
     )
-    for (let slot = 0; slot < PROCESSES; slot++) {
-      this.words[processWord(slot, P.State)] = ProcState.Running
-      this.words[processWord(slot, P.Home)] = slot
-    }
+    for (const slot of slots) this.put(slot, P.Home, slot)
+    const [page, caller] = this.page
+    this.into(HOST, () => page.create_host(caller, 0, 0, NOW))
+    // Then a process that has ended is gone at once, because nobody will ask for it.
+    this.put(HOST, P.NoChildWait, 1)
+    for (const worker of BOTH) this.ofWorker(worker, (calls, caller) => calls.be_ready(caller))
     const part = (first: number, count: number): Int32Array =>
       this.words.subarray(first, first + count)
     this.parts = [
       part(0, G.WORDS),
       part(MEMORY_BASE, MAX_MEMORIES * M.WORDS),
-      part(PROC_BASE, PROCESSES * P.WORDS),
-      part(
-        rowWord(this.words, 0, 0),
-        groups.rows * (rowWord(this.words, 1, 0) - rowWord(this.words, 0, 0)),
-      ),
+      part(PROC_BASE, (HOST + 1) * P.WORDS),
+      part(WORKER_BASE, (SECOND + 1) * W.WORDS),
+      part(rowWord(this.words, 0, 0), groups.rows * GroupRow.WORDS),
     ]
   }
   private start(
@@ -114,9 +141,23 @@ export class Workers {
     })
     return exports as unknown as GroupCalls
   }
-  /** The calls of a Worker, and who calls: the process `slot` in it. */
-  by(slot: number, worker = workerOf(slot)): readonly [GroupCalls, number] {
+  /** The calls of a Worker, and who calls: the process `slot`, where it runs now or would begin. */
+  by(slot: number, worker = this.whereIs(slot)): readonly [GroupCalls, number] {
     return [this.calls.get(worker)!, slot | (worker << Caller.SLOT_BITS)]
+  }
+  whereIs(slot: number): number {
+    const worker = this.of(slot, P.Worker)
+    return this.calls.has(worker) ? worker : workerOf(slot)
+  }
+  /** The page calls for nobody. */
+  get page(): readonly [GroupCalls, number] {
+    return this.by(0, PAGE_OWNER)
+  }
+  ofWorker<T>(worker: number, act: (calls: GroupCalls, caller: number) => T): T {
+    return act(...this.by(0, worker))
+  }
+  isDead(worker: number): boolean {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Dead
   }
   of(slot: number, field: Parameters<typeof processWord>[1]): number {
     return this.words[processWord(slot, field)]!
@@ -124,13 +165,13 @@ export class Workers {
   put(slot: number, field: Parameters<typeof processWord>[1], value: number): void {
     this.words[processWord(slot, field)] = value
   }
-  /** What the end of a process does elsewhere, when it has a memory and is in no group: nobody else has that memory. */
-  endAlone(slot: number): void {
-    const { memory, lostAt } = memberAt(this.words, slot)
-    if (memory < 0 || lostAt !== 0) return
-    if (rowAt(this.words, memory).words[GroupRow.Members] !== 0) return
-    this.put(slot, P.Memory, 0)
-    this.words[memoryWord(memory, M.State)] = MemoryState.Free
+  /** A new process gets the first free row. During `act` that is `slot`, or one behind it if that isn't free. */
+  into(slot: number, act: () => number): number {
+    const before = slots.filter((one) => one < slot && isRowFree(this.words, one))
+    for (const one of before) this.put(one, P.HeldBy, FIRST + 1)
+    const answer = act()
+    for (const one of before) this.put(one, P.HeldBy, 0)
+    return answer
   }
   stateOf(memory: number): number {
     return this.words[memoryWord(memory, M.State)]!
@@ -148,12 +189,24 @@ export class Workers {
     }
     return false
   }
-  /** The first Worker is gone, and the second one takes back what it left half done. */
-  repair(): void {
-    const [calls, caller] = this.by(0, SECOND)
-    calls.take_over(caller, FIRST)
+  /** That Worker has stopped for good, so the page takes back what it left half done. */
+  repair(worker: number): void {
+    const [page, caller] = this.page
+    page.take_over(caller, worker)
     if (this.words[this.at.base + Head.LOCK] !== 0) throw new Error("the lock is still taken")
     if (this.words[this.at.base + Head.UNDO] !== 0) throw new Error("something is left to undo")
+  }
+  /** After that: its programs end, and another Worker gets its number. That one has every memory, because the page sends them. */
+  bury(worker: number): number {
+    const [page, caller] = this.page
+    const answer = page.bury(caller, worker, NOW)
+    page.revive(caller, worker)
+    this.ofWorker(worker, (calls, own) => {
+      calls.be_ready(own)
+      for (let memory = 0; memory < MAX_MEMORIES; memory++)
+        if (this.stateOf(memory) !== MemoryState.None) calls.learn_memory(own, memory)
+    })
+    return answer
   }
   save(): readonly Int32Array[] {
     return this.parts.map((part) => part.slice())
@@ -174,12 +227,20 @@ const IN_HEAD: ReadonlySet<number> = new Set([
   G.UpdatesUndone,
   G.WordsUndone,
 ])
+const IN_FREE_PROCESS: ReadonlySet<number> = new Set([P.State, P.HeldBy, MemberField.Runner])
+/** Whoever is woken once too often looks and sleeps again. */
+const WAKES: ReadonlySet<number> = new Set([W.Wake, W.Woken, W.Woken + 1])
 const IN_FREE_ROW: ReadonlySet<number> = new Set([GroupRow.UsedFor, GroupRow.Times])
 /** For each of the parts that `save` keeps, in the same order. */
 const MAY_DIFFER: readonly (undefined | ((part: Int32Array, at: number) => boolean))[] = [
   (_, at) => IN_HEAD.has(at),
   undefined,
-  undefined,
+  (rows, at) => {
+    const field = at % P.WORDS
+    if (field === P.Wake) return true
+    return !IN_FREE_PROCESS.has(field) && rows[at - field + P.State] === ProcState.Free
+  },
+  (_, at) => WAKES.has(at % W.WORDS),
   (rows, at) => {
     const field = at % GroupRow.WORDS
     return !IN_FREE_ROW.has(field) && rows[at - field + GroupRow.UsedFor] === 0

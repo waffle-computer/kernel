@@ -48,10 +48,12 @@ tables! {
     GroupRowId: GroupRow;
 }
 impl HasState for Slot {
-    /// A Worker that was told to stop may still write where its last process was.
+    /// A Worker that was told to stop may still write where its last process was. And somebody still has to say that the runner of
+    /// its last program is gone, which has its number here.
     #[inline(always)]
     fn is_free(self) -> bool {
-        self.row().state().is(ProcessState::Free) && self.row().held_by().is(None)
+        let row = self.row();
+        row.state().is(ProcessState::Free) && row.held_by().is(None) && row.runner().is(None)
     }
 }
 impl HasState for FileId {

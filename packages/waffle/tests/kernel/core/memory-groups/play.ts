@@ -9,11 +9,23 @@ import {
   STRIDE_BYTES,
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
+import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
 import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { M, MAX_MEMORIES, P } from "../../core.ts"
+import { Job, M, MAX_MEMORIES, NONE, P, ProcState, Signal } from "../../core.ts"
 import { type Area, Books, type Publication, type Range } from "./books.ts"
-import { brokenTable, endOf, limitOf, memoryWord, partsOf, rowsOf } from "./table.ts"
-import { halvesOf, isDone, MEMBERS, workerOf, type Workers } from "./workers.ts"
+import {
+  brokenTable,
+  endOf,
+  HOST,
+  isRowFree,
+  limitOf,
+  memoryWord,
+  partsOf,
+  PROCESSES,
+  rowsOf,
+  slots,
+} from "./table.ts"
+import { BOTH, halvesOf, isDone, MEMBERS, NOW, workerOf, type Workers } from "./workers.ts"
 
 const Kind = GroupRowKind
 /** So large is each memory: three strides and a half. */
@@ -41,6 +53,7 @@ export class Play {
     if (want !== undefined) this.equal(what, answer, want)
     const { words } = this.workers
     for (const line of brokenTable(words)) this.say(line)
+    for (const slot of slots) this.lookAtRow(slot)
     const areas = rowsOf(words).filter(({ kind }) => kind === Kind.Area)
     this.equal("areas", areas.map(({ handle }) => handle).join(), this.handles())
     for (const { handle, at, bytes, last } of areas) {
@@ -49,6 +62,25 @@ export class Play {
       this.equal(`place of ${handle}`, `${at} ${bytes}`, `${known.at} ${known.bytes}`)
       this.equal(`pin of ${handle}`, last === Pinned.Now, known.isPinned)
     }
+  }
+  /** Whether the row of a process says what became of it. */
+  private lookAtRow(slot: number): void {
+    const { workers, books } = this
+    const life = books.lives.get(slot)
+    const isThere = life !== undefined && (!life.isOver || life.next !== undefined)
+    const states = [
+      ProcState[workers.of(slot, P.State)],
+      workers.of(slot, P.HeldBy) !== 0,
+      workers.of(slot, MemberField.Runner),
+      workers.of(slot, P.After),
+    ]
+    const known = [
+      ProcState[isThere ? ProcState.Running : ProcState.Free],
+      life?.isHeld ?? false,
+      books.runners.get(slot) ?? 0,
+      life?.next === undefined ? Job.None : Job.Exec,
+    ]
+    this.equal(`row ${slot}`, states.join(), known.join())
   }
   private handles(): string {
     const rowOf = (handle: number): number => handle % (1 << 14)
@@ -88,8 +120,39 @@ export class Play {
 
   // Processes
 
-  /** A new group with this process in it. Whether there was a memory for it. */
+  /** Whether its program can make a call. */
+  canCall(slot: number): boolean {
+    const life = this.books.lives.get(slot)
+    if (!life || life.isOver || life.next !== undefined) return false
+    return !this.workers.isDead(life.worker)
+  }
+  /** A process that the page's agent starts. Its row, which is `slot` if that is free. */
+  start(slot?: number): number {
+    const row = this.spawn(HOST, 0, slot)
+    this.adopt(row, slot)
+    this.look(`${row} starts`, Math.min(row, 0), 0)
+    return row
+  }
+  private spawn(parent: number, how: number, slot: number | undefined): number {
+    const { workers } = this
+    const [calls, caller] = workers.by(parent)
+    const make = (): number => calls.spawn_child(caller, NOW, how, 0, 0, 0)
+    return slot === undefined ? make() : workers.into(slot, make)
+  }
+  /** The Worker of its row takes the new process, or the other one if that has ended. */
+  private adopt(row: number, wanted: number | undefined): void {
+    const { workers, books } = this
+    if (row >= PROCESSES || (wanted !== undefined && row !== wanted))
+      this.say(`a new process gets row ${row}`)
+    if (books.lives.has(row)) this.say(`somebody else still has row ${row}`)
+    const own = workerOf(row)
+    const worker = workers.isDead(own) ? BOTH.find((one) => one !== own)! : own
+    workers.put(row, P.Worker, worker)
+    books.begins(row, worker)
+  }
+  /** A new group with this process in it, which starts for that if it isn't there. Whether there was a memory for it. */
   begin(slot: number): boolean {
+    if (!this.books.lives.has(slot)) this.start(slot)
     const [calls, caller] = this.workers.by(slot)
     const taken = calls.take_memory(caller, 0) || calls.add_memory(caller, MEMORY_PAGES)
     if (taken === 0) return false
@@ -100,15 +163,28 @@ export class Play {
     this.look(`${slot} begins in ${memory}`, answer, 0)
     return true
   }
-  join(parent: number, child: number): number {
-    const [calls, caller] = this.workers.by(parent)
-    const answer = calls.join_group(caller, child)
-    const isMember = this.books.isMember(parent)
-    const isFull = isMember && this.books.groupOf(parent).living.size >= MEMBERS
-    if (isDone(answer)) this.books.enter(child, this.memory(parent))
+  /** A process starts another one that shares its memory. The row of that, or a negative errno. */
+  join(parent: number, slot?: number): number {
+    const { books } = this
+    const isMember = books.isMember(parent)
+    const isFull = isMember && books.groupOf(parent).living.size >= MEMBERS
+    const answer = this.spawn(parent, SpawnHow.SHARES_MEMORY, slot)
+    if (isDone(answer)) {
+      this.adopt(answer, slot)
+      books.enter(answer, this.memory(parent))
+    }
     const want = isFull ? -Errno.AGAIN : 0
-    this.look(`${child} joins ${parent}`, answer, isMember ? want : -Errno.SRCH)
+    this.look(`${answer} joins ${parent}`, Math.min(answer, 0), isMember ? want : -Errno.INVAL)
     return answer
+  }
+  /** The program turns out to need a memory of its own. */
+  leaves(slot: number): void {
+    const { books } = this
+    const [calls, caller] = this.workers.by(slot)
+    const answer = calls.release_memory(caller)
+    books.over(slot)
+    this.gone(slot)
+    this.look(`${slot} leaves its group`, answer, 0)
   }
   /** The program gets its pages, and a Worker of its own. */
   settle(slot: number, pages: number): number {
@@ -147,49 +223,126 @@ export class Play {
     this.look(`${slot} grows by ${pages}`, isRight ? 0 : Math.min(answer, 0), isRight ? 0 : want)
     return answer
   }
-  /** The kernel tells the Worker of this process to stop, so somebody may write for it until that has happened. */
-  holdRow(slot: number): void {
-    this.workers.put(slot, P.HeldBy, workerOf(slot) + 1)
-  }
-  over(slot: number, by = slot): void {
-    const [calls, caller] = this.workers.by(by)
-    const isMember = this.books.isMember(slot)
-    const answer = calls.leave_group(caller, slot)
-    if (isMember) this.books.over(slot)
-    this.goneIfSo(slot)
+  /** The program of this process has ended by itself. */
+  over(slot: number): void {
+    const [calls, caller] = this.workers.by(slot)
+    const answer = calls.end(caller, 0, NOW)
+    this.ends(slot)
     this.look(`${slot} is over`, answer, 0)
   }
-  private goneIfSo(slot: number): void {
-    const hasRunner = this.books.runners.has(slot)
-    const isHeld = this.workers.of(slot, P.HeldBy) !== 0
-    if (!this.books.isLost(slot) || hasRunner || isHeld) return
+  /** Its program is to go on as another one in the Worker `next`, and has made its last call with that. */
+  asksForNext(slot: number, next = workerOf(slot)): void {
+    const [calls, caller] = this.workers.by(slot)
+    const answer = calls.replace(caller, next, Job.Exec, NONE, 0, 0, 0, 0, 0, 0, 0)
+    this.books.change(slot, { next })
+    this.look(`${slot} wants to go on in ${next}`, answer, 1)
+  }
+  exec(slot: number, next?: number): void {
+    this.asksForNext(slot, next)
+    this.over(slot)
+  }
+  private ends(slot: number): void {
+    const { books } = this
+    if (books.isMember(slot)) books.over(slot)
+    books.change(slot, { isOver: true })
+    this.settleRow(slot)
+  }
+  /** When nobody can write for a program that is over, its process goes on with the next one or is gone. */
+  private settleRow(slot: number): void {
+    const { books, workers } = this
+    const { isOver, isHeld, next } = books.lives.get(slot)!
+    if (!isOver || isHeld || books.runners.has(slot)) return
+    if (books.isLost(slot)) this.gone(slot)
+    if (next === undefined) return void books.lives.delete(slot)
+    this.equal(`the job of ${slot}`, workers.of(slot, P.Job), Job.Exec)
+    this.equal(`the Worker of ${slot}`, workers.of(slot, P.Worker), next)
+    books.begins(slot, next)
+    this.takeJob(slot)
+  }
+  /** A Worker that has stopped takes it when it is there again. */
+  private takeJob(slot: number): void {
+    const { workers } = this
+    if (workers.isDead(workers.whereIs(slot))) return
+    const [calls, caller] = workers.by(slot)
+    calls.finish_job(caller)
+  }
+  private gone(slot: number): void {
     const memory = this.memory(slot)
     this.books.gone(slot)
     if (this.books.groups.has(memory)) return
     this.equal(`state of memory ${memory}`, this.workers.stateOf(memory), MemoryState.Free)
   }
-  holderGone(slot: number, by = slot): void {
-    const [calls, caller] = this.workers.by(by)
-    const answer = calls.holder_gone(caller, slot)
-    this.goneIfSo(slot)
-    this.look(`nobody holds ${slot}`, answer, 0)
+  /** SIGKILL. Whoever wants to go on with another program doesn't then, and of one that waits for that nothing is left to end. */
+  kill(slot: number): void {
+    const { workers, books } = this
+    const [calls, caller] = workers.by(HOST)
+    const { isOver, next } = books.lives.get(slot)!
+    const answer = calls.kill(caller, workers.of(slot, P.Pid), Signal.KILL)
+    books.change(slot, { next: undefined })
+    this.look(`${slot} is killed`, answer, 0)
+    if (isOver) return
+    if (next === undefined) this.isTold(slot)
+    this.over(slot)
   }
-  runnerGone(slot: number, by = slot): void {
-    const [calls, caller] = this.workers.by(by)
-    const runner = this.books.runners.get(slot) ?? this.workers.of(slot, MemberField.Runner)
-    this.books.runners.delete(slot)
-    const answer = calls.runner_gone(caller, runner)
-    this.goneIfSo(slot)
+  /** Its Worker sees that it was killed. */
+  private isTold(slot: number): void {
+    this.equal(`what ${slot} is told`, this.workers.of(slot, P.Kill), Signal.KILL)
+  }
+  /** The page has proof that the runner of this process has stopped. Then a program that isn't over can't go on. */
+  runnerGone(slot: number): void {
+    const { workers, books } = this
+    const [page, caller] = workers.page
+    const runner = books.runners.get(slot) ?? workers.of(slot, MemberField.Runner)
+    const { isOver, next } = books.lives.get(slot)!
+    books.runners.delete(slot)
+    const answer = page.runner_gone(caller, runner, NOW)
+    if (isOver) this.settleRow(slot)
     this.look(`runner ${runner} of ${slot} is gone`, answer, 0)
+    if (isOver || next !== undefined) return
+    this.isTold(slot)
+    this.over(slot)
+  }
+  /** The page tells a Worker to stop. Its programs are over, and it may still write for them. */
+  condemn(worker: number): void {
+    const [page, caller] = this.workers.page
+    const answer = page.condemn(caller, worker, NOW)
+    for (const slot of this.livingIn(worker)) {
+      this.books.change(slot, { isHeld: true })
+      this.ends(slot)
+    }
+    this.look(`Worker ${worker} is told to stop`, answer, 0)
+  }
+  private livingIn(worker: number): number[] {
+    return Array.from(this.books.lives)
+      .filter(([, life]) => life.worker === worker && !life.isOver)
+      .map(([slot]) => slot)
+  }
+  /** That Worker has stopped, whether or not it was told to. Another one gets its number. */
+  bury(worker: number): void {
+    const { workers, books } = this
+    const living = this.livingIn(worker)
+    workers.repair(worker)
+    const answer = workers.bury(worker)
+    for (const slot of living) this.ends(slot)
+    const held = Array.from(books.lives).filter(([, life]) => life.isHeld && life.worker === worker)
+    for (const [slot] of held) {
+      books.change(slot, { isHeld: false })
+      this.settleRow(slot)
+    }
+    this.look(`Worker ${worker} is gone`, answer, 0)
   }
   /** Everybody ends, and then nothing may be left. */
-  endAll(by: number): void {
-    for (const slot of Array.from(this.books.memoryOf.keys())) {
-      this.over(slot, by)
-      this.runnerGone(slot, by)
-      this.holderGone(slot, by)
-    }
+  endAll(): void {
+    const { books, workers } = this
+    for (const worker of BOTH) if (workers.isDead(worker)) this.bury(worker)
+    for (const slot of Array.from(books.lives.keys())) this.endOne(slot)
     this.nothingLeft()
+  }
+  private endOne(slot: number): void {
+    const { books } = this
+    if (books.lives.get(slot)!.next !== undefined) this.kill(slot)
+    if (books.lives.get(slot)?.isOver === false) this.over(slot)
+    if (books.runners.has(slot)) this.runnerGone(slot)
   }
   nothingLeft(): void {
     const { words } = this.workers
@@ -198,6 +351,7 @@ export class Play {
     for (let memory = 0; memory < MAX_MEMORIES; memory++)
       if (words[memoryWord(memory, M.State)] === MemoryState.Used)
         this.say(`memory ${memory} is still in use`)
+    for (const slot of slots) if (!isRowFree(words, slot)) this.say(`nobody can have row ${slot}`)
   }
 
   // Areas
