@@ -352,7 +352,7 @@ fn send_whole(mut path: Span, mut offset: u32) {
 /// An address and a length.
 const PIECE_BYTES: u32 = 8;
 /// One call moves no more, as on Linux: the largest count that ends with a page.
-const LONGEST_CALL: u32 = 0x7fff_f000;
+pub const LONGEST_CALL: u32 = 0x7fff_f000;
 
 /// The list of a call, and how far the call has come in it. It reads each piece once, when it gets there, and keeps it.
 #[derive(Clone, Copy)]

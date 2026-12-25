@@ -159,6 +159,11 @@ impl Tries {
         }
     }
 
+    /// The call has waited or moved something, so it goes on in the open file that it had then.
+    #[inline(always)]
+    pub fn has_begun(&self) -> bool {
+        self.state & (step::LATER | step::AGAIN) != 0
+    }
     /// Lets go of the open file and of the question to the disk. Only a call that isn't over, but may never come back, says so
     /// itself.
     #[inline(always)]
@@ -173,7 +178,7 @@ impl Tries {
     /// has kept. A call that has not begun leaves nothing to it.
     #[inline(always)]
     pub fn hand_over(mut self, bytes: u32, fd: i32) {
-        let has_begun = self.state & (step::LATER | step::AGAIN) != 0;
+        let has_begun = self.has_begun();
         if has_begun {
             self.state &= !state::FILE;
         }

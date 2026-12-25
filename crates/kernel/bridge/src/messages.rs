@@ -1,6 +1,6 @@
 //! `send` and `recv` with all that belongs to them. The bytes of a connection go the way of `read` and `write`. A datagram arrives
 //! as a whole or not at all, so its steps change nothing that anybody sees before the last one.
-use crate::program::{Pieces, Span};
+use crate::program::{LONGEST_CALL, Pieces, Span};
 use crate::sockets::{NamePlace, no_place, staged_address};
 use crate::streams::{
     EndsWith, Moved, READ_AT_ONCE, WRITE_AT_ONCE, read_pieces, tries_for, write_at_position,
@@ -202,6 +202,7 @@ fn type_of(fd: i32) -> Here<u32> {
 /// Answers how many have gone.
 #[inline(always)]
 fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32) -> Here<u32> {
+    let bytes = bytes.min(LONGEST_CALL);
     let mut tries =
         tries_for(bytes > WRITE_AT_ONCE).saying(late_if(flags & message::DONTWAIT != 0));
     let moved = write_at_position(&mut tries, fd, Pieces::one(from), bytes);

@@ -50,6 +50,10 @@ const LITTLE = 100
 const STAGE_BYTES = 8192
 const PIPE_BYTES = 65536
 const LONGEST_DATAGRAM = 65507
+/** One call moves no more, as on Linux. */
+const LONGEST_CALL = 0x7ffff000
+/** The largest memory, in pages. */
+const FOUR_GIB = 65536
 const [PORT, OTHER_PORT] = [5000, 5001] as const
 const FAR = inet(PORT, [10, 0, 0, 1])
 const LIMIT_MS = 20
@@ -602,6 +606,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("send", client.send(fd, ONE, 100_000, Message.NOSIGNAL), 0)
     f.equal("how much went", client.told, 100_000)
     f.equal("the next one", client.send(fd, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.isWhole(h)
+  },
+  "a send of 2 GiB and more says how much is lost"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h, undefined, FOUR_GIB)
+    const listener = talker.listener(inet(PORT))
+    const client = talker.socket()
+    f.equal("connect", talker.connect(client, inet(PORT)), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    f.equal("close", talker.program.close(talker.told), 0)
+    f.equal("send", talker.net("send", client, BUFFER, 2 ** 31 + 5, 0, RESULT), 0)
+    f.equal("how much", talker.told, LONGEST_CALL)
     f.isWhole(h)
   },
   "a local connection that was reset is broken for a new send, which leaves the error"(f) {
