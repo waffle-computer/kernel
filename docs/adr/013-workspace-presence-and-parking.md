@@ -104,6 +104,29 @@ The controller loads only for a persistent root, and the park code only on the f
 
 ### Presence
 
+Changed on 2026-12-24, with the kernel that replaces the one this record was written for: only the
+workspace's own lock says who leads. The disk Worker holds it, and the browser gives it back however a
+page ends, so there is no second lock for the leader, and presence no longer ends with `EIO` when a
+browser refuses one. These rules replace those below about the liveness lock, the mark in
+`localStorage`, the messages `intact`, `lost` and `ending`, and the wait `"old-page"`:
+
+- `here` tells a page whom it follows. It counts only while the workspace lock is taken in that page's
+  eyes, so a late message, or one from a page whose locks a clear split off, starts nothing and stops
+  nothing.
+- A follower waits in line for the workspace lock, and joins again once it has it. It lets the lock go
+  first, so it only learns that the leader is gone. It waits only while it is visible: a browser can
+  freeze a hidden page and still grant it the lock, and then nobody else could have the workspace.
+- A page no longer listens for 1 second before the first start, nor waits for a page from before a
+  clear. Each volume made after a clear has a new file name, which an old page doesn't know, and a
+  leader ends its disk Worker as soon as it notices the clear. The leader keeps an empty IndexedDB
+  database open for that, whose connection browsers close at a clear.
+- One case got worse for Chromium before version 161. If the old leader is frozen or busy during the
+  clear, the browser deletes the new page's files once the old page closes its own. The second of
+  listening caught this for pages whose tasks were shorter than half a second. Now the new page
+  reports `storage-lost`, as it did for longer tasks.
+
+The rest of this section describes the first version.
+
 `joinWorkspace(id, { start })` from `@waffle-os/runtime/workspaces` makes a page one member of the
 workspace's presence. The leader is the page whose runtime holds the workspace lock. There is no
 separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<id>`, mostly with

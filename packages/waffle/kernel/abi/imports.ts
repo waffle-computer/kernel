@@ -628,6 +628,14 @@ export function makeImports<P>(
   /** From here on the C library puts signals off, also for good when its thread is about to end. */
   const putsOff = (signal: number, mode: number): boolean =>
     signal === 0 && (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) && isHeld()
+  /**
+   * An engine asks whether to stop where a prepared program has a loop check. So this is one too, or an engine that computes
+   * would keep everybody else in its Worker waiting.
+   */
+  const signalCall = (signal: number, mode: number): number =>
+    signal === 0 && mode === (SignalMode.CHECK_FATAL as number)
+      ? calls.tick(seat.proc)
+      : calls.signal(seat.proc, signal, mode)
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -742,7 +750,7 @@ export function makeImports<P>(
       Restart.NOINTR,
     ),
     "runtime_proc.signal": {
-      ...waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+      ...waits(2, signalCall, Restart.NOINTR),
       holdsBack: putsOff,
       settled: (result, restarts, signal, mode) =>
         signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts
