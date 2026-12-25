@@ -142,7 +142,7 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
     {
         // The call ends with what went, and the next one hears of the error.
         if step.is_later() && !is_unix {
-            return Err(error.into());
+            return Err(broken(step).into());
         }
         return Err(told(locked, socket, error).into());
     }
@@ -151,12 +151,12 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         let errno = if was_never {
             Errno::ENOTCONN
         } else {
-            Errno::EPIPE
+            broken(step)
         };
         return Err(errno.into());
     };
     if socket.shut().get().has(Shut::WRITE) {
-        return Err(Errno::EPIPE.into());
+        return Err(broken(step).into());
     }
     if is_alone {
         keep(locked, me, file, step);
@@ -174,6 +174,16 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         ask_for_room(locked, row, bytes.min(PIPE_BUF));
     }
     Err(stop)
+}
+/// Why no more goes out. A call that has sent a part ends with that, so nobody is told the number of a later step. But `EPIPE` would
+/// bring its signal all the same, and Linux sends one beside a part only for a pipe.
+#[inline(always)]
+fn broken(step: Step) -> Errno {
+    if step.is_later() {
+        Errno::ECONNRESET
+    } else {
+        Errno::EPIPE
+    }
 }
 /// The other side is closed. As with TCP anywhere, the first bytes are lost, and only the answer to them says so.
 #[inline(always)]

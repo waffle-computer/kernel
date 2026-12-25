@@ -196,6 +196,57 @@ const restarts = Object.entries(RESTARTS).flatMap(([call, end]): readonly Case[]
   },
 ])
 
+/** What the two calls after a long one say, and how many signals came with each. */
+type Later = readonly [next: string, last: string]
+/** A long write, and where it can be a long send, that the other side cuts short. */
+const cut = (kind: string, ways: Readonly<Record<string, Later>>, long: string): Case => ({
+  name: `${kind}: a long write that is cut short says its part, and what comes after it`,
+  script: `cut-short ${kind}`,
+  out: lines(
+    ...Object.entries(ways).flatMap(([way, [next, last]]) =>
+      (kind === "pipe" ? ["write"] : ["write", "send"]).map(
+        (call) => `${way}, ${call}: a part, ${long}, then ${next}, then ${last}`,
+      ),
+    ),
+  ),
+})
+const RESET: Later = ["ECONNRESET, signals 0", "EPIPE, signals 1"]
+const BROKEN: Later = ["EPIPE, signals 1", "EPIPE, signals 1"]
+const cuts: readonly Case[] = [
+  {
+    ...cut(
+      "tcp",
+      {
+        close: RESET,
+        "read, close": RESET,
+        "shut, close": BROKEN,
+        "read, shut, close": BROKEN,
+        reset: RESET,
+        "own side": BROKEN,
+      },
+      "signals 0",
+    ),
+    fails: { typescript: "a write brings a signal beside its part, and a reset is not told" },
+  },
+  {
+    ...cut(
+      "unix",
+      {
+        close: BROKEN,
+        "read, close": BROKEN,
+        "shut, close": BROKEN,
+        "read, shut, close": BROKEN,
+        reset: BROKEN,
+        "shut to read": BROKEN,
+      },
+      "signals 0",
+    ),
+    fails: { typescript: "a write brings a signal beside its part" },
+  },
+  // Only here a signal comes beside the part.
+  cut("pipe", { close: BROKEN, "read, close": BROKEN }, "signals 1"),
+]
+
 const alone: readonly Case[] = [
   // Nobody is there any more, and TCP has heard of a reset before that.
   {
@@ -665,4 +716,4 @@ const alone: readonly Case[] = [
   },
 ]
 
-export default both.concat(large, restarts, alone)
+export default both.concat(large, restarts, cuts, alone)

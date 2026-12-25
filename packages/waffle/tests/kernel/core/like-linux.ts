@@ -16,15 +16,29 @@ import {
 } from "../../../kernel/abi/socket-wire.ts"
 import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
 import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, P } from "../core.ts"
+import {
+  Domain,
+  NetErrno,
+  Shut,
+  SocketType,
+} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Errno, P, Signal } from "../core.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
-import { Asleep } from "./program.ts"
-import { inet, inet6, LENGTH, putAddress, putRoom, unix, VALUE } from "./socket-steps.ts"
+import { Asleep, BUFFER } from "./program.ts"
+import {
+  inet,
+  inet6,
+  LENGTH,
+  putAddress,
+  putRoom,
+  type SocketName,
+  unix,
+  VALUE,
+} from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
-import { isInRust, onWaits, onWakes, Talker, two } from "./talker.ts"
+import { handles, isInRust, onWaits, onWakes, Talker, two } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { Watching } from "./watching.ts"
 
@@ -32,6 +46,9 @@ const [PORT, OTHER_PORT] = [5000, 5001] as const
 const HERE = inet(PORT)
 const ONE = 0x4f
 const PATH = "/open/name"
+const PIPE_BYTES = 65536
+/** What a handler says when it has run. */
+const RAN = 1
 /** The users of the test's world: the owner of the files, and somebody else. */
 const [OWNER, STRANGER] = [1, 3] as const
 const pathOf = (...bytes: readonly number[]): Uint8Array =>
@@ -73,6 +90,52 @@ function connected(talker: Talker): {
   talker.f.equal("connect", talker.connect(client, there), 0)
   talker.f.equal("accept", talker.accept(listener), 0)
   return { listener, client, there, here }
+}
+
+type Ends = readonly [here: number, there: number]
+/** A connection of `client` with `server`, which are threads of one process. */
+function connection(client: Talker, server: Talker, domain: Domain): Ends {
+  if (domain === Domain.UNIX) return client.pair()
+  const listener = server.listener(HERE)
+  const here = client.socket(domain)
+  client.f.equal("connect", client.connect(here, HERE), 0)
+  client.f.equal("accept", server.accept(listener), 0)
+  return [here, server.told]
+}
+interface Cut {
+  readonly domain: Domain
+  /** The call that it makes. */
+  readonly by: SocketName
+  readonly leave: (server: Talker, ends: Ends) => void
+}
+/** How a connection ends while somebody waits to send the rest of a write. */
+const CUTS: Readonly<Record<string, Cut>> = {
+  "TCP, the other side shuts and closes with unread bytes": {
+    domain: Domain.INET4,
+    by: "shutdown",
+    leave(server, [, there]) {
+      server.must("shutdown", there, Shut.WRITE)
+      server.program.close(there)
+    },
+  },
+  "TCP, another thread shuts this side": {
+    domain: Domain.INET4,
+    by: "shutdown",
+    leave: (server, [here]) => server.must("shutdown", here, Shut.WRITE),
+  },
+  "a local connection, the other side shuts its reading": {
+    domain: Domain.UNIX,
+    by: "shutdown",
+    leave: (server, [, there]) => server.must("shutdown", there, Shut.READ),
+  },
+  "a local connection, the other side reads everything and closes": {
+    domain: Domain.UNIX,
+    by: "recvfrom",
+    leave(server, [, there]) {
+      server.receives(there, ONE, PIPE_BYTES)
+      server.program.close(there)
+    },
+  },
 }
 
 const cases = {
@@ -547,6 +610,25 @@ const cases = {
     f.isWhole(h)
     isInRust(f, h, "sendto", "recvfrom")
   },
+  // A pipe is another matter: there Linux signals beside a part.
+  "a long write that ends with its part brings no signal, but the next one does"(f) {
+    for (const [way, { domain, by, leave }] of Object.entries(CUTS)) {
+      const [h, client, server] = two(f)
+      const ends = connection(client, server, domain)
+      const { program } = client
+      const handled = handles(client, Signal.PIPE, RAN)
+      onWakes(client, () => leave(server, ends))
+      program.fill(ONE, 2 * PIPE_BYTES)
+      program.list([BUFFER, 2 * PIPE_BYTES])
+      f.equal(`${way}: the write`, program.write(ends[0]), 0)
+      f.equal(`${way}: its part`, program.moved, PIPE_BYTES)
+      f.equal(`${way}: signals`, handled(), 0)
+      f.equal(`${way}: the next one`, program.write(ends[0]), Errno.PIPE)
+      f.equal(`${way}: signals for that`, handled(), 1)
+      f.isWhole(h)
+      isInRust(f, h, by)
+    }
+  },
 } satisfies Cases
 
 /** How many checks of each case fail on the core in TypeScript. If there are fewer, some of them no longer see their fault. */
@@ -575,6 +657,7 @@ const FAULTS: Readonly<Record<string, number>> = {
   "an address of this computer is one in the form of IPv6 too, and never goes to the gateway": 8,
   "a datagram socket lets go of its peer when it connects to nobody": 6,
   "a datagram by IPv6 may be 20 bytes longer": 4,
+  "a long write that ends with its part brings no signal, but the next one does": 12,
 } satisfies Readonly<Record<keyof typeof cases, number>>
 const findsFaults =
   (name: string, run: Case): Case =>
